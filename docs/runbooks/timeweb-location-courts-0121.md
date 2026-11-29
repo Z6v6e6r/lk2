@@ -1,7 +1,8 @@
 # Timeweb production rollout for location court counts
 
-Use this profile for the product tree in PR #717, anchored at
-`f2542567bc838bda169cc04b25c37f5afd7481c4`. Only the reviewed controller,
+Use this profile for the product tree with the court counts from PR #717 and
+the home notification dialog from PR #721, anchored at
+`9f0221c9f4ef81acd619c25c4b268708f461c063`. Only the reviewed controller,
 test and runbook changes may follow that anchor. Enroll the reviewed
 controller with exact-main CI and publish that same commit through the
 [canonical image publisher](timeweb-amd64-image-publication.md). Bind the

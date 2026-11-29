@@ -18,7 +18,7 @@ export const LOCATION_COURTS_0121 = Object.freeze({
   catalogSha256: '7beb5fd55b67aff7f7e4e4b4809f4b602230ba8d8144b29dc43722dc255e6d1b',
   backupLedger: 'af52b6141e571b017cbae1b049897bbdaf8b1d41747539bf19b74466790a4872',
   baselineReleaseId: 'c9f1892b56ee49977e26525dfd82c60da9c17aaf-46234867765-1',
-  applicationSha: 'f2542567bc838bda169cc04b25c37f5afd7481c4',
+  applicationSha: '9f0221c9f4ef81acd619c25c4b268708f461c063',
   restoreDecision: 'OWNER_WAIVED_EXTERNAL_RESTORE_FOR_LOCATION_COURTS_0121',
   restoreMessageSha256: '5c1cac6345c9e6e7173479c32b4e0b333f8a25abf32d54548de90f0aba20667d',
   requestSchema: 'PHUB_TIMEWEB_LOCATION_COURTS_0121_REQUEST_V1',

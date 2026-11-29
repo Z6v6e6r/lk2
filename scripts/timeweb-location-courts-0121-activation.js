@@ -10,7 +10,7 @@ export const LOCATION_COURTS_ACTIVATION = Object.freeze({
   suffix: '_LOCATION_COURTS_0121',
   rolloutReceipt: 'PHUB_TIMEWEB_LOCATION_COURTS_0121_ROLLOUT_RECEIPT_V1',
   observation: 'PHUB_TIMEWEB_LOCATION_COURTS_0121_OBSERVATION_V1',
-  applicationTree: '9c4223a243c24846b333610a27e7033ddbc2ce97',
+  applicationTree: 'f470061e6d2781c2b80f29b83a4be973b10adef3',
   previousOperationSha256: 'ea13f6e8156b205aa6ec29c3e287c3b85c5fc3d50e7b105acca23198e6ef59aa',
   previousCupComposeSha256: 'a724d5cab251b087543e5e278a7b7157d7d9ec6d5c6f1f1fa1eeb9b1fb684bb8',
 });
