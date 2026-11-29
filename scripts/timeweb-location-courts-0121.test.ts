@@ -250,6 +250,53 @@ it('requires a measured 15-minute direct observation and honest terminal evidenc
   ).toThrow('invalid_receipt');
 });
 
+it('admits the complete reviewed source tail and preserves the exact CI test mode', () => {
+  const fixture = 'scripts/test-timeweb-apt-config-isolation-ubuntu2604.sh';
+  const additions = [
+    'docs/runbooks/timeweb-location-courts-0121.md',
+    'scripts/timeweb-location-courts-0121-activation.d.ts',
+    'scripts/timeweb-location-courts-0121-activation.js',
+    'scripts/timeweb-location-courts-0121-migration.d.ts',
+    'scripts/timeweb-location-courts-0121-migration.js',
+    'scripts/timeweb-location-courts-0121.test.ts',
+  ];
+  const modifications = [
+    fixture,
+    'scripts/control-timeweb-database-backup.py',
+    'scripts/r1-tail-migration-locks.js',
+    'scripts/run-timeweb-standard-delivery.js',
+    'scripts/test-timeweb-database-backup.py',
+    'scripts/timeweb-api-web-upgrade.d.ts',
+    'scripts/timeweb-api-web-upgrade.js',
+    'scripts/timeweb-game-invitations-migration.js',
+  ];
+  const tail = [...additions, ...modifications].map((path, index) => {
+    const added = index < additions.length;
+    const mode = path === fixture ? '100755' : '100644';
+    return {
+      path,
+      status: added ? 'A' : 'M',
+      oldMode: added ? '000000' : mode,
+      newMode: mode,
+      oldType: added ? null : 'blob',
+      newType: 'blob',
+      oldOid: (added ? '0' : 'a').repeat(40),
+      newOid: 'b'.repeat(40),
+    };
+  });
+  expect(() => validateLocationCourts0121Tail(activation.applicationTree, tail)).not.toThrow();
+  for (const path of [fixture, 'scripts/timeweb-api-web-upgrade.js']) {
+    const changedMode = tail.map((entry) =>
+      entry.path === path
+        ? { ...entry, newMode: entry.newMode === '100755' ? '100644' : '100755' }
+        : entry,
+    );
+    expect(() => validateLocationCourts0121Tail(activation.applicationTree, changedMode)).toThrow(
+      'ACTIVATION_SOURCE',
+    );
+  }
+});
+
 it('rejects unrelated source changes even when they are regular blobs', () => {
   expect(() =>
     validateLocationCourts0121Tail(activation.applicationTree, [

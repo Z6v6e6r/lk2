@@ -21,6 +21,7 @@ export const LOCATION_COURTS_MONITORING_STATUS = Object.freeze({
   ownerMessageSha256: '046669d9dc36f7b299a114331dd333ac485b149727f0b37a13a4980dfb4d55e8',
 });
 
+const aptIsolationTest = 'scripts/test-timeweb-apt-config-isolation-ubuntu2604.sh';
 const allowed = new Map([
   ['scripts/timeweb-location-courts-0121-migration.js', 'A'],
   ['scripts/timeweb-location-courts-0121-activation.js', 'A'],
@@ -31,6 +32,7 @@ const allowed = new Map([
   ['scripts/timeweb-api-web-upgrade.d.ts', 'M'],
   ['scripts/control-timeweb-database-backup.py', 'M'],
   ['scripts/test-timeweb-database-backup.py', 'M'],
+  [aptIsolationTest, 'M'],
   ['scripts/run-timeweb-standard-delivery.js', 'M'],
   ['scripts/r1-tail-migration-locks.js', 'M'],
   ['scripts/timeweb-game-invitations-migration.js', 'M'],
@@ -51,15 +53,16 @@ export function validateLocationCourts0121Tail(tree, changes) {
     paths.size !== allowed.size ||
     changes.some((entry) => {
       const added = entry.status === 'A';
+      const expectedMode = entry.path === aptIsolationTest ? '100755' : '100644';
       return (
         entry.status !== allowed.get(entry.path) ||
-        entry.newMode !== '100644' ||
+        entry.newMode !== expectedMode ||
         entry.newType !== 'blob' ||
         !oid(entry.newOid) ||
         entry.newOid === '0'.repeat(40) ||
         (added
           ? entry.oldMode !== '000000' || entry.oldType !== null || entry.oldOid !== '0'.repeat(40)
-          : entry.oldMode !== '100644' ||
+          : entry.oldMode !== expectedMode ||
             entry.oldType !== 'blob' ||
             !oid(entry.oldOid) ||
             entry.oldOid === '0'.repeat(40) ||
