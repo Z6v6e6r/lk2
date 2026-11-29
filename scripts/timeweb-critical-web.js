@@ -81,6 +81,33 @@ export const API8158_WEB_COMPATIBILITY = Object.freeze({
 });
 export const API8158_WEB_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_API8158_WEB_OPERATION_V1';
 export const WEB712_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_712_DIRECT_OPERATION_V1';
+export const WEB721_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_721_OPERATION_V1';
+const WEB721_PREDECESSOR = 'c9f1892b56ee49977e26525dfd82c60da9c17aaf';
+const WEB721_PREVIOUS_RELEASE = `${WEB721_PREDECESSOR}-46234867765-1`;
+const WEB721_CHECKPOINT_SCHEMA = 'PHUB_TIMEWEB_APP_ONLY_RESTORE_CHECKPOINT_V1';
+const WEB721_CHECKPOINT_RECEIPT = 'PHUB_TIMEWEB_APP_ONLY_RESTORE_CHECKPOINT_RECEIPT_V1';
+const WEB721_CHECKPOINT_TERMINAL = 'SUCCESS_CLEANUP_VERIFIED.json';
+const WEB721_LEDGER = 'af52b6141e571b017cbae1b049897bbdaf8b1d41747539bf19b74466790a4872';
+const WEB721_DUMP_LIMIT = (13 * 1024 ** 3) / 2;
+export const WEB721_COMPATIBILITY = Object.freeze({
+  baselineSource: WEB721_PREDECESSOR,
+  baselineTree: '8a9c951ae3e53f08b33aa0e0b92978598d440c8d',
+  apiReleaseId: WEB721_PREVIOUS_RELEASE,
+  webReleaseId: WEB721_PREVIOUS_RELEASE,
+  apiImage:
+    'ghcr.io/z6v6e6r/phub-api@sha256:47145d65808dbd26677e887acb8228a0b3a3758b5a683a5cb9c4f1b2b3054aa1',
+  webImage:
+    'ghcr.io/z6v6e6r/phub-web@sha256:d79fe05a332756b0655f004921ca930665384f42612ecdd394ba0612119133bb',
+  // #720 changed release tooling after #721; application Web and its API contract are identical.
+  runtimeSource: '7976243a38c21951af6ae465aae58b14298063b2',
+  runtimeTree: 'ab3adf9f63d89bff473b6ecafa9452aa944a5bd3',
+  runtimeDeltaSha256: 'c58768fa77916449b5f9c9f14af14876dc13f4f684d45d605cd0f2d0d971d299',
+});
+const WEB721_CONTROLLER_FILES = new Set([
+  'scripts/timeweb-critical-web.js',
+  'scripts/timeweb-critical-web.test.ts',
+  'docs/runbooks/timeweb-standard-delivery.md',
+]);
 const WEB712_BACKUP_SCHEMA = 'PHUB_TIMEWEB_WEB_712_FRESH_BACKUP_V1';
 const WEB712_RECEIPT_SCHEMA = 'PHUB_TIMEWEB_WEB_712_FRESH_DUMP_V1';
 const WEB712_BACKUP_POLICY = 'WEB_712_INTEGRITY_ONLY_V1';
@@ -128,11 +155,17 @@ function compatibilityFor(op) {
   if (op?.schema === 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1') return WEB_COMPATIBILITY;
   if (op?.schema === API8158_WEB_SCHEMA) return API8158_WEB_COMPATIBILITY;
   if (op?.schema === WEB712_SCHEMA) return WEB712_COMPATIBILITY;
+  if (op?.schema === WEB721_SCHEMA) return WEB721_COMPATIBILITY;
   fail('IDENTITY');
 }
 export function criticalWebDirectories(op) {
   const compatibility = compatibilityFor(op);
   const transaction = `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1-web`;
+  if (compatibility === WEB721_COMPATIBILITY)
+    return {
+      transaction,
+      backupDirectory: `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1-app-restore`,
+    };
   return {
     transaction,
     backupDirectory:
@@ -152,15 +185,19 @@ export function validateCriticalWebPlanBinding(plan, op, operationSha256) {
       `${criticalWebDirectories(op).backupDirectory}/database-backup-receipt.json`
   )
     fail('PLAN_BINDING');
-  if (op.schema === WEB712_SCHEMA) {
+  if ([WEB712_SCHEMA, WEB721_SCHEMA].includes(op.schema)) {
     const { backupDirectory } = criticalWebDirectories(op);
+    const terminal =
+      op.schema === WEB721_SCHEMA ? WEB721_CHECKPOINT_TERMINAL : WEB712_FRESH_TERMINAL;
+    const evidence =
+      op.schema === WEB721_SCHEMA ? ['snapshot-witness.json'] : WEB712_BACKUP_EVIDENCE;
     if (
       plan.backup.operationPath !== `${backupDirectory}/backup-operation.json` ||
       plan.backup.operationSha256 !== op.backupOperationSha256 ||
-      plan.backup.terminalPath !== `${backupDirectory}/${WEB712_FRESH_TERMINAL}` ||
+      plan.backup.terminalPath !== `${backupDirectory}/${terminal}` ||
       !HASH.test(plan.backup.terminalSha256 ?? '') ||
       !HASH.test(plan.backup.dumpSha256 ?? '') ||
-      !equal(Object.keys(plan.backup.evidence ?? {}), WEB712_BACKUP_EVIDENCE) ||
+      !equal(Object.keys(plan.backup.evidence ?? {}), evidence) ||
       !Object.values(plan.backup.evidence).every((value) => HASH.test(value))
     )
       fail('PLAN_BINDING');
@@ -207,9 +244,9 @@ export function validateWeb712RestoreBinding({ op, operationBytes, receipt, api,
   return backup;
 }
 
-function web712DumpIdentity(path) {
+function dumpFileIdentity(path, limit = WEB712_DUMP_LIMIT) {
   const info = secureUpgradePath(path, 0o600);
-  if (!info.isFile() || info.nlink !== 1 || info.size <= 0 || info.size > WEB712_DUMP_LIMIT)
+  if (!info.isFile() || info.nlink !== 1 || info.size <= 0 || info.size > limit)
     fail('BACKUP_INTEGRITY');
   return Object.fromEntries(
     ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].map((key) => [key, info[key]]),
@@ -231,7 +268,7 @@ export function web712Backup(
     readPostgres = () => inspect('postgres', 'phub-timeweb-beta-dependencies'),
     now = Date.now,
     runPython = execFileSync,
-    readDumpIdentity = web712DumpIdentity,
+    readDumpIdentity = dumpFileIdentity,
     heldProof,
   } = {},
 ) {
@@ -310,8 +347,127 @@ sys.stdout.write('WEB712_FRESH_DUMP_VERIFIED')`;
 }
 
 // Keep the closed Web route strict even when shared helpers default to the beta profile.
-export function criticalWebBackup(directory, api, op) {
+export function validateWeb721RestoreBinding({ op, operationBytes, receipt, api, postgres, now }) {
+  const backup = parseStrictJson(operationBytes);
+  const completed = Date.parse(receipt?.completedAt);
+  if (
+    op.schema !== WEB721_SCHEMA ||
+    op.backupOperationSha256 !== hash(operationBytes) ||
+    backup.schema !== WEB721_CHECKPOINT_SCHEMA ||
+    backup.profile !== 'production' ||
+    !equal(backup.target, op.target) ||
+    !equal(backup.expectedApi, api) ||
+    !equal(backup.expectedPostgres, postgres) ||
+    !['id', 'image', 'releaseId'].every(
+      (key) => backup.expectedWeb?.[key] === op.expectedWeb[key],
+    ) ||
+    backup.controllerSha !== op.controllerSha ||
+    backup.controllerTree !== op.candidateTree ||
+    backup.toolCommit !== op.controllerSha ||
+    backup.candidateSha !== op.candidateSha ||
+    backup.publicationRunId !== op.publicationRunId ||
+    backup.releaseId !== `${op.candidateSha}-${op.publicationRunId}-1` ||
+    backup.expectedLedgerSha256 !== WEB721_LEDGER ||
+    receipt?.schema !== WEB721_CHECKPOINT_RECEIPT ||
+    receipt.operationSha256 !== op.backupOperationSha256 ||
+    receipt.baselineReleaseId !== op.expectedApi.releaseId ||
+    receipt.restoreVerified !== true ||
+    receipt.sourceLedgerSha256 !== WEB721_LEDGER ||
+    receipt.restoredLedgerSha256 !== WEB721_LEDGER ||
+    receipt.backupFile !== `${criticalWebDirectories(op).backupDirectory}/database.pgcustom` ||
+    !HASH.test(receipt.backupSha256 ?? '') ||
+    !Number.isSafeInteger(receipt.dumpBytes) ||
+    receipt.dumpBytes <= 0 ||
+    receipt.dumpBytes > WEB721_DUMP_LIMIT ||
+    !Number.isFinite(completed) ||
+    completed > now ||
+    Date.parse(op.expiresAt) > completed + 3600000
+  )
+    fail('BACKUP_RESTORE');
+  return backup;
+}
+
+function attestWeb721Database(operationBytes, verifyTerminal, runPython = execFileSync) {
+  // Use the enrolled producer's read-only schema, security and ledger validators.
+  const program = `import importlib.util,sys,time
+spec=importlib.util.spec_from_file_location('backup','${SOURCE}/scripts/control-timeweb-database-backup.py')
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+raw=sys.stdin.buffer.read();op=m.strict(raw)
+if sys.argv[1] == 'terminal':
+ m.validate_operation(op,time.time(),op['toolFileSha256'],allow_expired=True)
+ m.tool_custody(op)
+ m.validate_cutover_disk_terminal(op,raw)
+m.attest_app_only_database(op)
+sys.stdout.write('WEB721_DATABASE_VERIFIED')`;
+  let result;
+  try {
+    result = runPython(
+      '/usr/bin/python3',
+      ['-I', '-S', '-B', '-c', program, verifyTerminal ? 'terminal' : 'snapshot'],
+      {
+        env: { PATH: '/usr/bin:/bin', HOME: '/root', LANG: 'C.UTF-8' },
+        input: operationBytes,
+        encoding: 'utf8',
+        timeout: 180000,
+        maxBuffer: 8192,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+  } catch {
+    fail('BACKUP_RESTORE_OR_DATABASE_DRIFT');
+  }
+  if (result !== 'WEB721_DATABASE_VERIFIED') fail('BACKUP_RESTORE_OR_DATABASE_DRIFT');
+}
+
+export function web721Backup(
+  directory,
+  api,
+  op,
+  {
+    heldProof,
+    read = readUpgradeFile,
+    readPostgres = () => inspect('postgres', 'phub-timeweb-beta-dependencies'),
+    now = Date.now,
+    runPython = execFileSync,
+    readDumpIdentity = dumpFileIdentity,
+  } = {},
+) {
+  const path = `${directory}/database-backup-receipt.json`;
+  const operationPath = `${directory}/backup-operation.json`;
+  const terminalPath = `${directory}/${WEB721_CHECKPOINT_TERMINAL}`;
+  const receiptBytes = read(path);
+  const operationBytes = read(operationPath);
+  const receipt = parseStrictJson(receiptBytes);
+  validateWeb721RestoreBinding({
+    op,
+    operationBytes,
+    receipt,
+    api,
+    postgres: readPostgres(),
+    now: now(),
+  });
+  const proof = {
+    path,
+    sha256: hash(receiptBytes),
+    operationPath,
+    operationSha256: hash(operationBytes),
+    terminalPath,
+    terminalSha256: hash(read(terminalPath)),
+    dumpIdentity: readDumpIdentity(receipt.backupFile, WEB721_DUMP_LIMIT),
+    dumpSha256: receipt.backupSha256,
+    evidence: {
+      'snapshot-witness.json': hash(read(`${directory}/snapshot-witness.json`)),
+    },
+  };
+  if (proof.dumpIdentity.size !== receipt.dumpBytes || (heldProof && !equal(proof, heldProof)))
+    fail('BACKUP_DRIFT');
+  attestWeb721Database(operationBytes, !heldProof, runPython);
+  return proof;
+}
+
+export function criticalWebBackup(directory, api, op, heldProof) {
   if (op.schema === WEB712_SCHEMA) return web712Backup(directory, api, op);
+  if (op.schema === WEB721_SCHEMA) return web721Backup(directory, api, op, { heldProof });
   const proof = backupProof(directory, api, 'production');
   if (compatibilityFor(op) === API8158_WEB_COMPATIBILITY) {
     const receipt = parseStrictJson(readUpgradeFile(proof.path));
@@ -410,7 +566,7 @@ export function validateCriticalWebOperation(op, now) {
     'expectedWeb',
     'expiresAt',
     'confirmation',
-    ...(op?.schema === WEB712_SCHEMA ? ['backupOperationSha256'] : []),
+    ...([WEB712_SCHEMA, WEB721_SCHEMA].includes(op?.schema) ? ['backupOperationSha256'] : []),
   ]);
   const compatibility = compatibilityFor(op);
   exact(op.target, ['hostname', 'serverId', 'projectId']);
@@ -427,7 +583,8 @@ export function validateCriticalWebOperation(op, now) {
     ) ||
     !DIGEST.test(op.artifactDigest ?? '') ||
     !HASH.test(op.manifestSha256 ?? '') ||
-    (op.schema === WEB712_SCHEMA && !HASH.test(op.backupOperationSha256 ?? ''))
+    ([WEB712_SCHEMA, WEB721_SCHEMA].includes(op.schema) &&
+      !HASH.test(op.backupOperationSha256 ?? ''))
   )
     fail('IDENTITY');
   for (const service of ['api', 'web']) {
@@ -462,9 +619,11 @@ export function validateCriticalWebOperation(op, now) {
   const confirmationPrefix =
     op.schema === WEB712_SCHEMA
       ? 'UPGRADE_WEB_712_DIRECT'
-      : compatibility === WEB_COMPATIBILITY
-        ? 'UPGRADE_WEB'
-        : 'UPGRADE_API8158_WEB';
+      : op.schema === WEB721_SCHEMA
+        ? 'UPGRADE_WEB_721'
+        : compatibility === WEB_COMPATIBILITY
+          ? 'UPGRADE_WEB'
+          : 'UPGRADE_API8158_WEB';
   if (
     op.confirmation !==
     `${confirmationPrefix}_${op.candidateSha.slice(0, 12).toUpperCase()}_FROM_${op.expectedWeb.image.split('@')[1].slice(-12).toUpperCase()}_KEEP_API_${(compatibility.apiSource ?? compatibility.baselineSource).slice(0, 12).toUpperCase()}`
@@ -481,7 +640,9 @@ export function validateWebControllerDelta(
     const paths =
       compatibility === WEB712_COMPATIBILITY
         ? WEB712_CONTROLLER_FILES
-        : API8158_WEB_CONTROLLER_FILES;
+        : compatibility === WEB721_COMPATIBILITY
+          ? WEB721_CONTROLLER_FILES
+          : API8158_WEB_CONTROLLER_FILES;
     if (
       entries.length !== paths.size ||
       new Set(entries.map((v) => v.path)).size !== entries.length ||
@@ -894,6 +1055,7 @@ export async function runCriticalWeb(mode, requestPath) {
   );
   const compatibility = compatibilityFor(op);
   const direct = op.schema === WEB712_SCHEMA;
+  const web721 = op.schema === WEB721_SCHEMA;
   const monitoring = direct ? attestWeb712Monitoring : criticalWebMonitoring;
   if (
     config.schema !== 1 ||
@@ -1001,6 +1163,28 @@ export async function runCriticalWeb(mode, requestPath) {
     } else phase = 'PREPARED';
   }
   const planSha256 = hash(readUpgradeFile(planPath));
+  const assertSealedBackup = () => {
+    if (!direct && !web721) return;
+    const evidence = direct
+      ? web712Evidence(backupDirectory, readUpgradeFile)
+      : {
+          'snapshot-witness.json': hash(
+            readUpgradeFile(`${backupDirectory}/snapshot-witness.json`),
+          ),
+        };
+    if (
+      hash(readUpgradeFile(plan.backup.terminalPath)) !== plan.backup.terminalSha256 ||
+      !equal(evidence, plan.backup.evidence) ||
+      !equal(
+        dumpFileIdentity(
+          `${backupDirectory}/database.pgcustom`,
+          web721 ? WEB721_DUMP_LIMIT : WEB712_DUMP_LIMIT,
+        ),
+        plan.backup.dumpIdentity,
+      )
+    )
+      fail('BACKUP_DRIFT');
+  };
   const assertBackend = () => {
     if (
       git(['rev-parse', 'HEAD']) !== op.controllerSha ||
@@ -1013,18 +1197,12 @@ export async function runCriticalWeb(mode, requestPath) {
       hash(readUpgradeFile(plan.backup.path)) !== plan.backup.sha256 ||
       (plan.backup.operationPath &&
         hash(readUpgradeFile(plan.backup.operationPath)) !== plan.backup.operationSha256) ||
-      (direct &&
-        (hash(readUpgradeFile(plan.backup.terminalPath)) !== plan.backup.terminalSha256 ||
-          !equal(web712Evidence(backupDirectory, readUpgradeFile), plan.backup.evidence) ||
-          !equal(
-            web712DumpIdentity(`${backupDirectory}/database.pgcustom`),
-            plan.backup.dumpIdentity,
-          ))) ||
       !readUpgradeFile(LOCK).equals(pointer) ||
       hash(readUpgradeFile(planPath)) !== planSha256 ||
       hash(readUpgradeFile(`${transaction}/operation.json`)) !== plan.operationSha256
     )
       fail('BACKEND_DRIFT');
+    assertSealedBackup();
   };
   const attestWeb = (expected) => {
     const actual = inspect('web');
@@ -1105,7 +1283,7 @@ export async function runCriticalWeb(mode, requestPath) {
   const verifyBackup = () => {
     const proof = direct
       ? web712Backup(backupDirectory, plan.previous.api, op, { heldProof: plan.backup })
-      : criticalWebBackup(backupDirectory, plan.previous.api, op);
+      : criticalWebBackup(backupDirectory, plan.previous.api, op, plan.backup);
     if (!equal(proof, plan.backup)) fail('BACKUP_DRIFT');
   };
   const activationAuthority = async () => {
@@ -1148,8 +1326,7 @@ export async function runCriticalWeb(mode, requestPath) {
           sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
           probe,
           attest: async () => {
-            if (op.schema === WEB712_SCHEMA && Date.now() >= Date.parse(op.expiresAt))
-              fail('EXPIRY');
+            if ((direct || web721) && Date.now() >= Date.parse(op.expiresAt)) fail('EXPIRY');
             assertBackend();
             if (!equal(attestWeb(plan.candidate), activatedWeb)) fail('WEB_RESTART');
             monitoring();
@@ -1182,6 +1359,7 @@ export async function runCriticalWeb(mode, requestPath) {
       },
       attestBackend: async () => {
         assertBackend();
+        if (web721) attestWeb721Database(readUpgradeFile(plan.backup.operationPath), false);
       },
       rollback: async () => {
         assertBackend();

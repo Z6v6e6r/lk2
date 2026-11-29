@@ -2399,3 +2399,44 @@ sample public and private API and Web and private Worker 61 times over at least
 binds the direct observation by checksum. The observation records its exact
 operation, plan and candidate, which are verified during reconciliation. After a successful reconciliation, open the game wizard and verify
 read-only available slots for Seliger through LK1.
+
+## Closed Web-only release for the Home push prompt in #721
+
+Use `PHUB_TIMEWEB_CRITICAL_WEB_721_OPERATION_V1` with the installed controller's
+`--critical-web`, `--critical-web-recover` and `--critical-web-reconcile` entries. The profile pins
+the production API and rollback Web to their exact `c9f1892b56ee…-46234867765-1` release and OCI
+digests. The application Web and its API contract match the #721 merge `9f0221c9f4ef…`.
+The reviewed source anchor is `7976243a38c2…`, which also contains #720's controller changes.
+The only admitted changes beyond that anchor are regular modifications of this runbook, the
+critical Web controller and its tests. The merged successor must be exact current `main` with
+full, first-attempt push CI and canonical same-run immutable publication.
+
+The Web wizard handles optional address and court-type metadata and falls back to the total
+court count from the installed API. The candidate API reads columns requiring migration
+`0121`. The published backend images therefore remain unused. Only the Web digest is pulled
+and activated. The API, its CUP replies mounts, PostgreSQL, Worker, Realtime and ingress are
+held to their original identities. The baseline must have 124 migration records ending in
+`0120_game_friend_invitations.sql`. Admission and final attestation verify that ledger. Any
+separate `0121` release must revalidate its Web predecessor if this profile runs first.
+
+Prepare a canonical restored checkpoint with the enrolled backup tool using
+`--prepare-app-only <candidateSha> <publicationRunId> -`, then run its `--plan`, `--execute`
+and terminal reconciliation as specified for the verified restore checkpoint above. The result
+belongs in `backups/<candidateSha>-<publicationRunId>-1-app-restore` and must include
+`SUCCESS_CLEANUP_VERIFIED.json`. The controller binds the exact backup operation hash,
+matching API/Web/PostgreSQL identities, 124-record ledger, verified archive and restored schema
+and security records. Schedule the Web operation to expire within an hour of backup completion.
+The canonical backup tool checks disk and memory capacity before the restore. The Web
+controller rechecks the live database identity, ledger, schema and security before activation,
+after observation and on reconciliation. Stale monitoring readbacks and integrity-only dumps
+cannot satisfy this profile's monitoring and restored-checkpoint gates.
+
+Prepare the root-only Web request with the existing Web request fields and
+`backupOperationSha256`. Use the confirmation
+`UPGRADE_WEB_721_<CANDIDATE12>_FROM_<PREVIOUS_WEB_DIGEST_LAST12>_KEEP_API_C9F1892B56EE`
+with uppercase hexadecimal segments. The Web transaction uses the same release ID with
+the `-web` suffix. Keep the current provider and alert readbacks fresh throughout the existing
+61-round private/public observation. On activation failure, the controller restores the
+previous pinned Web image. After reconciliation, read the public manifest, check readiness
+and open Home in a mobile browser with an authorized account and default notification
+permission. Confirm the dialog and close it via «Позже».
