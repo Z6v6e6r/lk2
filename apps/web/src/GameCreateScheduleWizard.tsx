@@ -240,9 +240,9 @@ function stationAddressWithoutCity({ address, city }: Station) {
 function stationCourtSummary(station: Station) {
   const { courtCount, panoramicCourtsCount, singleCourtsCount, outdoorCourtsCount } = station;
   const courtTypes = [
-    panoramicCourtsCount != null && `панорамик: ${panoramicCourtsCount}`,
-    singleCourtsCount != null && `сингл: ${singleCourtsCount}`,
-    outdoorCourtsCount != null && `открытые: ${outdoorCourtsCount}`,
+    panoramicCourtsCount && `панорамик: ${panoramicCourtsCount}`,
+    singleCourtsCount && `сингл: ${singleCourtsCount}`,
+    outdoorCourtsCount && `открытый: ${outdoorCourtsCount}`,
   ].filter(Boolean);
   if (courtTypes.length) return courtTypes.join(' · ');
   return courtCount !== undefined && courtCount > 0

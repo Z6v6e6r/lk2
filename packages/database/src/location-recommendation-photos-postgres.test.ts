@@ -164,6 +164,82 @@ suite('location recommendation card photos under a non-owner PostgreSQL role', (
     await admin.end();
   });
 
+  it('persists court counts, replays the snapshot, and accepts older editor writes', async () => {
+    const courtCounts = { panoramic: 4, single: 2, outdoor: 2 };
+    const command = {
+      tenantId,
+      actorUserId: actorId,
+      idempotencyKey: 'location-courts-create-0001',
+      requestHash: hash('court-counts-create'),
+      correlationId: 'location-court-counts-test',
+      profile: { ...profile, slug: 'court-counts', courtCount: 8, courtCounts },
+    };
+    const created = await repository.create(command);
+    expect(created).toMatchObject({ outcome: 'applied', location: { courtCount: 8, courtCounts } });
+    if (created.outcome !== 'applied') throw new Error('LOCATION_COURT_COUNTS_CREATE_FAILED');
+    const id = created.location.id;
+    expect(await repository.create(command)).toMatchObject({
+      replayed: true,
+      location: { courtCount: 8, courtCounts },
+    });
+    const legacyEdit = await repository.update({
+      ...command,
+      locationId: id,
+      expectedVersion: created.location.version,
+      idempotencyKey: 'location-courts-legacy-0001',
+      requestHash: hash('court-counts-update'),
+      profile: { ...profile, slug: command.profile.slug, title: 'Edited location', courtCount: 8 },
+    });
+    expect(legacyEdit).toMatchObject({
+      outcome: 'applied',
+      location: { courtCount: 8, courtCounts },
+    });
+    if (legacyEdit.outcome !== 'applied') throw new Error('LOCATION_LEGACY_EDIT_FAILED');
+    const updatedCounts = { ...courtCounts, outdoor: 1 };
+    expect(
+      await repository.update({
+        ...command,
+        locationId: id,
+        expectedVersion: legacyEdit.location.version,
+        idempotencyKey: 'location-courts-update-0001',
+        requestHash: hash('court-counts-change'),
+        profile: { ...command.profile, courtCount: 7, courtCounts: updatedCounts },
+      }),
+    ).toMatchObject({
+      outcome: 'applied',
+      location: { courtCount: 7, courtCounts: updatedCounts },
+    });
+
+    await expect(
+      withTenantTransaction(runtime, tenantId, (client) =>
+        client.query(
+          'update locations.profiles set outdoor_court_count = 3 where tenant_id = $1 and id = $2',
+          [tenantId, id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    await withTenantTransaction(runtime, tenantId, async (client) => {
+      const { rows } = await client.query<{ result_payload: unknown }>(
+        `select result_payload from locations.admin_commands
+         where tenant_id = $1 and actor_user_id = $2 and idempotency_key = $3`,
+        [tenantId, actorId, 'location-courts-legacy-0001'],
+      );
+      expect(rows[0]?.result_payload).not.toHaveProperty('courtCounts');
+      // An API binary from before 0121 only updates the total.
+      await client.query(
+        'update locations.profiles set court_count = 6 where tenant_id = $1 and id = $2',
+        [tenantId, id],
+      );
+    });
+    const legacyRecord = await repository.getAdmin(tenantId, id);
+    expect(legacyRecord).toMatchObject({ courtCount: 6 });
+    expect(legacyRecord).not.toHaveProperty('courtCounts');
+    expect(await repository.create(command)).toMatchObject({
+      replayed: true,
+      location: { courtCount: 8, courtCounts },
+    });
+  });
+
   it('persists, replays, preserves omitted bindings, clears explicitly, and rejects stale versions', async () => {
     const command = {
       tenantId,
@@ -200,7 +276,10 @@ suite('location recommendation card photos under a non-owner PostgreSQL role', (
     expect(await repository.readRecommendationPhotos?.(tenantId, [created.location.id])).toEqual(
       new Map([[created.location.id, command.profile.recommendationPhotos]]),
     );
-    expect(await repository.create(command)).toMatchObject({ outcome: 'applied', replayed: true });
+    const legacyReplay = await repository.create(command);
+    expect(legacyReplay).toMatchObject({ outcome: 'applied', replayed: true });
+    if (legacyReplay.outcome !== 'applied') throw new Error('LOCATION_PHOTO_REPLAY_FAILED');
+    expect(legacyReplay.location).not.toHaveProperty('courtCounts');
 
     const preserved = await repository.update({
       ...command,

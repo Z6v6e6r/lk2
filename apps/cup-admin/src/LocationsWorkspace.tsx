@@ -2,8 +2,10 @@ import {
   locationCompleteness,
   locationProfileInputSchema,
   slugifyLocationTitle,
+  totalLocationCourts,
   type LocationAdminView,
   type LocationAmenityIcon,
+  type LocationCourtCounts,
   type LocationProfileInput,
   type LocationPublicationStatus,
   type LocationRecommendationEventType,
@@ -75,6 +77,12 @@ const completenessCopy: Readonly<Record<string, string>> = {
   working_hours: 'график на 7 дней',
 };
 
+const courtTypes = [
+  { key: 'panoramic', label: 'Панорамик' },
+  { key: 'single', label: 'Сингл' },
+  { key: 'outdoor', label: 'Открытый' },
+] as const;
+
 function defaultHours(): LocationProfileInput['workingHours'] {
   return weekdays.map(({ id }) => ({
     weekday: id,
@@ -114,6 +122,7 @@ function editableProfile(location: LocationAdminView): LocationProfileInput {
     shortTitle: location.shortTitle,
     city: location.city,
     courtCount: location.courtCount,
+    courtCounts: location.courtCounts,
     address: location.address,
     latitude: location.latitude,
     longitude: location.longitude,
@@ -246,6 +255,13 @@ function LocationListPanel(props: {
       <div className="location-list" role="list">
         {visible.map((location) => {
           const cover = location.gallery.find((image) => image.isCover)?.url;
+          const counts = location.courtCounts;
+          const courts = counts
+            ? courtTypes
+                .filter(({ key }) => counts[key] > 0)
+                .map(({ key, label }) => `${label}: ${counts[key]}`)
+                .join(' · ')
+            : `${location.courtCount} кортов`;
           return (
             <button
               className={`location-row ${props.selectedId === location.id ? 'selected' : ''}`}
@@ -262,7 +278,8 @@ function LocationListPanel(props: {
               <span className="location-row-copy">
                 <strong>{location.title}</strong>
                 <small>
-                  {location.city ?? 'Город не указан'} · {location.courtCount} кортов
+                  {location.city ?? 'Город не указан'}
+                  {courts ? ` · ${courts}` : ''}
                 </small>
                 <span>
                   <i className={`publication-dot is-${location.publicationStatus.toLowerCase()}`} />
@@ -318,6 +335,14 @@ function LocationEditor(props: {
     value: LocationProfileInput[K],
   ): void {
     props.onChange({ ...profile, [key]: value });
+  }
+
+  function changeCourtCount(key: keyof LocationCourtCounts, value: number): void {
+    const courtCounts = {
+      ...(profile.courtCounts ?? { panoramic: 0, single: 0, outdoor: 0 }),
+      [key]: value,
+    };
+    props.onChange({ ...profile, courtCounts, courtCount: totalLocationCourts(courtCounts) });
   }
 
   function updateHours(
@@ -431,16 +456,6 @@ function LocationEditor(props: {
               />
             </label>
             <label>
-              Количество кортов
-              <input
-                type="number"
-                min="0"
-                max="999"
-                value={profile.courtCount}
-                onChange={(event) => change('courtCount', Number(event.target.value) || 0)}
-              />
-            </label>
-            <label>
               Часовой пояс
               <input
                 value={profile.timezone}
@@ -448,6 +463,29 @@ function LocationEditor(props: {
                 placeholder="Europe/Moscow"
               />
             </label>
+            <fieldset className="location-court-counts span-two">
+              <legend>Корты по типам</legend>
+              <div className="location-court-count-fields">
+                {courtTypes.map(({ key, label }) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      type="number"
+                      min="0"
+                      max="999"
+                      step="1"
+                      value={profile.courtCounts?.[key] ?? ''}
+                      onChange={(event) => changeCourtCount(key, Number(event.target.value))}
+                    />
+                  </label>
+                ))}
+              </div>
+              <p>
+                {profile.courtCounts || profile.courtCount === 0
+                  ? `Всего кортов — ${profile.courtCount}`
+                  : `Ранее указано всего — ${profile.courtCount}. Заполните разбивку по типам.`}
+              </p>
+            </fieldset>
           </div>
         </div>
 

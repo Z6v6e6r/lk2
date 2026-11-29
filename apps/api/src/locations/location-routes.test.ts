@@ -108,6 +108,7 @@ describe('user location routes', () => {
     const record: LocationAdminView = {
       ...location,
       address,
+      ...(address ? { courtCounts: { panoramic: 4, single: 2, outdoor: 0 } } : {}),
       gallery: coverImageUrl ? [{ url: coverImageUrl, alt: '', isCover: true, sortOrder: 0 }] : [],
     };
     const repository: LocationRepository = {
@@ -135,6 +136,16 @@ describe('user location routes', () => {
     expect(list.json()).toMatchObject({
       items: [{ id: locationId, title: 'Нагатинская', address, courtCount: 6, coverImageUrl }],
     });
+    const [station] = list.json().items;
+    if (address) {
+      expect(station).toMatchObject({
+        panoramicCourtsCount: 4,
+        singleCourtsCount: 2,
+        outdoorCourtsCount: 0,
+      });
+    } else {
+      expect(station).not.toHaveProperty('panoramicCourtsCount');
+    }
 
     const detail = await app.inject({
       method: 'GET',

@@ -28,6 +28,10 @@ only PadlHub Location and Home APIs and never select or merge a station source.
   the server from coordinates.
 - Publication requires a cover, city, positive court count, address, coordinates, public phone and
   all seven weekdays. Drafts may remain incomplete.
+- Court counts by type are optional. A configured breakdown contains panoramic, single and outdoor
+  counts, each a nonnegative integer, and their sum equals the existing total (at most 999).
+  Migration 0121 leaves earlier counts unclassified. Saving a profile with the same total and no
+  breakdown preserves a configured breakdown. An older editor changing just the total clears it.
 - Slugs are tenant-unique. Updates require the last observed positive version and fail on a stale
   version instead of overwriting another operator.
 - Create and update commands require a dedicated admin JWT, CUP platform, administrative
@@ -47,6 +51,17 @@ The CUP uses the Admin API list, detail, create and update operations under
 `Общие настройки` and `Быстрые ответы`; the previous Split-action entry point is not part of this
 surface. Operators can search, create, edit, archive, publish, choose Home visibility and order, and
 see completeness plus a mobile preview.
+
+CUP edits the three counts and calculates the total. The authenticated directory returns all
+three type counts when configured. Older clients and records continue to use the existing total.
+The counts describe the location independently of the schedule returned by LK1.
+
+Apply migration 0121 before starting the updated API and worker, and update CUP after the API.
+The migration role needs ownership authority on `locations.profiles` and
+`locations.admin_commands` and permission to create the trigger function in `locations`.
+For a binary rollback, revert CUP before the API and leave the nullable columns and compatibility
+trigger in place. The command ledger stores the breakdown alongside the existing result payload so
+both API versions can replay commands that they accept.
 
 The authenticated cabinet uses `GET /user/api/v1/{tenantKey}/locations` for the directory and
 `GET /user/api/v1/{tenantKey}/locations/{padlHubLocationId}` for a detail card. Open status,

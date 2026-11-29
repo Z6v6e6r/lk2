@@ -3288,6 +3288,23 @@ components:
           properties:
             replayed:
               type: boolean
+    LocationCourtCounts:
+      type: object
+      additionalProperties: false
+      required: [panoramic, single, outdoor]
+      properties:
+        panoramic:
+          type: integer
+          minimum: 0
+          maximum: 999
+        single:
+          type: integer
+          minimum: 0
+          maximum: 999
+        outdoor:
+          type: integer
+          minimum: 0
+          maximum: 999
     LocationProfileInput:
       type: object
       additionalProperties: false
@@ -3330,6 +3347,9 @@ components:
           type: integer
           minimum: 0
           maximum: 999
+          description: Must equal the sum when courtCounts is provided.
+        courtCounts:
+          $ref: '#/components/schemas/LocationCourtCounts'
         address:
           type: [string, 'null']
           minLength: 1
@@ -3445,6 +3465,8 @@ components:
           $ref: '#/components/schemas/LocationProfileInput/properties/city'
         courtCount:
           $ref: '#/components/schemas/LocationProfileInput/properties/courtCount'
+        courtCounts:
+          $ref: '#/components/schemas/LocationCourtCounts'
         address:
           $ref: '#/components/schemas/LocationProfileInput/properties/address'
         latitude:

@@ -1116,7 +1116,10 @@ describe('PadlHub web authentication', () => {
             title: 'Селигерская',
             city: 'Москва',
             address: 'г. Москва, ул Ивана Сусанина, д 1',
-            courtCount: 4,
+            courtCount: 8,
+            panoramicCourtsCount: 4,
+            singleCourtsCount: 2,
+            outdoorCourtsCount: 2,
             coverImageUrl: null,
             route: `/locations/${stationId}`,
           },
@@ -1138,7 +1141,7 @@ describe('PadlHub web authentication', () => {
 
     expect(await screen.findByRole('heading', { name: 'Выберите клуб' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Селигерская' })).toHaveAccessibleDescription(
-      'ул Ивана Сусанина, д 1 4 корта',
+      'ул Ивана Сусанина, д 1 панорамик: 4 · сингл: 2 · открытый: 2',
     );
     expect(
       screen.getByRole('button', { name: 'Клуб без опубликованного числа' }),

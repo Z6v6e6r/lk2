@@ -10142,6 +10142,18 @@ components:
         courtCount:
           type: integer
           minimum: 0
+        panoramicCourtsCount:
+          type: integer
+          minimum: 0
+          maximum: 999
+        singleCourtsCount:
+          type: integer
+          minimum: 0
+          maximum: 999
+        outdoorCourtsCount:
+          type: integer
+          minimum: 0
+          maximum: 999
         coverImageUrl:
           description: HTTPS URL or a stable PadlHub location-media path on the API origin.
           oneOf:

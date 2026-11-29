@@ -2,6 +2,7 @@ import type { LocationRepository } from '@phub/database';
 import {
   buildLocationDetail,
   buildLocationSummary,
+  locationCourtCountsSchema,
   locationDetailSchema,
   locationListSchema,
   locationSummarySchema,
@@ -15,7 +16,12 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const LOCATION_LIMIT = 100;
 const locationDirectorySchema = locationListSchema.extend({
   items: locationSummarySchema
-    .extend({ address: locationDetailSchema.shape.address })
+    .extend({
+      address: locationDetailSchema.shape.address,
+      panoramicCourtsCount: locationCourtCountsSchema.shape.panoramic.optional(),
+      singleCourtsCount: locationCourtCountsSchema.shape.single.optional(),
+      outdoorCourtsCount: locationCourtCountsSchema.shape.outdoor.optional(),
+    })
     .array()
     .max(LOCATION_LIMIT),
 });
@@ -58,6 +64,13 @@ export function registerLocationRoutes(
         items: locations.map((location) => ({
           ...buildLocationSummary(location),
           address: location.address,
+          ...(location.courtCounts
+            ? {
+                panoramicCourtsCount: location.courtCounts.panoramic,
+                singleCourtsCount: location.courtCounts.single,
+                outdoorCourtsCount: location.courtCounts.outdoor,
+              }
+            : {}),
         })),
       });
     },
