@@ -254,6 +254,7 @@ it('admits the complete reviewed source tail and preserves the exact CI test mod
   const fixture = 'scripts/test-timeweb-apt-config-isolation-ubuntu2604.sh';
   const additions = [
     'docs/runbooks/timeweb-location-courts-0121.md',
+    'scripts/test-timeweb-ubuntu-apt-mirror-proxy.py',
     'scripts/timeweb-location-courts-0121-activation.d.ts',
     'scripts/timeweb-location-courts-0121-activation.js',
     'scripts/timeweb-location-courts-0121-migration.d.ts',
@@ -266,6 +267,7 @@ it('admits the complete reviewed source tail and preserves the exact CI test mod
     'scripts/r1-tail-migration-locks.js',
     'scripts/run-timeweb-standard-delivery.js',
     'scripts/test-timeweb-database-backup.py',
+    'scripts/test-timeweb-operator-node-bootstrap-apt-lists.py',
     'scripts/timeweb-api-web-upgrade.d.ts',
     'scripts/timeweb-api-web-upgrade.js',
     'scripts/timeweb-game-invitations-migration.js',

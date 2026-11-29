@@ -33,6 +33,8 @@ const allowed = new Map([
   ['scripts/control-timeweb-database-backup.py', 'M'],
   ['scripts/test-timeweb-database-backup.py', 'M'],
   [aptIsolationTest, 'M'],
+  ['scripts/test-timeweb-operator-node-bootstrap-apt-lists.py', 'M'],
+  ['scripts/test-timeweb-ubuntu-apt-mirror-proxy.py', 'A'],
   ['scripts/run-timeweb-standard-delivery.js', 'M'],
   ['scripts/r1-tail-migration-locks.js', 'M'],
   ['scripts/timeweb-game-invitations-migration.js', 'M'],
