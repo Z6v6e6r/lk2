@@ -124,16 +124,62 @@ export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePush
     >
       <div className={styles.content} aria-busy={pending}>
         <span className={styles.icon} aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.7">
             <path
-              d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"
+              d="M19 11a5.5 5.5 0 0 0-11 0c0 5-2.5 6-2.5 8h16C21.5 17 19 16 19 11ZM12 23h3M21 4l1-2M24 7l2-1"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
           </svg>
         </span>
         <h2 id={titleId}>Включите уведомления</h2>
-        <p id={descriptionId}>Узнавайте вовремя об играх, записях и новых сообщениях.</p>
+        <p id={descriptionId}>Получайте уведомления на этом устройстве.</p>
+        {canEnable ? (
+          <ul className={styles.benefits} role="list" aria-label="Что будет в уведомлениях">
+            <li>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M7 5.1a7.6 7.6 0 0 1-1.9 11.9M17 18.9a7.6 7.6 0 0 1 1.9-11.9" />
+              </svg>
+              <span>Игры</span>
+            </li>
+            <li>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                aria-hidden="true"
+              >
+                <rect x="3" y="5" width="18" height="16" rx="3" />
+                <path d="M7 3v4M17 3v4M3 10h18" strokeLinecap="round" />
+              </svg>
+              <span>Записи на корт</span>
+            </li>
+            <li>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                aria-hidden="true"
+              >
+                <path
+                  d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H10l-5 3 1-5a7.5 7.5 0 0 1 4-13h3a7.5 7.5 0 0 1 7.5 7.5Z"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>Сообщения</span>
+            </li>
+          </ul>
+        ) : null}
         {state === 'needs_install' ? (
           <p className={styles.hint}>
             На iPhone откройте сайт в Safari, нажмите «Поделиться» → «На экран Домой». Затем
@@ -153,13 +199,13 @@ export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePush
         ) : null}
         {canEnable ? (
           <button className={styles.primary} type="button" disabled={pending} onClick={enable}>
+            {pending ? <span className={styles.spinner} aria-hidden="true" /> : null}
             {pending ? 'Подключаем…' : 'Включить уведомления'}
           </button>
         ) : null}
         <button className={styles.later} type="button" onClick={() => setDismissed(true)}>
           {canEnable ? 'Позже' : 'Понятно'}
         </button>
-        <small>Уведомления включаются для этого устройства.</small>
       </div>
     </dialog>
   );
