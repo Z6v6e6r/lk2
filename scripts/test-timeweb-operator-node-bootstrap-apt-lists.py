@@ -20,6 +20,7 @@ CONTRACT_PATH = Path(sys.argv[2])
 OBSERVED_LISTS_PATH = Path(sys.argv[3])
 OBSERVED_PACKAGE_PARTIAL_PATH = Path(sys.argv[4])
 FIXTURE_ROOT = Path("/root/phub-apt-lists-fixtures")
+CI_APT_PROXY = sys.argv[5] if len(sys.argv) > 5 else None
 
 
 def load_controller() -> Any:
@@ -32,6 +33,19 @@ def load_controller() -> Any:
 
 
 module = load_controller()
+
+
+if CI_APT_PROXY is not None:
+    original_apt = module.run_apt
+
+    def run_ci_apt(contract: dict[str, Any], command: list[str], **kwargs: Any) -> str:
+        if command[0] == contract["apt"]["binary"]:
+            transport = ["-o", f"Acquire::http::Proxy={CI_APT_PROXY}",
+                         "-o", "APT::Update::Error-Mode=any"]
+            command = [command[0], *transport, *command[1:]]
+        return original_apt(contract, command, **kwargs)
+
+    module.run_apt = run_ci_apt
 
 
 def assert_stop(expected: str, operation: Callable[[], object]) -> None:

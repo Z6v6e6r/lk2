@@ -1992,38 +1992,45 @@ class AppOnlyBackupTests(unittest.TestCase):
                 self.assertEqual(scenario.invoke(attest=True)['receiptSha256'], result['receiptSha256'])
 
     def test_game_invitations_0120_uses_its_own_exact_predecessor_ledger_and_waiver(self):
+        self.assert_scoped_integrity_only_profile('GAME_INVITATIONS_0120','game-invitations-0120')
+
+    def test_location_courts_0121_uses_its_own_exact_predecessor_ledger_and_waiver(self):
+        self.assert_scoped_integrity_only_profile('LOCATION_COURTS_0121','location-courts-0121')
+
+    def assert_scoped_integrity_only_profile(self, name, slug):
         with tempfile.TemporaryDirectory() as directory:
             scenario=self.scenario(directory)
             op=scenario.op
             del op['priorRestore']
-            op['schema']=m.GAME_INVITATIONS_0120_FRESH_SCHEMA
+            op['schema']=getattr(m,name+'_FRESH_SCHEMA')
+            predecessor=getattr(m,name+'_PREDECESSOR')
             for service in ('expectedApi','expectedWeb'):
-                op[service]['releaseId']=m.GAME_INVITATIONS_0120_PREDECESSOR
-                op[service]['revision']=m.GAME_INVITATIONS_0120_PREDECESSOR[:40]
+                op[service]['releaseId']=predecessor
+                op[service]['revision']=predecessor[:40]
             scenario.runtime_api=copy.deepcopy(op['expectedApi'])
             boundary=[scenario.service_row(i==scenario.runtime_api['id'])
                       for i in sorted([scenario.runtime_api['id'],scenario.runtime_pg['id']])]
             op['expectedBoundarySha256']=op['predecessorAttestationSha256']=m.digest(m.encoded(boundary))
-            message=b'synthetic invitation migration owner reply'
+            message=('synthetic owner reply for '+name).encode()
             message_hash=m.digest(message)
             op['ownerRestoreDecision']={
-                'schema':'PHUB_TIMEWEB_GAME_INVITATIONS_0120_RESTORE_DECISION_V1',
+                'schema':'PHUB_TIMEWEB_'+name+'_RESTORE_DECISION_V1',
                 'authority':'ROOT_OPERATOR_ATTESTED_OWNER_MESSAGE_V1',
                 'decision':'FRESH_DUMP_INTEGRITY_ONLY','messageSha256':message_hash,
                 'reference':'codex-user-message-sha256:'+message_hash,'receivedAt':'2026-11-15T17:09:00.000Z','openedAt':'2026-11-15T20:09:00.000Z'}
             op['confirmation']=m.app_only_backup_confirmation(op)
             op['ownerRestoreDecision']['scopeSha256']=m.fresh_owner_scope(op)
-            (scenario.root/'operator/game-invitations-0120-restore-waiver.txt').write_bytes(message)
-            (scenario.root/'operator/game-invitations-0120-restore-window.json').write_bytes(m.encoded({
-                'schema':'PHUB_TIMEWEB_GAME_INVITATIONS_0120_RESTORE_WINDOW_V1','messageSha256':message_hash,
+            (scenario.root/'operator'/(slug+'-restore-waiver.txt')).write_bytes(message)
+            (scenario.root/'operator'/(slug+'-restore-window.json')).write_bytes(m.encoded({
+                'schema':'PHUB_TIMEWEB_'+name+'_RESTORE_WINDOW_V1','messageSha256':message_hash,
                 'candidateSha':op['candidateSha'],'controllerTree':op['controllerTree'],
                 'releaseId':op['releaseId'],'receivedAt':op['ownerRestoreDecision']['receivedAt'],
                 'openedAt':op['ownerRestoreDecision']['openedAt'],'expiresAt':op['expiresAt']}))
             scenario.request.write_bytes(m.encoded(op))
             with patch.object(m,'ROOT',scenario.root):
                 scenario.plan=m.fresh_plan(op,m.encoded(op),1024)
-            with patch.object(m,'GAME_INVITATIONS_0120_RESTORE_MESSAGE_SHA256',message_hash), \
-                 patch.object(m,'GAME_INVITATIONS_0120_LEDGER',op['expectedLedgerSha256']):
+            with patch.object(m,name+'_RESTORE_MESSAGE_SHA256',message_hash), \
+                 patch.object(m,name+'_LEDGER',op['expectedLedgerSha256']):
                 now=m.utc(scenario.clockAt)
                 self.assertEqual(m.validate_operation(op,now,op['toolFileSha256']),op)
                 for diff in ({'expectedLedgerSha256':'f'*64},
@@ -2036,8 +2043,9 @@ class AppOnlyBackupTests(unittest.TestCase):
                 result=scenario.invoke()
                 path=Path(scenario.plan['canonical'])
                 receipt=m.strict((path/'database-backup-receipt.json').read_bytes())
-                self.assertEqual(receipt['schema'],m.GAME_INVITATIONS_0120_FRESH_RECEIPT)
-                self.assertEqual(receipt['restoreAdmissionPolicy'],m.GAME_INVITATIONS_0120_FRESH_POLICY)
+                self.assertEqual(receipt['schema'],getattr(m,name+'_FRESH_RECEIPT'))
+                self.assertEqual(receipt['restoreAdmissionPolicy'],getattr(m,name+'_FRESH_POLICY'))
+                self.assertEqual(receipt['dumpLimitBytes'],m.CUTOVER_DUMP_LIMIT)
                 self.assertIs(receipt['freshDumpRestored'],False)
                 self.assertTrue(all('--list' in args for args in scenario.calls if 'pg_restore' in args))
                 self.assertEqual(scenario.invoke(attest=True)['receiptSha256'],result['receiptSha256'])

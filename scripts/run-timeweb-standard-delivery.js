@@ -34,7 +34,9 @@ import {
 } from './timeweb-api-worker-migration.js';
 import {
   attestGameInvitationsOwnerDecision,
+  attestLocationCourtsOwnerDecision,
   prepareGameInvitationsActivation,
+  prepareLocationCourtsActivation,
   readInstalledApiBaseline,
   runManualApiWebUpgrade,
 } from './timeweb-api-web-upgrade.js';
@@ -52,6 +54,7 @@ import { parseStrictJson } from './strict-json.js';
 import {
   createCup0119LockCustody,
   createGameInvitations0120LockCustody,
+  createLocationCourts0121LockCustody,
 } from './r1-tail-migration-locks.js';
 import {
   buildCup0119Sql,
@@ -69,6 +72,14 @@ import {
   validateGameInvitations0120Request,
   verifyGameInvitations0120Predecessor,
 } from './timeweb-game-invitations-migration.js';
+import {
+  buildLocationCourts0121Sql,
+  LOCATION_COURTS_0121,
+  LOCATION_COURTS_0121_TARGET,
+  validateLocationCourts0121Backup,
+  validateLocationCourts0121Request,
+  verifyLocationCourts0121Predecessor,
+} from './timeweb-location-courts-0121-migration.js';
 
 const ROOT = '/opt/phub/timeweb-beta';
 const SOURCE = `${ROOT}/standard/source`;
@@ -647,6 +658,8 @@ const GAME_INVITATIONS_0120_PROFILE = Object.freeze({
   buildSql: buildGameInvitations0120Sql,
   lockCustody: createGameInvitations0120LockCustody,
   restoreDecisionFile: `${ROOT}/operator/game-invitations-0120-restore-waiver.txt`,
+  freshBackupSchema: 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_FRESH_BACKUP_V1',
+  requestSchema: 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_REQUEST_V1',
   priorMigrationReceipt: Object.freeze({
     path: `${ROOT}/operator/cup-0119-96227dc8-fe36-46ed-b4e2-aba4a0a4df9e/receipt.json`,
     sha256: '4369a9c3f945754e3adfb028fbf066915c5a93d31de3368dd51ce3335a66c3fa',
@@ -662,6 +675,41 @@ const GAME_INVITATIONS_0120_PROFILE = Object.freeze({
 set local statement_timeout='5s';
 set local role phub_runtime;
 select exists(select from games.friend_invitations limit 1);
+rollback;`,
+});
+
+const LOCATION_COURTS_0121_PROFILE = Object.freeze({
+  name: 'LOCATION_COURTS_0121',
+  directory: 'location-courts-0121',
+  receiptSchema: LOCATION_COURTS_0121.receiptSchema,
+  migration: LOCATION_COURTS_0121,
+  target: LOCATION_COURTS_0121_TARGET,
+  baselineReleaseId: LOCATION_COURTS_0121.baselineReleaseId,
+  backupReleaseId: (op) => op.backupReleaseId,
+  validateRequest: validateLocationCourts0121Request,
+  validateBackup: validateLocationCourts0121Backup,
+  buildSql: buildLocationCourts0121Sql,
+  lockCustody: createLocationCourts0121LockCustody,
+  restoreDecisionFile: `${ROOT}/operator/location-courts-0121-restore-waiver.txt`,
+  freshBackupSchema: LOCATION_COURTS_0121.backupSchema,
+  requestSchema: LOCATION_COURTS_0121.requestSchema,
+  priorMigrationReceipt: Object.freeze({
+    path: `${ROOT}/operator/game-invitations-0120-5c4701fc-9be1-4412-9e73-178551dbffd5/receipt.json`,
+    sha256: 'd8b7395e998f5a28d7c63dec807432220a110bed68119a0186b8215e8d585871',
+  }),
+  applicationIdentity: () =>
+    verifyLocationCourts0121Predecessor({
+      api: inspect('api'),
+      web: inspect('web'),
+      worker: inspect('worker'),
+      realtime: inspect('realtime'),
+    }),
+  runtimeProbe: `begin read only;
+set local statement_timeout='5s';
+set local role phub_runtime;
+select exists(select panoramic_court_count, single_court_count, outdoor_court_count
+    from locations.profiles where false)
+  or exists(select result_court_counts from locations.admin_commands where false);
 rollback;`,
 });
 
@@ -754,13 +802,13 @@ function migrationArchiveDigest(path, admitted, name) {
   }
 }
 
-function prepareGameInvitations0120Request(backupReleaseId) {
+function prepareFreshClosedMigrationRequest(backupReleaseId, profile) {
   if (
     process.getuid?.() !== 0 ||
     fileURLToPath(import.meta.url) !== `${SOURCE}/scripts/run-timeweb-standard-delivery.js` ||
     !/^[a-f0-9]{40}-[1-9][0-9]*-1$/.test(backupReleaseId)
   )
-    fail('GAME_INVITATIONS_0120_ENTRY');
+    fail(`${profile.name}_ENTRY`);
   secure(SOURCE);
   secure(`${ROOT}/operator`, 0o700);
   const enrollment = parseStrictJson(readSecure(CONFIG));
@@ -770,14 +818,15 @@ function prepareGameInvitations0120Request(backupReleaseId) {
     enrollment.controllerSha !== git(['rev-parse', 'HEAD']) ||
     git(['status', '--porcelain', '--untracked-files=all']) !== ''
   )
-    fail('GAME_INVITATIONS_0120_ENROLLMENT');
+    fail(`${profile.name}_ENROLLMENT`);
   const backup = `${ROOT}/backups/${backupReleaseId}-api-web`;
   const operation = parseStrictJson(readSecure(`${backup}/backup-operation.json`));
   const ownerDecision = readSecure(`${backup}/owner-restore-decision.json`);
   const receipt = readSecure(`${backup}/database-backup-receipt.json`);
-  const request = validateGameInvitations0120Request(
+  if (operation.schema !== profile.freshBackupSchema) fail(`${profile.name}_BACKUP_CUSTODY`);
+  const request = profile.validateRequest(
     {
-      schema: 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_REQUEST_V1',
+      schema: profile.requestSchema,
       attemptId: randomUUID(),
       controllerSha: enrollment.controllerSha,
       migrationSourceSha: operation.candidateSha,
@@ -786,7 +835,7 @@ function prepareGameInvitations0120Request(backupReleaseId) {
       backupReleaseId,
       retainedBackupReceiptSha256: sha256(receipt),
       externalRestoreDecision: {
-        status: GAME_INVITATIONS_0120.restoreDecision,
+        status: profile.migration.restoreDecision,
         owner: enrollment.owner,
         referenceSha256: operation.ownerRestoreDecision?.messageSha256,
         backupDecisionSha256: sha256(ownerDecision),
@@ -827,10 +876,10 @@ async function runManualClosedMigration(mode, requestPath, profile) {
   );
   if (
     mode === 'apply' &&
-    profile === GAME_INVITATIONS_0120_PROFILE &&
+    profile.freshBackupSchema &&
     Date.parse(op.expiresAt) - Date.now() <= 25 * 60_000
   )
-    fail('GAME_INVITATIONS_0120_ACTIVATION_WINDOW');
+    fail(`${name}_ACTIVATION_WINDOW`);
   const migration = command(
     '/usr/bin/git',
     ['show', `${op.migrationSourceSha}:packages/database/migrations/${selected.filename}`],
@@ -895,6 +944,8 @@ async function runManualClosedMigration(mode, requestPath, profile) {
       !/^[a-f0-9]{64}$/.test(value.catalogSha256)
     )
       fail(`${name}_READBACK`);
+    if (selected.catalogSha256 && value.catalogSha256 !== selected.catalogSha256)
+      return { ...value, state: 'DRIFT' };
     return value;
   };
   const verifyRuntime = (state) => {
@@ -951,7 +1002,7 @@ async function runManualClosedMigration(mode, requestPath, profile) {
         readSecure(`${backupDir}/FRESH_DUMP_INTEGRITY_VERIFIED.json`),
       );
       if (
-        operation.schema !== 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_FRESH_BACKUP_V1' ||
+        operation.schema !== profile.freshBackupSchema ||
         operation.releaseId !== op.backupReleaseId ||
         operation.controllerSha !== op.controllerSha ||
         !sameService(services.api, operation.expectedApi) ||
@@ -1123,24 +1174,38 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       args[0],
     );
   const prepare0120 = args.length === 2 && args[0] === '--critical-game-invitations-0120-prepare';
+  const locationCourts0121 =
+    args.length === 2 &&
+    ['--critical-location-courts-0121', '--critical-location-courts-0121-reconcile'].includes(
+      args[0],
+    );
+  const prepare0121 = args.length === 2 && args[0] === '--critical-location-courts-0121-prepare';
   const closedMigration = cup0119
     ? CUP_0119_PROFILE
     : gameInvitations0120 || prepare0120
       ? GAME_INVITATIONS_0120_PROFILE
-      : null;
+      : locationCourts0121 || prepare0121
+        ? LOCATION_COURTS_0121_PROFILE
+        : null;
   const prepareActivation =
     args.length === 3 && args[0] === '--critical-game-invitations-activation-prepare';
+  const prepareLocationActivation =
+    args.length === 3 && args[0] === '--critical-location-courts-activation-prepare';
   const attestActivation =
     args.length === 1 && args[0] === '--critical-game-invitations-activation-authority';
   const operation =
-    closedMigration || prepareActivation || attestActivation
+    closedMigration || prepareActivation || prepareLocationActivation || attestActivation
       ? Promise.resolve()
           .then(() => {
             if (prepareActivation) return prepareGameInvitationsActivation(args[1], args[2]);
+            if (prepareLocationActivation) return prepareLocationCourtsActivation(args[1], args[2]);
             if (attestActivation) return attestGameInvitationsOwnerDecision();
-            if (prepare0120) return prepareGameInvitations0120Request(args[1]);
+            if (prepare0120 || prepare0121)
+              return prepareFreshClosedMigrationRequest(args[1], closedMigration);
             if (gameInvitations0120 && !args[0].endsWith('-reconcile'))
               attestGameInvitationsOwnerDecision();
+            if (locationCourts0121 && !args[0].endsWith('-reconcile'))
+              attestLocationCourtsOwnerDecision();
             return runManualClosedMigration(
               args[0].endsWith('-reconcile') ? 'reconcile' : 'apply',
               args[1],
@@ -1149,7 +1214,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           })
           .then((receipt) => {
             process.stdout.write(JSON.stringify(receipt) + '\n');
-            if (closedMigration && !prepare0120 && receipt.state !== 'COMMITTED')
+            if (closedMigration && !prepare0120 && !prepare0121 && receipt.state !== 'COMMITTED')
               process.exitCode = 1;
           })
       : notificationPrefetch
