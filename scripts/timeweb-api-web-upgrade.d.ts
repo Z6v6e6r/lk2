@@ -79,6 +79,7 @@ export function validateGameInvitationsDirectObservation<T>(
   plan: unknown,
   planSha256: string,
 ): T;
+export const validateLocationCourtsDirectObservation: typeof validateGameInvitationsDirectObservation;
 export function validateUpgradeReceipt<T>(
   value: T,
   planSha256: string,

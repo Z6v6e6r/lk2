@@ -219,6 +219,14 @@ function exact(record, keys) {
 }
 
 export function validateGameInvitations0120Request(value, enrollment, now) {
+  return validateFreshClosedMigrationRequest(value, enrollment, now, {
+    ...GAME_INVITATIONS_0120,
+    requestSchema: 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_REQUEST_V1',
+    stop,
+  });
+}
+
+export function validateFreshClosedMigrationRequest(value, enrollment, now, policy) {
   const decision = value?.externalRestoreDecision;
   if (
     !exact(value, [
@@ -233,7 +241,7 @@ export function validateGameInvitations0120Request(value, enrollment, now) {
       'backupReleaseId',
     ]) ||
     !exact(decision, ['status', 'owner', 'referenceSha256', 'backupDecisionSha256']) ||
-    value.schema !== 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_REQUEST_V1' ||
+    value.schema !== policy.requestSchema ||
     typeof value.attemptId !== 'string' ||
     !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
       value.attemptId,
@@ -246,33 +254,43 @@ export function validateGameInvitations0120Request(value, enrollment, now) {
     typeof value.backupReleaseId !== 'string' ||
     !/^[1-9][0-9]*-1$/.test(value.backupReleaseId.slice(41)) ||
     !value.backupReleaseId.startsWith(value.migrationSourceSha + '-') ||
-    decision.status !== GAME_INVITATIONS_0120.restoreDecision ||
+    decision.status !== policy.restoreDecision ||
     typeof decision.owner !== 'string' ||
     !decision.owner ||
     decision.owner !== enrollment.owner ||
-    decision.referenceSha256 !== GAME_INVITATIONS_0120.restoreMessageSha256 ||
+    decision.referenceSha256 !== policy.restoreMessageSha256 ||
     !hex(decision.backupDecisionSha256, 64)
   )
-    stop('REQUEST');
+    policy.stop('REQUEST');
   const expires = Date.parse(value.expiresAt);
   if (
     !Number.isFinite(expires) ||
     new Date(expires).toISOString() !== value.expiresAt ||
     (now !== undefined && (expires <= now || expires - now > 60 * 60 * 1000))
   )
-    stop('EXPIRED');
+    policy.stop('EXPIRED');
   return value;
 }
 
 export function validateGameInvitations0120Backup(receipt, archive, expectedPath, now) {
+  return validateFreshClosedMigrationBackup(receipt, archive, expectedPath, now, {
+    ...GAME_INVITATIONS_0120,
+    backupReceipt: 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_FRESH_DUMP_V1',
+    backupPolicy: 'GAME_INVITATIONS_0120_INTEGRITY_ONLY_V1',
+    target: GAME_INVITATIONS_0120_TARGET,
+    stop,
+  });
+}
+
+export function validateFreshClosedMigrationBackup(receipt, archive, expectedPath, now, policy) {
   const completed = Date.parse(receipt?.completedAt);
   if (
-    receipt?.schema !== 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_FRESH_DUMP_V1' ||
-    receipt.restoreAdmissionPolicy !== 'GAME_INVITATIONS_0120_INTEGRITY_ONLY_V1' ||
-    receipt.baselineReleaseId !== GAME_INVITATIONS_0120.baselineReleaseId ||
-    receipt.databaseTarget?.databaseName !== GAME_INVITATIONS_0120_TARGET.database ||
-    receipt.databaseTarget?.systemIdentifier !== GAME_INVITATIONS_0120_TARGET.systemIdentifier ||
-    receipt.sourceLedgerSha256 !== GAME_INVITATIONS_0120.backupLedger ||
+    receipt?.schema !== policy.backupReceipt ||
+    receipt.restoreAdmissionPolicy !== policy.backupPolicy ||
+    receipt.baselineReleaseId !== policy.baselineReleaseId ||
+    receipt.databaseTarget?.databaseName !== policy.target.database ||
+    receipt.databaseTarget?.systemIdentifier !== policy.target.systemIdentifier ||
+    receipt.sourceLedgerSha256 !== policy.backupLedger ||
     receipt.freshDumpRestored !== false ||
     receipt.freshDumpIntegrityStatus !== 'PG16_TOC_PARSE_VERIFIED' ||
     receipt.backupFile !== expectedPath ||
@@ -286,5 +304,5 @@ export function validateGameInvitations0120Backup(receipt, archive, expectedPath
     archive.nlink !== 1 ||
     archive.size !== receipt.dumpBytes
   )
-    stop('BACKUP');
+    policy.stop('BACKUP');
 }

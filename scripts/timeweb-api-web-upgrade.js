@@ -192,6 +192,19 @@ import {
   validateGameInvitationsActivationReadback,
   validateGameInvitationsActivationTail,
 } from './timeweb-game-invitations-activation.js';
+import {
+  buildLocationCourts0121Sql,
+  LOCATION_COURTS_0121,
+  LOCATION_COURTS_0121_TARGET,
+  verifyLocationCourts0121Predecessor,
+} from './timeweb-location-courts-0121-migration.js';
+import {
+  LOCATION_COURTS_ACTIVATION,
+  LOCATION_COURTS_MONITORING_STATUS,
+  validateLocationCourts0121Activation,
+  validateLocationCourts0121Migration,
+  validateLocationCourts0121Tail,
+} from './timeweb-location-courts-0121-activation.js';
 
 const ROOT = '/opt/phub/timeweb-beta';
 const SOURCE = `${ROOT}/standard/source`;
@@ -291,10 +304,12 @@ const isCupRepliesPilot = (value) =>
   value?.schema === APP_ONLY_OPERATION && Object.hasOwn(value, 'cupReplies');
 const isCupSupportOperation = (value) => value?.schema === CUP_SUPPORT_OPERATION;
 const isGameInvitationsActivation = (value) => value?.schema === GAME_INVITATIONS_ACTIVATION.schema;
+const isLocationCourtsActivation = (value) => value?.schema === LOCATION_COURTS_ACTIVATION.schema;
 const isAppOnlyOperation = (value) =>
   value?.schema === APP_ONLY_OPERATION ||
   isCupSupportOperation(value) ||
-  isGameInvitationsActivation(value);
+  isGameInvitationsActivation(value) ||
+  isLocationCourtsActivation(value);
 
 // These root-owned controller modules and their tests are not runtime inputs.
 const APP_ONLY_CONTROLLER_POLICY_FILES = new Set([
@@ -623,6 +638,7 @@ export function validateApiWebOperation(value) {
     const cupSupport = isCupSupportOperation(value);
     const cupPilot = isCupRepliesPilot(value);
     const invitations = isGameInvitationsActivation(value);
+    const locationCourts = isLocationCourtsActivation(value);
     const { migrationAttemptId, migrationReceiptSha256, ownerMessageSha256, ...activationBase } =
       fields;
     const {
@@ -634,20 +650,23 @@ export function validateApiWebOperation(value) {
       ...operation
     } = fields;
     const { cupReplies, ...pilotBase } = fields;
-    const base = invitations
-      ? activationBase
-      : cupSupport
-        ? operation
-        : cupPilot
-          ? pilotBase
-          : fields;
+    const base =
+      invitations || locationCourts
+        ? activationBase
+        : cupSupport
+          ? operation
+          : cupPilot
+            ? pilotBase
+            : fields;
     const suffix = invitations
       ? GAME_INVITATIONS_ACTIVATION.suffix
-      : cupSupport
-        ? '_CUP_SUPPORT_STAGING'
-        : cupPilot
-          ? CUP_REPLIES_SUFFIX
-          : '_APP_ONLY_PRIOR_RESTORE';
+      : locationCourts
+        ? LOCATION_COURTS_ACTIVATION.suffix
+        : cupSupport
+          ? '_CUP_SUPPORT_STAGING'
+          : cupPilot
+            ? CUP_REPLIES_SUFFIX
+            : '_APP_ONLY_PRIOR_RESTORE';
     if (
       value.profile !== 'production' ||
       value.controllerSha !== value.candidateSha ||
@@ -665,6 +684,7 @@ export function validateApiWebOperation(value) {
         migrationReceiptSha256,
         ownerMessageSha256,
       });
+    if (locationCourts) validateLocationCourts0121Activation(value);
     if (cupSupport) {
       if (
         expectedCurrentSecretSetReleaseId !== CUP_SUPPORT_LEGACY_RUNTIME_SET_ID ||
@@ -2070,6 +2090,7 @@ function attestBoundBackupFiles(backup) {
       CUP_SUPPORT_BACKUP_RECEIPT,
       CUP_REPLIES_BACKUP_RECEIPT,
       GAME_INVITATIONS_ACTIVATION.backupReceipt,
+      LOCATION_COURTS_0121.backupReceipt,
     ].includes(receipt.schema) &&
     (hash(read(`${dirname(backup.path)}/owner-restore-decision.json`)) !== receipt.policySha256 ||
       hash(read(`${dirname(backup.path)}/restore-admission-reference.json`)) !==
@@ -2089,19 +2110,23 @@ function validateBoundApiWebBackupProof(directory, releaseId, op, api) {
   const cupSupport = isCupSupportOperation(op);
   const cupPilot = isCupRepliesPilot(op);
   const invitations = isGameInvitationsActivation(op);
+  const locationCourts = isLocationCourtsActivation(op);
   const appOnlySchemas = [
     APP_ONLY_BACKUP,
     CUP_SUPPORT_BACKUP,
     CUP_REPLIES_BACKUP,
     GAME_INVITATIONS_ACTIVATION.backupSchema,
+    LOCATION_COURTS_0121.backupSchema,
   ];
   const requiredAppOnlySchema = invitations
     ? GAME_INVITATIONS_ACTIVATION.backupSchema
-    : cupSupport
-      ? CUP_SUPPORT_BACKUP
-      : cupPilot
-        ? CUP_REPLIES_BACKUP
-        : APP_ONLY_BACKUP;
+    : locationCourts
+      ? LOCATION_COURTS_0121.backupSchema
+      : cupSupport
+        ? CUP_SUPPORT_BACKUP
+        : cupPilot
+          ? CUP_REPLIES_BACKUP
+          : APP_ONLY_BACKUP;
   const fresh = [CANONICAL_FRESH_OPERATION, ...appOnlySchemas].includes(backup.schema);
   if (
     (appOnly && backup.schema !== requiredAppOnlySchema) ||
@@ -2130,23 +2155,27 @@ function validateBoundApiWebBackupProof(directory, releaseId, op, api) {
         receipt.schema !==
           (invitations
             ? GAME_INVITATIONS_ACTIVATION.backupReceipt
-            : cupSupport
-              ? CUP_SUPPORT_BACKUP_RECEIPT
-              : cupPilot
-                ? CUP_REPLIES_BACKUP_RECEIPT
-                : appOnly
-                  ? APP_ONLY_BACKUP_RECEIPT
-                  : CANONICAL_FRESH_RECEIPT) ||
+            : locationCourts
+              ? LOCATION_COURTS_0121.backupReceipt
+              : cupSupport
+                ? CUP_SUPPORT_BACKUP_RECEIPT
+                : cupPilot
+                  ? CUP_REPLIES_BACKUP_RECEIPT
+                  : appOnly
+                    ? APP_ONLY_BACKUP_RECEIPT
+                    : CANONICAL_FRESH_RECEIPT) ||
         receipt.restoreAdmissionPolicy !==
           (invitations
             ? GAME_INVITATIONS_ACTIVATION.backupPolicy
-            : cupSupport
-              ? CUP_SUPPORT_BACKUP_POLICY
-              : cupPilot
-                ? CUP_REPLIES_BACKUP_POLICY
-                : appOnly
-                  ? APP_ONLY_BACKUP_POLICY
-                  : CANONICAL_PRIOR_RESTORE_POLICY) ||
+            : locationCourts
+              ? LOCATION_COURTS_0121.backupPolicy
+              : cupSupport
+                ? CUP_SUPPORT_BACKUP_POLICY
+                : cupPilot
+                  ? CUP_REPLIES_BACKUP_POLICY
+                  : appOnly
+                    ? APP_ONLY_BACKUP_POLICY
+                    : CANONICAL_PRIOR_RESTORE_POLICY) ||
         (cupSupport && receipt.policySha256 !== op.ownerRestoreDecisionSha256) ||
         (cupPilot &&
           (receipt.policySha256 !== op.cupReplies.ownerRestoreDecisionSha256 ||
@@ -2908,6 +2937,76 @@ function attestGameInvitationsSource(candidateSha) {
   );
 }
 
+function attestLocationCourtsSource(candidateSha) {
+  const { applicationSha, baselineReleaseId } = LOCATION_COURTS_0121;
+  git(['merge-base', '--is-ancestor', baselineReleaseId.slice(0, 40), applicationSha]);
+  git(['merge-base', '--is-ancestor', applicationSha, candidateSha]);
+  validateLocationCourts0121Tail(
+    git(['rev-parse', `${applicationSha}^{tree}`]),
+    inspectRuntimeDelta(applicationSha, candidateSha),
+  );
+}
+
+function attestLocationCourtsDatabase(op, backup, owner) {
+  const path = `${ROOT}/operator/location-courts-0121-${op.migrationAttemptId}`;
+  const postgres = inspect('postgres', 'phub-timeweb-beta-dependencies');
+  const catalogSha256 = validateLocationCourts0121Migration(op, {
+    receiptBytes: read(`${path}/receipt.json`),
+    requestBytes: read(`${path}/intent.json`),
+    operationBytes: read(backup.operationPath),
+    backupBytes: read(backup.path),
+    decisionBytes: read(`${dirname(backup.path)}/owner-restore-decision.json`),
+    admissionBytes: read(`${dirname(backup.path)}/restore-admission-reference.json`),
+    postgres,
+    owner,
+  });
+  const migration = read(
+    `${SOURCE}/packages/database/migrations/${LOCATION_COURTS_0121.filename}`,
+    0o644,
+  );
+  const target = LOCATION_COURTS_0121_TARGET;
+  const result = docker(
+    [
+      'exec',
+      '-i',
+      postgres.id,
+      '/usr/local/bin/psql',
+      '-XqAt',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-h',
+      '/var/run/postgresql',
+      '-U',
+      target.operator,
+      '-d',
+      target.database,
+    ],
+    {
+      input: buildLocationCourts0121Sql(migration, target, 'readback'),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 45_000,
+      maxBuffer: 8192,
+    },
+  );
+  if (!equal(parseStrictJson(result), { state: 'COMMITTED', catalogSha256 }))
+    fail('location_courts_0121_database');
+}
+
+function readLocationCourtsCupPredecessor() {
+  const directory = `${ROOT}/backups/${LOCATION_COURTS_0121.baselineReleaseId}-api-web`;
+  const input = read(`${directory}/operation.json`);
+  const compose = read(`${directory}/${CUP_REPLIES_COMPOSE}`);
+  const previous = parseStrictJson(input);
+  if (
+    hash(input) !== LOCATION_COURTS_ACTIVATION.previousOperationSha256 ||
+    hash(compose) !== LOCATION_COURTS_ACTIVATION.previousCupComposeSha256 ||
+    !isCupRepliesPilot(previous) ||
+    !compose.equals(cupRepliesCompose(previous))
+  )
+    fail('location_courts_0121_cup_predecessor');
+  return previous;
+}
+
 function attestGameInvitationsDatabase(op, backup, owner, { expectEmpty = false } = {}) {
   const path = `${ROOT}/operator/game-invitations-0120-${op.migrationAttemptId}`;
   const postgres = inspect('postgres', 'phub-timeweb-beta-dependencies');
@@ -3041,8 +3140,13 @@ export function attestAppOnlyBackupScope(op) {
   const cupSupport = op?.schema === CUP_SUPPORT_BACKUP;
   const cupPilot = op?.schema === CUP_REPLIES_BACKUP;
   const invitations0120 = op?.schema === 'PHUB_TIMEWEB_GAME_INVITATIONS_0120_FRESH_BACKUP_V1';
+  const locationCourts = op?.schema === LOCATION_COURTS_0121.backupSchema;
   if (
-    (!cupSupport && !cupPilot && !invitations0120 && op?.schema !== APP_ONLY_BACKUP) ||
+    (!cupSupport &&
+      !cupPilot &&
+      !invitations0120 &&
+      !locationCourts &&
+      op?.schema !== APP_ONLY_BACKUP) ||
     op.candidateSha !== op.controllerSha ||
     !SHA.test(op.candidateSha ?? '') ||
     git(['rev-parse', 'HEAD']) !== op.controllerSha ||
@@ -3056,6 +3160,18 @@ export function attestAppOnlyBackupScope(op) {
       op.expectedWeb?.releaseId !== CUP_REPLIES_PREDECESSORS.web)
   )
     fail('cup_replies_backup_predecessor');
+  if (locationCourts) {
+    verifyLocationCourts0121Predecessor({
+      api: inspect('api'),
+      web: inspect('web'),
+      worker: inspect('worker'),
+      realtime: inspect('realtime'),
+    });
+    if (op.expectedLedgerSha256 !== LOCATION_COURTS_0121.backupLedger)
+      fail('location_courts_0121_backup_ledger');
+    attestLocationCourtsSource(op.candidateSha);
+    attestCupRepliesFiles(readLocationCourtsCupPredecessor());
+  }
   for (const svc of ['api', 'web']) {
     const actual = inspect(svc);
     const expected = svc === 'api' ? op.expectedApi : op.expectedWeb;
@@ -3068,7 +3184,8 @@ export function attestAppOnlyBackupScope(op) {
         fail('game_invitations_0120_backup_predecessor');
     } else if (cupSupport) attestCupSupportSource(actual.releaseId.slice(0, 40), op.candidateSha);
     else if (cupPilot) attestCupRepliesSource(actual.releaseId.slice(0, 40), op.candidateSha);
-    else attestAppOnlySourceDelta(actual.releaseId.slice(0, 40), op.candidateSha);
+    else if (!locationCourts)
+      attestAppOnlySourceDelta(actual.releaseId.slice(0, 40), op.candidateSha);
   }
   if (invitations0120) {
     const from = GAME_INVITATIONS_0120.baselineReleaseId.slice(0, 40);
@@ -3138,7 +3255,9 @@ export function validateUpgradeReceipt(
   const cupSupport = receipt.schema === CUP_SUPPORT_RECEIPT;
   const cupProviderWaived = cupSupport && Object.hasOwn(receipt, 'providerMonitoringStatus');
   const invitations = receipt.schema === GAME_INVITATIONS_ACTIVATION.rolloutReceipt;
-  const appOnly = receipt.schema === APP_ONLY_RECEIPT || cupSupport || invitations;
+  const locationCourts = receipt.schema === LOCATION_COURTS_ACTIVATION.rolloutReceipt;
+  const appOnly =
+    receipt.schema === APP_ONLY_RECEIPT || cupSupport || invitations || locationCourts;
   const cupPilot =
     receipt.schema === APP_ONLY_RECEIPT &&
     Object.hasOwn(receipt, 'cupRepliesDirectObservationSha256');
@@ -3168,6 +3287,7 @@ export function validateUpgradeReceipt(
   if (direct) keys.push('evidencePolicy', 'providerEvidenceStatus');
   if (cupSupport) keys.push('alertTestStatus', 'ownerAlertDecisionSha256');
   if (invitations) keys.push(...Object.keys(GAME_INVITATIONS_MONITORING_STATUS));
+  if (locationCourts) keys.push(...Object.keys(LOCATION_COURTS_MONITORING_STATUS));
   if (cupPilot) keys.push(...Object.keys(CUP_REPLIES_OBSERVATION_DECISION));
   if (cupProviderWaived) keys.push('providerMonitoringStatus', 'ownerProviderDecisionSha256');
   if (scheduleWaived)
@@ -3198,7 +3318,12 @@ export function validateUpgradeReceipt(
             ]
           : direct
             ? ['ownerObservationSha256', 'evidencePolicySha256']
-            : scheduleWaived || stationDirect || cupProviderWaived || invitations || cupPilot
+            : scheduleWaived ||
+                stationDirect ||
+                cupProviderWaived ||
+                invitations ||
+                cupPilot ||
+                locationCourts
               ? []
               : [
                   'providerReadbackSha256',
@@ -3214,6 +3339,7 @@ export function validateUpgradeReceipt(
       SCHEDULE_RECEIPT,
       APP_ONLY_RECEIPT,
       GAME_INVITATIONS_ACTIVATION.rolloutReceipt,
+      LOCATION_COURTS_ACTIVATION.rolloutReceipt,
       CUP_SUPPORT_RECEIPT,
       STATION_RECEIPT,
       CUTOVER_RECEIPT,
@@ -3231,6 +3357,10 @@ export function validateUpgradeReceipt(
     (stationDirect && receipt.providerMonitoringStatus !== STATION_PROVIDER_STATUS) ||
     (invitations &&
       Object.entries(GAME_INVITATIONS_MONITORING_STATUS).some(
+        ([key, value]) => receipt[key] !== value,
+      )) ||
+    (locationCourts &&
+      Object.entries(LOCATION_COURTS_MONITORING_STATUS).some(
         ([key, value]) => receipt[key] !== value,
       )) ||
     (cupSupport &&
@@ -3307,7 +3437,12 @@ export function validateUpgradeReceipt(
               ]
             : direct
               ? ['ownerObservationSha256', 'evidencePolicySha256']
-              : scheduleWaived || stationDirect || cupProviderWaived || invitations || cupPilot
+              : scheduleWaived ||
+                  stationDirect ||
+                  cupProviderWaived ||
+                  invitations ||
+                  cupPilot ||
+                  locationCourts
                 ? []
                 : [
                     'providerReadbackSha256',
@@ -3327,6 +3462,7 @@ export function validateUpgradeReceipt(
       (cupSupport && cupProviderWaived !== Object.hasOwn(op, 'ownerProviderDecision')) ||
       isAppOnlyOperation(op) !== appOnly ||
       isGameInvitationsActivation(op) !== invitations ||
+      isLocationCourtsActivation(op) !== locationCourts ||
       isStationRollout(op) !== station ||
       isStationDirectOperation(op) !== stationDirect ||
       (station &&
@@ -3449,6 +3585,19 @@ export function validateGameInvitationsDirectObservation(value, op, plan, planSh
   if (!isGameInvitationsActivation(op) || value?.schema !== GAME_INVITATIONS_ACTIVATION.observation)
     fail('game_invitations_observation_identity');
   validateGameInvitationsActivationInputs(op);
+  validateJoinObservation(
+    { ...value, schema: 'PHUB_TIMEWEB_JOIN_DORMANT_OBSERVATION_V1' },
+    op,
+    plan,
+    planSha256,
+  );
+  return value;
+}
+
+export function validateLocationCourtsDirectObservation(value, op, plan, planSha256) {
+  if (!isLocationCourtsActivation(op) || value?.schema !== LOCATION_COURTS_ACTIVATION.observation)
+    fail('location_courts_0121_observation_identity');
+  validateLocationCourts0121Activation(op);
   validateJoinObservation(
     { ...value, schema: 'PHUB_TIMEWEB_JOIN_DORMANT_OBSERVATION_V1' },
     op,
@@ -3677,9 +3826,12 @@ export function validateInstalledCutoverKind(kind, receiptSchema) {
     return;
   }
   if (
-    [APP_ONLY_RECEIPT, CUP_SUPPORT_RECEIPT, GAME_INVITATIONS_ACTIVATION.rolloutReceipt].includes(
-      receiptSchema,
-    )
+    [
+      APP_ONLY_RECEIPT,
+      CUP_SUPPORT_RECEIPT,
+      GAME_INVITATIONS_ACTIVATION.rolloutReceipt,
+      LOCATION_COURTS_ACTIVATION.rolloutReceipt,
+    ].includes(receiptSchema)
   ) {
     if (kind !== 'API_WEB') fail('installed_app_only_kind');
     return;
@@ -4314,6 +4466,7 @@ export function readInstalledApiBaseline(releaseId, { checkRuntimeSecrets = true
           APP_ONLY_RECEIPT,
           CUP_SUPPORT_RECEIPT,
           GAME_INVITATIONS_ACTIVATION.rolloutReceipt,
+          LOCATION_COURTS_ACTIVATION.rolloutReceipt,
         ].includes(receipt.schema)
       ) {
         const opBytes = read(`${transaction}/operation.json`);
@@ -4336,6 +4489,17 @@ export function readInstalledApiBaseline(releaseId, { checkRuntimeSecrets = true
             plan,
             hash(planBytes),
           );
+        if (isLocationCourtsActivation(op)) {
+          const expectedCup = cupRepliesCompose(readLocationCourtsCupPredecessor());
+          if (!read(`${transaction}/${CUP_REPLIES_COMPOSE}`).equals(expectedCup))
+            fail('location_courts_0121_installed_cup_drift');
+          validateLocationCourtsDirectObservation(
+            parseStrictJson(read(`${transaction}/observation.json`)),
+            op,
+            plan,
+            hash(planBytes),
+          );
+        }
         if (isCupSupportOperation(op))
           validateCupSupportDirectObservation(
             parseStrictJson(read(`${transaction}/observation.json`)),
@@ -4495,6 +4659,7 @@ export function readInstalledApiBaseline(releaseId, { checkRuntimeSecrets = true
         OWNER_RECEIPT,
         CANONICAL_RECEIPT,
         GAME_INVITATIONS_ACTIVATION.rolloutReceipt,
+        LOCATION_COURTS_ACTIVATION.rolloutReceipt,
       ].includes(receipt.schema) ||
       (receipt.schema === STATION_RECEIPT &&
         receipt.providerMonitoringStatus === STATION_PROVIDER_STATUS)
@@ -4532,6 +4697,7 @@ export function readInstalledApiBaseline(releaseId, { checkRuntimeSecrets = true
           SCHEDULE_RECEIPT,
           APP_ONLY_RECEIPT,
           GAME_INVITATIONS_ACTIVATION.rolloutReceipt,
+          LOCATION_COURTS_ACTIVATION.rolloutReceipt,
           CUP_SUPPORT_RECEIPT,
           STATION_RECEIPT,
           CUTOVER_RECEIPT,
@@ -4574,7 +4740,26 @@ export function attestGameInvitationsOwnerDecision() {
   return GAME_INVITATIONS_MONITORING_STATUS;
 }
 
+export function attestLocationCourtsOwnerDecision() {
+  const operator = `${ROOT}/operator/location-courts-0121`;
+  if (
+    hash(read(`${operator}-restore-waiver.txt`)) !== LOCATION_COURTS_0121.restoreMessageSha256 ||
+    hash(read(`${operator}-direct-observation.txt`)) !==
+      LOCATION_COURTS_MONITORING_STATUS.ownerMessageSha256
+  )
+    fail('location_courts_0121_owner_decisions');
+  return LOCATION_COURTS_MONITORING_STATUS;
+}
+
 export async function prepareGameInvitationsActivation(sourceCiRunId, publicationRunId) {
+  return prepareClosedMigrationActivation(sourceCiRunId, publicationRunId, false);
+}
+
+export async function prepareLocationCourtsActivation(sourceCiRunId, publicationRunId) {
+  return prepareClosedMigrationActivation(sourceCiRunId, publicationRunId, true);
+}
+
+async function prepareClosedMigrationActivation(sourceCiRunId, publicationRunId, locationCourts) {
   if (
     process.getuid?.() !== 0 ||
     ![sourceCiRunId, publicationRunId].every((id) => /^[1-9][0-9]*$/.test(id))
@@ -4593,8 +4778,16 @@ export async function prepareGameInvitationsActivation(sourceCiRunId, publicatio
     existsSync(LOCK)
   )
     fail('game_invitations_activation_controller');
-  attestGameInvitationsSource(candidateSha);
-  attestGameInvitationsOwnerDecision();
+  const migration = locationCourts ? LOCATION_COURTS_ACTIVATION : GAME_INVITATIONS_ACTIVATION;
+  const migrationName = locationCourts ? 'location-courts-0121' : 'game-invitations-0120';
+  if (locationCourts) {
+    attestLocationCourtsSource(candidateSha);
+    attestLocationCourtsOwnerDecision();
+    attestCupRepliesFiles(readLocationCourtsCupPredecessor());
+  } else {
+    attestGameInvitationsSource(candidateSha);
+    attestGameInvitationsOwnerDecision();
+  }
   const releaseId = `${candidateSha}-${publicationRunId}-1`;
   const directory = `${ROOT}/releases/${releaseId}`;
   const transaction = `${ROOT}/backups/${releaseId}-api-web`;
@@ -4607,18 +4800,18 @@ export async function prepareGameInvitationsActivation(sourceCiRunId, publicatio
   const matching = list.artifacts?.filter((artifact) => artifact.name === name) ?? [];
   if (!manifest || list.total_count !== list.artifacts?.length || matching.length !== 1)
     fail('artifact_identity');
-  const request = parseStrictJson(read(`${ROOT}/operator/game-invitations-0120-migration.json`));
+  const request = parseStrictJson(read(`${ROOT}/operator/${migrationName}-migration.json`));
   if (
     !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
       request.attemptId ?? '',
     )
   )
     fail('game_invitations_activation_input');
-  const receipt = read(`${ROOT}/operator/game-invitations-0120-${request.attemptId}/receipt.json`);
+  const receipt = read(`${ROOT}/operator/${migrationName}-${request.attemptId}/receipt.json`);
   const { id: apiId, releaseId: apiRelease, image: apiImage } = inspect('api');
   const { id: webId, releaseId: webRelease, image: webImage } = inspect('web');
   const op = validateApiWebOperation({
-    schema: GAME_INVITATIONS_ACTIVATION.schema,
+    schema: migration.schema,
     profile: 'production',
     target: 'lk2.padlhub.su',
     candidateSha,
@@ -4635,14 +4828,21 @@ export async function prepareGameInvitationsActivation(sourceCiRunId, publicatio
     backupOperationSha256: hash(read(`${transaction}/backup-operation.json`)),
     migrationAttemptId: request.attemptId,
     migrationReceiptSha256: hash(receipt),
-    ownerMessageSha256: GAME_INVITATIONS_MONITORING_STATUS.ownerMessageSha256,
-    confirmation: `DEPLOY_API_WEB_${candidateSha.slice(0, 12).toUpperCase()}_FROM_${apiRelease.slice(0, 12).toUpperCase()}_${webRelease.slice(0, 12).toUpperCase()}${GAME_INVITATIONS_ACTIVATION.suffix}`,
+    ownerMessageSha256: (locationCourts
+      ? LOCATION_COURTS_MONITORING_STATUS
+      : GAME_INVITATIONS_MONITORING_STATUS
+    ).ownerMessageSha256,
+    confirmation: `DEPLOY_API_WEB_${candidateSha.slice(0, 12).toUpperCase()}_FROM_${apiRelease.slice(0, 12).toUpperCase()}_${webRelease.slice(0, 12).toUpperCase()}${migration.suffix}`,
   });
   validateScheduleExpiry(op.expiresAt, 20 * 60_000);
   await verifyCi(op.sourceCiRunId, op.candidateSha);
   await candidateAuthority(op, directory);
   const backup = validateBoundApiWebBackupProof(transaction, releaseId, op, inspect('api'));
-  attestGameInvitationsDatabase(op, backup, config.owner, { expectEmpty: true });
+  if (locationCourts) {
+    attestLocationCourtsDatabase(op, backup, config.owner);
+  } else {
+    attestGameInvitationsDatabase(op, backup, config.owner, { expectEmpty: true });
+  }
   return op;
 }
 
@@ -4694,7 +4894,8 @@ export async function runManualApiWebUpgrade(mode, requestPath) {
       : parsedOperation,
   );
   const options = { mode, op, opBytes, config, terminalWithoutLock };
-  if (!isStationRollout(op) && !isGameInvitationsActivation(op)) return runApiWebOperation(options);
+  if (!isStationRollout(op) && !isGameInvitationsActivation(op) && !isLocationCourtsActivation(op))
+    return runApiWebOperation(options);
   const { acquireApiWorkerExecutor } = await import('./timeweb-api-worker-upgrade.js');
   secure(`${ROOT}/standard`);
   const owner = acquireApiWorkerExecutor(`${ROOT}/standard/api-worker-executor.lock`);
@@ -4709,6 +4910,9 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
   const schedule = isScheduleOperation(op);
   const cupSupport = isCupSupportOperation(op);
   const cupPilot = isCupRepliesPilot(op);
+  const locationCourts = isLocationCourtsActivation(op);
+  const inheritedCup = locationCourts ? readLocationCourtsCupPredecessor() : null;
+  const cupConfiguration = inheritedCup ?? (cupPilot ? op : null);
   const cupPilotDecision = cupPilot ? CUP_REPLIES_OBSERVATION_DECISION : {};
   const attestCupRepliesObservationOwner = () => {
     if (
@@ -4719,8 +4923,10 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
   };
   const invitations = isGameInvitationsActivation(op);
   const invitationDecision = invitations ? GAME_INVITATIONS_MONITORING_STATUS : {};
+  const locationCourtsDecision = locationCourts ? LOCATION_COURTS_MONITORING_STATUS : {};
   const attestDatabase = (backup) => {
     if (invitations) attestGameInvitationsDatabase(op, backup, config.owner);
+    else if (locationCourts) attestLocationCourtsDatabase(op, backup, config.owner);
     else attestAppOnlyDatabase(backup);
   };
   const cupAlert = cupSupport ? cupSupportAlertReceipt(op) : undefined;
@@ -4770,9 +4976,11 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
           : appOnly
             ? invitations
               ? GAME_INVITATIONS_ACTIVATION.rolloutReceipt
-              : cupSupport
-                ? CUP_SUPPORT_RECEIPT
-                : APP_ONLY_RECEIPT
+              : locationCourts
+                ? LOCATION_COURTS_ACTIVATION.rolloutReceipt
+                : cupSupport
+                  ? CUP_SUPPORT_RECEIPT
+                  : APP_ONLY_RECEIPT
             : station
               ? STATION_RECEIPT
               : 'PHUB_TIMEWEB_API_WEB_RECEIPT_V1';
@@ -4783,6 +4991,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
   const profile = join ? 'production' : (op.profile ?? 'beta');
   if (mode === 'deploy' && (schedule || appOnly)) validateScheduleExpiry(op.expiresAt, 20 * 60_000);
   if (mode === 'deploy' && invitations) attestGameInvitationsOwnerDecision();
+  if (mode === 'deploy' && locationCourts) attestLocationCourtsOwnerDecision();
   if (mode === 'deploy' && cupPilot) attestCupRepliesObservationOwner();
   if (
     mode === 'deploy' &&
@@ -5099,6 +5308,8 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         attestCupRepliesSource(previousSource, op.candidateSha);
       } else if (invitations) {
         attestGameInvitationsSource(op.candidateSha);
+      } else if (locationCourts) {
+        attestLocationCourtsSource(op.candidateSha);
       } else if (appOnly) {
         validateAppOnlyRuntimeDelta(entries);
       } else if (!join) {
@@ -5161,10 +5372,17 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         fail('cup_support_secret_preimage');
       validateTimewebCupSupportHandoffSecretDelta(RUNTIME, candidateDir);
     }
-    if (cupPilot) attestCupRepliesFiles(op);
+    if (cupConfiguration) attestCupRepliesFiles(cupConfiguration);
     const manifest = await candidateAuthority(op, directory);
     const api = inspect('api'),
       web = inspect('web');
+    if (locationCourts)
+      verifyLocationCourts0121Predecessor({
+        api,
+        web,
+        worker: inspect('worker'),
+        realtime: inspect('realtime'),
+      });
     for (const [actual, expected] of [
       [api, previousApi],
       [web, previousWeb],
@@ -5194,6 +5412,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
           ? validateBoundApiWebBackupProof(transaction, id, op, api)
           : validateBackupProof(transaction, previousApi, profile, cutover ? op : undefined);
     if (invitations) attestGameInvitationsDatabase(op, backup, config.owner, { expectEmpty: true });
+    if (locationCourts) attestDatabase(backup);
     let ownerBytes;
     const monitoring =
       !direct &&
@@ -5201,6 +5420,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
       !stationDirect &&
       !cupProviderWaived &&
       !invitations &&
+      !locationCourts &&
       !cupPilot
         ? isOwnerDirectedCutover(op)
           ? createOwnerDirectedBinding(op, hash(opBytes))
@@ -5341,11 +5561,12 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
     durable(planPath, `${JSON.stringify(plan)}\n`, true);
     for (const name of overlays)
       durable(`${transaction}/${name}.env`, overlayBytes(plan, name), true);
-    if (cupPilot) durable(`${transaction}/${CUP_REPLIES_COMPOSE}`, cupRepliesCompose(op), true);
+    if (cupConfiguration)
+      durable(`${transaction}/${CUP_REPLIES_COMPOSE}`, cupRepliesCompose(cupConfiguration), true);
     durable(`${transaction}/${admissionMarker}`, `${hash(read(planPath))}\n`, true);
     durable(
       journalPath,
-      `${JSON.stringify({ schema: receiptSchema, status: 'PREPARING', planSha256: hash(read(planPath)), ...(station ? { databaseAdmissionSha256: hash(JSON.stringify(plan.databaseAdmission)), alertTestStatus: STATION_ALERT_STATUS, ...stationProviderDecision } : {}), ...(cutover ? { [cutoverBaselineField(op)]: plan[cutoverBaselineField(op)] } : {}), ...(direct ? { evidencePolicy: CALLBACK_DIRECT_POLICY, providerEvidenceStatus: 'NOT_COLLECTED_EXPLICIT_OVERRIDE' } : {}), ...scheduleWaiver, ...cupAlert, ...invitationDecision, ...cupPilotDecision, observedAt: new Date().toISOString() })}\n`,
+      `${JSON.stringify({ schema: receiptSchema, status: 'PREPARING', planSha256: hash(read(planPath)), ...(station ? { databaseAdmissionSha256: hash(JSON.stringify(plan.databaseAdmission)), alertTestStatus: STATION_ALERT_STATUS, ...stationProviderDecision } : {}), ...(cutover ? { [cutoverBaselineField(op)]: plan[cutoverBaselineField(op)] } : {}), ...(direct ? { evidencePolicy: CALLBACK_DIRECT_POLICY, providerEvidenceStatus: 'NOT_COLLECTED_EXPLICIT_OVERRIDE' } : {}), ...scheduleWaiver, ...cupAlert, ...invitationDecision, ...locationCourtsDecision, ...cupPilotDecision, observedAt: new Date().toISOString() })}\n`,
       true,
     );
   }
@@ -5499,8 +5720,11 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
       !secretAttest()
     )
       fail('compose_input_drift');
-    const useCup = cupPilot && name === 'candidate';
-    if (useCup && !read(`${transaction}/${CUP_REPLIES_COMPOSE}`).equals(cupRepliesCompose(op)))
+    const useCup = Boolean(inheritedCup) || (cupPilot && name === 'candidate');
+    if (
+      useCup &&
+      !read(`${transaction}/${CUP_REPLIES_COMPOSE}`).equals(cupRepliesCompose(cupConfiguration))
+    )
       fail('cup_replies_compose_drift');
     return docker(apiWebComposeArgs(baseline, path, action, service, roster, useCup));
   };
@@ -5518,12 +5742,14 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
     if (mode === 'deploy' && (full || database)) validateStationWindow(op, Date.now(), minimumMs);
   };
   const attest = (recovering = false) => {
-    if (station || invitations) assertOwned();
+    if (station || invitations || locationCourts) assertOwned();
     if (!recovering) attestStationForward();
     if (cupPilot && !recovering) {
       attestCupRepliesFiles(op);
       if (mode === 'deploy') attestCupRepliesObservationOwner();
     }
+    if (inheritedCup) attestCupRepliesFiles(inheritedCup);
+    if (locationCourts && !recovering && mode === 'deploy') attestLocationCourtsOwnerDecision();
     if ((schedule || appOnly) && !recovering) {
       if (schedule) attestScheduleSidecarArchive(op, plan.previousSecrets.files);
       if (appOnly && mode === 'deploy') validateScheduleExpiry(op.expiresAt);
@@ -5579,14 +5805,14 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
       fail('excluded_or_configuration_drift');
   };
   const attestRunningEnv = (restored = false) => {
-    if (!swapsSecrets && !station && !cupPilot) return;
+    if (!swapsSecrets && !station && !cupConfiguration) return;
     const parseDockerEnv = (values) => {
       const entries = values.map((v) => [v.slice(0, v.indexOf('=')), v.slice(v.indexOf('=') + 1)]);
       if (new Set(entries.map(([key]) => key)).size !== entries.length)
         fail('running_env_duplicates');
       return Object.fromEntries(entries);
     };
-    if (cupPilot) {
+    if (cupConfiguration) {
       const api = inspect('api');
       const actual = JSON.parse(docker(['inspect', api.id]))[0];
       const defaults = JSON.parse(
@@ -5596,8 +5822,9 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         ...parseDockerEnv(defaults ?? []),
         ...parseTimewebScheduleRuntimeEnvironment(read(`${RUNTIME}/api.env`)),
       };
-      const extra = JSON.parse(cupRepliesCompose(op)).services.api;
-      if (!restored) Object.assign(expectedEnv, extra.environment);
+      const extra = JSON.parse(cupRepliesCompose(cupConfiguration)).services.api;
+      const hasOverlay = Boolean(inheritedCup) || !restored;
+      if (hasOverlay) Object.assign(expectedEnv, extra.environment);
       const hosts = actual.HostConfig.ExtraHosts ?? [];
       const mounts = actual.Mounts.map(({ Type, Source, Destination, RW }) => ({
         Type,
@@ -5605,7 +5832,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         Destination,
         RW,
       })).sort((a, b) => a.Destination.localeCompare(b.Destination));
-      const expectedMounts = restored
+      const expectedMounts = !hasOverlay
         ? []
         : extra.volumes
             .map(({ source, target }) => ({
@@ -5618,7 +5845,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
       if (
         !isDeepStrictEqual(parseDockerEnv(actual.Config.Env), expectedEnv) ||
         !isDeepStrictEqual(mounts, expectedMounts) ||
-        (restored
+        (!hasOverlay
           ? hosts.length !== 0
           : hosts.length !== 1 ||
             ![
@@ -5712,6 +5939,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         ...scheduleWaiver,
         ...cupAlert,
         ...invitationDecision,
+        ...locationCourtsDecision,
         ...cupPilotDecision,
         ...(status === 'SUCCESS'
           ? {
@@ -5730,6 +5958,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
                         stationDirect ||
                         cupProviderWaived ||
                         invitations ||
+                        locationCourts ||
                         cupPilot
                       ? {}
                       : {
@@ -5882,19 +6111,21 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
           },
         }
       : {}),
-    ...(invitations
+    ...(invitations || locationCourts
       ? {
           attestGameInvitationsTransition: async (phase) => {
             if (phase !== 'rollback') {
               attest();
               validateScheduleExpiry(op.expiresAt);
-              attestGameInvitationsOwnerDecision();
+              if (invitations) attestGameInvitationsOwnerDecision();
             }
             if (phase === 'api' && hashBackupFile(plan.backup.dumpPath) !== plan.backup.dumpSha256)
               fail('game_invitations_activation_backup_drift');
-            attestGameInvitationsDatabase(op, plan.backup, config.owner, {
-              expectEmpty: phase === 'api',
-            });
+            if (invitations)
+              attestGameInvitationsDatabase(op, plan.backup, config.owner, {
+                expectEmpty: phase === 'api',
+              });
+            else attestDatabase(plan.backup);
           },
         }
       : {}),
@@ -5906,7 +6137,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
     abort: async () => {
       if (swapsSecrets) expectedSecrets = plan.previousSecrets;
       await attestApiWebTerminal('ABORTED', attest);
-      if (invitations) attestDatabase(plan.backup);
+      if (invitations || locationCourts) attestDatabase(plan.backup);
       for (const service of targets)
         if (!equal(inspect(service), plan.previous[service])) fail('abort_baseline_changed');
     },
@@ -5941,13 +6172,14 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
       attest();
       attestJoinBackup();
       if (appOnly) attestDatabase(plan.backup);
-      if (cupPilot) {
+      if (cupConfiguration) {
         const baseConfig = JSON.parse(
           docker(apiWebComposeArgs(baseline, `${transaction}/candidate.env`, 'config', 'api')),
         );
         const candidateConfig = JSON.parse(compose('candidate', 'config', 'api'));
-        const { environment, volumes, extra_hosts } = JSON.parse(cupRepliesCompose(op)).services
-          .api;
+        const { environment, volumes, extra_hosts } = JSON.parse(
+          cupRepliesCompose(cupConfiguration),
+        ).services.api;
         const { api } = candidateConfig.services;
         const hosts = Object.entries(extra_hosts).map(([host, ip]) => `${host}=${ip}`);
         if (
@@ -6106,7 +6338,8 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         return;
       }
       const startedAt = new Date().toISOString();
-      const detailedObservation = join || scheduleWaiver || cupSupport || invitations;
+      const detailedObservation =
+        join || scheduleWaiver || cupSupport || invitations || locationCourts;
       const samples = {
         api: { privateMs: [], publicMs: [], timestamps: [] },
         web: { privateMs: [], publicMs: [], timestamps: [] },
@@ -6128,7 +6361,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
         if (join) validateJoinOperation(op, true);
         attest();
         attestRunningEnv();
-        if (scheduleWaiver || invitations) {
+        if (scheduleWaiver || invitations || locationCourts) {
           validateScheduleExpiry(op.expiresAt);
         } else if (cupSupport) {
           validateScheduleExpiry(op.expiresAt);
@@ -6153,7 +6386,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
           completedAt = finalMonitoring.observedAt;
           durable(`${transaction}/timeweb-monitor-readback.json`, finalMonitoring.provider, true);
         }
-      } else if (!scheduleWaiver && !invitations) {
+      } else if (!scheduleWaiver && !invitations && !locationCourts) {
         const finalMonitoring = validateMonitoring(transaction, profile, {
           fresh: schedule || appOnly,
         });
@@ -6172,17 +6405,21 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
             ? validateJoinObservation
             : invitations
               ? validateGameInvitationsDirectObservation
-              : cupSupport
-                ? validateCupSupportDirectObservation
-                : validateScheduleDirectObservation)(
+              : locationCourts
+                ? validateLocationCourtsDirectObservation
+                : cupSupport
+                  ? validateCupSupportDirectObservation
+                  : validateScheduleDirectObservation)(
             {
               schema: join
                 ? 'PHUB_TIMEWEB_JOIN_DORMANT_OBSERVATION_V1'
                 : invitations
                   ? GAME_INVITATIONS_ACTIVATION.observation
-                  : cupSupport
-                    ? CUP_SUPPORT_DIRECT_OBSERVATION
-                    : SCHEDULE_DIRECT_OBSERVATION,
+                  : locationCourts
+                    ? LOCATION_COURTS_ACTIVATION.observation
+                    : cupSupport
+                      ? CUP_SUPPORT_DIRECT_OBSERVATION
+                      : SCHEDULE_DIRECT_OBSERVATION,
               operationSha256: plan.operationSha256,
               planSha256,
               candidateSha: op.candidateSha,
@@ -6274,7 +6511,7 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
             terminal === 'SUCCESS' ? plan.candidate[service] : plan.previous[service],
           );
         attestRunningEnv(terminal !== 'SUCCESS');
-        if (invitations) attestDatabase(plan.backup);
+        if (invitations || locationCourts) attestDatabase(plan.backup);
         if (terminal === 'SUCCESS' && swapsSecrets) {
           if (join)
             validateJoinObservation(
@@ -6333,6 +6570,13 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
                 plan,
                 planSha256,
               );
+            if (locationCourts)
+              validateLocationCourtsDirectObservation(
+                parseStrictJson(read(`${transaction}/observation.json`)),
+                op,
+                plan,
+                planSha256,
+              );
             if (station) {
               attestStationForward({ full: true, database: true });
               validateStationObservation(
@@ -6344,10 +6588,10 @@ async function runApiWebOperation({ mode, op, opBytes, config, terminalWithoutLo
             }
             for (const [file, key] of [
               ['observation.json', 'observationSha256'],
-              ...(!stationDirect && !invitations && !cupPilot
+              ...(!stationDirect && !invitations && !cupPilot && !locationCourts
                 ? [['timeweb-monitor-readback.json', 'providerReadbackSha256']]
                 : []),
-              ...(!station && !invitations && !cupPilot
+              ...(!station && !invitations && !cupPilot && !locationCourts
                 ? [['alert-test-readback.json', 'alertReadbackSha256']]
                 : []),
             ])
