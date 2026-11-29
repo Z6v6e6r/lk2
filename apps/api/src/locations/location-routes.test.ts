@@ -136,7 +136,7 @@ describe('user location routes', () => {
     expect(list.json()).toMatchObject({
       items: [{ id: locationId, title: 'Нагатинская', address, courtCount: 6, coverImageUrl }],
     });
-    const [station] = list.json().items;
+    const [station] = list.json<{ items: readonly Record<string, unknown>[] }>().items;
     if (address) {
       expect(station).toMatchObject({
         panoramicCourtsCount: 4,
