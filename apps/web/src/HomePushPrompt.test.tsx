@@ -48,7 +48,14 @@ describe('Home push invitation', () => {
   it('checks silently and enables only on a click; closes after successful registration', async () => {
     const api = gateway();
     render(<HomePushPrompt gateway={api} clientPlatform="web" />);
-    expect(await screen.findByRole('dialog', { name: 'Включите уведомления' })).toBeVisible();
+    const dialog = await screen.findByRole('dialog', { name: 'Включите уведомления' });
+    expect(dialog).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription('Получайте уведомления на этом устройстве.');
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Игры',
+      'Записи на корт',
+      'Сообщения',
+    ]);
     expect(enableWebPush).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Включить уведомления' }));
     expect(enableWebPush).toHaveBeenCalledWith(
@@ -100,6 +107,8 @@ describe('Home push invitation', () => {
     render(<HomePushPrompt gateway={gateway()} clientPlatform="web" />);
     expect(await screen.findByRole('dialog')).toHaveTextContent(text);
     expect(screen.queryByRole('button', { name: 'Включить уведомления' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Понятно' })).toBeVisible();
   });
 
   it('keeps a failed registration visible and allows retry instead of claiming success', async () => {
@@ -129,6 +138,17 @@ describe('Home push invitation', () => {
     expect(api.getWebPushConfiguration).not.toHaveBeenCalled();
     expect(getWebPushBrowserState).not.toHaveBeenCalled();
     expect(enableWebPush).not.toHaveBeenCalled();
+    rerender(
+      <HomePushPrompt
+        gateway={api}
+        clientPlatform="android"
+        devicePush={{ ...devicePush, busy: true }}
+      />,
+    );
+    const pendingButton = screen.getByRole('button', { name: 'Подключаем…' });
+    expect(pendingButton).toBeDisabled();
+    fireEvent.click(pendingButton);
+    expect(devicePush.enable).toHaveBeenCalledOnce();
     rerender(
       <HomePushPrompt
         gateway={api}
