@@ -198,6 +198,12 @@ GAME_INVITATIONS_0120_FRESH_POLICY = 'GAME_INVITATIONS_0120_INTEGRITY_ONLY_V1'
 GAME_INVITATIONS_0120_PREDECESSOR = 'dd73c7e02e81ad790f9c8c3ceb9f9ca988ad87a5-45820580791-1'
 GAME_INVITATIONS_0120_LEDGER = '70adb2cea831f5b5ad58a44c6fd0b18324dba914b3eab4a4fd3c7c723c9e70c6'
 GAME_INVITATIONS_0120_RESTORE_MESSAGE_SHA256 = '9970fdafc12b7fbcf7b02869c63642db3a34e47d47defded3373a36a316a5104'
+LOCATION_COURTS_0121_FRESH_SCHEMA = 'PHUB_TIMEWEB_LOCATION_COURTS_0121_FRESH_BACKUP_V1'
+LOCATION_COURTS_0121_FRESH_RECEIPT = 'PHUB_TIMEWEB_LOCATION_COURTS_0121_FRESH_DUMP_V1'
+LOCATION_COURTS_0121_FRESH_POLICY = 'LOCATION_COURTS_0121_INTEGRITY_ONLY_V1'
+LOCATION_COURTS_0121_PREDECESSOR = 'c9f1892b56ee49977e26525dfd82c60da9c17aaf-46234867765-1'
+LOCATION_COURTS_0121_LEDGER = 'af52b6141e571b017cbae1b049897bbdaf8b1d41747539bf19b74466790a4872'
+LOCATION_COURTS_0121_RESTORE_MESSAGE_SHA256 = '5c1cac6345c9e6e7173479c32b4e0b333f8a25abf32d54548de90f0aba20667d'
 WEB712_FRESH_SCHEMA = 'PHUB_TIMEWEB_WEB_712_FRESH_BACKUP_V1'
 WEB712_FRESH_RECEIPT = 'PHUB_TIMEWEB_WEB_712_FRESH_DUMP_V1'
 WEB712_FRESH_POLICY = 'WEB_712_INTEGRITY_ONLY_V1'
@@ -226,12 +232,20 @@ def is_game_invitations_0120_fresh(op):
     return op.get('schema') == GAME_INVITATIONS_0120_FRESH_SCHEMA
 
 
+def is_location_courts_0121_fresh(op):
+    return op.get('schema') == LOCATION_COURTS_0121_FRESH_SCHEMA
+
+
+def has_scoped_restore_window(op):
+    return is_game_invitations_0120_fresh(op) or is_location_courts_0121_fresh(op)
+
+
 def is_web712_fresh(op):
     return op.get('schema') == WEB712_FRESH_SCHEMA
 
 
 def is_integrity_only_fresh(op):
-    return (is_cup_support_fresh(op) or is_game_invitations_0120_fresh(op)
+    return (is_cup_support_fresh(op) or has_scoped_restore_window(op)
             or is_web712_fresh(op) or is_cup_replies_fresh(op))
 
 
@@ -256,6 +270,7 @@ def fresh_receipt_schema(op):
     if is_cup_replies_fresh(op): return CUP_REPLIES_FRESH_RECEIPT
     if is_web712_fresh(op): return WEB712_FRESH_RECEIPT
     if is_game_invitations_0120_fresh(op): return GAME_INVITATIONS_0120_FRESH_RECEIPT
+    if is_location_courts_0121_fresh(op): return LOCATION_COURTS_0121_FRESH_RECEIPT
     if is_cup_support_fresh(op): return CUP_SUPPORT_FRESH_RECEIPT
     if is_app_only_fresh(op): return APP_ONLY_FRESH_RECEIPT
     return CANONICAL_FRESH_RECEIPT if is_canonical_fresh(op) else FRESH_RECEIPT
@@ -264,6 +279,7 @@ def fresh_policy(op):
     if is_cup_replies_fresh(op): return CUP_REPLIES_FRESH_POLICY
     if is_web712_fresh(op): return WEB712_FRESH_POLICY
     if is_game_invitations_0120_fresh(op): return GAME_INVITATIONS_0120_FRESH_POLICY
+    if is_location_courts_0121_fresh(op): return LOCATION_COURTS_0121_FRESH_POLICY
     if is_cup_support_fresh(op): return CUP_SUPPORT_FRESH_POLICY
     if is_app_only_fresh(op): return APP_ONLY_POLICY
     return CANONICAL_FRESH_POLICY if is_canonical_fresh(op) else FRESH_POLICY
@@ -2239,10 +2255,10 @@ def validate_operation(value, now, file_sha, allow_expired=False):
              'APP_ONLY_OPERATION')
         if is_integrity_only_fresh(value):
             integrity_only_restore_reference(value)
-            if is_game_invitations_0120_fresh(value):
+            if has_scoped_restore_window(value):
                 decision=value['ownerRestoreDecision']
                 need(utc(decision['receivedAt']) <= utc(decision['openedAt']) <= now,
-                     'GAME_INVITATIONS_0120_RESTORE_WINDOW')
+                     integrity_only_restore_policy(value)[0]+'_RESTORE_WINDOW')
         elif is_app_only_fresh(value):
             ref = value['priorRestore']
             exact(ref,['releaseId','operationSha256','receiptSha256','terminalSha256'])
@@ -4105,7 +4121,8 @@ def app_only_backup_confirmation(op):
     action = 'FRESH_DUMP' if is_app_only_fresh(op) else 'VERIFY_RESTORE'
     api = op['expectedApi']['releaseId'][:12].upper()
     web = op['expectedWeb']['releaseId'][:12].upper()
-    suffix = ('_GAME_INVITATIONS_0120_NO_RESTORE' if is_game_invitations_0120_fresh(op)
+    suffix = ('_LOCATION_COURTS_0121_NO_RESTORE' if is_location_courts_0121_fresh(op)
+              else '_GAME_INVITATIONS_0120_NO_RESTORE' if is_game_invitations_0120_fresh(op)
               else '_CUP_REPLIES_NO_RESTORE' if is_cup_replies_fresh(op)
               else '_WEB_712_NO_RESTORE' if is_web712_fresh(op)
               else '_CUP_SUPPORT_NO_RESTORE' if is_cup_support_fresh(op) else '')
@@ -4278,6 +4295,9 @@ def integrity_only_restore_policy(op):
     if is_game_invitations_0120_fresh(op):
         return ('GAME_INVITATIONS_0120', GAME_INVITATIONS_0120_RESTORE_MESSAGE_SHA256,
                 GAME_INVITATIONS_0120_PREDECESSOR, 'game-invitations-0120-restore-waiver.txt')
+    if is_location_courts_0121_fresh(op):
+        return ('LOCATION_COURTS_0121', LOCATION_COURTS_0121_RESTORE_MESSAGE_SHA256,
+                LOCATION_COURTS_0121_PREDECESSOR, 'location-courts-0121-restore-waiver.txt')
     return ('CUP_SUPPORT', CUP_SUPPORT_RESTORE_MESSAGE_SHA256,
             CUP_SUPPORT_PREDECESSOR, 'cup-support-restore-waiver.txt')
 
@@ -4285,7 +4305,9 @@ def integrity_only_restore_policy(op):
 def integrity_only_restore_reference(op):
     name, message_sha, predecessor, _ = integrity_only_restore_policy(op)
     decision = op['ownerRestoreDecision']
-    scoped = is_game_invitations_0120_fresh(op)
+    scoped = has_scoped_restore_window(op)
+    scoped_ledger = (LOCATION_COURTS_0121_LEDGER if is_location_courts_0121_fresh(op)
+                     else GAME_INVITATIONS_0120_LEDGER)
     bound = is_web712_fresh(op) or is_cup_replies_fresh(op)
     previous_web = CUP_REPLIES_PREDECESSORS[1] if is_cup_replies_fresh(op) else predecessor
     time_field = 'receivedAt' if scoped else 'attestedAt'
@@ -4300,7 +4322,7 @@ def integrity_only_restore_reference(op):
          and 0 < utc(op['expiresAt']) - utc(decision['openedAt'] if scoped else decision[time_field]) <= 60 * 60
          and op['expectedApi']['releaseId'] == predecessor
          and op['expectedWeb']['releaseId'] == previous_web
-         and (not scoped or (op['expectedLedgerSha256'] == GAME_INVITATIONS_0120_LEDGER
+         and (not scoped or (op['expectedLedgerSha256'] == scoped_ledger
                              and decision['scopeSha256'] == fresh_owner_scope(op)))
          and (not bound or (op['expectedLedgerSha256'] == WEB712_LEDGER
                             and decision['scopeSha256'] == fresh_owner_scope(op))),
@@ -4320,16 +4342,18 @@ def fresh_restore_reference(op, as_of=None):
     return validate_prior_restore(op)
 
 
-def game_invitations_0120_restore_window(op):
-    window = strict(read_secure(ROOT/'operator/game-invitations-0120-restore-window.json'))
+def scoped_restore_window(op):
+    name, message_sha, _, filename = integrity_only_restore_policy(op)
+    need(has_scoped_restore_window(op), name+'_RESTORE_WINDOW')
+    window = strict(read_secure(ROOT/'operator'/filename.replace('-waiver.txt', '-window.json')))
     exact(window, ['schema','messageSha256','candidateSha','controllerTree','releaseId','receivedAt','openedAt','expiresAt'])
-    need(window['schema']=='PHUB_TIMEWEB_GAME_INVITATIONS_0120_RESTORE_WINDOW_V1'
-         and window['messageSha256']==GAME_INVITATIONS_0120_RESTORE_MESSAGE_SHA256
+    need(window['schema']=='PHUB_TIMEWEB_'+name+'_RESTORE_WINDOW_V1'
+         and window['messageSha256']==message_sha
          and window['candidateSha']==op['candidateSha'] and window['controllerTree']==op['controllerTree']
          and window['releaseId']==op['releaseId']
          and utc(window['receivedAt'])<=utc(window['openedAt'])
          and 0 < utc(window['expiresAt'])-utc(window['openedAt']) <= 3600,
-         'GAME_INVITATIONS_0120_RESTORE_WINDOW')
+         name+'_RESTORE_WINDOW')
     return window
 
 
@@ -4337,12 +4361,12 @@ def attest_integrity_only_restore_message(op):
     name, message_sha, _, filename = integrity_only_restore_policy(op)
     message = read_secure(ROOT/'operator'/filename)
     need(digest(message) == message_sha, name + '_RESTORE_MESSAGE')
-    if is_game_invitations_0120_fresh(op) and 'ownerRestoreDecision' in op:
-        window=game_invitations_0120_restore_window(op)
+    if has_scoped_restore_window(op) and 'ownerRestoreDecision' in op:
+        window=scoped_restore_window(op)
         need(window['expiresAt']==op['expiresAt']
              and window['receivedAt']==op['ownerRestoreDecision']['receivedAt']
              and window['openedAt']==op['ownerRestoreDecision']['openedAt'],
-             'GAME_INVITATIONS_0120_RESTORE_WINDOW_DRIFT')
+             name+'_RESTORE_WINDOW_DRIFT')
 
 
 def fresh_reference_file(op):
@@ -4361,7 +4385,8 @@ def fresh_policy_file(op):
 
 def prepare_app_only_backup(candidate, run, checkpoint):
     integrity_only = checkpoint in ('cup-support-integrity-only', 'game-invitations-0120-integrity-only',
-                                    'web-712-integrity-only', 'cup-replies-integrity-only')
+                                    'web-712-integrity-only', 'cup-replies-integrity-only',
+                                    'location-courts-0121-integrity-only')
     need(SHA.fullmatch(candidate) and re.fullmatch(r'[1-9][0-9]*',run)
          and (checkpoint=='-' or integrity_only or RELEASE.fullmatch(checkpoint)),
          'APP_ONLY_PREPARE_ARGUMENTS')
@@ -4385,7 +4410,8 @@ def prepare_app_only_backup(candidate, run, checkpoint):
     scope_sha=digest(encoded(rows))
     target=strict(source_query(SOURCE_CUTOVER_TARGET,pg['id']))
     need(target=={**LOCATION_PHOTO_DATABASE_TARGET,'inRecovery':False}, 'APP_ONLY_DATABASE_TARGET')
-    op={'schema': (GAME_INVITATIONS_0120_FRESH_SCHEMA if checkpoint == 'game-invitations-0120-integrity-only' else
+    op={'schema': (LOCATION_COURTS_0121_FRESH_SCHEMA if checkpoint == 'location-courts-0121-integrity-only' else
+                   GAME_INVITATIONS_0120_FRESH_SCHEMA if checkpoint == 'game-invitations-0120-integrity-only' else
                    WEB712_FRESH_SCHEMA if checkpoint == 'web-712-integrity-only' else
                    CUP_REPLIES_FRESH_SCHEMA if checkpoint == 'cup-replies-integrity-only' else
                    CUP_SUPPORT_FRESH_SCHEMA if integrity_only else
@@ -4426,8 +4452,8 @@ def prepare_app_only_backup(candidate, run, checkpoint):
     op['confirmation']=app_only_backup_confirmation(op)
     if is_web712_fresh(op) or is_cup_replies_fresh(op):
         op['ownerRestoreDecision']['scopeSha256']=fresh_owner_scope(op)
-    if is_game_invitations_0120_fresh(op):
-        window=game_invitations_0120_restore_window(op)
+    if has_scoped_restore_window(op):
+        window=scoped_restore_window(op)
         op['expiresAt']=window['expiresAt']
         decision=op['ownerRestoreDecision']
         del decision['attestedAt']
@@ -4455,6 +4481,7 @@ def fresh_lineage_phase(op):
     if is_cup_replies_fresh(op): return 'CUP_REPLIES_OWNER_DECISION_SEALED'
     if is_web712_fresh(op): return 'WEB_712_OWNER_DECISION_SEALED'
     if is_game_invitations_0120_fresh(op): return 'GAME_INVITATIONS_0120_OWNER_DECISION_SEALED'
+    if is_location_courts_0121_fresh(op): return 'LOCATION_COURTS_0121_OWNER_DECISION_SEALED'
     if is_cup_support_fresh(op): return 'CUP_SUPPORT_OWNER_DECISION_SEALED'
     if is_app_only_fresh(op): return 'APP_ONLY_LINEAGE_SEALED'
     if is_canonical_fresh(op): return 'CANONICAL_LINEAGE_SEALED'
