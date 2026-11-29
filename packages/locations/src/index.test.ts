@@ -45,6 +45,24 @@ const input: LocationProfileInput = {
 };
 
 describe('location profile contract', () => {
+  it('requires complete positive-or-zero court counts that match the total', () => {
+    const courtCounts = { panoramic: 4, single: 2, outdoor: 2 };
+    expect(
+      locationProfileInputSchema.parse({ ...input, courtCount: 8, courtCounts }),
+    ).toMatchObject({
+      courtCount: 8,
+      courtCounts,
+    });
+    for (const candidate of [
+      { courtCount: 7, courtCounts },
+      { courtCount: 6, courtCounts: { panoramic: 4, single: 2 } },
+      { courtCount: 6, courtCounts: { panoramic: 5, single: 2, outdoor: -1 } },
+      { courtCount: 1_000, courtCounts: { panoramic: 998, single: 1, outdoor: 1 } },
+    ]) {
+      expect(locationProfileInputSchema.safeParse({ ...input, ...candidate }).success).toBe(false);
+    }
+  });
+
   it('requires one cover and all publication-critical fields', () => {
     expect(locationProfileInputSchema.parse(input)).toEqual(input);
     expect(locationCompleteness(input)).toEqual({

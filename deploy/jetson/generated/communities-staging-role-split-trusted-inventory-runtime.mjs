@@ -29131,12 +29131,22 @@ var locationMediaAssetSchema = external_exports.object({
   sha256: external_exports.string().regex(/^[0-9a-f]{64}$/),
   createdAt: dateTime10
 }).strict();
+var courtCountSchema = external_exports.number().int().min(0).max(999);
+var locationCourtCountsSchema = external_exports.object({
+  panoramic: courtCountSchema,
+  single: courtCountSchema,
+  outdoor: courtCountSchema
+}).strict();
+function totalLocationCourts(counts) {
+  return counts.panoramic + counts.single + counts.outdoor;
+}
 var locationEditorialFields = {
   slug: external_exports.string().regex(/^[a-z0-9][a-z0-9-]{1,78}$/),
   title: external_exports.string().trim().min(1).max(120),
   shortTitle: nullableText(80),
   city: nullableText(120),
-  courtCount: external_exports.number().int().min(0).max(999),
+  courtCount: courtCountSchema,
+  courtCounts: locationCourtCountsSchema.optional(),
   address: nullableText(500),
   latitude: external_exports.number().min(-90).max(90).nullable(),
   longitude: external_exports.number().min(-180).max(180).nullable(),
@@ -29153,6 +29163,13 @@ var locationEditorialFields = {
   sortOrder: external_exports.number().int().min(0).max(9999)
 };
 var locationProfileInputSchema = external_exports.object(locationEditorialFields).strict().superRefine((value, context) => {
+  if (value.courtCounts && totalLocationCourts(value.courtCounts) !== value.courtCount) {
+    context.addIssue({
+      code: "custom",
+      path: ["courtCount"],
+      message: "courtCount must equal the sum of the counts by type"
+    });
+  }
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: value.timezone }).format();
   } catch {

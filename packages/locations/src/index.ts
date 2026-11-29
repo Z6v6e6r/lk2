@@ -150,12 +150,28 @@ export const locationMediaAssetSchema = z
   .strict();
 export type LocationMediaAsset = z.infer<typeof locationMediaAssetSchema>;
 
+const courtCountSchema = z.number().int().min(0).max(999);
+
+export const locationCourtCountsSchema = z
+  .object({
+    panoramic: courtCountSchema,
+    single: courtCountSchema,
+    outdoor: courtCountSchema,
+  })
+  .strict();
+export type LocationCourtCounts = z.infer<typeof locationCourtCountsSchema>;
+
+export function totalLocationCourts(counts: LocationCourtCounts): number {
+  return counts.panoramic + counts.single + counts.outdoor;
+}
+
 const locationEditorialFields = {
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}$/),
   title: z.string().trim().min(1).max(120),
   shortTitle: nullableText(80),
   city: nullableText(120),
-  courtCount: z.number().int().min(0).max(999),
+  courtCount: courtCountSchema,
+  courtCounts: locationCourtCountsSchema.optional(),
   address: nullableText(500),
   latitude: z.number().min(-90).max(90).nullable(),
   longitude: z.number().min(-180).max(180).nullable(),
@@ -179,6 +195,13 @@ export const locationProfileInputSchema = z
   .object(locationEditorialFields)
   .strict()
   .superRefine((value, context) => {
+    if (value.courtCounts && totalLocationCourts(value.courtCounts) !== value.courtCount) {
+      context.addIssue({
+        code: 'custom',
+        path: ['courtCount'],
+        message: 'courtCount must equal the sum of the counts by type',
+      });
+    }
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: value.timezone }).format();
     } catch {

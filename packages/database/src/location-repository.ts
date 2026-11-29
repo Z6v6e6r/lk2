@@ -2,6 +2,7 @@ import {
   LOCATION_PROFILE_CHANGED_EVENT,
   locationAdminViewSchema,
   locationCompleteness,
+  locationCourtCountsSchema,
   locationProfileInputSchema,
   type LocationAdminView,
   type LocationProfileInput,
@@ -62,6 +63,9 @@ interface LocationRow extends QueryResultRow {
   readonly short_title: string | null;
   readonly city: string | null;
   readonly court_count: number;
+  readonly panoramic_court_count: number | null;
+  readonly single_court_count: number | null;
+  readonly outdoor_court_count: number | null;
   readonly address: string | null;
   readonly latitude: string | number | null;
   readonly longitude: string | number | null;
@@ -86,6 +90,7 @@ interface CommandRow extends QueryResultRow {
   readonly command_type: 'CREATE' | 'UPDATE';
   readonly request_hash: string;
   readonly result_payload: unknown;
+  readonly result_court_counts: unknown;
 }
 
 interface RevisionRow extends QueryResultRow {
@@ -102,6 +107,7 @@ interface RecommendationPhotoRow extends QueryResultRow {
 
 const LOCATION_COLUMNS = `
   id, slug, title, short_title, city, court_count, address,
+  panoramic_court_count, single_court_count, outdoor_court_count,
   latitude, longitude, timezone, metro_name, metro_distance_meters,
   phone_e164, working_hours, amenities, gallery, publication_status,
   show_on_home, sort_order, version, created_at, updated_at, published_at, archived_at
@@ -122,6 +128,15 @@ function mapLocation(row: LocationRow): LocationAdminView {
     shortTitle: row.short_title,
     city: row.city,
     courtCount: row.court_count,
+    ...(row.panoramic_court_count == null
+      ? {}
+      : {
+          courtCounts: {
+            panoramic: row.panoramic_court_count,
+            single: row.single_court_count,
+            outdoor: row.outdoor_court_count,
+          },
+        }),
     address: row.address,
     latitude: row.latitude === null ? null : Number(row.latitude),
     longitude: row.longitude === null ? null : Number(row.longitude),
@@ -260,7 +275,7 @@ async function currentCommand(
 ): Promise<CommandRow | undefined> {
   return queryOne<CommandRow>(
     client,
-    `select command_type, request_hash, result_payload
+    `select command_type, request_hash, result_payload, result_court_counts
        from locations.admin_commands
       where tenant_id = $1 and actor_user_id = $2 and idempotency_key = $3
       for update`,
@@ -277,9 +292,13 @@ function replayCommand(
   if (command.command_type !== commandType || command.request_hash !== requestHash) {
     return { outcome: 'idempotency_conflict' };
   }
+  const location = locationAdminViewSchema.parse(command.result_payload);
+  if (command.result_court_counts != null) {
+    location.courtCounts = locationCourtCountsSchema.parse(command.result_court_counts);
+  }
   return {
     outcome: 'applied',
-    location: locationAdminViewSchema.parse(command.result_payload),
+    location,
     replayed: true,
   };
 }
@@ -314,6 +333,8 @@ function auditMetadata(location: LocationAdminView): Record<string, unknown> {
     publicationStatus: location.publicationStatus,
     showOnHome: location.showOnHome,
     completenessPercent: location.completeness.percent,
+    courtCount: location.courtCount,
+    courtCounts: location.courtCounts,
     recommendationPhotos: location.recommendationPhotos ?? [],
   };
 }
@@ -380,6 +401,9 @@ function commandPayload(input: LocationProfileInput): readonly unknown[] {
     input.publicationStatus,
     input.showOnHome,
     input.sortOrder,
+    input.courtCounts?.panoramic ?? null,
+    input.courtCounts?.single ?? null,
+    input.courtCounts?.outdoor ?? null,
   ];
 }
 
@@ -402,11 +426,12 @@ async function storeCommand(
     readonly location: LocationAdminView;
   },
 ): Promise<void> {
+  const { courtCounts, ...legacyResult } = input.location;
   await client.query(
     `insert into locations.admin_commands (
        tenant_id, actor_user_id, idempotency_key, command_type,
-       request_hash, location_id, result_version, result_payload
-     ) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+       request_hash, location_id, result_version, result_payload, result_court_counts
+     ) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)`,
     [
       input.tenantId,
       input.actorUserId,
@@ -415,7 +440,8 @@ async function storeCommand(
       input.requestHash,
       input.location.id,
       input.location.version,
-      JSON.stringify(input.location),
+      JSON.stringify(legacyResult),
+      courtCounts ? JSON.stringify(courtCounts) : null,
     ],
   );
 }
@@ -510,10 +536,11 @@ export function createLocationRepository(pool: Pool): LocationRepository {
              tenant_id, slug, title, short_title, city, court_count, address,
              latitude, longitude, timezone, metro_name, metro_distance_meters,
              phone_e164, working_hours, amenities, gallery, publication_status,
-             show_on_home, sort_order, created_by, updated_by, published_at, archived_at
+             show_on_home, sort_order, panoramic_court_count, single_court_count,
+             outdoor_court_count, created_by, updated_by, published_at, archived_at
            ) values (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-             $13, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19, $20, $20,
+             $13, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19, $20, $21, $22, $23, $23,
              case when $17 = 'PUBLISHED' then now() else null end,
              case when $17 = 'ARCHIVED' then now() else null end
            ) returning ${LOCATION_COLUMNS}`,
@@ -584,7 +611,10 @@ export function createLocationRepository(pool: Pool): LocationRepository {
         if (!(await recommendationMediaValid(client, input.tenantId, recommendationPhotos))) {
           return { outcome: 'media_invalid' };
         }
-        const values = commandPayload(input.profile);
+        const courtCounts =
+          input.profile.courtCounts ??
+          (input.profile.courtCount === previous.courtCount ? previous.courtCounts : undefined);
+        const values = commandPayload({ ...input.profile, courtCounts });
         const updated = await queryOne<LocationRow>(
           client,
           `update locations.profiles set
@@ -593,11 +623,12 @@ export function createLocationRepository(pool: Pool): LocationRepository {
              metro_name = $12, metro_distance_meters = $13, phone_e164 = $14,
              working_hours = $15::jsonb, amenities = $16::jsonb, gallery = $17::jsonb,
              publication_status = $18, show_on_home = $19, sort_order = $20,
-             version = version + 1, updated_by = $21, updated_at = now(),
+             panoramic_court_count = $21, single_court_count = $22, outdoor_court_count = $23,
+             version = version + 1, updated_by = $24, updated_at = now(),
              published_at = case
                when $18 = 'PUBLISHED' then coalesce(published_at, now()) else null end,
              archived_at = case when $18 = 'ARCHIVED' then coalesce(archived_at, now()) else null end
-           where tenant_id = $1 and id = $2 and version = $22
+           where tenant_id = $1 and id = $2 and version = $25
            returning ${LOCATION_COLUMNS}`,
           [input.tenantId, input.locationId, ...values, input.actorUserId, input.expectedVersion],
         );

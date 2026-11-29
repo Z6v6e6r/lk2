@@ -56,6 +56,48 @@ function mediaAsset(id: string) {
   };
 }
 
+describe('LocationsWorkspace court counts', () => {
+  it('keeps a legacy total until the operator enters types and saves their sum', async () => {
+    const station = location('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Терехово');
+    const courtCounts = { panoramic: 4, single: 2, outdoor: 2 };
+    const updated = { ...station, courtCount: 8, courtCounts, version: 4 };
+    const updateLocation = vi.fn().mockResolvedValue(updated);
+    const client = {
+      listLocations: vi
+        .fn()
+        .mockResolvedValueOnce({ items: [station] })
+        .mockResolvedValue({
+          items: [updated],
+        }),
+      updateLocation,
+    } as unknown as NotificationAdminClient;
+    render(<LocationsWorkspace client={client} />);
+
+    fireEvent.click((await screen.findByText('Терехово')).closest('button')!);
+    expect(screen.getByText(/Ранее указано всего — 4/)).toBeVisible();
+    const panoramic = screen.getByRole('spinbutton', { name: 'Панорамик' });
+    expect(panoramic).toHaveValue(null);
+    fireEvent.change(panoramic, { target: { value: '4' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Сингл' }), {
+      target: { value: '2' },
+    });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Открытый' }), {
+      target: { value: '2' },
+    });
+    expect(screen.getByText('Всего кортов — 8')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+    await waitFor(() =>
+      expect(updateLocation).toHaveBeenCalledWith(
+        station.id,
+        station.version,
+        expect.objectContaining({ courtCount: 8, courtCounts }),
+      ),
+    );
+    expect(await screen.findByText('Москва · Панорамик: 4 · Сингл: 2 · Открытый: 2')).toBeVisible();
+  });
+});
+
 describe('LocationsWorkspace gallery uploads', () => {
   it('adds the stable PadlHub media URL to a new gallery row after computer upload', async () => {
     const mediaUrl =
