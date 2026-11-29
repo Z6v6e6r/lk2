@@ -569,6 +569,20 @@ const web721Fixture =
 `;
 
 describe('closed Web rollout of #721', () => {
+  it('keeps the #721 Web application and compatibility inputs at the reviewed source', () => {
+    scenario(
+      web721Fixture +
+        `
+    const {execFileSync}=await import('node:child_process');
+    const product='9f0221c9f4ef81acd619c25c4b268708f461c063';
+    execFileSync('git',['merge-base','--is-ancestor',product,current.runtimeSource]);
+    const paths=['apps/web','packages/api-sdk','packages/api-contracts','packages/ui',
+      'packages/auth','packages/viva-client-adapter','contracts/openapi','package.json','package-lock.json'];
+    assert.equal(execFileSync('git',['diff','--name-only',product,current.runtimeSource,'--',...paths],{encoding:'utf8'}),'');
+  `,
+    );
+  });
+
   it('accepts the deployed API response shape without the four optional station fields', () => {
     scenario(
       web721Fixture +

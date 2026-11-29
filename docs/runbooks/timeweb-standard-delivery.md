@@ -2405,10 +2405,11 @@ read-only available slots for Seliger through LK1.
 Use `PHUB_TIMEWEB_CRITICAL_WEB_721_OPERATION_V1` with the installed controller's
 `--critical-web`, `--critical-web-recover` and `--critical-web-reconcile` entries. The profile pins
 the production API and rollback Web to their exact `c9f1892b56ee…-46234867765-1` release and OCI
-digests, and the original product source to the #721 merge `9f0221c9f4ef…`. The only admitted
-changes beyond that anchor are regular modifications of this runbook, the critical Web
-controller and its tests. The merged successor must be exact current `main` with full,
-first-attempt push CI and canonical same-run immutable publication.
+digests. The application Web and its API contract match the #721 merge `9f0221c9f4ef…`.
+The reviewed source anchor is `7976243a38c2…`, which also contains #720's controller changes.
+The only admitted changes beyond that anchor are regular modifications of this runbook, the
+critical Web controller and its tests. The merged successor must be exact current `main` with
+full, first-attempt push CI and canonical same-run immutable publication.
 
 The Web wizard handles optional address and court-type metadata and falls back to the total
 court count from the installed API. The candidate API reads columns requiring migration

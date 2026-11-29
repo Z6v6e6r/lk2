@@ -98,9 +98,10 @@ export const WEB721_COMPATIBILITY = Object.freeze({
     'ghcr.io/z6v6e6r/phub-api@sha256:47145d65808dbd26677e887acb8228a0b3a3758b5a683a5cb9c4f1b2b3054aa1',
   webImage:
     'ghcr.io/z6v6e6r/phub-web@sha256:d79fe05a332756b0655f004921ca930665384f42612ecdd394ba0612119133bb',
-  runtimeSource: '9f0221c9f4ef81acd619c25c4b268708f461c063',
-  runtimeTree: 'f470061e6d2781c2b80f29b83a4be973b10adef3',
-  runtimeDeltaSha256: '328b3e51f322cce5200880f2a75e09a7031438ccc1a21b5434cfea2aa2e305b7',
+  // #720 changed release tooling after #721; application Web and its API contract are identical.
+  runtimeSource: '7976243a38c21951af6ae465aae58b14298063b2',
+  runtimeTree: 'ab3adf9f63d89bff473b6ecafa9452aa944a5bd3',
+  runtimeDeltaSha256: 'c58768fa77916449b5f9c9f14af14876dc13f4f684d45d605cd0f2d0d971d299',
 });
 const WEB721_CONTROLLER_FILES = new Set([
   'scripts/timeweb-critical-web.js',
