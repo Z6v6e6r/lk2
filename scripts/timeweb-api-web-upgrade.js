@@ -286,7 +286,7 @@ const CUP_REPLIES_FILES = '/etc/phub/timeweb-cup-replies';
 const CUP_REPLIES_MOUNT = '/run/phub/cup-replies';
 const CUP_REPLIES_COMPOSE = 'cup-replies.compose.json';
 const CUP_REPLIES_SOURCE_SHA256 =
-  '14cd1ca70036af4cc2533ea85c519dca9b2e5acdb6839b1bae8676e8ac3713f8';
+  '93e42853fecf4f367f09c71c2ed4ab024ab8f56d24a191fc4bf25cf4006a45e4';
 const isCupRepliesPilot = (value) =>
   value?.schema === APP_ONLY_OPERATION && Object.hasOwn(value, 'cupReplies');
 const isCupSupportOperation = (value) => value?.schema === CUP_SUPPORT_OPERATION;
