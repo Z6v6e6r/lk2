@@ -279,6 +279,10 @@ physical('location photo 0102 closed profile on disposable PostgreSQL 16', () =>
         ).rows[0]?.count,
       ).toBe(105);
 
+      // Background ANALYZE can acquire a conflicting lock just after the fixture
+      // migrator inserts 105 ledger rows. This database belongs to the test.
+      await target.query('alter table public.schema_migrations set (autovacuum_enabled = false)');
+
       for (const relation of [
         'notifications.scenarios',
         'notifications.scenario_versions',
