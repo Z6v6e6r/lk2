@@ -19,6 +19,16 @@ const EXTERNAL_GAME_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const commandSchema = z.discriminatedUnion('command', [
   z
     .object({
+      command: z.literal('READ_PAID_JOIN_SETTLEMENT'),
+      clientId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      exerciseId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      bookingId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      transactionId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      amountMinor: z.number().int().positive().safe(),
+    })
+    .strict(),
+  z
+    .object({
       command: z.enum(['JOIN_GAME', 'JOIN_WAITLIST']),
       invitationId: z.string().uuid().optional(),
     })
@@ -110,7 +120,8 @@ export function registerLegacyGameRosterBridgeRoutes(
     readonly rosterRepository?: Pick<
       GameRosterRepository,
       'join' | 'joinWaitlist' | 'confirmPayment'
-    >;
+    > &
+      Partial<Pick<GameRosterRepository, 'readLegacyJoinSettlement'>>;
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
@@ -239,6 +250,54 @@ export function registerLegacyGameRosterBridgeRoutes(
           'LEGACY_GAME_NOT_MAPPED',
           'Игра ещё не перенесена в канонический контур.',
         );
+      }
+      if (parsed.data.command === 'READ_PAID_JOIN_SETTLEMENT') {
+        const { clientId, exerciseId, bookingId, transactionId, amountMinor } = parsed.data;
+        if (actor.clientId !== clientId || bookingId === transactionId) {
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_PAYMENT_ACTOR_MISMATCH',
+            'Платёж не соответствует исходной записи.',
+          );
+        }
+        if (!options.rosterRepository.readLegacyJoinSettlement) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_PAID_JOIN_UNAVAILABLE',
+            'Сверка оплаты участия временно недоступна.',
+          );
+        }
+        const settlement = await options.rosterRepository.readLegacyJoinSettlement({
+          tenantId,
+          gameId: resolved.context.gameId,
+          actorUserId: resolved.context.userId,
+          exerciseId,
+          bookingId,
+          transactionId,
+          amountMinor,
+        });
+        if (settlement.state === 'CONFLICT') {
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_PAYMENT_EVIDENCE_CONFLICT',
+            'Данные подтверждения оплаты противоречат исходной записи.',
+          );
+        }
+        return reply.status(200).send({
+          ...settlement,
+          clientId,
+          legacyGameId: externalGameId,
+          exerciseId,
+          bookingId,
+          transactionId,
+          amountMinor,
+        });
       }
       if (
         parsed.data.command === 'CONFIRM_PAYMENT' &&
