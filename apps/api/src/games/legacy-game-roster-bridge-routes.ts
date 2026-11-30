@@ -218,7 +218,14 @@ export function registerLegacyGameRosterBridgeRoutes(
         }
         throw error;
       }
-      if (actor.tenantKey !== tenantKey) {
+      const resolved = await options.contextRepository.resolve({
+        tenantId,
+        providerTenantKey: actor.tenantKey,
+        issuer: actor.issuer,
+        subject: actor.subject,
+        externalGameId,
+      });
+      if (resolved.outcome === 'provider_tenant_mismatch') {
         return sendApiError(
           request,
           reply,
@@ -227,12 +234,6 @@ export function registerLegacyGameRosterBridgeRoutes(
           'Сессия относится к другой организации.',
         );
       }
-      const resolved = await options.contextRepository.resolve({
-        tenantId,
-        issuer: actor.issuer,
-        subject: actor.subject,
-        externalGameId,
-      });
       if (resolved.outcome === 'actor_not_linked') {
         return sendApiError(
           request,

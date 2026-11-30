@@ -36,6 +36,7 @@ it.skipIf(!connectionString)(
     const rivalId = randomUUID();
     const organizerId = randomUUID();
     const tenantKey = 'join-verify-' + tenantId.slice(0, 8);
+    const providerTenantKey = 'viva-fixture-' + tenantId.slice(0, 8);
     const legacyGameId = 'fixture-legacy-game';
     const issuer = 'https://identity.example.invalid/fixture';
     const phone = '+79990000001';
@@ -68,7 +69,7 @@ it.skipIf(!connectionString)(
           return Promise.resolve({
             issuer,
             subject: rival ? 'fixture-rival' : 'fixture-owner',
-            tenantKey,
+            tenantKey: bearer === 'Bearer fixture-wrong-tenant' ? tenantKey : providerTenantKey,
             clientId: rival ? 'fixture-viva-rival' : clientId,
             phoneNorm: rival ? '79990000002' : '79990000001',
             authorizedParty: 'fixture',
@@ -101,7 +102,7 @@ it.skipIf(!connectionString)(
       await withTenantTransaction(pool, tenantId, async (db) => {
         await db.query(
           "insert into integration.identity_provider_bindings(tenant_id,provider,provider_tenant_key) values($1,'VIVA',$2)",
-          [tenantId, tenantKey],
+          [tenantId, providerTenantKey],
         );
         await db.query(
           "insert into identity.users(tenant_id,id,status) select $1,id,'ACTIVE' from unnest($2::uuid[]) id",
@@ -187,6 +188,9 @@ it.skipIf(!connectionString)(
         );
       });
 
+      const rejected = await call(read, { ...auth, authorization: 'Bearer fixture-wrong-tenant' });
+      expect(rejected.statusCode).toBe(403);
+      expect(rejected.json()).toMatchObject({ code: 'LEGACY_TENANT_ACCESS_DENIED' });
       expect((await call(read)).json()).toEqual({ ...binding, legacyGameId, state: 'PENDING' });
       const callback = {
         command: 'CONFIRM_PAYMENT',
