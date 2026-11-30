@@ -29,7 +29,7 @@ it.skipIf(!connectionString)(
   async () => {
     const pool = new Pool({ connectionString, max: 6 });
     const roster = createGameRosterRepository(pool);
-    const app = Fastify({ genReqId: randomUUID });
+    const app = Fastify({ genReqId: () => randomUUID() });
     const tenantId = randomUUID();
     const gameId = randomUUID();
     const playerId = randomUUID();
@@ -148,7 +148,7 @@ it.skipIf(!connectionString)(
         requestHash: createHash('sha256').update(operationId).digest('hex'),
         expectedRevision: 1,
         reservationTtlSeconds: 600,
-        subscriptionInstanceId: null,
+        subscriptionInstanceId: 'fixture-subscription',
         price: {
           amountMinor,
           currency: 'RUB',
