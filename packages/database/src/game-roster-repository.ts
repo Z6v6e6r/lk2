@@ -158,7 +158,22 @@ export interface PromoteGameWaitlistInput extends ProcessCommandInput {
   readonly waitlistEntryId: string;
 }
 
+export interface LegacyJoinSettlementInput {
+  readonly tenantId: string;
+  readonly gameId: string;
+  readonly actorUserId: string;
+  readonly exerciseId: string;
+  readonly bookingId: string;
+  readonly transactionId: string;
+  readonly amountMinor: number;
+}
+
+export type LegacyJoinSettlement =
+  | { readonly state: 'PENDING' | 'CONFLICT' }
+  | { readonly state: 'CONFIRMED'; readonly reservationId: string };
+
 export interface GameRosterRepository {
+  readLegacyJoinSettlement(input: LegacyJoinSettlementInput): Promise<LegacyJoinSettlement>;
   join(input: GameRosterUserCommandInput): Promise<GameRosterCommandResult>;
   beginPaidJoin(input: BeginPaidJoinInput): Promise<BeginPaidJoinResult>;
   getPaidJoinAttempt(input: GameRosterOperationInput): Promise<PaidJoinAttemptView | null>;
@@ -2443,6 +2458,54 @@ export function createGameRosterRepository(
           state: 'FAILED' as const,
           reservationState: reservation ? ('CANCELLED' as const) : null,
           transitioned: true,
+        };
+      });
+    },
+
+    readLegacyJoinSettlement(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const row = await queryOne<{
+          reservation_id: string | null;
+          exact: boolean | null;
+          actor_has_applied_payment: boolean;
+        }>(
+          client,
+          `select e.reservation_id,
+                  (e.game_id = $2 and e.user_id = $3 and e.provider_exercise_id = $4
+                   and e.provider_booking_id = $5 and e.amount_minor = $7 and e.currency = 'RUB'
+                   and e.resolution = 'APPLIED'
+                   and r.state = 'CONFIRMED' and r.payment_state = 'PAID'
+                   and p.role = 'PLAYER' and p.state = 'ACTIVE' and p.payment_state = 'PAID') as exact,
+                  exists (select 1 from games.payment_confirmation_evidence other
+                     where other.tenant_id = $1 and other.game_id = $2 and other.user_id = $3
+                       and other.provider = 'VIVA' and other.provider_booking_id = $5
+                       and other.resolution = 'APPLIED') as actor_has_applied_payment
+             from (select 1) probe
+             left join games.payment_confirmation_evidence e
+               on e.tenant_id = $1 and e.game_id = $2 and e.user_id = $3 and e.provider = 'VIVA'
+              and e.provider_operation_type = 'TRANSACTION' and e.provider_operation_id = $6
+             left join games.seat_reservations r
+               on r.tenant_id = e.tenant_id and r.game_id = e.game_id and r.id = e.reservation_id
+              and r.user_id = e.user_id and r.eligibility_decision_id = e.eligibility_decision_id
+             left join games.participations p
+               on p.tenant_id = e.tenant_id and p.game_id = e.game_id and p.id = e.participation_id
+              and p.user_id = e.user_id and p.eligibility_decision_id = e.eligibility_decision_id`,
+          [
+            input.tenantId,
+            input.gameId,
+            input.actorUserId,
+            input.exerciseId,
+            input.bookingId,
+            input.transactionId,
+            input.amountMinor,
+          ],
+        );
+        if (row?.exact && row.reservation_id) {
+          return { state: 'CONFIRMED', reservationId: row.reservation_id };
+        }
+        return {
+          state:
+            row && !row.reservation_id && !row.actor_has_applied_payment ? 'PENDING' : 'CONFLICT',
         };
       });
     },
