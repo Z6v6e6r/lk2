@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 import type {
   GameRosterCommandErrorCode,
+  GameRosterCommandResult,
   GameRosterRepository,
   LegacyGameRosterBridgeRepository,
 } from '@phub/database';
@@ -69,6 +70,7 @@ const PUBLIC_ERROR_MESSAGES: Partial<Record<GameRosterCommandErrorCode, string>>
   LEVEL_POLICY_MISCONFIGURED: 'Правило допуска временно настроено некорректно.',
   GAME_NOT_CONFIRMABLE: 'Участие уже нельзя подтвердить.',
   GAME_PAYMENT_EVIDENCE_CONFLICT: 'Данные подтверждения оплаты противоречат сохранённым.',
+  GAME_PAYMENT_REQUIRED: 'Для записи требуется подтверждённая оплата.',
   GAME_PAYMENT_MODE_MISMATCH: 'Платёж не соответствует способу оплаты игры.',
   GAME_PAYMENT_SNAPSHOT_MISSING: 'Не найдено исходное решение о допуске.',
   GAME_RESERVATION_EXPIRED: 'Срок резерва места истёк.',
@@ -109,7 +111,7 @@ export function registerLegacyGameRosterBridgeRoutes(
     readonly contextRepository?: LegacyGameRosterBridgeRepository;
     readonly rosterRepository?: Pick<
       GameRosterRepository,
-      'join' | 'joinWaitlist' | 'confirmPayment'
+      'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
     >;
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
@@ -267,65 +269,63 @@ export function registerLegacyGameRosterBridgeRoutes(
           'legacy payment evidence arrived without provider exercise binding',
         );
       }
-      const result =
-        parsed.data.command === 'CONFIRM_PAYMENT'
-          ? await options.rosterRepository.confirmPayment({
-              tenantId,
-              actorUserId: resolved.context.userId,
-              gameId: resolved.context.gameId,
-              idempotencyKey: commandIdempotencyKey,
-              requestHash: requestHash({
-                command: parsed.data.command,
-                gameId: resolved.context.gameId,
-                externalGameId,
-                reservationId: parsed.data.reservationId,
-                evidence: parsed.data.evidence,
-              }),
-              correlationId: request.id,
-              reservationId: parsed.data.reservationId,
-              evidence: {
-                provider: parsed.data.evidence.provider,
-                operationType: parsed.data.evidence.operationType,
-                operationId: parsed.data.evidence.operationId,
-                bookingId: parsed.data.evidence.bookingId,
-                ...(parsed.data.evidence.exerciseId
-                  ? { exerciseId: parsed.data.evidence.exerciseId }
-                  : {}),
-                clientPhoneE164: parsed.data.evidence.clientPhoneE164,
-                evidenceHash: requestHash({
-                  command: parsed.data.command,
-                  gameId: resolved.context.gameId,
-                  externalGameId,
-                  reservationId: parsed.data.reservationId,
-                  evidence: parsed.data.evidence,
-                }),
-                verifiedAt: parsed.data.evidence.verifiedAt,
-                verifiedBy: 'LEGACY_NODE_RED',
-                ...(parsed.data.evidence.amountMinor === undefined
-                  ? {}
-                  : { amountMinor: parsed.data.evidence.amountMinor }),
-                ...(parsed.data.evidence.currency
-                  ? { currency: parsed.data.evidence.currency }
-                  : {}),
-              },
-            })
-          : await options.rosterRepository[
-              parsed.data.command === 'JOIN_GAME' ? 'join' : 'joinWaitlist'
-            ]({
-              tenantId,
-              actorUserId: resolved.context.userId,
-              gameId: resolved.context.gameId,
-              idempotencyKey: commandIdempotencyKey,
-              requestHash: requestHash({
-                command: parsed.data.command,
-                gameId: resolved.context.gameId,
-                externalGameId,
-                ...(parsed.data.invitationId ? { invitationId: parsed.data.invitationId } : {}),
-              }),
-              correlationId: request.id,
-              expectedRevision: resolved.context.gameRevision,
-              ...(parsed.data.invitationId ? { invitationId: parsed.data.invitationId } : {}),
-            });
+      const actorInput = {
+        tenantId,
+        actorUserId: resolved.context.userId,
+        gameId: resolved.context.gameId,
+        idempotencyKey: commandIdempotencyKey,
+        correlationId: request.id,
+      };
+      let result: GameRosterCommandResult;
+      if (parsed.data.command === 'CONFIRM_PAYMENT') {
+        const { verifiedAt, status, exerciseId, amountMinor, currency, ...providerProof } =
+          parsed.data.evidence;
+        const payment = {
+          ...providerProof,
+          ...(exerciseId !== undefined ? { exerciseId } : {}),
+          ...(amountMinor !== undefined ? { amountMinor } : {}),
+          ...(currency !== undefined ? { currency } : {}),
+        };
+        const proof = {
+          command: parsed.data.command,
+          gameId: actorInput.gameId,
+          externalGameId,
+          reservationId: parsed.data.reservationId,
+        };
+        // Each provider reread refreshes the observation time for the same payment.
+        const paymentProofHash = requestHash({ ...proof, evidence: { ...payment, status } });
+        result = await options.rosterRepository.confirmPayment({
+          ...actorInput,
+          requestHash: paymentProofHash,
+          legacyBridge: {
+            previousRequestHash: requestHash({ ...proof, evidence: parsed.data.evidence }),
+          },
+          reservationId: parsed.data.reservationId,
+          evidence: {
+            ...payment,
+            evidenceHash: paymentProofHash,
+            verifiedAt,
+            verifiedBy: 'LEGACY_NODE_RED',
+          },
+        });
+      } else {
+        const { command, invitationId } = parsed.data;
+        const joinInput = {
+          ...actorInput,
+          requestHash: requestHash({
+            command,
+            gameId: actorInput.gameId,
+            externalGameId,
+            ...(invitationId ? { invitationId } : {}),
+          }),
+          expectedRevision: resolved.context.gameRevision,
+          ...(invitationId ? { invitationId } : {}),
+        };
+        result =
+          command === 'JOIN_GAME'
+            ? await options.rosterRepository.joinFromLegacyBridge({ ...joinInput, externalGameId })
+            : await options.rosterRepository.joinWaitlist(joinInput);
+      }
       if (result.outcome === 'idempotency_conflict') {
         return sendApiError(
           request,
