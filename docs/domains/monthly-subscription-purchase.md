@@ -17,6 +17,43 @@ Every canonical operation requires an active PadlHub client session and tenant. 
 5. App mount/foreground reads only the original journal. Explicit status refresh reconciles the same owner operation. Returning from a browser never confirms payment. An explicit repeat of the original purchase is allowed only when a fresh canonical read still reports `QUOTED`; it cannot create a new key or alter consent. For a server-proven `QUOTED` attempt, an explicit quote refresh can renew an expired price under the same operation and key; the repository locks the attempt and requires no dispatch marker. UNKNOWN/started attempts cannot be reset. A paid receipt may be explicitly dismissed before starting a new purchase.
 6. Client dispatch and responses are bound to the original account epoch/access token. Logout closes commands before asynchronous cleanup. Native transports never automatically retry these commands on 401 or network errors.
 
+## Manual reconciliation of UNKNOWN
+
+The LK1 Monthly custodian owns the original dispatch and its provider-side evidence.
+The LK2 commerce journal owns the client-visible operation and its active slot.
+Support can use the operation UUID shown in the purchase panel to find the original
+case. With purchase capability closed, the panel reads the authenticated LK2 journal.
+This keeps the status available without calling the owner or repeating a purchase.
+
+The reconciliation operator uses the read-only queue query below with the existing
+approved tenant-scoped database role and an explicit `psql -v tenant_id=<PadlHub UUID>`.
+The query reports only the operation UUID, dispatch time and current journal state.
+`DISPATCH_STARTED` also appears so an interrupted process cannot hide a case. While an
+original dispatch is in flight, leave it with that owner. The database journal is the
+queue source. Rereading it after a process restart neither admits a purchase nor
+changes a case.
+
+```sql
+BEGIN READ ONLY;
+SELECT set_config('app.tenant_id', (:'tenant_id'::uuid)::text, true) AS tenant_scope \gset
+SELECT id AS operation_id, dispatch_started_at, state
+FROM commerce.monthly_purchase_attempts
+WHERE tenant_id = :'tenant_id'::uuid
+  AND state IN ('DISPATCH_STARTED', 'UNKNOWN')
+ORDER BY dispatch_started_at, id;
+ROLLBACK;
+```
+
+The commerce release owner assigns the operator authorized to obtain Viva audit
+evidence and review a terminal outcome. Support and the D2 export operator do not
+acquire that authority from this query. The operator ties the original dispatch to
+one authoritative transaction, verifies its exact readback and entitlement separately,
+and checks that no other operation owns either identifier. Record the evidence
+through the original custodian and the existing reconciliation path. Missing,
+ambiguous or mismatching evidence leaves the operation held. Elapsed time, STOP,
+rollback and a new client key never release the active slot or permit another POST.
+Current subscription rights and usage remain in their existing authoritative read path.
+
 ## Bank navigation
 
 The explicit payment button requests a one-use code with a maximum 60-second lifetime. Only its hash is persisted. Native code constructs the fixed configured PadlHub origin and `/user/api/v1/subscription-payment-launch`, carrying only operation UUID/code in the fragment. It accepts no arbitrary URL.
