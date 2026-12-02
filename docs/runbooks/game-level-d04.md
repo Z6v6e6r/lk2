@@ -19,6 +19,9 @@ anchor. JOIN never manufactures a snapshot for a historical game.
 Friend invitation access is evaluated separately from D04. New JOIN, paid JOIN admission,
 waitlist entry and promotion use the same evaluator. The legacy bridge shares the roster
 writer. Completed, pending and paid operation lineage is resolved by existing owners.
+After D04 admits a waitlist entry, its personal invitation reference is saved only
+when the active invitation belongs to that tenant, game and player. Queueing preserves
+the invitation's use count. Promotion still requires a fresh D04 verdict.
 CUP transport or binding errors return `PARTICIPATION_LEVEL_UNAVAILABLE`. During promotion
 they roll back the roster transaction and use the scheduled command's existing bounded retry.
 The same queue entry retains ACTIVE and its position, including after retry exhaustion.
