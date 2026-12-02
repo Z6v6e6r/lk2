@@ -294,12 +294,14 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       ),
     ).rejects.toThrow('GAME_LEVEL_D04_ANCHOR_IMMUTABLE');
     const personalInvitation = randomUUID();
+    const waitlistInvitation = randomUUID();
     await withTenantTransaction(pool, tenantId, (client) =>
       client.query(
         `insert into eligibility.personal_invitations
           (tenant_id,id,activity_type,activity_id,invitation_type,recipient_player_id,expires_at,created_by)
-        values ($1,$2,'GAME',$3,'PERSONAL',$4,now()+interval '1 day',$5)`,
-        [tenantId, personalInvitation, gameId, friend, organizer],
+        values ($1,$2,'GAME',$3,'PERSONAL',$4,now()+interval '1 day',$5),
+               ($1,$6,'GAME',$3,'PERSONAL',$7,now()+interval '1 day',$5)`,
+        [tenantId, personalInvitation, gameId, friend, organizer, waitlistInvitation, waiting],
       ),
     );
     const forPlayer = (actorUserId: string) => ({ ...command(), actorUserId, gameId });
@@ -328,8 +330,26 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     levels.set(subject(friend), 4);
     const join = forPlayer(friend);
     expect(await roster.join(join)).toMatchObject({ outcome: 'applied' });
-    const queued = await roster.joinWaitlist(forPlayer(waiting));
+    const queued = await roster.joinWaitlist({
+      ...forPlayer(waiting),
+      invitationId: waitlistInvitation,
+    });
     if (queued.outcome !== 'applied' || !queued.waitlistEntryId) throw new Error('WAITLIST failed');
+    const readWaitlistInvitation = () =>
+      withTenantTransaction(pool, tenantId, async (client) => {
+        const { rows } = await client.query<{ personal_invitation_id: string; use_count: number }>(
+          `select w.personal_invitation_id, i.use_count
+             from games.waitlist_entries w
+             join eligibility.personal_invitations i
+               on i.tenant_id = w.tenant_id and i.id = w.personal_invitation_id
+            where w.tenant_id = $1 and w.id = $2`,
+          [tenantId, queued.waitlistEntryId],
+        );
+        return rows;
+      });
+    expect(await readWaitlistInvitation()).toEqual([
+      { personal_invitation_id: waitlistInvitation, use_count: 0 },
+    ]);
     expect(await roster.leave(forPlayer(friend))).toMatchObject({ outcome: 'applied' });
 
     const runCycle = () =>
@@ -426,6 +446,9 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       reservations: 0,
       promotion_decisions: 1,
     });
+    expect(await readWaitlistInvitation()).toEqual([
+      { personal_invitation_id: waitlistInvitation, use_count: 0 },
+    ]);
     await withTenantTransaction(pool, tenantId, async (client) => {
       const completed = await client.query<{ id: string; state: string }>(
         "select id,state from games.scheduled_commands where tenant_id=$1 and game_id=$2 and command_type='game.waitlist.promote.v1'",
