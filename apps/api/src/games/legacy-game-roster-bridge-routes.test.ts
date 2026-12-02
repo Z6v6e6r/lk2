@@ -66,16 +66,18 @@ function rosterRepository(
 
 async function appWith(input: {
   readonly context?: LegacyGameRosterBridgeRepository;
+  readonly verifier?: LegacyLkIdentityVerifier;
   readonly roster?: Pick<
     GameRosterRepository,
     'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
-  >;
+  > &
+    Partial<Pick<GameRosterRepository, 'readLegacyJoinSettlement'>>;
 }) {
   const app = Fastify();
   registerLegacyGameRosterBridgeRoutes(app, {
     enabled: true,
     integrationToken: bridgeToken,
-    identityVerifier,
+    identityVerifier: input.verifier ?? identityVerifier,
     contextRepository: input.context ?? contextRepository(),
     rosterRepository: input.roster ?? rosterRepository(),
     commandHandlers: [
@@ -125,6 +127,7 @@ describe('legacy game roster bridge routes', () => {
     expect(verifyIdentity).toHaveBeenCalledWith('Bearer signed-legacy-jwt');
     expect(resolveContext).toHaveBeenCalledWith({
       tenantId,
+      providerTenantKey: 'local-padel',
       issuer: 'https://kc.vivacrm.ru/realms/clients',
       subject: 'signed-subject',
       externalGameId: 'pay_legacy-game',
@@ -440,6 +443,115 @@ describe('legacy game roster bridge routes', () => {
 
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ code: 'GAME_PAYMENT_ACTOR_MISMATCH' });
+    expect(roster.confirmPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical paid JOIN settlement read on the guarded bridge', () => {
+  const settlementInput = {
+    command: 'READ_PAID_JOIN_SETTLEMENT',
+    clientId: 'fixture-client',
+    exerciseId: 'fixture-exercise',
+    bookingId: 'fixture-booking',
+    transactionId: 'fixture-transaction',
+    amountMinor: 125000,
+  } as const;
+  const verifier = {
+    verify: vi.fn().mockResolvedValue({
+      issuer: 'https://identity.example.invalid/fixture',
+      subject: 'signed-subject',
+      clientId: settlementInput.clientId,
+      phoneNorm: '79990000001',
+      tenantKey: 'fixture-viva-tenant',
+      authorizedParty: 'widget',
+    }),
+  };
+  const submit = (
+    app: FastifyInstance,
+    payload: typeof settlementInput | Record<string, unknown> = settlementInput,
+  ) =>
+    app.inject({
+      method: 'POST',
+      url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+      headers: {
+        authorization: 'Bearer fixture-signed-legacy-jwt',
+        'idempotency-key': 'fixture-settlement-command',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+      payload,
+    });
+  const reservationId = '238df6f5-fec4-44dd-ad8c-39e98ade8366';
+
+  it.each([
+    { state: 'PENDING' } as const,
+    { state: 'CONFIRMED', reservationId } as const,
+    { state: 'CONFLICT' } as const,
+  ])(
+    'binds provider tenant and actor and returns $state without calling write paths',
+    async (settlement) => {
+      const readLegacyJoinSettlement = vi.fn().mockResolvedValue(settlement);
+      const roster = { ...rosterRepository(), readLegacyJoinSettlement };
+      const context = contextRepository();
+      const resolve = vi.fn(context.resolve.bind(context));
+      const app = await appWith({ roster, context: { resolve }, verifier });
+      const reply = await submit(app);
+      expect(resolve).toHaveBeenCalledWith({
+        tenantId,
+        providerTenantKey: 'fixture-viva-tenant',
+        issuer: 'https://identity.example.invalid/fixture',
+        subject: 'signed-subject',
+        externalGameId: 'pay_legacy-game',
+      });
+      const { clientId, exerciseId, bookingId, transactionId, amountMinor } = settlementInput;
+      const evidence = { exerciseId, bookingId, transactionId, amountMinor };
+      expect(readLegacyJoinSettlement).toHaveBeenCalledExactlyOnceWith({
+        tenantId,
+        gameId,
+        actorUserId: userId,
+        ...evidence,
+      });
+      expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
+      expect(roster.confirmPayment).not.toHaveBeenCalled();
+      if (settlement.state === 'CONFLICT') {
+        expect(reply.statusCode).toBe(409);
+        expect(reply.json()).toMatchObject({ code: 'GAME_PAYMENT_EVIDENCE_CONFLICT' });
+      } else {
+        expect(reply.statusCode).toBe(200);
+        expect(reply.json()).toEqual({
+          ...settlement,
+          legacyGameId: 'pay_legacy-game',
+          clientId,
+          ...evidence,
+        });
+      }
+    },
+  );
+
+  it('rejects foreign tenant, wrong client or reused locator before the canonical read', async () => {
+    const roster = { ...rosterRepository(), readLegacyJoinSettlement: vi.fn() };
+    const wrongTenant = await appWith({
+      roster,
+      verifier,
+      context: contextRepository({ outcome: 'provider_tenant_mismatch' }),
+    });
+    const target = await appWith({ roster, verifier });
+    expect((await submit(wrongTenant)).statusCode).toBe(403);
+    expect(
+      (await submit(target, { ...settlementInput, clientId: 'foreign-client' })).statusCode,
+    ).toBe(409);
+    expect(
+      (await submit(target, { ...settlementInput, transactionId: settlementInput.bookingId }))
+        .statusCode,
+    ).toBe(409);
+    expect(roster.readLegacyJoinSettlement).not.toHaveBeenCalled();
+    expect(roster.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without a source of canonical settlement evidence', async () => {
+    const roster = rosterRepository();
+    const app = await appWith({ roster, verifier });
+    expect((await submit(app)).statusCode).toBe(503);
+    expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
     expect(roster.confirmPayment).not.toHaveBeenCalled();
   });
 });
