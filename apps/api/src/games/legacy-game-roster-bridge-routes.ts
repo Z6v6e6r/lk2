@@ -70,6 +70,7 @@ const PUBLIC_ERROR_MESSAGES: Partial<Record<GameRosterCommandErrorCode, string>>
   GAME_FULL: 'В игре нет свободных мест.',
   GAME_WAITLIST_DISABLED: 'Лист ожидания отключён.',
   GAME_WAITLIST_NOT_AVAILABLE: 'Сейчас нельзя встать в лист ожидания.',
+  PARTICIPATION_LEVEL_UNAVAILABLE: 'Проверка уровня временно недоступна.',
   PLAYER_LEVEL_REQUIRED: 'Укажите уровень, чтобы присоединиться.',
   PLAYER_LEVEL_UNKNOWN: 'Не удалось корректно определить ваш уровень.',
   LEVEL_NOT_ALLOWED: 'Эта игра рассчитана на другой уровень.',
@@ -401,7 +402,11 @@ export function registerLegacyGameRosterBridgeRoutes(
         return sendApiError(
           request,
           reply,
-          result.code === 'GAME_NOT_FOUND' ? 404 : 409,
+          result.code === 'PARTICIPATION_LEVEL_UNAVAILABLE'
+            ? 503
+            : result.code === 'GAME_NOT_FOUND'
+              ? 404
+              : 409,
           result.code,
           message,
         );

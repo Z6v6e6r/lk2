@@ -186,7 +186,10 @@ export async function runGameLifecycleProcessManagerCycle(input: {
         tenantId: input.tenantId,
         workerId: input.workerId,
         commandId: command.id,
-        errorCode: 'GAME_LIFECYCLE_COMMAND_FAILED',
+        errorCode:
+          error instanceof Error && error.message === 'PARTICIPATION_LEVEL_UNAVAILABLE'
+            ? error.message
+            : 'GAME_LIFECYCLE_COMMAND_FAILED',
         availableAt,
       });
       if (retry === 'retry_scheduled') {

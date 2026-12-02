@@ -260,6 +260,12 @@ const environmentSchema = z.object({
   GAMES_RESULTS_WRITE_MODE: z
     .enum(['disabled', 'shadow_compare', 'local_primary'])
     .default('disabled'),
+  CUP_GAME_ELIGIBILITY_TENANT_ID: z.uuid().optional(),
+  CUP_GAME_ELIGIBILITY_ORIGIN: z.url().optional(),
+  CUP_GAME_ELIGIBILITY_TOKEN: z
+    .string()
+    .regex(/^[\x21-\x7e]{24,512}$/)
+    .optional(),
   CUP_RATING_CONSUMER_ENABLED: booleanFromEnvironment,
   CUP_RATING_API_URL: z.string().url().optional(),
   CUP_RATING_SERVICE_TOKEN: z.string().min(32).optional(),
@@ -898,6 +904,11 @@ export function loadConfig(
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS',
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS_FILE',
     ),
+    CUP_GAME_ELIGIBILITY_TOKEN: materializeFileSecret(
+      environment,
+      'CUP_GAME_ELIGIBILITY_TOKEN',
+      'CUP_GAME_ELIGIBILITY_TOKEN_FILE',
+    ),
     CUP_RATING_SERVICE_TOKEN: materializeFileSecret(
       environment,
       'CUP_RATING_SERVICE_TOKEN',
@@ -1263,6 +1274,14 @@ export function loadConfig(
     !parsed.data.GAMES_COMMANDS_ENABLED
   ) {
     throw new Error('GAMES_RESULTS_WRITE_MODE=local_primary requires GAMES_COMMANDS_ENABLED=true');
+  }
+  const gameEligibility = [
+    parsed.data.CUP_GAME_ELIGIBILITY_TENANT_ID,
+    parsed.data.CUP_GAME_ELIGIBILITY_ORIGIN,
+    parsed.data.CUP_GAME_ELIGIBILITY_TOKEN,
+  ];
+  if (gameEligibility.some(Boolean) && !gameEligibility.every(Boolean)) {
+    throw new Error('CUP_GAME_ELIGIBILITY tenant, origin and token must be configured together');
   }
   if (
     parsed.data.CUP_RATING_CONSUMER_ENABLED &&

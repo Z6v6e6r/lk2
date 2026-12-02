@@ -93,6 +93,10 @@ export class WholeCourtCreateError extends Error {
       | 'GAME_START_TIME_PASSED'
       | 'GAME_SLOT_UNAVAILABLE'
       | 'GAME_INVITEE_INELIGIBLE'
+      | 'PARTICIPATION_LEVEL_UNAVAILABLE'
+      | 'PLAYER_LEVEL_REQUIRED'
+      | 'PLAYER_LEVEL_UNKNOWN'
+      | 'LEVEL_NOT_ALLOWED'
       | 'IDEMPOTENCY_KEY_REUSED'
       | 'GAME_OPERATION_NOT_FOUND'
       | 'GAME_OWNER_UNAVAILABLE',
@@ -350,7 +354,11 @@ export function createWholeCourtRuntime(options: {
       });
       if (result.outcome === 'idempotency_conflict')
         throw new WholeCourtCreateError('IDEMPOTENCY_KEY_REUSED', 409);
-      if (result.outcome === 'rejected') throw new WholeCourtCreateError(result.code, 409);
+      if (result.outcome === 'rejected')
+        throw new WholeCourtCreateError(
+          result.code,
+          result.code === 'PARTICIPATION_LEVEL_UNAVAILABLE' ? 503 : 409,
+        );
       if (result.gameId !== gameId || result.operationId !== operationId)
         throw new WholeCourtCreateError('IDEMPOTENCY_KEY_REUSED', 409);
       return { ...(await advance(input, scope, 'reserve')), replayed: result.replayed };

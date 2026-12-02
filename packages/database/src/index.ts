@@ -27,6 +27,7 @@ export * from './legacy-game-reminder-source-repository.js';
 export * from './game-result-repository.js';
 export * from './game-result-projection-repository.js';
 export * from './game-roster-repository.js';
+export { createGameLevelD04, gameLevelD04FromConfig } from './game-level-d04.js';
 export * from './gift-certificate-repository.js';
 export * from './gift-certificate-media-repository.js';
 export * from './gift-certificate-sale-repository.js';

@@ -515,6 +515,7 @@ export interface BuildAppOptions {
   readonly tournamentLocal?: TournamentLocalRuntime;
   readonly gameManagedSelfLeave?: ManagedSelfLeaveRuntime;
   readonly gameCommercialJoin?: GameCommercialJoinOptions;
+  readonly requiresGameD04?: ((tenantId: string) => boolean) | undefined;
   readonly joinableSubscriptions?: JoinableSubscriptionsOptions;
   /** Managed commercial CREATE (WARN contour); absent keeps the old GAME_PAYMENT_REQUIRED guard. */
   readonly gameCommercialCreate?: GameCommercialCreateOptions;
@@ -1580,6 +1581,7 @@ export async function buildApp(options: BuildAppOptions) {
     handlers: [authenticate, authorizeGamesPlayer, resolveTenant],
   });
   registerGameRoutes(app as unknown as FastifyInstance, {
+    requiresGameD04: options.requiresGameD04,
     ...(options.gameTestCourtRepository
       ? { testCourtRepository: options.gameTestCourtRepository }
       : {}),

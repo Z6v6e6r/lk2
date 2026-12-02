@@ -42,6 +42,7 @@ import {
   createDatabasePool,
   warmDatabasePool,
   createGameRepository,
+  gameLevelD04FromConfig,
   createGameTestCourtRepository,
   createGameResultRepository,
   createGiftCertificateCatalogRepository,
@@ -181,6 +182,7 @@ import { S3TrainerAvatarMediaStore } from './trainer-avatar-media-store.js';
 import { SubscriptionRuntimeActorDelegationIssuer } from './subscriptions/subscription-runtime-actor-delegation-issuer.js';
 
 const config = loadConfig();
+const gameLevelD04 = gameLevelD04FromConfig(config);
 const cupSupportHandoffIssuer = loadCupSupportHandoffIssuer(process.env);
 const cupConversation = loadCupConversation(process.env);
 const runtimeContourAttestation = config.LOCAL_RUNTIME_CONTOUR_ATTESTATION
@@ -412,7 +414,10 @@ const activityHistoryRepository = config.ACTIVITY_HISTORY_ENABLED
   : undefined;
 const gameRepository =
   config.GAMES_READ_ENABLED || config.GAMES_COMMANDS_ENABLED
-    ? createGameRepository(pool, { testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED })
+    ? createGameRepository(pool, {
+        testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
+        ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
+      })
     : undefined;
 const gameReadRepository = config.GAMES_READ_ENABLED ? gameRepository : undefined;
 const gameCommandRepository = config.GAMES_COMMANDS_ENABLED ? gameRepository : undefined;
@@ -481,6 +486,7 @@ const clientResidencyService = new ClientResidencyService({
 });
 const gameRosterRepository = config.GAMES_COMMANDS_ENABLED
   ? createGameRosterRepository(pool, {
+      ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
       testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
       onEligibilityDecision: (decision) => {
         recordLevelEligibilityMetrics({
@@ -1080,6 +1086,7 @@ const gameQuarterCreate = (() => {
     keyId = config.SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID!;
   return createQuarterCreateRuntime({
     enabled: true,
+    requiresD04: gameLevelD04?.appliesTo,
     repository: createQuarterCreateRepository(pool, {
       stationMembershipEnabled: config.LK_STATION_MEMBERSHIP_LIFETIME_ENABLED,
     }),
@@ -1265,6 +1272,7 @@ const app = await buildApp({
   tournamentLocal,
   gameManagedSelfLeave,
   ...(gameCommercialJoin ? { gameCommercialJoin } : {}),
+  requiresGameD04: gameLevelD04?.appliesTo,
   ...(providerAccountAttestation
     ? {
         joinableSubscriptions: {

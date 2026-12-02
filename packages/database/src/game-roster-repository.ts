@@ -31,6 +31,7 @@ import {
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
+import { gameLevelD04Unavailable, type GameLevelD04 } from './game-level-d04.js';
 import {
   auditGameTestCourtDenial,
   hasGameTestCourtAccess,
@@ -44,6 +45,7 @@ import type { GamePaymentMode } from './game-repository.js';
 export type GameRosterCommandErrorCode =
   | GameDomainErrorCode
   | LevelEligibilityReasonCode
+  | typeof gameLevelD04Unavailable
   | 'GAME_NOT_FOUND'
   | 'GAME_REVISION_CONFLICT'
   | 'GAME_NOT_CONFIRMABLE'
@@ -731,7 +733,7 @@ async function lockProcessGame(
 ): Promise<LockedGameRow | undefined> {
   return queryOne<LockedGameRow>(
     client,
-    `select id, station_id, court_id, revision, lifecycle_state, starts_at, ends_at, join_cutoff_at,
+    `select id, station_id, court_id, revision, lifecycle_state, visibility, organizer_user_id, starts_at, ends_at, join_cutoff_at,
             capacity, waitlist_enabled, payment_mode, sport_code, level_from, level_to,
             min_level_id, max_level_id, now()::text as database_now
        from games.games
@@ -833,16 +835,76 @@ async function evaluateGameParticipationEligibility(
     readonly playerId: string;
     readonly invitationId?: string;
     readonly action: 'JOIN' | 'JOIN_WAITLIST' | 'PROMOTE_WAITLIST';
+    readonly providerIdentity?: Pick<
+      PaidJoinProviderBinding,
+      'providerClientId' | 'providerMappingId'
+    >;
     readonly correlationId: string;
   },
   game: LockedGameRow,
-  onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void,
-): Promise<{
-  readonly decisionId: string;
-  readonly deniedCode?: LevelEligibilityReasonCode;
-  readonly validatedInvitationId?: string;
-  readonly waitlistInvitationId?: string;
-}> {
+  onEligibilityDecision: ((event: LevelEligibilityDecisionTelemetry) => void) | undefined,
+  levelD04: GameLevelD04 | undefined,
+): Promise<
+  | {
+      readonly decisionId: string;
+      readonly deniedCode?: LevelEligibilityReasonCode;
+      readonly validatedInvitationId?: string;
+      readonly waitlistInvitationId?: string;
+    }
+  | { readonly unavailable: true }
+> {
+  if (levelD04?.appliesTo(input.tenantId)) {
+    const verdict = await levelD04.evaluate(client, {
+      tenantId: input.tenantId,
+      gameId: input.gameId,
+      playerId: input.playerId,
+      revision: String(game.revision),
+      action: input.action === 'PROMOTE_WAITLIST' ? 'PROMOTE_GAME_WAITLIST' : 'JOIN_GAME',
+      levelFrom: game.level_from,
+      levelTo: game.level_to,
+      minimumLevelId: game.min_level_id,
+      maximumLevelId: game.max_level_id,
+      ...(input.providerIdentity
+        ? {
+            expectedProviderClientId: input.providerIdentity.providerClientId,
+            expectedProviderMappingId: input.providerIdentity.providerMappingId,
+          }
+        : {}),
+    });
+    if (!verdict) return { unavailable: true };
+    const decisionId = randomUUID();
+    const outcome = verdict.deniedCode
+      ? 'FAIL'
+      : verdict.mode === 'OFF'
+        ? 'SKIP'
+        : verdict.code === 'ELIGIBLE'
+          ? 'PASS'
+          : 'WARN';
+    const status = outcome === 'FAIL' ? 'DENIED' : outcome === 'WARN' ? 'WARNING' : 'ALLOWED';
+    await client.query(
+      `insert into eligibility.decisions (
+         tenant_id, id, player_id, activity_type, activity_id, action, status,
+         rule_code, outcome, reason_code, policy_version, constraint_source, details
+       ) values ($1,$2,$3,'GAME',$4,$5,$6,'LEVEL_RANGE',$7,$8,$9,'CUP_D04',$10::jsonb)`,
+      [
+        input.tenantId,
+        decisionId,
+        input.playerId,
+        input.gameId,
+        input.action,
+        status,
+        outcome,
+        verdict.deniedCode ?? verdict.code,
+        verdict.policyRevision,
+        JSON.stringify({
+          mode: verdict.mode,
+          code: verdict.code,
+          correlationId: input.correlationId,
+        }),
+      ],
+    );
+    return { decisionId, ...(verdict.deniedCode ? { deniedCode: verdict.deniedCode } : {}) };
+  }
   const facts = await queryOne<EligibilityFactsRow>(
     client,
     `select
@@ -1955,6 +2017,20 @@ function processEventBase(input: ProcessCommandInput, revision: number, occurred
   };
 }
 
+async function privateFriendAccessDenied(
+  client: PoolClient,
+  input: { tenantId: string; gameId: string },
+  game: LockedGameRow,
+  playerId: string,
+): Promise<boolean> {
+  if (game.visibility !== 'PRIVATE') return false;
+  const invitation = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
+  if (!invitation.invited) return invitation.restricted;
+  await lockGameFriendPair(client, input.tenantId, game.organizer_user_id, playerId);
+  const locked = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
+  return locked.restricted && !locked.invited;
+}
+
 async function prepareCommand(
   client: PoolClient,
   input: GameRosterUserCommandInput,
@@ -2001,29 +2077,13 @@ async function prepareCommand(
   const facts = await loadRosterFacts(client, input);
   if (
     (commandType === 'game.join.v1' || commandType === 'game.waitlist.join.v1') &&
-    game.visibility === 'PRIVATE' &&
-    viewerRelation(facts) === 'NONE'
+    viewerRelation(facts) === 'NONE' &&
+    (await privateFriendAccessDenied(client, input, game, input.actorUserId))
   ) {
-    let invitation = await readGameFriendInvitation(
-      client,
-      input.tenantId,
-      input.gameId,
-      input.actorUserId,
-    );
-    if (invitation.invited) {
-      await lockGameFriendPair(client, input.tenantId, game.organizer_user_id, input.actorUserId);
-      invitation = await readGameFriendInvitation(
-        client,
-        input.tenantId,
-        input.gameId,
-        input.actorUserId,
-      );
-    }
-    if (invitation.restricted && !invitation.invited)
-      return {
-        ready: false,
-        result: await storeRejected(client, input, commandType, commandId, 'GAME_NOT_FOUND', false),
-      };
+    return {
+      ready: false,
+      result: await storeRejected(client, input, commandType, commandId, 'GAME_NOT_FOUND', false),
+    };
   }
   if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
     return {
@@ -2164,6 +2224,7 @@ export function createGameRosterRepository(
   options: {
     readonly onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void;
     readonly testCourtsEnabled?: boolean;
+    readonly levelD04?: GameLevelD04;
   } = {},
 ): GameRosterRepository {
   function join(
@@ -2259,7 +2320,11 @@ export function createGameRosterRepository(
         },
         prepared.game,
         options.onEligibilityDecision,
+        options.levelD04,
       );
+      if ('unavailable' in eligibility) {
+        return { outcome: 'rejected', code: gameLevelD04Unavailable, replayed: false };
+      }
       if (eligibility.deniedCode) {
         return storeRejected(
           client,
@@ -2487,6 +2552,12 @@ export function createGameRosterRepository(
             };
           }
         }
+        if (
+          options.levelD04?.appliesTo(input.tenantId) &&
+          (await privateFriendAccessDenied(client, input, game, input.actorUserId))
+        ) {
+          return { outcome: 'rejected' as const, code: 'GAME_NOT_FOUND' as const };
+        }
         const facts = await loadRosterFacts(client, input);
         const now = timestamp(game.database_now);
         try {
@@ -2502,12 +2573,17 @@ export function createGameRosterRepository(
             gameId: input.gameId,
             playerId: input.actorUserId,
             ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+            ...(input.providerBinding ? { providerIdentity: input.providerBinding } : {}),
             action: 'JOIN',
             correlationId: input.correlationId,
           },
           game,
           options.onEligibilityDecision,
+          options.levelD04,
         );
+        if ('unavailable' in eligibility) {
+          return { outcome: 'rejected' as const, code: gameLevelD04Unavailable, currentRevision };
+        }
         if (eligibility.deniedCode) {
           // Parity with the free join command: an eligibility refusal of a paid attempt is durable
           // and auditable, and a repeat with the same key replays the refusal instead of re-deciding.
@@ -3351,7 +3427,11 @@ export function createGameRosterRepository(
           },
           prepared.game,
           options.onEligibilityDecision,
+          options.levelD04,
         );
+        if ('unavailable' in eligibility) {
+          return { outcome: 'rejected' as const, code: gameLevelD04Unavailable, replayed: false };
+        }
         if (eligibility.deniedCode) {
           return storeRejected(
             client,
@@ -3675,27 +3755,33 @@ export function createGameRosterRepository(
           (!options.testCourtsEnabled ||
             !isExactGameTestCourtPair(input.tenantId, game.station_id, game.court_id) ||
             !(await hasGameTestCourtAccess(client, input.tenantId, entry.user_id)));
-        const eligibility = testCourtAccessDenied
-          ? {
-              deniedCode: 'GAME_NOT_FOUND' as const,
-              decisionId: undefined,
-              validatedInvitationId: undefined,
-            }
-          : await evaluateGameParticipationEligibility(
-              client,
-              {
-                tenantId: input.tenantId,
-                gameId: input.gameId,
-                playerId: entry.user_id,
-                ...(entry.personal_invitation_id
-                  ? { invitationId: entry.personal_invitation_id }
-                  : {}),
-                action: 'PROMOTE_WAITLIST',
-                correlationId: input.correlationId,
-              },
-              game,
-              options.onEligibilityDecision,
-            );
+        const inviteAccessDenied =
+          options.levelD04?.appliesTo(input.tenantId) &&
+          (await privateFriendAccessDenied(client, input, game, entry.user_id));
+        const eligibility =
+          testCourtAccessDenied || inviteAccessDenied
+            ? {
+                deniedCode: 'GAME_NOT_FOUND' as const,
+                decisionId: undefined,
+                validatedInvitationId: undefined,
+              }
+            : await evaluateGameParticipationEligibility(
+                client,
+                {
+                  tenantId: input.tenantId,
+                  gameId: input.gameId,
+                  playerId: entry.user_id,
+                  ...(entry.personal_invitation_id
+                    ? { invitationId: entry.personal_invitation_id }
+                    : {}),
+                  action: 'PROMOTE_WAITLIST',
+                  correlationId: input.correlationId,
+                },
+                game,
+                options.onEligibilityDecision,
+                options.levelD04,
+              );
+        if ('unavailable' in eligibility) throw new Error(gameLevelD04Unavailable);
         if (eligibility.deniedCode) {
           await client.query(
             `update games.waitlist_entries

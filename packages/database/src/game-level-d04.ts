@@ -1,0 +1,412 @@
+import { randomUUID } from 'node:crypto';
+
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
+
+import { queryOne } from './connection.js';
+
+const policyContract = 'level-game-corridor-v1';
+const scale = 'padel-rating-grade-v1';
+const bounds = {
+  D: [1, 2],
+  'D+': [2, 3],
+  C: [3, 3.5],
+  'C+': [3.5, 4],
+  B: [4, 4.7],
+  'B+': [4.7, 5.5],
+  A: [5.5, 7],
+} as const;
+
+const bindingId = z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/);
+const numericLevel = z
+  .number()
+  .min(1)
+  .max(7)
+  .refine((value) => Number(value.toFixed(5)) === value);
+const instant = z.iso.datetime({ precision: 3 });
+const anchorSchema = z.object({
+  organizerClientId: bindingId,
+  ratingNumeric: numericLevel,
+  scale: z.literal(scale),
+  capturedAt: instant,
+  source: z.literal('CUP_CANONICAL'),
+});
+const numericRange = z.object({ minLevel: numericLevel, maxLevel: numericLevel });
+const envelope = z.object({
+  schemaVersion: z.literal(1),
+  policyContract: z.literal(policyContract),
+  policySource: z.literal('SETTINGS'),
+  policyRevision: z.number().int().min(0).max(2_147_483_647),
+  requestId: z.uuid(),
+  activityId: bindingId,
+  tenantId: bindingId,
+  clientId: bindingId,
+  gameContextRevision: bindingId,
+  action: z.enum(['CREATE_GAME', 'JOIN_GAME', 'PROMOTE_GAME_WAITLIST']),
+  individualRuleState: z.enum(['RESOLVED', 'UNRESOLVED']),
+  evaluatedAt: instant,
+  mode: z.enum(['OFF', 'SHADOW', 'ENFORCE']),
+  decision: z.enum(['ALLOW', 'DENY']),
+  code: z.enum([
+    'GUARD_DISABLED',
+    'ELIGIBLE',
+    'OUT_OF_RANGE',
+    'LEVEL_UNKNOWN',
+    'LEVEL_IDENTITY_CONFLICT',
+    'SOURCE_UNAVAILABLE',
+  ]),
+  retryable: z.boolean(),
+  enforced: z.boolean(),
+  shadow: z.boolean(),
+  corridorApplied: z.boolean(),
+  anchor: anchorSchema.nullable(),
+  individualRange: numericRange.nullable(),
+  networkRange: numericRange.extend({ organizerLevel: numericLevel }).nullable(),
+  rule: numericRange.nullable(),
+  player: z.object({ level: numericLevel }).nullable(),
+  reason: z.string().optional(),
+});
+
+type Anchor = z.infer<typeof anchorSchema>;
+type Envelope = z.infer<typeof envelope>;
+type Rule = z.infer<typeof numericRange> | null | undefined;
+export type GameLevelD04Rejection =
+  'PLAYER_LEVEL_REQUIRED' | 'PLAYER_LEVEL_UNKNOWN' | 'LEVEL_NOT_ALLOWED';
+export const gameLevelD04Unavailable = 'PARTICIPATION_LEVEL_UNAVAILABLE';
+type Verdict = {
+  readonly mode: Envelope['mode'];
+  readonly code: Envelope['code'];
+  readonly policyRevision: number;
+  readonly anchor: Anchor | null;
+  readonly deniedCode?: GameLevelD04Rejection;
+};
+type Admission = {
+  tenantId: string;
+  playerId: string;
+  gameId: string;
+  revision: string;
+  levelFrom?: string | null;
+  levelTo?: string | null;
+  minimumLevelId?: string | null;
+  maximumLevelId?: string | null;
+  expectedProviderClientId?: string;
+  expectedProviderMappingId?: string;
+  action: Envelope['action'];
+};
+
+export interface GameLevelD04 {
+  readonly appliesTo: (tenantId: string) => boolean;
+  evaluate(client: PoolClient, input: Admission): Promise<Verdict | null>;
+}
+
+export function gameLevelD04FromConfig(config: {
+  CUP_GAME_ELIGIBILITY_TENANT_ID?: string | undefined;
+  CUP_GAME_ELIGIBILITY_ORIGIN?: string | undefined;
+  CUP_GAME_ELIGIBILITY_TOKEN?: string | undefined;
+}): GameLevelD04 | undefined {
+  const tenantId = config.CUP_GAME_ELIGIBILITY_TENANT_ID;
+  const origin = config.CUP_GAME_ELIGIBILITY_ORIGIN;
+  const token = config.CUP_GAME_ELIGIBILITY_TOKEN;
+  if (!tenantId || !origin || !token) return undefined;
+  return createGameLevelD04({ tenantId, origin, token });
+}
+
+export function validGameLevelD04Origin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      value === url.origin &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readIndividualRule(input: Admission): Rule {
+  const { levelFrom, levelTo, minimumLevelId, maximumLevelId } = input;
+  if (!levelFrom && !levelTo && !minimumLevelId && !maximumLevelId) return null;
+  const lower =
+    levelFrom && Object.hasOwn(bounds, levelFrom)
+      ? bounds[levelFrom as keyof typeof bounds][0]
+      : undefined;
+  const upper =
+    levelTo && Object.hasOwn(bounds, levelTo)
+      ? bounds[levelTo as keyof typeof bounds][1]
+      : undefined;
+  return lower !== undefined && upper !== undefined && lower <= upper
+    ? { minLevel: lower, maxLevel: upper }
+    : undefined;
+}
+
+async function resolveIdentity(client: PoolClient, input: Admission) {
+  const result = await client.query<{ client_id: string; tenant_key: string; mapping_id: string }>(
+    `select m.external_id as client_id, b.provider_tenant_key as tenant_key, m.id as mapping_id
+       from integration.external_entity_map m
+       join identity.users u on u.tenant_id=m.tenant_id and u.id=m.internal_id and u.status='ACTIVE'
+       join identity.tenants t on t.id=m.tenant_id and t.active
+       join integration.identity_provider_bindings b on b.tenant_id=m.tenant_id and b.provider='VIVA'
+      where m.tenant_id=$1 and m.internal_id=$2 and m.external_system='VIVA'
+        and m.entity_type='viva_profile' and m.sync_status='synced'
+        and m.sync_error_code is null and m.last_synced_at is not null
+        and not exists (
+          select 1 from integration.external_entity_map other
+           where other.tenant_id=m.tenant_id and other.external_system='VIVA'
+             and other.entity_type='viva_profile' and other.id<>m.id
+             and (other.internal_id=m.internal_id or other.external_id=m.external_id)
+        )
+      limit 2`,
+    [input.tenantId, input.playerId],
+  );
+  return result.rows.length === 1 ? result.rows[0] : undefined;
+}
+
+async function readAnchor(client: PoolClient, input: Admission): Promise<Anchor | null> {
+  const row = await queryOne<{
+    organizer_client_id: string;
+    rating_numeric: string;
+    captured_at: Date;
+  }>(
+    client,
+    `select organizer_client_id, rating_numeric, captured_at
+       from integration.game_level_d04_anchors where tenant_id=$1 and game_id=$2`,
+    [input.tenantId, input.gameId],
+  );
+  return row
+    ? anchorSchema.parse({
+        organizerClientId: row.organizer_client_id,
+        ratingNumeric: Number(row.rating_numeric),
+        capturedAt: row.captured_at.toISOString(),
+        scale,
+        source: 'CUP_CANONICAL',
+      })
+    : null;
+}
+
+export async function insertGameLevelD04Anchor(
+  client: PoolClient,
+  tenantId: string,
+  gameId: string,
+  anchor: Anchor,
+): Promise<void> {
+  await client.query(
+    `insert into integration.game_level_d04_anchors (tenant_id, game_id, organizer_client_id, rating_numeric, captured_at)
+     values ($1,$2,$3,$4,$5)`,
+    [tenantId, gameId, anchor.organizerClientId, anchor.ratingNumeric, anchor.capturedAt],
+  );
+}
+
+async function readReply(response: Response): Promise<Envelope | null> {
+  if (
+    response.status !== 200 ||
+    !response.headers.get('content-type')?.toLowerCase().startsWith('application/json') ||
+    !response.body
+  ) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      length += part.value.byteLength;
+      if (length > 16_384) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(part.value);
+    }
+    const result = envelope.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    return result.success ? result.data : null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+const denials = {
+  LEVEL_UNKNOWN: 'PLAYER_LEVEL_REQUIRED',
+  LEVEL_IDENTITY_CONFLICT: 'PLAYER_LEVEL_UNKNOWN',
+  OUT_OF_RANGE: 'LEVEL_NOT_ALLOWED',
+} as const;
+
+function effectiveRangeMatches(result: Envelope, individual: Rule, anchor: Anchor | null): boolean {
+  const { networkRange, rule } = result;
+  return Boolean(
+    anchor &&
+    networkRange &&
+    networkRange.organizerLevel === anchor.ratingNumeric &&
+    networkRange.minLevel <= anchor.ratingNumeric &&
+    anchor.ratingNumeric <= networkRange.maxLevel &&
+    rule &&
+    result.corridorApplied &&
+    individual !== undefined &&
+    rule.minLevel === Math.max(networkRange.minLevel, individual?.minLevel ?? 1) &&
+    rule.maxLevel === Math.min(networkRange.maxLevel, individual?.maxLevel ?? 7),
+  );
+}
+
+function provesRangeDenial(result: Envelope): boolean {
+  const { rule, player } = result;
+  if (!rule) return false;
+  if (rule.minLevel > rule.maxLevel)
+    return result.reason === 'EMPTY_INTERSECTION' && player === null;
+  return Boolean(player && (player.level < rule.minLevel || player.level > rule.maxLevel));
+}
+
+export function createGameLevelD04(options: {
+  tenantId: string;
+  origin: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}): GameLevelD04 {
+  if (!validGameLevelD04Origin(options.origin) || !/^[\x21-\x7e]{24,512}$/.test(options.token)) {
+    throw new Error('CUP_GAME_ELIGIBILITY_CONFIG_INVALID');
+  }
+  const url = options.origin + '/api/internal/game-eligibility/evaluate';
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let circuitUntil = 0;
+  return {
+    appliesTo: (tenantId) => tenantId === options.tenantId,
+    async evaluate(client, input) {
+      if (input.tenantId !== options.tenantId || Date.now() < circuitUntil) return null;
+      const identity = await resolveIdentity(client, input);
+      if (
+        !identity ||
+        !bindingId.safeParse(identity.client_id).success ||
+        !bindingId.safeParse(identity.tenant_key).success
+      )
+        return null;
+      if (
+        (input.expectedProviderClientId !== undefined &&
+          input.expectedProviderClientId !== identity.client_id) ||
+        (input.expectedProviderMappingId !== undefined &&
+          input.expectedProviderMappingId !== identity.mapping_id)
+      )
+        return null;
+      const saved = input.action === 'CREATE_GAME' ? null : await readAnchor(client, input);
+      const organizerClientId =
+        input.action === 'CREATE_GAME' ? identity.client_id : (saved?.organizerClientId ?? null);
+      const individual = readIndividualRule(input);
+      const body = {
+        requestId: randomUUID(),
+        activityId: input.gameId,
+        tenantId: identity.tenant_key,
+        clientId: identity.client_id,
+        action: input.action,
+        minLevel: individual?.minLevel ?? null,
+        maxLevel: individual?.maxLevel ?? null,
+        policyContract,
+        gameContext: {
+          revision: input.revision,
+          organizerClientId,
+          anchor: saved && {
+            ratingNumeric: saved.ratingNumeric,
+            scale,
+            capturedAt: saved.capturedAt,
+          },
+          individualRuleState: individual === undefined ? 'UNRESOLVED' : 'RESOLVED',
+        },
+      };
+      const started = Date.now();
+      let result: Envelope | null;
+      try {
+        const response = await fetchImpl(url, {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(1500),
+          headers: {
+            'content-type': 'application/json',
+            'x-cup-game-eligibility-token': options.token,
+          },
+          body: JSON.stringify(body),
+        });
+        if (response.redirected || response.url !== url) return null;
+        result = await readReply(response);
+        if (!result && response.status >= 500) circuitUntil = Date.now() + 1000;
+      } catch {
+        circuitUntil = Date.now() + 1000;
+        return null;
+      }
+      if (!result) return null;
+      const evaluated = Date.parse(result.evaluatedAt);
+      if (
+        result.requestId !== body.requestId ||
+        result.activityId !== body.activityId ||
+        result.tenantId !== body.tenantId ||
+        result.clientId !== body.clientId ||
+        result.action !== body.action ||
+        result.gameContextRevision !== body.gameContext.revision ||
+        result.individualRuleState !== body.gameContext.individualRuleState ||
+        (individual
+          ? result.individualRange?.minLevel !== individual.minLevel ||
+            result.individualRange?.maxLevel !== individual.maxLevel
+          : result.individualRange !== null) ||
+        evaluated < started - 1000 ||
+        evaluated > Date.now() + 1000 ||
+        Date.now() - evaluated >= 10_000 ||
+        result.enforced !== (result.mode === 'ENFORCE') ||
+        result.shadow !== (result.mode === 'SHADOW')
+      )
+        return null;
+      const latest = await resolveIdentity(client, input);
+      if (
+        !latest ||
+        latest.client_id !== identity.client_id ||
+        latest.tenant_key !== identity.tenant_key ||
+        latest.mapping_id !== identity.mapping_id ||
+        Date.now() - evaluated >= 10_000
+      )
+        return null;
+      const { mode, code, policyRevision } = result;
+      const base = { mode, code, policyRevision, anchor: null };
+      if (mode === 'OFF') {
+        return result.decision === 'ALLOW' &&
+          code === 'GUARD_DISABLED' &&
+          !result.retryable &&
+          !result.corridorApplied &&
+          result.networkRange === null &&
+          result.rule === null
+          ? base
+          : null;
+      }
+      const anchor = result.anchor;
+      const matchesAnchor =
+        anchor !== null &&
+        anchor.organizerClientId === organizerClientId &&
+        (saved
+          ? saved.ratingNumeric === anchor.ratingNumeric && saved.capturedAt === anchor.capturedAt
+          : input.action === 'CREATE_GAME' &&
+            Date.parse(anchor.capturedAt) >= started - 1000 &&
+            Date.parse(anchor.capturedAt) <= evaluated);
+      if (anchor && !matchesAnchor) return null;
+      if (code === 'SOURCE_UNAVAILABLE') {
+        return result.decision === 'DENY' && result.retryable && mode === 'SHADOW' ? base : null;
+      }
+      if (code === 'GUARD_DISABLED' || result.retryable) return null;
+      // CREATE may report an identity conflict before CUP can produce a snapshot.
+      const identityConflictBeforeSnapshot =
+        input.action === 'CREATE_GAME' && code === 'LEVEL_IDENTITY_CONFLICT' && anchor === null;
+      if (!identityConflictBeforeSnapshot && !effectiveRangeMatches(result, individual, anchor))
+        return null;
+      const { rule, player } = result;
+      if (code === 'ELIGIBLE') {
+        return result.decision === 'ALLOW' &&
+          player &&
+          rule &&
+          player.level >= rule.minLevel &&
+          player.level <= rule.maxLevel &&
+          (input.action !== 'CREATE_GAME' || player.level === anchor?.ratingNumeric)
+          ? { ...base, anchor }
+          : null;
+      }
+      if (
+        result.decision !== 'DENY' ||
+        (code === 'OUT_OF_RANGE' ? !provesRangeDenial(result) : player !== null)
+      )
+        return null;
+      return mode === 'SHADOW' ? base : { ...base, deniedCode: denials[code] };
+    },
+  };
+}

@@ -42,6 +42,7 @@ import {
   createCommunityMediaRepository,
   createDatabasePool,
   createGameRepository,
+  gameLevelD04FromConfig,
   createGameRosterRepository,
   createGameResultProjectionRepository,
   createGameResultRepository,
@@ -137,6 +138,7 @@ import {
 } from './worker-runtime-health.js';
 
 const config = loadWorkerConfig(process.env);
+const gameLevelD04 = gameLevelD04FromConfig(config);
 const clientMediaRollbackCapability = 'phub.client-media-rollback.v1';
 const communityLogoRollbackCapability = 'phub.community-logo-rollback.v1';
 const runtimeContourAttestation = config.LOCAL_RUNTIME_CONTOUR_ATTESTATION
@@ -166,6 +168,7 @@ const workerMetrics = createWorkerMetricRecorder({
 const pool = createDatabasePool(config.DATABASE_URL);
 const gameRepository = createGameRepository(pool);
 const gameRosterRepository = createGameRosterRepository(pool, {
+  ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
   testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
 });
 const messagingRepository = createMessagingRepository(pool);

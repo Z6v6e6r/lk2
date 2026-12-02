@@ -247,6 +247,27 @@ describe('quarter command and read separation', () => {
     );
     expect(t.client.admit).toHaveBeenNthCalledWith(2, t.f.admission, expect.anything());
   });
+  it('holds new D04 quarter checkout and continues an already dispatched operation', async () => {
+    const t = await setup();
+    const scoped = createQuarterCreateRuntime({ ...t.options, requiresD04: () => true });
+    await expect(scoped.execute(t.actor, t.f.key, t.f.input)).rejects.toMatchObject({
+      code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
+      status: 503,
+    });
+    expect(t.repo.begin).not.toHaveBeenCalled();
+    expect(t.client.prepare).not.toHaveBeenCalled();
+
+    t.client.admit.mockRejectedValueOnce(new Error('lost fixture response'));
+    expect((await t.runtime.execute(t.actor, t.f.key, t.f.input)).operation.status).toBe('UNKNOWN');
+    expect((await scoped.execute(t.actor, t.f.key, t.f.input, true)).operation.status).toBe(
+      'CONFIRMED',
+    );
+    expect(t.client.prepare).toHaveBeenCalledOnce();
+    expect(t.issuer.issueQuarterCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: 'admit', recoveryOnly: true }),
+    );
+  });
+
   it('GET never completes local unknown even when owner read observes confirmation', async () => {
     const t = await setup();
     t.client.admit.mockRejectedValueOnce(new Error());
