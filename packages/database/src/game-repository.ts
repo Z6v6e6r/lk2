@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  gameLevelD04Unavailable,
+  insertGameLevelD04Anchor,
+  type GameLevelD04,
+  type GameLevelD04Rejection,
+} from './game-level-d04.js';
+import {
   gameCardProjectionInputSchema,
   gameDomainEventSchema,
   type GameCardProjectionInput,
@@ -377,7 +383,9 @@ export type CreateStoredGameResult =
         | 'GAME_START_TIME_PASSED'
         | 'GAME_LOCATION_INVALID'
         | 'GAME_SLOT_UNAVAILABLE'
-        | 'GAME_INVITEE_INELIGIBLE';
+        | 'GAME_INVITEE_INELIGIBLE'
+        | GameLevelD04Rejection
+        | typeof gameLevelD04Unavailable;
     }
   | { readonly outcome: 'idempotency_conflict' };
 
@@ -1080,7 +1088,7 @@ async function issueGameFriendInvitations(
 
 export function createGameRepository(
   pool: Pool,
-  options: { readonly testCourtsEnabled?: boolean } = {},
+  options: { readonly testCourtsEnabled?: boolean; readonly levelD04?: GameLevelD04 } = {},
 ): GameRepository {
   return {
     get(tenantId, gameId) {
@@ -1243,6 +1251,28 @@ export function createGameRepository(
           minimumLevelId = minimum.id;
           maximumLevelId = maximum.id;
         }
+        const guarded = options.levelD04?.appliesTo(input.tenantId) ? options.levelD04 : undefined;
+        const gameId = draftGameId ?? (guarded ? randomUUID() : null);
+        const levelVerdict =
+          guarded && gameId
+            ? await guarded.evaluate(client, {
+                tenantId: input.tenantId,
+                playerId: input.actorUserId,
+                gameId,
+                revision: '1',
+                action: 'CREATE_GAME',
+                levelFrom: input.levelFrom ?? null,
+                levelTo: input.levelTo ?? null,
+                ...(input.wholeCourtCheckout
+                  ? { expectedProviderClientId: input.wholeCourtCheckout.providerClientId }
+                  : {}),
+              })
+            : undefined;
+        if (levelVerdict === null) return { outcome: 'rejected', code: gameLevelD04Unavailable };
+        if (levelVerdict?.deniedCode) return { outcome: 'rejected', code: levelVerdict.deniedCode };
+        if (guarded && Date.parse(input.startsAt) <= Date.now()) {
+          return { outcome: 'rejected', code: 'GAME_START_TIME_PASSED' };
+        }
         const created = await queryOne<GameRow>(
           client,
           `insert into games.games (
@@ -1275,11 +1305,14 @@ export function createGameRepository(
             minimumLevelId,
             maximumLevelId,
             immediateSchedule ? 'SCHEDULED' : 'PROVISIONING',
-            draftGameId,
+            gameId,
           ],
         );
         if (!created) throw new Error('GAME_CREATE_WRITE_LOST');
         const game = mapGame(created);
+        if (levelVerdict?.anchor) {
+          await insertGameLevelD04Anchor(client, input.tenantId, game.id, levelVerdict.anchor);
+        }
 
         await client.query(
           `insert into games.participations (

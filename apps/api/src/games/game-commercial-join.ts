@@ -41,6 +41,10 @@ import {
  */
 
 export type CommercialJoinFailureCode =
+  | 'PARTICIPATION_LEVEL_UNAVAILABLE'
+  | 'PLAYER_LEVEL_REQUIRED'
+  | 'PLAYER_LEVEL_UNKNOWN'
+  | 'LEVEL_NOT_ALLOWED'
   | 'GAME_PAYMENT_REQUIRED'
   | 'GAME_PRICE_CONFIRMATION_REQUIRED'
   | 'GAME_SUBSCRIPTION_SELECTION_REQUIRED'
@@ -316,6 +320,10 @@ export interface CommercialJoinResponseBody {
 }
 
 const FAILURE_MESSAGES: Readonly<Record<CommercialJoinFailureCode, string>> = {
+  PARTICIPATION_LEVEL_UNAVAILABLE: 'Проверка уровня временно недоступна.',
+  PLAYER_LEVEL_REQUIRED: 'Укажите уровень, чтобы присоединиться.',
+  PLAYER_LEVEL_UNKNOWN: 'Не удалось корректно определить ваш уровень.',
+  LEVEL_NOT_ALLOWED: 'Эта игра рассчитана на другой уровень.',
   GAME_PAYMENT_REQUIRED: 'Платёжный контур этой игры пока недоступен.',
   GAME_PRICE_CONFIRMATION_REQUIRED:
     'Цена изменилась или ещё не подтверждена. Подтвердите актуальную цену.',
@@ -430,6 +438,7 @@ export function commercialOperationId(input: {
 }
 
 export interface CommercialJoinDependencies {
+  readonly requiresD04?: ((tenantId: string) => boolean) | undefined;
   readonly stationMembership?: (input: {
     command: CommercialJoinCommandEnvelope;
     providerBinding: PaidJoinProviderBinding;
@@ -744,6 +753,11 @@ export async function executeCommercialJoin(
   // Only a NEW managed attempt reaches here. A prior command above never regenerates adoption.
   let stationMembership: StationMarker | undefined;
   if (managedJoin && providerBinding) {
+    // The station owner can persist its own admission before beginPaidJoin. Hold this
+    // new path until D04 and that separate write have a single admission boundary.
+    if (dependencies.stationMembership && dependencies.requiresD04?.(input.tenantId)) {
+      return commercialFailure('PARTICIPATION_LEVEL_UNAVAILABLE');
+    }
     stationMembership = { version: 1, outcome: 'NO_ENROLLMENT', reason: 'DISABLED' };
     if (dependencies.stationMembership) {
       try {

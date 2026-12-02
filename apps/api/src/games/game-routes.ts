@@ -76,6 +76,7 @@ const ERROR_MESSAGES: Partial<Record<GameRosterCommandErrorCode, string>> = {
   GAME_PAYMENT_REQUIRED: 'Платёжный контур этой игры пока недоступен.',
   GAME_ORGANIZER_MUST_CANCEL: 'Организатор должен отменить игру.',
   GAME_NOT_WAITLISTED: 'Вы не состоите в очереди на эту игру.',
+  PARTICIPATION_LEVEL_UNAVAILABLE: 'Проверка уровня временно недоступна.',
   PLAYER_LEVEL_REQUIRED: 'Укажите уровень, чтобы присоединиться.',
   PLAYER_LEVEL_UNKNOWN: 'Не удалось корректно определить ваш уровень.',
   LEVEL_NOT_ALLOWED: 'Эта игра рассчитана на другой уровень.',
@@ -101,6 +102,7 @@ const PUBLIC_ROSTER_ERROR_CODES = new Set<GameRosterCommandErrorCode>([
   'GAME_PAYMENT_REQUIRED',
   'GAME_ORGANIZER_MUST_CANCEL',
   'GAME_NOT_WAITLISTED',
+  'PARTICIPATION_LEVEL_UNAVAILABLE',
   'PLAYER_LEVEL_REQUIRED',
   'PLAYER_LEVEL_UNKNOWN',
   'LEVEL_NOT_ALLOWED',
@@ -205,6 +207,10 @@ function parseJoinBody(request: FastifyRequest, reply: FastifyReply): ParsedJoin
 }
 
 const COMMERCIAL_FAILURE_STATUS: Readonly<Record<CommercialJoinFailureCode, number>> = {
+  PARTICIPATION_LEVEL_UNAVAILABLE: 503,
+  PLAYER_LEVEL_REQUIRED: 409,
+  PLAYER_LEVEL_UNKNOWN: 409,
+  LEVEL_NOT_ALLOWED: 409,
   GAME_PAYMENT_REQUIRED: 409,
   GAME_PRICE_CONFIRMATION_REQUIRED: 409,
   GAME_SUBSCRIPTION_SELECTION_REQUIRED: 409,
@@ -453,6 +459,12 @@ function sendCreateRejection(
       return sendApiError(request, reply, 409, code, 'Выбранное время корта уже занято.');
     case 'GAME_INVITEE_INELIGIBLE':
       return sendApiError(request, reply, 409, code, 'Проверьте список приглашённых друзей.');
+    case 'PARTICIPATION_LEVEL_UNAVAILABLE':
+      return sendApiError(request, reply, 503, code, errorMessage(code));
+    case 'PLAYER_LEVEL_REQUIRED':
+    case 'PLAYER_LEVEL_UNKNOWN':
+    case 'LEVEL_NOT_ALLOWED':
+      return sendApiError(request, reply, 409, code, errorMessage(code));
   }
 }
 
@@ -593,7 +605,11 @@ function rejected(
   return sendApiError(
     request,
     reply,
-    result.code === 'GAME_NOT_FOUND' ? 404 : 409,
+    result.code === 'PARTICIPATION_LEVEL_UNAVAILABLE'
+      ? 503
+      : result.code === 'GAME_NOT_FOUND'
+        ? 404
+        : 409,
     result.code,
     errorMessage(result.code),
   );
@@ -610,6 +626,7 @@ export function registerGameRoutes(
   app: FastifyInstance,
   options: {
     readonly repository?: UserRosterRepository;
+    readonly requiresGameD04?: ((tenantId: string) => boolean) | undefined;
     readonly managementRepository?: UserManagementRepository;
     readonly testCourtRepository?: GameTestCourtRepository;
     readonly commercialJoin?: GameCommercialJoinOptions;
@@ -1015,6 +1032,7 @@ export function registerGameRoutes(
             },
             {
               repository: options.commercialJoin.repository,
+              requiresD04: options.requiresGameD04,
               conditionsOwner: options.commercialJoin.conditionsOwner,
               owner: options.commercialJoin.owner,
               ...(options.commercialJoin.stationMembership

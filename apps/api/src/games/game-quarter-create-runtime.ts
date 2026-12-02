@@ -26,6 +26,7 @@ import type { SubscriptionRuntimeActorDelegationIssuer } from '../subscriptions/
 export function createQuarterCreateRuntime(options: {
   enabled: boolean;
   repository: QuarterCreateRepository;
+  requiresD04?: ((tenantId: string) => boolean) | undefined;
   issuer?: Pick<SubscriptionRuntimeActorDelegationIssuer, 'issueQuarterCreate'>;
   client?: Pick<QuarterCreateOwnerClient, 'prepare' | 'admit' | 'read'>;
   stationMembership?:
@@ -175,6 +176,14 @@ export function createQuarterCreateRuntime(options: {
       let a = await repo.commandRead(s);
       if (a && !qcEqual(inputOf(a), q))
         throw new QuarterCreateError('GAME_QUARTER_CREATE_KEY_CONFLICT', 409);
+      // This separate checkout owner has no D04 anchor custody. Hold new dispatches while
+      // keeping original receipts and already-started reconciliation on their existing path.
+      if (
+        options.requiresD04?.(actor.tenantId) &&
+        ((!a && !recovery) || a?.state === 'PREPARING' || a?.state === 'PREPARED')
+      ) {
+        throw new QuarterCreateError('PARTICIPATION_LEVEL_UNAVAILABLE', 503);
+      }
       if (!a) {
         if (recovery) {
           a = await repo.begin(s, q, null, actor.correlationId, true);

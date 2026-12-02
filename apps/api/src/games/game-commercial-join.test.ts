@@ -953,6 +953,34 @@ describe('managed JOIN v2 expectation acquisition', () => {
     });
     return fixture;
   }
+  it('holds a new D04 station-owner JOIN before station admission or reservation', async () => {
+    const begin = vi.fn<CommercialJoinRepositoryPort['beginPaidJoin']>();
+    const stationMembership = vi.fn();
+    const execute = vi.fn();
+    const read = () => resolved(null);
+    const result = await executeCommercialJoin(
+      { ...envelope, priceConsent: { amountMinor: 0, currency: 'RUB' } },
+      {
+        ...dependencies(
+          repository({ beginPaidJoin: begin }).repository,
+          { execute, read },
+          freeFixture(),
+        ),
+        owner: {
+          prepareManaged: () => resolved({ outcome: 'prepared', binding, managedJoin }),
+          execute,
+          read,
+        },
+        stationMembership,
+        requiresD04: () => true,
+      },
+    );
+    expect(result).toMatchObject({ kind: 'failed', code: 'PARTICIPATION_LEVEL_UNAVAILABLE' });
+    expect(stationMembership).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it.each(['managed', 'legacy'] as const)(
     'free %s selection preflights before seat and freezes only managed refs',
     async (mode) => {
