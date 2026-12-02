@@ -731,6 +731,85 @@ describe('game roster repository', () => {
     },
   );
 
+  it.each([
+    { scenario: 'active invitation', invitationMatches: true, verdict: 'ALLOW' },
+    { scenario: 'no matching invitation', invitationMatches: false, verdict: 'ALLOW' },
+    { scenario: 'D04 denial', invitationMatches: true, verdict: 'DENY' },
+    { scenario: 'D04 unavailable', invitationMatches: true, verdict: 'UNAVAILABLE' },
+  ] as const)(
+    'binds a D04 waitlist entry to the validated invitation only after admission ($scenario)',
+    async ({ invitationMatches, verdict }) => {
+      const invitationId = '95a76d36-d8a7-4ff5-a988-84f33c0fd05a';
+      const { pool, query } = poolWithHandler((text) => {
+        if (text.includes('from eligibility.personal_invitations')) {
+          return { rows: invitationMatches ? [{ id: invitationId }] : [] };
+        }
+        if (text.includes('insert into games.waitlist_entries')) {
+          return { rows: [{ id: waitlistEntryId, position: 1 }] };
+        }
+        return baseHandler(text, { facts: { active_participant_count: 2 } });
+      });
+      const evaluate = vi.fn().mockResolvedValue(
+        verdict === 'UNAVAILABLE'
+          ? null
+          : {
+              mode: 'ENFORCE',
+              policyRevision: 7,
+              anchor: null,
+              ...(verdict === 'DENY'
+                ? { code: 'OUT_OF_RANGE', deniedCode: 'LEVEL_NOT_ALLOWED' }
+                : { code: 'ELIGIBLE' }),
+            },
+      );
+      const repository = createGameRosterRepository(pool as never, {
+        levelD04: { appliesTo: () => true, evaluate },
+      });
+      const result = await repository.joinWaitlist(input({ invitationId }));
+      const lookup = query.mock.calls.findIndex(([text]) =>
+        text.includes('from eligibility.personal_invitations'),
+      );
+      const insert = query.mock.calls.find(([text]) =>
+        text.includes('insert into games.waitlist_entries'),
+      );
+      expect(evaluate).toHaveBeenCalledOnce();
+      expect(
+        query.mock.calls.some(([text]) => text.includes('update eligibility.personal_invitations')),
+      ).toBe(false);
+      if (verdict !== 'ALLOW') {
+        expect(result).toMatchObject({
+          outcome: 'rejected',
+          code: verdict === 'DENY' ? 'LEVEL_NOT_ALLOWED' : 'PARTICIPATION_LEVEL_UNAVAILABLE',
+        });
+        expect(lookup).toBe(-1);
+        expect(insert).toBeUndefined();
+        return;
+      }
+
+      expect(result).toMatchObject({ outcome: 'applied', waitlistEntryId });
+      const [sql, params] = query.mock.calls[lookup]!;
+      expect(params).toEqual([tenantId, invitationId, gameId, playerId]);
+      for (const predicate of [
+        'tenant_id = $1',
+        'id = $2',
+        "activity_type = 'GAME'",
+        'activity_id = $3',
+        "invitation_type = 'PERSONAL'",
+        'recipient_player_id = $4',
+        "status = 'ACTIVE'",
+        'revoked_at is null',
+        'expires_at > now()',
+        'use_count < max_uses',
+        'for update',
+      ]) {
+        expect(sql).toContain(predicate);
+      }
+      expect(query.mock.invocationCallOrder[lookup]).toBeGreaterThan(
+        evaluate.mock.invocationCallOrder[0]!,
+      );
+      expect(insert?.[1]?.[4]).toBe(invitationMatches ? invitationId : null);
+    },
+  );
+
   it('persists a replayable capacity rejection without a roster write or outbox event', async () => {
     const { pool, query } = poolWithHandler((text) =>
       baseHandler(text, {

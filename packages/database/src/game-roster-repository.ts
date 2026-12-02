@@ -872,6 +872,19 @@ async function evaluateGameParticipationEligibility(
         : {}),
     });
     if (!verdict) return { unavailable: true };
+    const waitlistInvitation =
+      !verdict.deniedCode && input.action === 'JOIN_WAITLIST' && input.invitationId
+        ? await queryOne<IdentifierRow>(
+            client,
+            `select id from eligibility.personal_invitations
+              where tenant_id = $1 and id = $2 and activity_type = 'GAME' and activity_id = $3
+                and invitation_type = 'PERSONAL' and recipient_player_id = $4
+                and status = 'ACTIVE' and revoked_at is null and expires_at > now()
+                and use_count < max_uses
+              for update`,
+            [input.tenantId, input.invitationId, input.gameId, input.playerId],
+          )
+        : undefined;
     const decisionId = randomUUID();
     const outcome = verdict.deniedCode
       ? 'FAIL'
@@ -903,7 +916,11 @@ async function evaluateGameParticipationEligibility(
         }),
       ],
     );
-    return { decisionId, ...(verdict.deniedCode ? { deniedCode: verdict.deniedCode } : {}) };
+    return {
+      decisionId,
+      ...(verdict.deniedCode ? { deniedCode: verdict.deniedCode } : {}),
+      ...(waitlistInvitation ? { waitlistInvitationId: waitlistInvitation.id } : {}),
+    };
   }
   const facts = await queryOne<EligibilityFactsRow>(
     client,
