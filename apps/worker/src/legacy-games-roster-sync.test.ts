@@ -177,6 +177,7 @@ describe('legacy Games roster synchronization', () => {
         } as never,
         logger: logger as never,
         source,
+        profilePhotoStore: {} as never,
         now: new Date('2026-07-25T09:00:00.000Z'),
       }),
     ).resolves.toMatchObject({ attempted: 2, conflicts: 1, unchanged: 1, skipped: 0 });
