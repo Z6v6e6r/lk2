@@ -226,14 +226,15 @@ describe('legacy game roster bridge routes', () => {
       context: { ...contextRepository(), readOwnPromotion },
       roster,
       verifier: {
-        verify: async () => ({
-          issuer: 'https://identity.example.invalid',
-          subject: 'verified-subject',
-          tenantKey: 'local-padel',
-          authorizedParty: 'widget',
-          clientId: 'viva-client-fixture',
-          phoneNorm: '79000000001',
-        }),
+        verify: () =>
+          Promise.resolve({
+            issuer: 'https://identity.example.invalid',
+            subject: 'verified-subject',
+            tenantKey: 'local-padel',
+            authorizedParty: 'widget',
+            clientId: 'viva-client-fixture',
+            phoneNorm: '79000000001',
+          }),
       },
     });
     const request = {
