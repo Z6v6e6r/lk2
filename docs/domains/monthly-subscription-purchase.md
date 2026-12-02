@@ -14,7 +14,7 @@ Every canonical operation requires an active PadlHub client session and tenant. 
 2. Quote pins the provider inventory epoch, product, price and original payload for 120 seconds. Explicit confirmation sends that exact quote consent under the original key. The native boundary accepts only the reviewed closed body.
 3. A PostgreSQL actor lock and unique active-operation index allow only one unresolved purchase. Dispatch marker, audit and outbox are committed before the owner call. Fresh identity is checked again after that transaction and immediately before sending.
 4. Only the winner calls the owner once. Network/HTTP ambiguity retains `UNKNOWN`; no timeout or restart releases its slot. The owner has its independent durable attempt and strict receipt reconciliation. Known receipts are retained even if the originating session is revoked while a response is in flight; exposure requires fresh authorization.
-5. App mount/foreground reads only the original journal. Explicit status refresh reconciles the same owner operation. Returning from a browser never confirms payment. An explicit repeat of the original purchase is allowed only when a fresh canonical read still reports `QUOTED`; it cannot create a new key or alter consent. For a server-proven `QUOTED` attempt, an explicit quote refresh can renew an expired price under the same operation and key; the repository locks the attempt and requires no dispatch marker. UNKNOWN/started attempts cannot be reset. A paid receipt may be explicitly dismissed before starting a new purchase.
+5. App mount/foreground reads only the original journal. Explicit status refresh reconciles the same owner operation while purchase capability is available and reads the journal when it is closed. Returning from a browser never confirms payment. An explicit repeat of the original purchase is allowed only when a fresh canonical read still reports `QUOTED`; it cannot create a new key or alter consent. For a server-proven `QUOTED` attempt, an explicit quote refresh can renew an expired price under the same operation and key; the repository locks the attempt and requires no dispatch marker. UNKNOWN/started attempts cannot be reset. A paid receipt may be explicitly dismissed before starting a new purchase.
 6. Client dispatch and responses are bound to the original account epoch/access token. Logout closes commands before asynchronous cleanup. Native transports never automatically retry these commands on 401 or network errors.
 
 ## Manual reconciliation of UNKNOWN
@@ -25,28 +25,34 @@ Support can use the operation UUID shown in the purchase panel to find the origi
 case. With purchase capability closed, the panel reads the authenticated LK2 journal.
 This keeps the status available without calling the owner or repeating a purchase.
 
-The reconciliation operator uses the read-only queue query below with the existing
-approved tenant-scoped database role and an explicit `psql -v tenant_id=<PadlHub UUID>`.
-The query reports only the operation UUID, dispatch time and current journal state.
-`DISPATCH_STARTED` also appears so an interrupted process cannot hide a case. While an
-original dispatch is in flight, leave it with that owner. The database journal is the
-queue source. Rereading it after a process restart neither admits a purchase nor
-changes a case.
+The reconciliation operator runs the [read-only queue](../../scripts/monthly-unknown-queue.sql)
+through the existing approved PostgreSQL connection and tenant-scoped role. Use the
+authorized tenant's PadlHub UUID.
 
-```sql
-BEGIN READ ONLY;
-SELECT set_config('app.tenant_id', (:'tenant_id'::uuid)::text, true) AS tenant_scope \gset
-SELECT id AS operation_id, dispatch_started_at, state
-FROM commerce.monthly_purchase_attempts
-WHERE tenant_id = :'tenant_id'::uuid
-  AND state IN ('DISPATCH_STARTED', 'UNKNOWN')
-ORDER BY dispatch_started_at, id;
-ROLLBACK;
+```sh
+psql -XqAt -v tenant_id='<PadlHub UUID>' -f scripts/monthly-unknown-queue.sql
 ```
+
+The query emits one JSON line per held operation with its UUID, dispatch time,
+journal state, last update, observation time and next action. Use output only after
+a successful exit. Record a
+failed or timed-out read as unavailable and retry the read only. The commerce
+journal is the queue source. Reading it leaves the case and purchase admission intact.
+
+| Queue action              | Operator step                                                                                                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHECK_ORIGINAL_DISPATCH` | Check whether the original owner is still processing the dispatch. If the owner no longer has a current result, hold the case and look for the original evidence. |
+| `RECONCILE_ORIGINAL`      | Look for an authoritative transaction linked to that dispatch. Keep the case open until the existing custodian can verify the exact transaction and its outcome.  |
 
 The commerce release owner assigns the operator authorized to obtain Viva audit
 evidence and review a terminal outcome. Support and the D2 export operator do not
-acquire that authority from this query. The operator ties the original dispatch to
+acquire that authority from this query. Use the approved internal case register
+to record the tenant, original operation UUID, assigned operator, review time and
+restricted links to evidence. Keep one case per tenant and operation. Reread the
+same operation immediately before deciding its outcome. The existing
+`audit.subscription-purchase.state.v1` event names the operation and transition.
+The journal queue also includes interrupted dispatches that have not transitioned to
+UNKNOWN. The operator ties the original dispatch to
 one authoritative transaction, verifies its exact readback and entitlement separately,
 and checks that no other operation owns either identifier. Record the evidence
 through the original custodian and the existing reconciliation path. Missing,
