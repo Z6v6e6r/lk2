@@ -73,6 +73,17 @@ export interface LegacyGameRosterMembershipSnapshot extends Omit<
   })[];
 }
 
+export interface LegacyGameCreateAnchorObservation {
+  readonly externalId: string;
+  readonly externalVersion: string;
+  readonly sourceUpdatedAt: string;
+  readonly providerTenantKey: string;
+  readonly organizerClientId: string;
+  readonly ratingNumeric: number;
+  readonly capturedAt: string;
+  readonly individualRule: { readonly minLevel: number; readonly maxLevel: number } | null;
+}
+
 export interface LegacyGamesMongoAdapterOptions {
   readonly uri: string;
   readonly dbName?: string;
@@ -209,6 +220,31 @@ const LEGACY_GAME_PROJECTION = {
   'booking.timeFromIso': 1,
   'booking.timeToIso': 1,
   'booking.vivaExerciseId': 1,
+} satisfies Document;
+
+const LEGACY_CREATE_ANCHOR_PROJECTION = {
+  ...LEGACY_GAME_PROJECTION,
+  createdByFlow: 1,
+  revision: 1,
+  tenantKey: 1,
+  'settings.levelAnchorOrigin': 1,
+  'settings.levelAnchor': 1,
+  'settings.levelAnchorBinding': 1,
+  'settings.levelRestriction': 1,
+  'payment.paid': 1,
+  'payment.paymentRef': 1,
+  'booking.bookingIds': 1,
+  'booking.exerciseId': 1,
+  'metadata.splitPayment.organizerPaymentConfirmationSource': 1,
+  'metadata.splitPayment.organizerPaymentConfirmedAt': 1,
+  'metadata.splitPayment.payments.role': 1,
+  'metadata.splitPayment.payments.paymentRef': 1,
+  'metadata.splitPayment.payments.clientId': 1,
+  'metadata.splitPayment.payments.status': 1,
+  'metadata.splitPayment.payments.transactionStatus': 1,
+  'metadata.splitPayment.payments.transactionStatusSource': 1,
+  'metadata.splitPayment.payments.transactionId': 1,
+  'metadata.splitPayment.payments.bookingId': 1,
 } satisfies Document;
 
 function stringValue(value: unknown): string | undefined {
@@ -397,6 +433,133 @@ function sanitizeSnapshot(
 
 function normalizeMongoSnapshot(snapshot: LegacyGameSourceSnapshot): LegacyGameSourceSnapshot {
   return sanitizeSnapshot(snapshot, true);
+}
+
+function observedCreateAnchor(
+  raw: RawLegacyGame,
+  snapshot: LegacyGameSourceSnapshot,
+): LegacyGameCreateAnchorObservation | undefined {
+  const record = (value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const exactId = (value: unknown): value is string =>
+    typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+  const numeric = (value: unknown): value is number =>
+    typeof value === 'number' && value >= 1 && value <= 7 && Number(value.toFixed(5)) === value;
+  const anchor = record(raw.settings?.levelAnchor);
+  const payment = record(raw.payment);
+  const split = record(raw.metadata?.splitPayment);
+  const paymentRef = payment?.paymentRef;
+  const tenantKey: unknown = raw.tenantKey;
+  const organizerClientId = raw.organizer?.id;
+  const capturedAt = anchor?.capturedAt;
+  const confirmedAt = isoInstant(split?.organizerPaymentConfirmedAt);
+  const observedAt = snapshot.sourceUpdatedAt;
+  const binding = raw.settings?.levelAnchorBinding;
+  const exerciseId = raw.booking?.vivaExerciseId ?? raw.booking?.exerciseId;
+  const stationId = raw.booking?.studioId;
+  const roomId = raw.booking?.roomId;
+  if (
+    raw.createdByFlow !== true ||
+    !Number.isSafeInteger(raw.revision) ||
+    raw.revision < 2 ||
+    raw.status !== 'PAID' ||
+    snapshot.paymentMode !== 'SPLIT' ||
+    raw.settings?.levelAnchorOrigin !== 'LK1_HUB_VERIFIED_PAYMENT_V1' ||
+    typeof binding !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(binding) ||
+    !anchor ||
+    anchor.schemaVersion !== 1 ||
+    anchor.source !== 'CUP_CANONICAL' ||
+    anchor.scale !== 'padel-rating-grade-v1' ||
+    !numeric(anchor.ratingNumeric) ||
+    !exactId(tenantKey) ||
+    !exactId(organizerClientId) ||
+    !exactId(exerciseId) ||
+    !uuidValue(exerciseId) ||
+    snapshot.vivaExerciseExternalId !== localVivaExerciseAssociationId(exerciseId) ||
+    !exactId(stationId) ||
+    !exactId(roomId) ||
+    anchor.organizerClientId !== organizerClientId ||
+    typeof capturedAt !== 'string' ||
+    capturedAt !== isoInstant(capturedAt) ||
+    !confirmedAt ||
+    !observedAt ||
+    capturedAt > confirmedAt ||
+    capturedAt > snapshot.startsAt ||
+    confirmedAt > observedAt ||
+    payment?.paid !== true ||
+    !exactId(paymentRef) ||
+    split?.organizerPaymentConfirmationSource !== 'viva_transaction_readback' ||
+    !Array.isArray(split.payments)
+  )
+    return undefined;
+
+  const organizerPayments = split.payments.map(record).filter((row) => row?.role === 'ORGANIZER');
+  const original = organizerPayments[0];
+  const bookingIds = raw.booking?.bookingIds;
+  if (
+    organizerPayments.length !== 1 ||
+    original?.paymentRef !== paymentRef ||
+    original.clientId !== organizerClientId ||
+    original.status !== 'PAID' ||
+    original.transactionStatus !== 'PAID' ||
+    original.transactionStatusSource !== 'viva_transaction_readback' ||
+    !exactId(original.transactionId) ||
+    !exactId(original.bookingId) ||
+    !Array.isArray(bookingIds) ||
+    !bookingIds.includes(original.bookingId)
+  )
+    return undefined;
+
+  const restriction = raw.settings?.levelRestriction;
+  let individualRule: LegacyGameCreateAnchorObservation['individualRule'] = null;
+  if (restriction !== null) {
+    const bounds = record(restriction);
+    if (
+      !bounds ||
+      Object.keys(bounds).sort().join() !== 'maxLevel,minLevel,schemaVersion' ||
+      bounds.schemaVersion !== 1 ||
+      !numeric(bounds.minLevel) ||
+      !numeric(bounds.maxLevel) ||
+      bounds.minLevel > bounds.maxLevel
+    )
+      return undefined;
+    individualRule = { minLevel: bounds.minLevel, maxLevel: bounds.maxLevel };
+  }
+  // The LK1 payment owner publishes this fingerprint with the immutable anchor. Recompute it
+  // from the exact game and receipt fields so later edits cannot transfer the anchor.
+  const observedBinding = createHash('sha256')
+    .update(
+      JSON.stringify([
+        tenantKey,
+        organizerClientId,
+        paymentRef,
+        exerciseId,
+        original.bookingId,
+        original.transactionId,
+        stationId,
+        roomId,
+        snapshot.startsAt,
+        snapshot.endsAt,
+        individualRule?.minLevel ?? null,
+        individualRule?.maxLevel ?? null,
+      ]),
+    )
+    .digest('hex');
+  if (binding !== observedBinding) return undefined;
+
+  return {
+    externalId: snapshot.externalId,
+    externalVersion: snapshot.externalVersion,
+    sourceUpdatedAt: observedAt,
+    providerTenantKey: tenantKey,
+    organizerClientId,
+    ratingNumeric: anchor.ratingNumeric,
+    capturedAt,
+    individualRule,
+  };
 }
 
 function normalizeMongoParticipantPhoto(
@@ -860,6 +1023,43 @@ export class LegacyGamesMongoAdapter {
     ).map(normalizeMongoSnapshot);
   }
 
+  /** Private paid CREATE observation, used only by the roster importer. */
+  public async readTrustedRosterWindow(input: {
+    readonly from: string;
+    readonly to: string;
+    readonly limit: number;
+  }): Promise<{
+    readonly snapshots: readonly LegacyGameSourceSnapshot[];
+    readonly createAnchors: readonly LegacyGameCreateAnchorObservation[];
+  }> {
+    const from = isoInstant(input.from);
+    const to = isoInstant(input.to);
+    if (!from || !to || Date.parse(to) <= Date.parse(from))
+      throw new Error('LEGACY_GAMES_DATE_RANGE_INVALID');
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 500)
+      throw new Error('LEGACY_GAMES_LIMIT_INVALID');
+    const rows = await this.readMatching({
+      filter: {
+        archived: { $ne: true },
+        status: { $in: ['PAID', 'CANCELLED'] },
+        'booking.timeFromIso': { $gte: from, $lt: to },
+      },
+      limit: input.limit,
+      sort: { 'booking.timeFromIso': 1, _id: 1 },
+      observeCreateAnchor: true,
+      mapper(raw) {
+        const mapped = mapLegacyGame(raw);
+        if (!mapped) return undefined;
+        const snapshot = normalizeMongoSnapshot(mapped);
+        return { snapshot, anchor: observedCreateAnchor(raw, snapshot) };
+      },
+    });
+    return {
+      snapshots: rows.map((row) => row.snapshot),
+      createAnchors: rows.flatMap((row) => (row.anchor ? [row.anchor] : [])),
+    };
+  }
+
   /** Complete, primary/majority reminder window. A full page is rejected because the caller cannot
    * prove that a later source row was not truncated. */
   public async readReminderWindow(input: {
@@ -1183,10 +1383,13 @@ export class LegacyGamesMongoAdapter {
     readonly strict?: boolean;
     readonly reminderOnly?: boolean;
     readonly exactPaidRoster?: boolean;
+    readonly observeCreateAnchor?: boolean;
     readonly mapper?: (raw: RawLegacyGame) => T | undefined;
   }): Promise<readonly T[]> {
     const attempts = this.options.maxAttempts ?? 2;
     const sleep = this.options.sleep ?? defaultSleep;
+    const primary =
+      input.observeCreateAnchor === true || this.options.consistency === 'reminder-primary';
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       const startedAt = Date.now();
       const client = new MongoClient(this.options.uri, {
@@ -1194,12 +1397,9 @@ export class LegacyGamesMongoAdapter {
         connectTimeoutMS: this.options.timeoutMs ?? 5_000,
         socketTimeoutMS: this.options.timeoutMs ?? 5_000,
         maxPoolSize: 2,
-        retryReads: this.options.consistency !== 'reminder-primary',
-        readPreference:
-          this.options.consistency === 'reminder-primary' ? 'primary' : 'secondaryPreferred',
-        ...(this.options.consistency === 'reminder-primary'
-          ? { readConcern: { level: 'majority' as const } }
-          : {}),
+        retryReads: !primary,
+        readPreference: primary ? 'primary' : 'secondaryPreferred',
+        ...(primary ? { readConcern: { level: 'majority' as const } } : {}),
       });
       try {
         await client.connect();
@@ -1207,7 +1407,9 @@ export class LegacyGamesMongoAdapter {
           .db(this.options.dbName ?? 'games')
           .collection<RawLegacyGame>(this.options.collectionName ?? 'lk_games')
           .find(input.filter, {
-            projection: LEGACY_GAME_PROJECTION,
+            projection: input.observeCreateAnchor
+              ? LEGACY_CREATE_ANCHOR_PROJECTION
+              : LEGACY_GAME_PROJECTION,
             maxTimeMS: this.options.timeoutMs ?? 5_000,
           })
           .sort(input.sort)
@@ -2439,6 +2641,7 @@ export class LegacyGamesPublicAdapter {
 export const testing = {
   legacyGameProjection: LEGACY_GAME_PROJECTION,
   mapLegacyGame,
+  observedCreateAnchor,
   mapLegacyGameReminder,
   sanitizeSnapshot,
   normalizeMongoSnapshot,

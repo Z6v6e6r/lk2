@@ -18,6 +18,7 @@ import {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXTERNAL_GAME_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const commandSchema = z.discriminatedUnion('command', [
+  z.object({ command: z.literal('READ_OWN_PROMOTION') }).strict(),
   z
     .object({
       command: z.literal('READ_PAID_JOIN_SETTLEMENT'),
@@ -247,6 +248,7 @@ export function registerLegacyGameRosterBridgeRoutes(
         );
       }
       if (resolved.outcome === 'game_not_mapped') {
+        if (parsed.data.command === 'READ_OWN_PROMOTION') return reply.status(204).send();
         return sendApiError(
           request,
           reply,
@@ -254,6 +256,36 @@ export function registerLegacyGameRosterBridgeRoutes(
           'LEGACY_GAME_NOT_MAPPED',
           'Игра ещё не перенесена в канонический контур.',
         );
+      }
+      const projectionPlayer = {
+        ...resolved.context.player,
+        ...(actor.clientId && EXTERNAL_GAME_ID_PATTERN.test(actor.clientId)
+          ? { legacyClientId: actor.clientId }
+          : {}),
+      };
+      if (parsed.data.command === 'READ_OWN_PROMOTION') {
+        if (!options.contextRepository.readOwnPromotion) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_PROMOTION_READ_UNAVAILABLE',
+            'Сверка состава временно недоступна.',
+          );
+        }
+        const promotion = await options.contextRepository.readOwnPromotion(resolved.context);
+        if (!promotion) return reply.status(204).send();
+        return reply.status(200).send({
+          commandId: promotion.id,
+          replayed: false,
+          projection: {
+            legacyGameId: externalGameId,
+            canonicalGameId: resolved.context.gameId,
+            aggregateRevision: promotion.revision,
+            relation: 'PARTICIPANT',
+            player: projectionPlayer,
+          },
+        });
       }
       if (parsed.data.command === 'READ_PAID_JOIN_SETTLEMENT') {
         const { clientId, exerciseId, bookingId, transactionId, amountMinor } = parsed.data;
@@ -423,7 +455,7 @@ export function registerLegacyGameRosterBridgeRoutes(
           aggregateRevision: result.revision,
           relation: result.viewerRelation,
           ...(result.reservationId ? { reservationId: result.reservationId } : {}),
-          player: resolved.context.player,
+          player: projectionPlayer,
         },
       });
     },

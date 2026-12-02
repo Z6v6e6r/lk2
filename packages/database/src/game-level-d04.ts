@@ -124,7 +124,9 @@ export function validGameLevelD04Origin(value: string): boolean {
   }
 }
 
-function readIndividualRule(input: Admission): Rule {
+function readIndividualRule(
+  input: Pick<Admission, 'levelFrom' | 'levelTo' | 'minimumLevelId' | 'maximumLevelId'>,
+): Rule {
   const { levelFrom, levelTo, minimumLevelId, maximumLevelId } = input;
   if (!levelFrom && !levelTo && !minimumLevelId && !maximumLevelId) return null;
   const lower =
@@ -138,6 +140,12 @@ function readIndividualRule(input: Admission): Rule {
   return lower !== undefined && upper !== undefined && lower <= upper
     ? { minLevel: lower, maxLevel: upper }
     : undefined;
+}
+
+export function isValidGameLevelD04IndividualRule(rule: unknown): boolean {
+  if (rule === null) return true;
+  const parsed = numericRange.strict().safeParse(rule);
+  return parsed.success && parsed.data.minLevel <= parsed.data.maxLevel;
 }
 
 async function resolveIdentity(client: PoolClient, input: Admission) {
@@ -162,26 +170,41 @@ async function resolveIdentity(client: PoolClient, input: Admission) {
   return result.rows.length === 1 ? result.rows[0] : undefined;
 }
 
-async function readAnchor(client: PoolClient, input: Admission): Promise<Anchor | null> {
+async function readAnchor(
+  client: PoolClient,
+  input: Admission,
+): Promise<{ anchor: Anchor; individualRule?: Rule } | null> {
   const row = await queryOne<{
     organizer_client_id: string;
     rating_numeric: string;
     captured_at: Date;
+    individual_rule_bound: boolean;
+    individual_min_level: string | null;
+    individual_max_level: string | null;
   }>(
     client,
-    `select organizer_client_id, rating_numeric, captured_at
+    `select organizer_client_id, rating_numeric, captured_at, individual_rule_bound,
+            individual_min_level, individual_max_level
        from integration.game_level_d04_anchors where tenant_id=$1 and game_id=$2`,
     [input.tenantId, input.gameId],
   );
-  return row
-    ? anchorSchema.parse({
-        organizerClientId: row.organizer_client_id,
-        ratingNumeric: Number(row.rating_numeric),
-        capturedAt: row.captured_at.toISOString(),
-        scale,
-        source: 'CUP_CANONICAL',
-      })
-    : null;
+  if (!row) return null;
+  const anchor = anchorSchema.parse({
+    organizerClientId: row.organizer_client_id,
+    ratingNumeric: Number(row.rating_numeric),
+    capturedAt: row.captured_at.toISOString(),
+    scale,
+    source: 'CUP_CANONICAL',
+  });
+  if (!row.individual_rule_bound) return { anchor };
+  const individualRule =
+    row.individual_min_level === null && row.individual_max_level === null
+      ? null
+      : numericRange.parse({
+          minLevel: Number(row.individual_min_level),
+          maxLevel: Number(row.individual_max_level),
+        });
+  return { anchor, individualRule };
 }
 
 export async function insertGameLevelD04Anchor(
@@ -189,11 +212,23 @@ export async function insertGameLevelD04Anchor(
   tenantId: string,
   gameId: string,
   anchor: Anchor,
+  individualRule?: Exclude<Rule, undefined>,
 ): Promise<void> {
   await client.query(
-    `insert into integration.game_level_d04_anchors (tenant_id, game_id, organizer_client_id, rating_numeric, captured_at)
-     values ($1,$2,$3,$4,$5)`,
-    [tenantId, gameId, anchor.organizerClientId, anchor.ratingNumeric, anchor.capturedAt],
+    `insert into integration.game_level_d04_anchors
+       (tenant_id, game_id, organizer_client_id, rating_numeric, captured_at,
+        individual_rule_bound, individual_min_level, individual_max_level)
+     values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [
+      tenantId,
+      gameId,
+      anchor.organizerClientId,
+      anchor.ratingNumeric,
+      anchor.capturedAt,
+      individualRule !== undefined,
+      individualRule?.minLevel ?? null,
+      individualRule?.maxLevel ?? null,
+    ],
   );
 }
 
@@ -286,9 +321,13 @@ export function createGameLevelD04(options: {
       )
         return null;
       const saved = input.action === 'CREATE_GAME' ? null : await readAnchor(client, input);
+      const savedAnchor = saved?.anchor ?? null;
       const organizerClientId =
-        input.action === 'CREATE_GAME' ? identity.client_id : (saved?.organizerClientId ?? null);
-      const individual = readIndividualRule(input);
+        input.action === 'CREATE_GAME'
+          ? identity.client_id
+          : (savedAnchor?.organizerClientId ?? null);
+      const individual =
+        saved?.individualRule === undefined ? readIndividualRule(input) : saved.individualRule;
       const body = {
         requestId: randomUUID(),
         activityId: input.gameId,
@@ -301,10 +340,10 @@ export function createGameLevelD04(options: {
         gameContext: {
           revision: input.revision,
           organizerClientId,
-          anchor: saved && {
-            ratingNumeric: saved.ratingNumeric,
+          anchor: savedAnchor && {
+            ratingNumeric: savedAnchor.ratingNumeric,
             scale,
-            capturedAt: saved.capturedAt,
+            capturedAt: savedAnchor.capturedAt,
           },
           individualRuleState: individual === undefined ? 'UNRESOLVED' : 'RESOLVED',
         },
@@ -375,8 +414,9 @@ export function createGameLevelD04(options: {
       const matchesAnchor =
         anchor !== null &&
         anchor.organizerClientId === organizerClientId &&
-        (saved
-          ? saved.ratingNumeric === anchor.ratingNumeric && saved.capturedAt === anchor.capturedAt
+        (savedAnchor
+          ? savedAnchor.ratingNumeric === anchor.ratingNumeric &&
+            savedAnchor.capturedAt === anchor.capturedAt
           : input.action === 'CREATE_GAME' &&
             Date.parse(anchor.capturedAt) >= started - 1000 &&
             Date.parse(anchor.capturedAt) <= evaluated);

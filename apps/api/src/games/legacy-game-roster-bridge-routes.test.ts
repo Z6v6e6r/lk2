@@ -216,6 +216,78 @@ describe('legacy game roster bridge routes', () => {
     expect(verifyIdentity).not.toHaveBeenCalled();
   });
 
+  it('reads a native promotion for the authenticated actor without a roster mutation', async () => {
+    const readOwnPromotion = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: commandId, revision: 5 });
+    const roster = rosterRepository();
+    const app = await appWith({
+      context: { ...contextRepository(), readOwnPromotion },
+      roster,
+      verifier: {
+        verify: async () => ({
+          issuer: 'https://identity.example.invalid',
+          subject: 'verified-subject',
+          tenantKey: 'local-padel',
+          authorizedParty: 'widget',
+          clientId: 'viva-client-fixture',
+          phoneNorm: '79000000001',
+        }),
+      },
+    });
+    const request = {
+      method: 'POST' as const,
+      url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+      headers: {
+        authorization: 'Bearer signed-legacy-jwt',
+        'idempotency-key': 'legacy-promotion-fixture',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+    };
+    const forged = await app.inject({
+      ...request,
+      payload: { command: 'READ_OWN_PROMOTION', userId: 'foreign-user' },
+    });
+    expect(forged.statusCode).toBe(400);
+    expect(readOwnPromotion).not.toHaveBeenCalled();
+    const empty = await app.inject({ ...request, payload: { command: 'READ_OWN_PROMOTION' } });
+    expect(empty.statusCode).toBe(204);
+    expect(empty.body).toBe('');
+    const promoted = await app.inject({ ...request, payload: { command: 'READ_OWN_PROMOTION' } });
+    expect(promoted.statusCode).toBe(200);
+    expect(readOwnPromotion).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tenantId, gameId, userId }),
+    );
+    expect(promoted.json()).toMatchObject({
+      commandId,
+      projection: {
+        relation: 'PARTICIPANT',
+        aggregateRevision: 5,
+        player: { userId, legacyClientId: 'viva-client-fixture' },
+      },
+    });
+    expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
+    expect(roster.joinWaitlist).not.toHaveBeenCalled();
+    expect(roster.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('uses the same empty promotion response for an unmapped game', async () => {
+    const app = await appWith({ context: contextRepository({ outcome: 'game_not_mapped' }) });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/internal/api/v1/local-padel/legacy-games/unknown/roster-commands',
+      headers: {
+        authorization: 'Bearer signed-legacy-jwt',
+        'idempotency-key': 'legacy-promotion-fixture',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+      payload: { command: 'READ_OWN_PROMOTION' },
+    });
+    expect(response.statusCode).toBe(204);
+    expect(response.body).toBe('');
+  });
+
   it('fails closed for an unlinked actor or a denied level decision', async () => {
     const unlinked = await appWith({ context: contextRepository({ outcome: 'actor_not_linked' }) });
     const headers = {

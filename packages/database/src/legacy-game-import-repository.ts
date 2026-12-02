@@ -10,6 +10,7 @@ import {
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
+import { insertGameLevelD04Anchor, isValidGameLevelD04IndividualRule } from './game-level-d04.js';
 import { readFinishedUnscoredUiPreimage } from './legacy-game-finished-roster-preimage.js';
 export { readFinishedUnscoredUiPreimage } from './legacy-game-finished-roster-preimage.js';
 
@@ -56,6 +57,17 @@ export interface LegacyGameImportSnapshot {
   readonly levelTo: GamePlayerLevel | null;
   readonly organizerExternalId: string;
   readonly participants: readonly LegacyGameImportParticipant[];
+}
+
+export interface LegacyGameCreateAnchorObservation {
+  readonly externalId: string;
+  readonly externalVersion: string;
+  readonly sourceUpdatedAt: string;
+  readonly providerTenantKey: string;
+  readonly organizerClientId: string;
+  readonly ratingNumeric: number;
+  readonly capturedAt: string;
+  readonly individualRule: { readonly minLevel: number; readonly maxLevel: number } | null;
 }
 
 export interface LegacyGameImportResult {
@@ -313,6 +325,8 @@ export interface LegacyGameImportRepository {
     readonly tenantKey: string;
     readonly snapshots: readonly LegacyGameImportSnapshot[];
     readonly correlationId: string;
+    /** From the private primary/majority LK1 roster reader only. */
+    readonly trustedCreateAnchors?: readonly LegacyGameCreateAnchorObservation[];
     readonly participantUserBindings?: readonly {
       readonly externalId: string;
       readonly sourcePlayerAssociationId?: string;
@@ -1040,11 +1054,83 @@ async function mergeLegacyGameAliasPair(
   );
 }
 
+async function resolveTrustedCreateOrganizer(
+  client: PoolClient,
+  tenantId: string,
+  snapshot: LegacyGameImportSnapshot,
+  observation: LegacyGameCreateAnchorObservation | undefined,
+  now: Date,
+  suppliedUserId?: string,
+): Promise<string | undefined> {
+  const organizer = snapshot.participants.find(
+    (participant) =>
+      participant.externalId === snapshot.organizerExternalId && participant.role === 'ORGANIZER',
+  );
+  const canonicalTime = (value: string) => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) && date.toISOString() === value;
+  };
+  if (
+    !observation ||
+    !organizer ||
+    snapshot.cancelled ||
+    snapshot.paymentMode !== 'SPLIT' ||
+    observation.externalId !== snapshot.externalId ||
+    observation.externalVersion !== snapshot.externalVersion ||
+    !/^[a-f0-9]{64}$/.test(organizer.externalId) ||
+    !organizer.externalAliases?.includes(observation.organizerClientId) ||
+    !/^[A-Za-z0-9._:-]{1,200}$/.test(observation.organizerClientId) ||
+    !/^[A-Za-z0-9._:-]{1,200}$/.test(observation.providerTenantKey) ||
+    !canonicalTime(observation.capturedAt) ||
+    !canonicalTime(observation.sourceUpdatedAt) ||
+    observation.capturedAt > observation.sourceUpdatedAt ||
+    observation.capturedAt > snapshot.startsAt ||
+    Date.parse(observation.sourceUpdatedAt) > now.getTime() + 1000 ||
+    !Number.isFinite(observation.ratingNumeric) ||
+    observation.ratingNumeric < 1 ||
+    observation.ratingNumeric > 7 ||
+    Number(observation.ratingNumeric.toFixed(5)) !== observation.ratingNumeric ||
+    !isValidGameLevelD04IndividualRule(observation.individualRule)
+  ) {
+    return undefined;
+  }
+  const mapping = await client.query<{ internal_id: string }>(
+    `select m.internal_id
+       from integration.external_entity_map m
+       join identity.users u on u.tenant_id=m.tenant_id and u.id=m.internal_id and u.status='ACTIVE'
+       join integration.identity_provider_bindings b on b.tenant_id=m.tenant_id and b.provider='VIVA'
+      where m.tenant_id=$1 and b.provider_tenant_key=$2 and m.external_id=$3
+        and m.external_system='VIVA' and m.entity_type='viva_profile'
+        and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
+        and not exists (
+          select 1 from integration.external_entity_map other
+           where other.tenant_id=m.tenant_id and other.external_system='VIVA'
+             and other.entity_type='viva_profile' and other.id<>m.id
+             and (other.internal_id=m.internal_id or other.external_id=m.external_id)
+        )
+      limit 2 for share of m, u, b`,
+    [tenantId, observation.providerTenantKey, observation.organizerClientId],
+  );
+  const userId = mapping.rows.length === 1 ? mapping.rows[0]?.internal_id : undefined;
+  if (!userId || (suppliedUserId && suppliedUserId !== userId)) return undefined;
+  const aliases = canonicalAndAliases(organizer.externalId, organizer.externalAliases);
+  const known = await findMappings(client, tenantId, 'game_player', aliases);
+  if (known.some((row) => row.internal_id !== userId)) return undefined;
+  const binding = await queryOne<{ user_id: string }>(
+    client,
+    `select user_id from integration.legacy_game_player_bindings
+       where tenant_id=$1 and source_player_association_id=$2 for share`,
+    [tenantId, organizer.externalId],
+  );
+  return !binding || binding.user_id === userId ? userId : undefined;
+}
+
 async function importOne(
   pool: Pool,
   input: {
     readonly tenantId: string;
     readonly snapshot: LegacyGameImportSnapshot;
+    readonly trustedCreateAnchor?: LegacyGameCreateAnchorObservation;
     readonly correlationId: string;
     readonly now: Date;
     readonly participantUserBindings: ReadonlyMap<
@@ -1291,8 +1377,19 @@ async function importOne(
       return { outcome: 'existing', gameId: existingGameId, projectionEventId };
     }
 
+    const trustedOrganizer = await resolveTrustedCreateOrganizer(
+      client,
+      input.tenantId,
+      input.snapshot,
+      input.trustedCreateAnchor,
+      input.now,
+      input.participantUserBindings.get(input.snapshot.organizerExternalId)?.userId,
+    );
     const participantIds = new Map<string, string>();
     for (const participant of input.snapshot.participants) {
+      const isTrustedOrganizer =
+        trustedOrganizer !== undefined &&
+        participant.externalId === input.snapshot.organizerExternalId;
       participantIds.set(
         participant.externalId,
         await resolvePlayer(
@@ -1300,9 +1397,16 @@ async function importOne(
           input.tenantId,
           participant,
           input.snapshot.externalVersion,
-          input.participantUserBindings.get(participant.externalId)?.userId,
-          input.participantUserBindings.get(participant.externalId)?.proofKind,
-          input.participantUserBindings.get(participant.externalId)?.sourcePlayerAssociationId,
+          isTrustedOrganizer
+            ? trustedOrganizer
+            : input.participantUserBindings.get(participant.externalId)?.userId,
+          isTrustedOrganizer
+            ? 'VIVA_PROFILE'
+            : input.participantUserBindings.get(participant.externalId)?.proofKind,
+          isTrustedOrganizer
+            ? participant.externalId
+            : input.participantUserBindings.get(participant.externalId)?.sourcePlayerAssociationId,
+          isTrustedOrganizer,
         ),
       );
     }
@@ -1386,6 +1490,23 @@ async function importOne(
       vivaExerciseExternalId: input.snapshot.vivaExerciseExternalId,
       externalVersion: input.snapshot.externalVersion,
     });
+
+    const trustedAnchor = input.trustedCreateAnchor;
+    if (trustedOrganizer === organizerUserId && trustedAnchor) {
+      await insertGameLevelD04Anchor(
+        client,
+        input.tenantId,
+        gameId,
+        {
+          organizerClientId: trustedAnchor.organizerClientId,
+          ratingNumeric: trustedAnchor.ratingNumeric,
+          capturedAt: trustedAnchor.capturedAt,
+          scale: 'padel-rating-grade-v1',
+          source: 'CUP_CANONICAL',
+        },
+        trustedAnchor.individualRule,
+      );
+    }
 
     const uniqueParticipants = input.snapshot.participants.slice(0, input.snapshot.capacity);
     for (const participant of uniqueParticipants) {
@@ -2547,11 +2668,20 @@ export function createLegacyGameImportRepository(pool: Pool): LegacyGameImportRe
             : {}),
         });
       }
+      const anchors = new Map<string, LegacyGameCreateAnchorObservation | null>();
+      for (const observation of input.trustedCreateAnchors ?? []) {
+        anchors.set(
+          observation.externalId,
+          anchors.has(observation.externalId) ? null : observation,
+        );
+      }
       let skipped = 0;
       for (const snapshot of input.snapshots) {
+        const trustedCreateAnchor = anchors.get(snapshot.externalId);
         const result = await importOne(pool, {
           tenantId: tenant.id,
           snapshot,
+          ...(trustedCreateAnchor ? { trustedCreateAnchor } : {}),
           correlationId: input.correlationId,
           now: input.now ?? new Date(),
           participantUserBindings,
