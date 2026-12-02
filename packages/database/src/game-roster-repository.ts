@@ -1101,6 +1101,47 @@ async function storeCompleted(
   );
 }
 
+async function readOriginalLegacyPaymentCommand(
+  client: PoolClient,
+  input: ConfirmGamePaymentInput,
+  receipt: { participationId: string; revision: number },
+): Promise<Extract<GameRosterCommandResult, { outcome: 'applied' }>> {
+  const commands = await client.query<{ id: string; result_payload: unknown }>(
+    `select command.id, command.result_payload
+       from audit.outbox_events event
+       join games.command_idempotency command
+         on command.tenant_id = event.tenant_id
+        and command.id::text = event.payload->>'causationId'
+      where event.tenant_id = $1 and event.aggregate_id = $2
+        and event.event_type = 'game.participation.confirmed.v1'
+        and event.payload->>'aggregateRevision' = $3
+        and event.payload->>'participationId' = $4
+        and event.payload->>'actorUserId' = $5
+        and command.aggregate_id = $2 and command.actor_user_id = $5::uuid
+        and command.command_type = 'game.payment.confirm.v1' and command.state = 'COMPLETED'
+      limit 2`,
+    [
+      input.tenantId,
+      input.gameId,
+      String(receipt.revision),
+      receipt.participationId,
+      input.actorUserId,
+    ],
+  );
+  const original =
+    commands.rows.length === 1 ? parseAppliedResult(commands.rows[0]?.result_payload) : undefined;
+  if (
+    !original ||
+    original.commandId !== commands.rows[0]?.id ||
+    original.gameId !== input.gameId ||
+    original.reservationId !== input.reservationId ||
+    original.participationId !== receipt.participationId ||
+    original.revision !== receipt.revision
+  )
+    throw new Error('GAME_PAYMENT_EVIDENCE_RESULT_INVALID');
+  return original;
+}
+
 async function storeRejected(
   client: PoolClient,
   input: GameRosterUserCommandInput,
@@ -3052,6 +3093,16 @@ export function createGameRosterRepository(
             exactEvidence.resolved_at === null
           ) {
             throw new Error('GAME_PAYMENT_EVIDENCE_RESULT_INVALID');
+          }
+          if (input.legacyBridge) {
+            // Different transport keys may acknowledge the same provider operation.
+            // LK1 must see the command that actually changed the canonical roster.
+            const original = await readOriginalLegacyPaymentCommand(client, input, {
+              participationId: exactEvidence.participation_id,
+              revision: positiveInteger(exactEvidence.aggregate_revision),
+            });
+            await storeCompleted(client, input, commandType, commandId, original);
+            return original;
           }
           const result = {
             outcome: 'applied' as const,

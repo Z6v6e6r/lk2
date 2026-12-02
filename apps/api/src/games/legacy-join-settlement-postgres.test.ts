@@ -217,6 +217,48 @@ it.skipIf(!connectionString)(
       const duplicate = await call(callback, auth, 'fixture-join-callback-v1');
       expect(duplicate.statusCode, duplicate.body).toBe(200);
       expect(duplicate.json<{ replayed: boolean }>().replayed).toBe(true);
+      const originalId = confirmation.json<{ commandId: string }>().commandId;
+      const aliases = await Promise.all([
+        call(callback, auth, 'fixture-join-callback-alias-a'),
+        call(callback, auth, 'fixture-join-callback-alias-b'),
+      ]);
+      for (const response of aliases) {
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ commandId: originalId, replayed: true });
+      }
+      const effects = await pool.query(
+        `select
+           (select count(*)::int from games.participations
+             where tenant_id=$1 and game_id=$2 and state='ACTIVE' and payment_state='PAID') as players,
+           (select count(*)::int from audit.outbox_events
+             where tenant_id=$1 and aggregate_id=$2 and event_type='game.participation.confirmed.v1') as outbox,
+           (select count(*)::int from audit.audit_log where tenant_id=$1 and resource_id=$2
+             and action='GAME_PAYMENT_CONFIRM_V1' and result='SUCCESS') as audit,
+           (select count(*)::int from games.command_idempotency where tenant_id=$1 and aggregate_id=$2
+             and command_type='game.payment.confirm.v1' and result_payload->>'commandId'=$3) as commands`,
+        [tenantId, gameId, originalId],
+      );
+      expect(effects.rows[0]).toEqual({ players: 1, outbox: 1, audit: 1, commands: 3 });
+
+      await withTenantTransaction(pool, tenantId, async (db) => {
+        await db.query(
+          `update games.command_idempotency set result_payload=jsonb_set(result_payload,'{commandId}',to_jsonb($3::text))
+            where tenant_id=$1 and id=$2`,
+          [tenantId, originalId, randomUUID()],
+        );
+      });
+      const corrupt = await call(callback, auth, 'fixture-join-callback-corrupt-identity');
+      expect(corrupt.statusCode).toBe(500);
+      await withTenantTransaction(pool, tenantId, async (db) => {
+        await db.query(
+          `update games.command_idempotency set result_payload=jsonb_set(result_payload,'{commandId}',to_jsonb(id::text))
+            where tenant_id=$1 and id=$2`,
+          [tenantId, originalId],
+        );
+      });
+      const retried = await call(callback, auth, 'fixture-join-callback-corrupt-identity');
+      expect(retried.statusCode, retried.body).toBe(200);
+      expect(retried.json()).toMatchObject({ commandId: originalId, replayed: true });
 
       const after = await call(read);
       expect(after.statusCode, after.body).toBe(200);
