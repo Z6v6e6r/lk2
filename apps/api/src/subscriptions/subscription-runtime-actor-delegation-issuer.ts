@@ -11,6 +11,8 @@ import {
   mpOperationId,
   mpRequestHash,
   type MonthlyMode,
+  monthlyVivaTenantKey,
+  type MonthlyVivaTenantKey,
 } from '@phub/domain/subscription-purchase';
 import type { SubscriptionPurchaseConsent } from '@phub/api-contracts';
 import {
@@ -223,7 +225,7 @@ export class SubscriptionRuntimeActorDelegationIssuer {
   }
 
   async issueMonthlyPurchase(input: {
-    tenantKey: string;
+    providerTenantKey: MonthlyVivaTenantKey;
     tenantId: string;
     userId: string;
     sessionId: string;
@@ -237,7 +239,7 @@ export class SubscriptionRuntimeActorDelegationIssuer {
     consent?: SubscriptionPurchaseConsent;
   }): Promise<string> {
     if (
-      input.tenantKey !== 'iSkq6G' ||
+      input.providerTenantKey !== monthlyVivaTenantKey ||
       ![
         input.tenantId,
         input.userId,
@@ -274,7 +276,7 @@ export class SubscriptionRuntimeActorDelegationIssuer {
         method: 'POST',
         path: mpPath(input.mode),
         tenant_id: input.tenantId,
-        tenant_key: input.tenantKey,
+        tenant_key: input.providerTenantKey,
         provider: 'VIVA',
         provider_client_id: input.providerClientId,
         provider_mapping_id: input.providerMappingId,

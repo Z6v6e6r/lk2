@@ -4,6 +4,8 @@ import type { SubscriptionPurchaseConsent } from '@phub/api-contracts';
 import {
   MonthlyPurchaseError,
   mpOfferId,
+  monthlyVivaTenantKey,
+  type MonthlyVivaTenantKey,
   mpHash,
   mpStable,
   mpUuid,
@@ -20,6 +22,7 @@ import {
 import { withTenantTransaction } from './connection.js';
 export interface MonthlyActor {
   tenantId: string;
+  /** Public PadlHub slug resolved by the authenticated route. */
   tenantKey: string;
   userId: string;
   sessionId: string;
@@ -28,6 +31,10 @@ export interface MonthlyActor {
 export interface MonthlyIdentity {
   providerClientId: string;
   providerMappingId: string;
+}
+interface MonthlyActorIdentity {
+  purchaseIdentity: MonthlyIdentity;
+  providerTenantKey: MonthlyVivaTenantKey;
 }
 export interface MonthlyScope {
   tenantId: string;
@@ -97,28 +104,40 @@ function parsed(r: Row): MonthlyAttempt {
     receipt,
   };
 }
-async function identity(c: PoolClient, a: MonthlyActor): Promise<MonthlyIdentity | null> {
-  const rows = await c.query<MonthlyIdentity>(
-    `select p.external_id as "providerClientId",p.id as "providerMappingId"
+async function identity(c: PoolClient, a: MonthlyActor): Promise<MonthlyActorIdentity | null> {
+  const rows = await c.query<MonthlyIdentity & { providerTenantKey: string }>(
+    `select p.external_id as "providerClientId",p.id as "providerMappingId",b.provider_tenant_key as "providerTenantKey"
     from identity.refresh_sessions s
     join identity.users u on u.tenant_id=s.tenant_id and u.id=s.user_id and u.status='ACTIVE'
-    join identity.tenants t on t.id=u.tenant_id and t.active
-    join integration.identity_provider_bindings b on b.tenant_id=u.tenant_id and b.provider='VIVA' and b.provider_tenant_key='iSkq6G'
+    join identity.tenants t on t.id=u.tenant_id and t.active and t.tenant_key=$4
+    join integration.identity_provider_bindings b on b.tenant_id=u.tenant_id and b.provider='VIVA' and b.provider_tenant_key=$5
     join integration.external_entity_map p on p.tenant_id=u.tenant_id and p.internal_id=u.id and p.external_system='VIVA' and p.entity_type='viva_profile'
       and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
     where s.tenant_id=$1 and s.user_id=$2 and s.id=$3 and s.revoked_at is null and s.rotated_at is null and s.expires_at>clock_timestamp()
       and (select count(*) from integration.identity_provider_bindings bx where bx.tenant_id=u.tenant_id and bx.provider='VIVA')=1
       and (select count(*) from integration.external_entity_map f where f.tenant_id=u.tenant_id and f.external_system='VIVA' and f.entity_type='viva_profile' and f.internal_id=u.id)=1
       and (select count(*) from integration.external_entity_map r where r.tenant_id=u.tenant_id and r.external_system='VIVA' and r.entity_type='viva_profile' and r.external_id=p.external_id)=1 limit 2`,
-    [a.tenantId, a.userId, a.sessionId],
+    [a.tenantId, a.userId, a.sessionId, a.tenantKey, monthlyVivaTenantKey],
   );
   const r = rows.rows[0];
-  return rows.rows.length === 1 && r && mpId(r.providerClientId) && mpUuid(r.providerMappingId)
-    ? r
-    : null;
+  if (
+    rows.rows.length !== 1 ||
+    !r ||
+    r.providerTenantKey !== monthlyVivaTenantKey ||
+    !mpId(r.providerClientId) ||
+    !mpUuid(r.providerMappingId)
+  )
+    return null;
+  return {
+    purchaseIdentity: {
+      providerClientId: r.providerClientId,
+      providerMappingId: r.providerMappingId,
+    },
+    providerTenantKey: r.providerTenantKey,
+  };
 }
 async function ensureIdentity(c: PoolClient, a: MonthlyActor, expected?: MonthlyIdentity) {
-  const current = await identity(c, a);
+  const current = (await identity(c, a))?.purchaseIdentity;
   if (!current || (expected && mpStable(current) !== mpStable(expected))) throw identityChanged();
   return current;
 }

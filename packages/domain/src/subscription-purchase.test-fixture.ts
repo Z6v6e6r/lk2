@@ -10,7 +10,7 @@ export const monthlyUid = (n: number) => `10000000-0000-4000-8000-${String(n).pa
 export const monthlyKey = 'fixture-original-key';
 export const monthlyActor = {
   tenantId: monthlyUid(1),
-  tenantKey: 'iSkq6G',
+  tenantKey: 'local-padel',
   userId: monthlyUid(2),
   sessionId: monthlyUid(3),
   correlationId: 'fixture-correlation',

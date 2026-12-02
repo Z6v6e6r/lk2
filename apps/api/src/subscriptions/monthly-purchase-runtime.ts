@@ -39,7 +39,7 @@ export function createMonthlyPurchaseRuntime(o: {
   };
   const freshIdentity = async (a: MonthlyActor, attempt: MonthlyAttempt) => {
     const current = await repo.identity(a);
-    if (!current || mpStable(current) !== mpStable(attempt.identity))
+    if (!current || mpStable(current.purchaseIdentity) !== mpStable(attempt.identity))
       throw new MonthlyPurchaseError('SUBSCRIPTION_PURCHASE_IDENTITY_CHANGED', 409);
     return current;
   };
@@ -50,16 +50,20 @@ export function createMonthlyPurchaseRuntime(o: {
     mode: MonthlyMode,
     consent?: SubscriptionPurchaseConsent,
   ) => {
-    const identity = await freshIdentity(a, attempt),
-      actorToken = await o.token!(a);
     await freshIdentity(a, attempt);
+    const actorToken = await o.token!(a);
+    const { purchaseIdentity, providerTenantKey } = await freshIdentity(a, attempt);
     return {
       operationId: attempt.id,
       correlationId: a.correlationId,
       actorToken,
       actorDelegation: await o.issuer!.issueMonthlyPurchase({
-        ...a,
-        ...identity,
+        tenantId: a.tenantId,
+        userId: a.userId,
+        sessionId: a.sessionId,
+        correlationId: a.correlationId,
+        ...purchaseIdentity,
+        providerTenantKey,
         keySha256: s.keySha256,
         operationId: attempt.id,
         mode,

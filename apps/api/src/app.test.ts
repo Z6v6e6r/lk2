@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 
 import { loadConfig } from '@phub/config';
 import type {
@@ -9,7 +9,7 @@ import type {
 import { DEFAULT_PROFILE_PRIVACY_SETTINGS } from '@phub/domain';
 import { buildHomeBase } from '@phub/home-projection';
 import { createLogger } from '@phub/observability';
-import { SignJWT } from 'jose';
+import { SignJWT, jwtVerify } from 'jose';
 import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +17,19 @@ import { requireIdempotencyKey, sanitizeRequestLogUrl } from './app.js';
 import { buildAppWithActiveSession as buildApp } from './testing/build-test-app.js';
 import { AuthServiceError } from './auth/auth-service.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
+import { createMonthlyPurchaseRepository } from '@phub/database/subscription-purchase';
+import {
+  monthlyVivaTenantKey,
+  mpOfferId,
+  mpOperationId,
+  mpHash,
+} from '@phub/domain/subscription-purchase';
+import {
+  monthlyIdentity,
+  monthlyQuote,
+} from '../../../packages/domain/src/subscription-purchase.test-fixture.js';
+import { createMonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-runtime.js';
+import { SubscriptionRuntimeActorDelegationIssuer } from './subscriptions/subscription-runtime-actor-delegation-issuer.js';
 
 const config = loadConfig({
   APP_ENV: 'ci',
@@ -62,6 +75,166 @@ async function accessToken(
 
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
+});
+
+it('Monthly uses the authenticated public slug and signs only the server-bound Viva tenant', async () => {
+  const slug = 'local-padel';
+  const staleSlug = 'stale-padel-slug';
+  const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+  const sessionId = '55555555-5555-4555-8555-555555555555';
+  const key = 'fixture-monthly-tenant-binding';
+  const operationId = mpOperationId(tenantId, userId, mpHash(key));
+  const ownerQuote = { ...monthlyQuote(), operationId };
+  const expectedBinding = { ...monthlyIdentity, providerTenantKey: monthlyVivaTenantKey };
+  let bindings: {
+    providerClientId: string;
+    providerMappingId: string;
+    providerTenantKey: string;
+  }[] = [];
+  let row: {
+    quote: typeof ownerQuote | null;
+    state: 'QUOTING' | 'QUOTED';
+    quote_expires_at: Date | null;
+  } = {
+    quote: null,
+    state: 'QUOTING',
+    quote_expires_at: null,
+  };
+  const transact = vi.fn((sql: string, args?: readonly unknown[]) => {
+    if (['begin', 'commit', 'rollback'].includes(sql) || sql.includes('set_config'))
+      return { rows: [] };
+    if (sql.includes('identity.refresh_sessions')) {
+      expect(sql).toContain('t.tenant_key=$4');
+      expect(sql).toContain('b.provider_tenant_key=$5');
+      expect(args?.slice(0, 3)).toEqual([tenantId, userId, sessionId]);
+      expect(args?.[4]).toBe(monthlyVivaTenantKey);
+      return { rows: args?.[3] === slug ? bindings : [] };
+    }
+    if (sql.startsWith('select * from commerce.monthly_purchase_attempts'))
+      return {
+        rows: [
+          {
+            ...row,
+            id: operationId,
+            provider_client_id: monthlyIdentity.providerClientId,
+            provider_mapping_id: monthlyIdentity.providerMappingId,
+            receipt: null,
+            consent: null,
+          },
+        ],
+      };
+    if (sql.startsWith('update commerce.monthly_purchase_attempts'))
+      row = {
+        quote: ownerQuote,
+        state: 'QUOTED',
+        quote_expires_at: new Date(Date.now() + 120_000),
+      };
+    else if (
+      !sql.startsWith('insert into commerce.monthly_purchase_attempts') &&
+      !sql.startsWith('insert into audit.')
+    )
+      throw new Error('Unexpected Monthly fixture SQL');
+    return { rows: [] };
+  });
+  const pool = {
+    query: (sql: string, args?: readonly unknown[]) => {
+      if (sql.includes('to_regclass')) return { rows: [{ ready: true }] };
+      if (sql.includes('identity.tenants')) {
+        const id = [slug, staleSlug].includes(String(args?.[0]))
+          ? tenantId
+          : '91055a50-be11-410d-84a5-cd2d86347c45';
+        return { rows: [{ id }] };
+      }
+      throw new Error('Unexpected route fixture SQL');
+    },
+    connect: () => ({ query: transact, release: () => undefined }),
+  } as unknown as Pool;
+  const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const issuer = new SubscriptionRuntimeActorDelegationIssuer({
+    privateKeyPem: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+    keyId: 'fixture-monthly',
+    issuer: 'https://fixture.invalid',
+    audience: 'monthly-owner',
+    ttlSeconds: 60,
+  });
+  const quote = vi.fn(async (envelope: { actorDelegation: string }) => {
+    const { payload } = await jwtVerify(envelope.actorDelegation, keys.publicKey);
+    expect(payload).toMatchObject({
+      tenant_id: tenantId,
+      tenant_key: monthlyVivaTenantKey,
+      sid: sessionId,
+      provider_client_id: monthlyIdentity.providerClientId,
+      provider_mapping_id: monthlyIdentity.providerMappingId,
+      operation_id: operationId,
+    });
+    return ownerQuote;
+  });
+  const client = { quote, purchase: vi.fn(), read: vi.fn() };
+  const actorToken = () =>
+    Promise.resolve({
+      token: 'fixture-actor-token-never-live',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+  const token = vi.fn(actorToken);
+  const app = await buildApp({
+    config,
+    logger: createLogger('api-test', 'silent'),
+    pool,
+    monthlyPurchase: createMonthlyPurchaseRuntime({
+      enabled: true,
+      repository: createMonthlyPurchaseRepository(pool),
+      issuer,
+      client,
+      token,
+    }),
+  });
+  apps.push(app);
+  const authorization = 'Bearer ' + (await accessToken());
+  const request = (tenant: string, payload: object = { offerId: mpOfferId }) =>
+    app.inject({
+      method: 'POST',
+      url: `/user/api/v1/${tenant}/subscription-purchase-operations/quote`,
+      headers: { authorization, 'idempotency-key': key },
+      payload,
+    });
+
+  expect((await request(monthlyVivaTenantKey)).statusCode).toBe(400);
+  expect((await request('other-padel')).statusCode).toBe(403);
+  expect(
+    (await request(slug, { offerId: mpOfferId, providerTenantKey: monthlyVivaTenantKey }))
+      .statusCode,
+  ).toBeGreaterThanOrEqual(400);
+  for (const invalid of [
+    [],
+    [{ ...expectedBinding, providerTenantKey: 'foreign-provider' }],
+    [expectedBinding, expectedBinding],
+  ]) {
+    bindings = invalid;
+    expect((await request(slug)).json()).toMatchObject({
+      code: 'SUBSCRIPTION_PURCHASE_IDENTITY_CHANGED',
+    });
+  }
+  bindings = [expectedBinding];
+  expect((await request(staleSlug)).statusCode).toBe(409);
+  expect(quote).not.toHaveBeenCalled();
+  expect(token).not.toHaveBeenCalled();
+  expect(transact.mock.calls.some(([sql]) => sql.startsWith('insert'))).toBe(false);
+
+  token.mockImplementationOnce(() => {
+    bindings = [{ ...expectedBinding, providerTenantKey: 'foreign-provider' }];
+    return actorToken();
+  });
+  expect((await request(slug)).statusCode).toBe(409);
+  expect(quote).not.toHaveBeenCalled();
+
+  bindings = [expectedBinding];
+  const response = await request(slug);
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({ operationId, amountMinor: ownerQuote.amountMinor });
+  expect(response.body).not.toContain(monthlyVivaTenantKey);
+  expect(quote).toHaveBeenCalledTimes(1);
+  expect(client.purchase).not.toHaveBeenCalled();
+  expect(client.read).not.toHaveBeenCalled();
 });
 
 describe('health endpoints', () => {

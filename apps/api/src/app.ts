@@ -349,7 +349,12 @@ export interface BuildAppOptions {
     GameRosterRepository,
     'join' | 'joinWaitlist' | 'leave' | 'leaveWaitlist' | 'getOperation'
   > &
-    Partial<Pick<GameRosterRepository, 'confirmPayment'>>;
+    Partial<
+      Pick<
+        GameRosterRepository,
+        'joinFromLegacyBridge' | 'confirmPayment' | 'readLegacyJoinSettlement'
+      >
+    >;
   readonly legacyGameRosterBridgeRepository?: LegacyGameRosterBridgeRepository;
   readonly legacyLkIdentityVerifier?: LegacyLkIdentityVerifier;
   readonly gameResultRepository?: Pick<GameResultRepository, 'submit' | 'confirm' | 'dispute'>;
@@ -1629,12 +1634,16 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.legacyGameRosterBridgeRepository
       ? { contextRepository: options.legacyGameRosterBridgeRepository }
       : {}),
-    ...(options.gameRosterRepository?.confirmPayment
+    ...(options.gameRosterRepository?.confirmPayment &&
+    options.gameRosterRepository.joinFromLegacyBridge
       ? {
           rosterRepository: {
-            join: options.gameRosterRepository.join,
+            joinFromLegacyBridge: options.gameRosterRepository.joinFromLegacyBridge,
             joinWaitlist: options.gameRosterRepository.joinWaitlist,
             confirmPayment: options.gameRosterRepository.confirmPayment,
+            ...(options.gameRosterRepository.readLegacyJoinSettlement
+              ? { readLegacyJoinSettlement: options.gameRosterRepository.readLegacyJoinSettlement }
+              : {}),
           },
         }
       : {}),

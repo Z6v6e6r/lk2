@@ -130,7 +130,7 @@ const url = ci();
     });
     const actor: MonthlyActor = {
         tenantId: t,
-        tenantKey: 'iSkq6G',
+        tenantKey: 'monthly-' + t,
         userId,
         sessionId,
         correlationId: 'synthetic-monthly',
