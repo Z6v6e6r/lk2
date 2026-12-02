@@ -7,7 +7,7 @@ import {
   monthlyConsent,
   monthlyQuote,
 } from '../../../../packages/domain/src/subscription-purchase.test-fixture.js';
-const prefix = '/user/api/v1/iSkq6G/subscription-purchase-operations',
+const prefix = '/user/api/v1/local-padel/subscription-purchase-operations',
   key = 'fixture-original-key';
 function setup(enabled = true, launchOrigins?: readonly string[]) {
   const app = Fastify();

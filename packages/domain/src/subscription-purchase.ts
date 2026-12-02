@@ -3,6 +3,8 @@ import { isIP } from 'node:net';
 import { MONTHLY_FRIENDSHIP_OFFER_ID, type SubscriptionPurchaseConsent } from '@phub/api-contracts';
 export const mpVersion = 'monthly-friendship.v1' as const;
 export const mpOfferId = MONTHLY_FRIENDSHIP_OFFER_ID;
+export const monthlyVivaTenantKey = 'iSkq6G' as const;
+export type MonthlyVivaTenantKey = typeof monthlyVivaTenantKey;
 export type MonthlyMode = 'quote' | 'purchase' | 'read' | 'reconcile';
 export const mpPath = (mode: MonthlyMode) => '/lk/integrations/v1/monthly-friendship/' + mode;
 export class MonthlyPurchaseError extends Error {

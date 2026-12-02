@@ -1,5 +1,5 @@
 import type { MonthlyActor, MonthlyScope } from '@phub/database/subscription-purchase';
-import type { MonthlyOwnerReceipt } from '@phub/domain/subscription-purchase';
+import { monthlyVivaTenantKey, type MonthlyOwnerReceipt } from '@phub/domain/subscription-purchase';
 import { it, expect, vi } from 'vitest';
 import { createMonthlyPurchaseRuntime } from './monthly-purchase-runtime.js';
 import type { MonthlyAttempt } from '@phub/database/subscription-purchase';
@@ -24,7 +24,17 @@ function fixture() {
     };
   const repo = {
     ready: vi.fn(async () => await Promise.resolve(true)),
-    identity: vi.fn(async () => await Promise.resolve(active ? monthlyIdentity : null)),
+    identity: vi.fn(
+      async () =>
+        await Promise.resolve(
+          active
+            ? {
+                purchaseIdentity: monthlyIdentity,
+                providerTenantKey: monthlyVivaTenantKey,
+              }
+            : null,
+        ),
+    ),
     read: vi.fn(async () => await Promise.resolve(structuredClone(attempt))),
     begin: vi.fn(async () => await Promise.resolve(structuredClone(attempt))),
     restartExpiredQuote: vi.fn(async () => {

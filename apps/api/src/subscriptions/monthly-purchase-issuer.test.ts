@@ -1,7 +1,13 @@
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { it, expect } from 'vitest';
 import { SubscriptionRuntimeActorDelegationIssuer } from './subscription-runtime-actor-delegation-issuer.js';
-import { mpStable, mpHash, mpRequestHash, mpBody } from '@phub/domain/subscription-purchase';
+import {
+  mpStable,
+  mpHash,
+  mpRequestHash,
+  mpBody,
+  monthlyVivaTenantKey,
+} from '@phub/domain/subscription-purchase';
 import {
   monthlyActor,
   monthlyIdentity,
@@ -20,6 +26,7 @@ it('dedicated monthly signature uses exact canonical private-owner claim bytes a
   const input = {
     ...monthlyActor,
     ...monthlyIdentity,
+    providerTenantKey: monthlyVivaTenantKey,
     keySha256: mpHash(monthlyKey),
     operationId: monthlyQuote().operationId,
     mode: 'quote' as const,
@@ -44,11 +51,13 @@ it('dedicated monthly signature uses exact canonical private-owner claim bytes a
     mpStable({ alg: 'RS256', kid: 'fixture-monthly', typ: 'phub-monthly-friendship-actor+jwt' }),
   );
   expect(claims.actor_token_sha256).toBe(mpHash(input.actorToken.token));
+  expect(claims.tenant_key).toBe(monthlyVivaTenantKey);
   expect(claims.scope).toBe('subscription-runtime.monthly-friendship.quote');
   expect(claims.request_sha256).toBe(mpRequestHash('quote', mpBody('quote')));
   expect((claims.exp as number) - Number(claims.iat)).toBe(60);
   for (const patch of [
-    { tenantKey: 'other' },
+    { providerTenantKey: 'other' },
+    { providerTenantKey: monthlyActor.tenantKey },
     { operationId: monthlyActor.userId },
     { actorToken: { ...input.actorToken, token: 'short' } },
     { mode: 'prepare' },
