@@ -129,6 +129,61 @@ describe('legacy Games roster synchronization', () => {
     );
   });
 
+  it.each(['mongo', 'public'] as const)(
+    'uses the private CREATE observation only for %s source',
+    async (kind) => {
+      const snapshots = [{ externalId: 'legacy-game', participants: [] }];
+      const createAnchors = [{ externalId: 'legacy-game', ratingNumeric: 4 }];
+      mocks.importSnapshots.mockResolvedValue({ tenantId: 'fixture-tenant', imported: [] });
+      mocks.synchronizeParticipants.mockResolvedValue({
+        synced: [],
+        bootstrapped: 0,
+        unchanged: 0,
+        conflicts: 0,
+        skipped: 0,
+      });
+      mocks.synchronizeLegacyParticipantPhotos.mockResolvedValue({
+        stored: 0,
+        unchanged: 0,
+        failed: 0,
+      });
+      mocks.listLegacyHistoryParticipantPhotoAliases.mockResolvedValue([]);
+      const source = {
+        read: vi.fn().mockResolvedValue(snapshots),
+        readTrustedRosterWindow: vi.fn().mockResolvedValue({ snapshots, createAnchors }),
+      };
+      await runLegacyGamesRosterSyncCycle({
+        pool: {} as never,
+        config: {
+          LEGACY_GAMES_ROSTER_SYNC_ENABLED: true,
+          LEGACY_GAMES_ROSTER_SYNC_SOURCE: kind,
+          LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS: 1,
+          LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS: 42,
+          LEGACY_GAMES_ROSTER_SYNC_LIMIT: 200,
+          LEGACY_GAMES_PROFILE_PHOTO_SYNC_LOOKBACK_DAYS: 1,
+          LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'fixture-tenant',
+        } as never,
+        logger: { info: vi.fn() } as never,
+        source,
+        profilePhotoStore: {} as never,
+      });
+      const importInput: unknown = mocks.importSnapshots.mock.calls[0]?.[0];
+      expect(importInput).toMatchObject({ snapshots });
+      if (kind === 'mongo') {
+        expect(source.readTrustedRosterWindow).toHaveBeenCalledOnce();
+        expect(source.read).not.toHaveBeenCalled();
+        expect(importInput).toMatchObject({ trustedCreateAnchors: createAnchors });
+      } else {
+        expect(source.readTrustedRosterWindow).not.toHaveBeenCalled();
+        expect(source.read).toHaveBeenCalledOnce();
+        expect(importInput).not.toHaveProperty('trustedCreateAnchors');
+      }
+      expect(mocks.synchronizeParticipants.mock.calls[0]?.[0]).not.toHaveProperty(
+        'trustedCreateAnchors',
+      );
+    },
+  );
+
   it('does no source or storage work when the roster bridge is disabled', async () => {
     const source = { read: vi.fn() };
 

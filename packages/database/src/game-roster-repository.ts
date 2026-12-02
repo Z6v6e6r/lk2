@@ -2025,7 +2025,24 @@ async function privateFriendAccessDenied(
 ): Promise<boolean> {
   if (game.visibility !== 'PRIVATE') return false;
   const invitation = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
-  if (!invitation.invited) return invitation.restricted;
+  if (!invitation.invited) {
+    if (invitation.restricted) return true;
+    // A mapped LK1 game can be imported without a verified recipient list.
+    // An empty import must never turn that private roster into an open one.
+    const mapped = await queryOne<{ legacy: boolean }>(
+      client,
+      `select exists (
+         select 1 from integration.external_entity_map mapping
+          left join integration.legacy_game_merge_redirects redirect
+            on redirect.tenant_id = mapping.tenant_id and redirect.source_game_id = mapping.internal_id
+         where mapping.tenant_id = $1 and mapping.external_system = 'LK_LEGACY_SNAPSHOT'
+           and mapping.entity_type = 'game'
+           and coalesce(redirect.target_game_id, mapping.internal_id) = $2
+       ) as legacy`,
+      [input.tenantId, input.gameId],
+    );
+    return mapped?.legacy !== false;
+  }
   await lockGameFriendPair(client, input.tenantId, game.organizer_user_id, playerId);
   const locked = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
   return locked.restricted && !locked.invited;

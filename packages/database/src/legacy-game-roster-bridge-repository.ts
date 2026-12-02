@@ -30,6 +30,11 @@ export interface LegacyGameRosterBridgeRepository {
     readonly subject: string;
     readonly externalGameId: string;
   }): Promise<ResolveLegacyGameRosterBridgeResult>;
+  readOwnPromotion?(input: {
+    readonly tenantId: string;
+    readonly gameId: string;
+    readonly userId: string;
+  }): Promise<{ readonly id: string; readonly revision: number } | null>;
 }
 
 interface BridgeRow extends QueryResultRow {
@@ -63,6 +68,33 @@ export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
 ): LegacyGameRosterBridgeRepository {
   return {
+    readOwnPromotion(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const event = await queryOne<{ id: string; revision: string }>(
+          client,
+          `select promotion.id, promotion.payload->>'aggregateRevision' as revision
+             from games.participations participant
+             join games.games game on game.tenant_id = participant.tenant_id
+              and game.id = participant.game_id and game.lifecycle_state <> 'CANCELLED'
+             join audit.outbox_events promotion on promotion.tenant_id = participant.tenant_id
+              and promotion.aggregate_id = participant.game_id
+              and promotion.event_type = 'game.waitlist.promoted.v1'
+              and promotion.payload->>'userId' = participant.user_id::text
+              and promotion.payload->>'targetId' = participant.id::text
+              and promotion.payload->>'targetRelation' = 'PARTICIPANT'
+             join games.waitlist_entries entry on entry.tenant_id = participant.tenant_id
+              and entry.game_id = participant.game_id and entry.user_id = participant.user_id
+              and entry.id::text = promotion.payload->>'waitlistEntryId' and entry.state = 'PROMOTED'
+            where participant.tenant_id = $1 and participant.game_id = $2
+              and participant.user_id = $3 and participant.role = 'PLAYER'
+              and participant.state = 'ACTIVE'
+            order by promotion.occurred_at desc, promotion.id desc
+            limit 1`,
+          [input.tenantId, input.gameId, input.userId],
+        );
+        return event ? { id: event.id, revision: safeRevision(event.revision) } : null;
+      });
+    },
     resolve(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const provider = await queryOne<{ tenant_id: string }>(

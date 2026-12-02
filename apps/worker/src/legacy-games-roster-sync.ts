@@ -36,7 +36,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
   readonly config: WorkerConfig;
   readonly logger: Logger;
   readonly source: Pick<LegacyGamesMongoAdapter, 'read'> &
-    Partial<Pick<LegacyGamesMongoAdapter, 'readParticipantPhotos'>>;
+    Partial<Pick<LegacyGamesMongoAdapter, 'readParticipantPhotos' | 'readTrustedRosterWindow'>>;
   readonly profilePhotoStore: ProfilePhotoObjectStore;
   readonly now?: Date;
 }): Promise<LegacyGamesRosterSyncCycleResult> {
@@ -56,15 +56,21 @@ export async function runLegacyGamesRosterSyncCycle(input: {
   }
   const now = input.now ?? new Date();
   const correlationId = `legacy-games-roster-sync-${randomUUID()}`;
-  const snapshots = await input.source.read({
+  const window = {
     from: isoAtOffset(now, -input.config.LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS),
     to: isoAtOffset(now, input.config.LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS),
     limit: input.config.LEGACY_GAMES_ROSTER_SYNC_LIMIT,
-  });
+  };
+  const trusted =
+    input.config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo'
+      ? await input.source.readTrustedRosterWindow?.(window)
+      : undefined;
+  const snapshots = trusted?.snapshots ?? (await input.source.read(window));
   const repository = createLegacyGameImportRepository(input.pool);
   const imported = await repository.importSnapshots({
     tenantKey: input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
     snapshots,
+    ...(trusted ? { trustedCreateAnchors: trusted.createAnchors } : {}),
     correlationId,
     now,
   });
