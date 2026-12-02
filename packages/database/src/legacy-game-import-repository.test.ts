@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createLegacyGameImportRepository,
   attestExactRosterPlayerMappings,
+  type LegacyGameCreateAnchorObservation,
   type LegacyGameImportSnapshot,
 } from './legacy-game-import-repository.js';
 
@@ -72,6 +73,123 @@ function fakePool(
 }
 
 describe('legacy game import repository', () => {
+  it.each([
+    'matching',
+    'rating',
+    'range',
+    'null range',
+    'redirected',
+    'untrusted',
+    'invalid timestamp',
+    'unbound',
+    'no observation',
+    'new version',
+  ])('handles %s CREATE anchor observations on an existing legacy game', async (scenario) => {
+    const organizerId = 'c'.repeat(64);
+    const trustedSnapshot: LegacyGameImportSnapshot = {
+      ...snapshot,
+      externalAliases: ['legacy-alias'],
+      paymentMode: 'SPLIT',
+      organizerExternalId: organizerId,
+      participants: [
+        { ...snapshot.participants[0]!, externalId: organizerId, externalAliases: ['viva-user'] },
+      ],
+    };
+    const observation: LegacyGameCreateAnchorObservation = {
+      externalId: trustedSnapshot.externalId,
+      externalVersion: trustedSnapshot.externalVersion,
+      sourceUpdatedAt: '2026-07-19T13:00:00.000Z',
+      providerTenantKey: 'fixture-viva',
+      organizerClientId: 'viva-user',
+      ratingNumeric: scenario === 'rating' ? 5 : 4,
+      capturedAt: scenario === 'invalid timestamp' ? 'invalid' : '2026-07-19T12:00:00.000Z',
+      individualRule:
+        scenario === 'null range'
+          ? null
+          : { minLevel: scenario === 'range' ? 3.98766 : 3.98765, maxLevel: 4.12345 },
+    };
+    const gameId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+    const aliasGameId = 'b418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+    const ownerId = 'e68c6e6e-0b0a-4ad9-8e3d-4bc08c1eea11';
+    const { pool, clientQuery } = fakePool((sql, values) => {
+      if (sql.includes('from identity.tenants')) return { rows: [{ id: tenantId }] };
+      if (sql.includes('from integration.external_entity_map') && values[2] === 'game') {
+        return {
+          rows: [
+            {
+              internal_id: gameId,
+              external_version:
+                scenario === 'new version' ? 'b'.repeat(64) : snapshot.externalVersion,
+            },
+            ...(scenario === 'redirected'
+              ? [{ internal_id: aliasGameId, external_version: 'b'.repeat(64) }]
+              : []),
+          ],
+        };
+      }
+      if (sql.includes('from integration.game_level_d04_anchors')) {
+        return {
+          rows: ['rating', 'range', 'null range', 'redirected', 'untrusted'].includes(scenario)
+            ? [{ game_id: gameId }]
+            : [],
+        };
+      }
+      if (sql.includes("m.entity_type='viva_profile'") && scenario !== 'untrusted') {
+        return { rows: [{ internal_id: ownerId }] };
+      }
+      return {};
+    });
+    const result = await createLegacyGameImportRepository(pool).importSnapshots({
+      tenantKey: 'fixture-tenant',
+      snapshots: [trustedSnapshot],
+      ...(scenario === 'no observation' ? {} : { trustedCreateAnchors: [observation] }),
+      correlationId: 'legacy-create-anchor-replay-test',
+      now: new Date('2026-07-19T14:00:00.000Z'),
+    });
+    const comparison = clientQuery.mock.calls.find(([sql]) =>
+      sql.includes('from integration.game_level_d04_anchors'),
+    );
+    if (['no observation', 'new version', 'invalid timestamp'].includes(scenario)) {
+      expect(comparison).toBeUndefined();
+    } else {
+      expect(comparison?.[0]).toContain('a.individual_rule_bound');
+      expect(comparison?.[0]).toContain('from integration.legacy_game_merge_redirects');
+      expect(comparison?.[1]).toEqual([
+        tenantId,
+        scenario === 'redirected' ? [gameId, aliasGameId] : [gameId],
+        observation.organizerClientId,
+        observation.ratingNumeric,
+        observation.capturedAt,
+        observation.individualRule?.minLevel ?? null,
+        observation.individualRule?.maxLevel ?? null,
+      ]);
+    }
+    if (['rating', 'range', 'null range', 'redirected'].includes(scenario)) {
+      expect(result).toEqual({
+        tenantId,
+        imported: [],
+        existing: [],
+        skipped: 0,
+        conflicts: [
+          { gameId, externalId: snapshot.externalId, code: 'LEGACY_GAME_CREATE_ANCHOR_CONFLICT' },
+        ],
+      });
+      expect(
+        clientQuery.mock.calls.filter(([sql]) => /^\s*(insert|update|delete)/i.test(sql)),
+      ).toEqual([]);
+      expect(
+        clientQuery.mock.calls.find(([sql]) => sql.includes("m.entity_type='viva_profile'"))?.[0],
+      ).not.toContain('for share');
+    } else {
+      expect(result).toEqual({
+        tenantId,
+        imported: [],
+        existing: [expect.objectContaining({ gameId })],
+        skipped: 1,
+      });
+    }
+  });
+
   it('resolves the authenticated user Viva profile only inside the integration boundary', async () => {
     const userId = 'e68c6e6e-0b0a-4ad9-8e3d-4bc08c1eea11';
     const { pool, clientQuery } = fakePool((text) => {

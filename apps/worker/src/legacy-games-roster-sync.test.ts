@@ -129,6 +129,69 @@ describe('legacy Games roster synchronization', () => {
     );
   });
 
+  it('keeps CREATE anchor conflicts out of the roster and photo snapshot passes', async () => {
+    const conflicting = { externalId: 'legacy-game-1', externalAliases: ['legacy-game-alias'] };
+    const unrelated = { externalId: 'legacy-game-2' };
+    const historicalAlias = { externalId: 'legacy-game-alias' };
+    const historicalUnrelated = { externalId: 'legacy-history-game-2' };
+    const code = 'LEGACY_GAME_CREATE_ANCHOR_CONFLICT';
+    const gameId = 'local-game-1';
+    mocks.importSnapshots.mockResolvedValue({
+      tenantId: 'fixture-tenant',
+      imported: [],
+      conflicts: [{ code, gameId, externalId: conflicting.externalId }],
+    });
+    mocks.synchronizeParticipants.mockResolvedValue({
+      tenantId: 'fixture-tenant',
+      synced: [],
+      bootstrapped: 0,
+      unchanged: 1,
+      conflicts: 0,
+      skipped: 0,
+    });
+    mocks.synchronizeLegacyParticipantPhotos.mockResolvedValue({
+      stored: 0,
+      unchanged: 0,
+      failed: 0,
+    });
+    mocks.listLegacyHistoryParticipantPhotoAliases.mockResolvedValue([]);
+    const source = {
+      readTrustedRosterWindow: vi.fn().mockResolvedValue({
+        snapshots: [conflicting, unrelated],
+        createAnchors: [{ externalId: conflicting.externalId }],
+      }),
+      read: vi.fn().mockResolvedValue([historicalAlias, historicalUnrelated]),
+    };
+    const logger = { info: vi.fn() };
+    await expect(
+      runLegacyGamesRosterSyncCycle({
+        pool: {} as never,
+        config: {
+          LEGACY_GAMES_ROSTER_SYNC_ENABLED: true,
+          LEGACY_GAMES_ROSTER_SYNC_SOURCE: 'mongo',
+          LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS: 1,
+          LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS: 42,
+          LEGACY_GAMES_ROSTER_SYNC_LIMIT: 200,
+          LEGACY_GAMES_PROFILE_PHOTO_SYNC_LOOKBACK_DAYS: 30,
+          LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'fixture-tenant',
+        } as never,
+        logger: logger as never,
+        source,
+        now: new Date('2026-07-25T09:00:00.000Z'),
+      }),
+    ).resolves.toMatchObject({ attempted: 2, conflicts: 1, unchanged: 1, skipped: 0 });
+    expect(mocks.synchronizeParticipants).toHaveBeenCalledWith(
+      expect.objectContaining({ snapshots: [unrelated] }),
+    );
+    expect(mocks.synchronizeLegacyParticipantPhotos).toHaveBeenCalledWith(
+      expect.objectContaining({ snapshots: [historicalUnrelated, unrelated] }),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ createAnchorConflicts: [{ code, gameId }] }),
+      'legacy Games roster synchronization completed',
+    );
+  });
+
   it.each(['mongo', 'public'] as const)(
     'uses the private CREATE observation only for %s source',
     async (kind) => {
