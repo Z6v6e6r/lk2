@@ -33,6 +33,10 @@
   font-size: 1.5rem;
   font-weight: 700;
 }
+.monthly-purchase code {
+  overflow-wrap: anywhere;
+}
+
 .monthly-purchase [role='alert'] {
   color: #9a281d;
 }

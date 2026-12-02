@@ -303,6 +303,65 @@ it('a late payment response after closing the original account cannot show a rec
   expect(g.openSubscriptionPayment).not.toHaveBeenCalled();
 });
 
+it('shows the original UNKNOWN operation and reads its journal while admission is closed', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: async (_name: string, run: () => Promise<void>) => await run(),
+    },
+  });
+  const custody: MonthlyCustody = {
+    version: 1,
+    ...principal,
+    key: 'monthly:' + crypto.randomUUID(),
+    submitted: true,
+    quote: null,
+  };
+  const identity = await monthlyIdentity(custody);
+  custody.quote = {
+    contractVersion: 1,
+    ...identity,
+    offerId: monthlyOffer,
+    title: 'Абонемент «Дружба»',
+    revision: 'sha256:' + 'a'.repeat(64),
+    amountMinor: 100000,
+    currency: 'RUB',
+    expiresAt: new Date(Date.now() - 1000).toISOString(),
+  };
+  localStorage.setItem(monthlyStorageKey(principal), JSON.stringify(custody));
+  const gateway = {
+    monthlyPurchasePrincipal: () => 'original-account',
+    getSubscriptionPurchaseCapability: () => Promise.resolve({ available: false, offers: [] }),
+    getSubscriptionPurchase: vi.fn().mockResolvedValue({
+      contractVersion: 1,
+      ...identity,
+      offerId: monthlyOffer,
+      status: 'UNKNOWN',
+      amountMinor: 100000,
+      currency: 'RUB',
+      canOpenPayment: false,
+      paymentExpiresAt: null,
+    }),
+    reconcileSubscriptionPurchase: vi.fn(),
+    purchaseSubscription: vi.fn(),
+  };
+  render(
+    <MonthlyPurchasePanel
+      gateway={gateway as unknown as MonthlyPurchaseGateway}
+      principal={principal}
+    />,
+  );
+  expect(await screen.findByText(identity.operationId)).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Покупка на сверке.');
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Проверить статус покупки' }));
+  await waitFor(() => expect(gateway.getSubscriptionPurchase).toHaveBeenCalledTimes(2));
+  expect(gateway.getSubscriptionPurchase).toHaveBeenLastCalledWith(custody.key);
+  expect(gateway.reconcileSubscriptionPurchase).not.toHaveBeenCalled();
+  expect(gateway.purchaseSubscription).not.toHaveBeenCalled();
+  expect(loadMonthlyCustody(localStorage, principal)?.key).toBe(custody.key);
+});
+
 it.each(['expired', 'lost-renewal', 'reset-without-quote'] as const)(
   'original-key quote recovery after %s never replays a purchase',
   async (mode) => {

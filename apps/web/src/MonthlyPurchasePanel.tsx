@@ -187,7 +187,7 @@ function MonthlyPurchaseSession({
           return;
         }
         const r = await validateMonthlyResult(
-          action === 'reconcile'
+          action === 'reconcile' && available
             ? await gateway.reconcileSubscriptionPurchase(id.operationId, c.key)
             : await gateway.getSubscriptionPurchase(c.key),
           c,
@@ -268,8 +268,15 @@ function MonthlyPurchaseSession({
               ? 'Оплата подтверждена. Актуальные сроки и остаток смотрите в списке абонементов.'
               : result?.status === 'PAYMENT_PENDING'
                 ? 'Покупка ожидает оплаты.'
-                : 'Результат покупки уточняется.'}
+                : result?.status === 'UNKNOWN'
+                  ? 'Покупка на сверке. Повторное списание по этой операции заблокировано.'
+                  : 'Результат покупки уточняется.'}
           </p>
+          {result?.status === 'UNKNOWN' ? (
+            <p>
+              Номер операции для поддержки <code>{result.operationId}</code>
+            </p>
+          ) : null}
           <button disabled={busy} onClick={() => void run('reconcile')}>
             Проверить статус покупки
           </button>
