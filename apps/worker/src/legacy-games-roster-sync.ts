@@ -74,9 +74,24 @@ export async function runLegacyGamesRosterSyncCycle(input: {
     correlationId,
     now,
   });
+  const anchorConflicts = imported.conflicts ?? [];
+  const conflictingExternalIds = new Set(
+    anchorConflicts.map(({ externalId }) => externalId.trim()),
+  );
+  const sourceIds = (snapshot: (typeof snapshots)[number]) =>
+    [snapshot.externalId, ...(snapshot.externalAliases ?? [])].map((id) => id.trim());
+  for (const snapshot of snapshots) {
+    if (!conflictingExternalIds.has(snapshot.externalId.trim())) continue;
+    for (const id of sourceIds(snapshot)) conflictingExternalIds.add(id);
+  }
+  const canSynchronize = (snapshot: (typeof snapshots)[number]) =>
+    !sourceIds(snapshot).some((id) => conflictingExternalIds.has(id));
+  const acceptedSnapshots = conflictingExternalIds.size
+    ? snapshots.filter(canSynchronize)
+    : snapshots;
   const mirrored = await repository.synchronizeParticipants({
     tenantKey: input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
-    snapshots,
+    snapshots: acceptedSnapshots,
     correlationId,
     now,
   });
@@ -91,7 +106,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
       : [];
   const photoSnapshots = [
     ...new Map(
-      [...historicalPhotoSnapshots, ...snapshots].map((snapshot) => [
+      [...historicalPhotoSnapshots.filter(canSynchronize), ...acceptedSnapshots].map((snapshot) => [
         snapshot.externalId,
         snapshot,
       ]),
@@ -123,7 +138,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
     synced: mirrored.synced.length,
     bootstrapped: mirrored.bootstrapped,
     unchanged: mirrored.unchanged,
-    conflicts: mirrored.conflicts,
+    conflicts: mirrored.conflicts + anchorConflicts.length,
     skipped: mirrored.skipped,
     avatarsStored: avatarSync.stored,
     avatarsUnchanged: avatarSync.unchanged,
@@ -134,6 +149,9 @@ export async function runLegacyGamesRosterSyncCycle(input: {
       tenantId: mirrored.tenantId,
       correlationId,
       ...result,
+      ...(anchorConflicts.length
+        ? { createAnchorConflicts: anchorConflicts.map(({ gameId, code }) => ({ gameId, code })) }
+        : {}),
     },
     'legacy Games roster synchronization completed',
   );
