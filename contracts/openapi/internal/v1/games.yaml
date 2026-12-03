@@ -17,6 +17,8 @@ paths:
         it consumes the eligibility snapshot captured by the original seat reservation.
         READ_PAID_JOIN_SETTLEMENT compares an existing Viva transaction with canonical evidence,
         reservation and current participation. It performs no game command or provider operation.
+        READ_OWN_GAME_ADMISSION reads one actor's personal invitation or accepted seat reservation
+        for the mapped game. It performs no roster or provider mutation.
       security:
         - LegacyLkBearer: []
           LegacyRosterIntegrationToken: []
@@ -28,7 +30,7 @@ paths:
               $ref: '#/components/schemas/LegacyGameRosterCommand'
       responses:
         '200':
-          description: Canonical participant or waitlist state committed.
+          description: Canonical roster command result or read-only admission/settlement evidence.
           headers:
             X-Correlation-ID:
               $ref: ../../common/components.yaml#/components/headers/CorrelationId
@@ -38,6 +40,7 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/LegacyGameRosterCommandResult'
                   - $ref: '#/components/schemas/LegacyPaidJoinSettlementResult'
+                  - $ref: '#/components/schemas/LegacyGameAdmissionReadResult'
         '202':
           description: Canonical seat reservation committed and awaiting payment confirmation.
           headers:
@@ -186,6 +189,45 @@ components:
         - $ref: '#/components/schemas/LegacyGameJoinCommand'
         - $ref: '#/components/schemas/LegacyGamePaymentConfirmationCommand'
         - $ref: '#/components/schemas/LegacyPaidJoinSettlementReadCommand'
+        - $ref: '#/components/schemas/LegacyGameAdmissionReadCommand'
+    LegacyGameAdmissionReadCommand:
+      type: object
+      additionalProperties: false
+      required: [command, clientId]
+      oneOf:
+        - required: [invitationId]
+        - required: [reservationId]
+      properties:
+        command:
+          type: string
+          const: READ_OWN_GAME_ADMISSION
+        clientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        invitationId:
+          type: string
+          format: uuid
+        reservationId:
+          type: string
+          format: uuid
+    LegacyGameAdmissionReadResult:
+      type: object
+      additionalProperties: false
+      required: [valid, clientId, invitationId, reservationId, legacyGameId, tenantKey]
+      properties:
+        valid:
+          type: boolean
+        clientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        invitationId:
+          type: [string, 'null']
+          format: uuid
+        reservationId:
+          type: [string, 'null']
+          format: uuid
+        legacyGameId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        tenantKey:
+          type: string
     LegacyGameJoinCommand:
       type: object
       additionalProperties: false

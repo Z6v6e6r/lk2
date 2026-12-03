@@ -32,6 +32,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
 import { gameLevelD04Unavailable, type GameLevelD04 } from './game-level-d04.js';
+import { readActiveGamePersonalInvitation } from './game-personal-invitation.js';
 import {
   auditGameTestCourtDenial,
   hasGameTestCourtAccess,
@@ -472,7 +473,7 @@ interface PromotableWaitlistRow extends QueryResultRow {
   readonly user_id: string;
   readonly position: string | number;
   readonly state: 'ACTIVE' | 'PROMOTED' | 'LEFT' | 'EXPIRED';
-  readonly personal_invitation_id: string | null;
+  readonly eligibility_decision_id: string | null;
 }
 
 interface EligibilityFactsRow extends QueryResultRow {
@@ -834,7 +835,7 @@ async function evaluateGameParticipationEligibility(
     readonly gameId: string;
     readonly playerId: string;
     readonly invitationId?: string;
-    readonly action: 'JOIN' | 'JOIN_WAITLIST' | 'PROMOTE_WAITLIST';
+    readonly action: 'JOIN' | 'JOIN_WAITLIST';
     readonly providerIdentity?: Pick<
       PaidJoinProviderBinding,
       'providerClientId' | 'providerMappingId'
@@ -859,7 +860,7 @@ async function evaluateGameParticipationEligibility(
       gameId: input.gameId,
       playerId: input.playerId,
       revision: String(game.revision),
-      action: input.action === 'PROMOTE_WAITLIST' ? 'PROMOTE_GAME_WAITLIST' : 'JOIN_GAME',
+      action: 'JOIN_GAME',
       levelFrom: game.level_from,
       levelTo: game.level_to,
       minimumLevelId: game.min_level_id,
@@ -872,21 +873,16 @@ async function evaluateGameParticipationEligibility(
         : {}),
     });
     if (!verdict) return { unavailable: true };
-    const waitlistInvitation =
-      !verdict.deniedCode && input.action === 'JOIN_WAITLIST' && input.invitationId
-        ? await queryOne<IdentifierRow>(
-            client,
-            `select id from eligibility.personal_invitations
-              where tenant_id = $1 and id = $2 and activity_type = 'GAME' and activity_id = $3
-                and invitation_type = 'PERSONAL' and recipient_player_id = $4
-                and status = 'ACTIVE' and revoked_at is null and expires_at > now()
-                and use_count < max_uses
-              for update`,
-            [input.tenantId, input.invitationId, input.gameId, input.playerId],
-          )
+    const grantId =
+      (input.action === 'JOIN' && verdict.deniedCode === 'LEVEL_NOT_ALLOWED') ||
+      (input.action === 'JOIN_WAITLIST' && !verdict.deniedCode)
+        ? await readActiveGamePersonalInvitation(client, input, true)
         : undefined;
+    const usedInvitationId =
+      input.action === 'JOIN' && verdict.deniedCode === 'LEVEL_NOT_ALLOWED' ? grantId : undefined;
+    const deniedCode = usedInvitationId ? undefined : verdict.deniedCode;
     const decisionId = randomUUID();
-    const outcome = verdict.deniedCode
+    const outcome = deniedCode
       ? 'FAIL'
       : verdict.mode === 'OFF'
         ? 'SKIP'
@@ -897,8 +893,8 @@ async function evaluateGameParticipationEligibility(
     await client.query(
       `insert into eligibility.decisions (
          tenant_id, id, player_id, activity_type, activity_id, action, status,
-         rule_code, outcome, reason_code, policy_version, constraint_source, details
-       ) values ($1,$2,$3,'GAME',$4,$5,$6,'LEVEL_RANGE',$7,$8,$9,'CUP_D04',$10::jsonb)`,
+         rule_code, outcome, reason_code, policy_version, constraint_source, details, invitation_id
+       ) values ($1,$2,$3,'GAME',$4,$5,$6,'LEVEL_RANGE',$7,$8,$9,'CUP_D04',$10::jsonb,$11)`,
       [
         input.tenantId,
         decisionId,
@@ -907,19 +903,21 @@ async function evaluateGameParticipationEligibility(
         input.action,
         status,
         outcome,
-        verdict.deniedCode ?? verdict.code,
+        usedInvitationId ? 'PERSONAL_INVITE_BYPASS' : (deniedCode ?? verdict.code),
         verdict.policyRevision,
         JSON.stringify({
           mode: verdict.mode,
           code: verdict.code,
           correlationId: input.correlationId,
         }),
+        usedInvitationId ?? null,
       ],
     );
     return {
       decisionId,
-      ...(verdict.deniedCode ? { deniedCode: verdict.deniedCode } : {}),
-      ...(waitlistInvitation ? { waitlistInvitationId: waitlistInvitation.id } : {}),
+      ...(deniedCode ? { deniedCode } : {}),
+      ...(usedInvitationId ? { validatedInvitationId: usedInvitationId } : {}),
+      ...(input.action === 'JOIN_WAITLIST' && grantId ? { waitlistInvitationId: grantId } : {}),
     };
   }
   const facts = await queryOne<EligibilityFactsRow>(
@@ -1068,7 +1066,7 @@ async function evaluateGameParticipationEligibility(
               ? {}
               : { scaleVersion: Number(facts.constraint_scale_version) }),
           },
-      ...(facts.valid_invitation_id
+      ...(input.action === 'JOIN' && facts.valid_invitation_id
         ? { validPersonalInvitationId: facts.valid_invitation_id }
         : {}),
     },
@@ -3757,7 +3755,7 @@ export function createGameRosterRepository(
         const capacity = await loadCapacity(client, input.tenantId, input.gameId);
         const entry = await queryOne<PromotableWaitlistRow>(
           client,
-          `select id, user_id, position, state, personal_invitation_id
+          `select id, user_id, position, state, eligibility_decision_id
              from games.waitlist_entries
             where tenant_id = $1 and game_id = $2 and id = $3
               and position = (
@@ -3792,37 +3790,12 @@ export function createGameRosterRepository(
         const inviteAccessDenied =
           options.levelD04?.appliesTo(input.tenantId) &&
           (await privateFriendAccessDenied(client, input, game, entry.user_id));
-        const eligibility =
-          testCourtAccessDenied || inviteAccessDenied
-            ? {
-                deniedCode: 'GAME_NOT_FOUND' as const,
-                decisionId: undefined,
-                validatedInvitationId: undefined,
-              }
-            : await evaluateGameParticipationEligibility(
-                client,
-                {
-                  tenantId: input.tenantId,
-                  gameId: input.gameId,
-                  playerId: entry.user_id,
-                  ...(entry.personal_invitation_id
-                    ? { invitationId: entry.personal_invitation_id }
-                    : {}),
-                  action: 'PROMOTE_WAITLIST',
-                  correlationId: input.correlationId,
-                },
-                game,
-                options.onEligibilityDecision,
-                options.levelD04,
-              );
-        if ('unavailable' in eligibility) throw new Error(gameLevelD04Unavailable);
-        if (eligibility.deniedCode) {
+        if (testCourtAccessDenied || inviteAccessDenied) {
           await client.query(
             `update games.waitlist_entries
-                set state = 'EXPIRED', terminal_at = now(), updated_at = now(),
-                    eligibility_decision_id = $4
+                set state = 'EXPIRED', terminal_at = now(), updated_at = now()
               where tenant_id = $1 and game_id = $2 and id = $3 and state = 'ACTIVE'`,
-            [input.tenantId, input.gameId, entry.id, eligibility.decisionId ?? null],
+            [input.tenantId, input.gameId, entry.id],
           );
           const revision = await bumpRevision(client, input);
           await scheduleWaitlistPromotion(client, input, revision);
@@ -3850,7 +3823,7 @@ export function createGameRosterRepository(
              tenant_id, game_id, user_id, role, state, payment_state, eligibility_decision_id
            ) values ($1, $2, $3, 'PLAYER', 'ACTIVE', 'NOT_REQUIRED', $4)
            returning id`,
-          [input.tenantId, input.gameId, entry.user_id, eligibility.decisionId ?? null],
+          [input.tenantId, input.gameId, entry.user_id, entry.eligibility_decision_id],
         );
         if (!participation) throw new Error('GAME_PROMOTION_PARTICIPATION_WRITE_LOST');
         const targetRelation = 'PARTICIPANT' as const;
@@ -3869,7 +3842,6 @@ export function createGameRosterRepository(
             targetId,
           },
         });
-        await consumePersonalInvitation(client, input.tenantId, eligibility.validatedInvitationId);
         const participationEvent = processEventBase(input, revision, now);
         await appendEvent(client, {
           ...participationEvent,

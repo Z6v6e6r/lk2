@@ -21,6 +21,14 @@ const commandSchema = z.discriminatedUnion('command', [
   z.object({ command: z.literal('READ_OWN_PROMOTION') }).strict(),
   z
     .object({
+      command: z.literal('READ_OWN_GAME_ADMISSION'),
+      clientId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      invitationId: z.string().uuid().optional(),
+      reservationId: z.string().uuid().optional(),
+    })
+    .strict(),
+  z
+    .object({
       command: z.literal('READ_PAID_JOIN_SETTLEMENT'),
       clientId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
       exerciseId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
@@ -263,6 +271,49 @@ export function registerLegacyGameRosterBridgeRoutes(
           ? { legacyClientId: actor.clientId }
           : {}),
       };
+      if (parsed.data.command === 'READ_OWN_GAME_ADMISSION') {
+        const { clientId, invitationId, reservationId } = parsed.data;
+        if (Boolean(invitationId) === Boolean(reservationId)) {
+          return sendApiError(
+            request,
+            reply,
+            400,
+            'LEGACY_GAME_ADMISSION_INVALID',
+            'Укажите приглашение или существующую резервацию.',
+          );
+        }
+        if (actor.clientId !== clientId) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'LEGACY_INVITATION_ACTOR_MISMATCH',
+            'Приглашение относится к другому игроку.',
+          );
+        }
+        if (!options.contextRepository.readOwnGameAdmission) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_INVITATION_READ_UNAVAILABLE',
+            'Проверка приглашения временно недоступна.',
+          );
+        }
+        const valid = await options.contextRepository.readOwnGameAdmission(
+          resolved.context,
+          invitationId,
+          reservationId,
+        );
+        return reply.status(200).send({
+          valid,
+          clientId,
+          invitationId: invitationId ?? null,
+          reservationId: reservationId ?? null,
+          legacyGameId: externalGameId,
+          tenantKey,
+        });
+      }
       if (parsed.data.command === 'READ_OWN_PROMOTION') {
         if (!options.contextRepository.readOwnPromotion) {
           return sendApiError(
