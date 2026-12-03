@@ -353,8 +353,7 @@ export function registerLegacyGameRosterBridgeRoutes(
         );
       }
       if (parsed.data.command === 'CONFIRM_LEGACY_PERSONAL_INVITATION') {
-        const issue = options.contextRepository.confirmLegacyPersonalInvitation;
-        if (!issue) {
+        if (!options.contextRepository.confirmLegacyPersonalInvitation) {
           return sendApiError(
             request,
             reply,
@@ -374,7 +373,7 @@ export function registerLegacyGameRosterBridgeRoutes(
         }
         let invitationId;
         try {
-          invitationId = await issue({
+          invitationId = await options.contextRepository.confirmLegacyPersonalInvitation({
             tenantKey,
             context: resolved.context,
             externalGameId,
