@@ -1,6 +1,7 @@
 import type { Pool, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
+import { readActiveGamePersonalInvitation } from './game-personal-invitation.js';
 
 export interface LegacyGameRosterBridgeContext {
   readonly tenantId: string;
@@ -35,6 +36,11 @@ export interface LegacyGameRosterBridgeRepository {
     readonly gameId: string;
     readonly userId: string;
   }): Promise<{ readonly id: string; readonly revision: number } | null>;
+  readOwnGameAdmission?(
+    input: LegacyGameRosterBridgeContext,
+    invitationId?: string,
+    reservationId?: string,
+  ): Promise<boolean>;
 }
 
 interface BridgeRow extends QueryResultRow {
@@ -68,6 +74,39 @@ export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
 ): LegacyGameRosterBridgeRepository {
   return {
+    readOwnGameAdmission(input, invitationId, reservationId) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        if (reservationId) {
+          const reservation = await queryOne<{ id: string }>(
+            client,
+            `select seat.id
+               from games.seat_reservations seat
+               join eligibility.decisions decision
+                 on decision.tenant_id = seat.tenant_id and decision.id = seat.eligibility_decision_id
+                and decision.activity_type = 'GAME' and decision.activity_id = seat.game_id
+                and decision.player_id = seat.user_id and decision.action = 'JOIN'
+                and decision.status in ('ALLOWED','WARNING') and decision.outcome <> 'FAIL'
+              where seat.tenant_id = $1 and seat.game_id = $2 and seat.user_id = $3
+                and seat.id = $4 and seat.state = 'ACTIVE' and seat.expires_at > now()`,
+            [input.tenantId, input.gameId, input.userId, reservationId],
+          );
+          return Boolean(reservation);
+        }
+        if (!invitationId) return false;
+        return Boolean(
+          await readActiveGamePersonalInvitation(
+            client,
+            {
+              tenantId: input.tenantId,
+              gameId: input.gameId,
+              playerId: input.userId,
+              invitationId,
+            },
+            false,
+          ),
+        );
+      });
+    },
     readOwnPromotion(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const event = await queryOne<{ id: string; revision: string }>(

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -48,18 +48,22 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     policyContract: string;
     minLevel: number | null;
     maxLevel: number | null;
+    phone?: string;
+    admissionContext?: {
+      kind: 'PERSONAL_INVITE';
+      reference: string;
+      verifiedAt: string;
+      proof: string;
+    };
     gameContext: {
       revision: string;
-      organizerClientId: string | null;
       individualRuleState: string;
-      anchor: { ratingNumeric: number; scale: string; capturedAt: string } | null;
     };
   };
   const requests: Wire[] = [];
   let outage = false;
   let mode = 'ENFORCE';
   let mismatch = false;
-  let malformedDenial = false;
   let port: number;
   async function handleCupRequest(req: IncomingMessage, res: ServerResponse) {
     if (
@@ -81,36 +85,69 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     }
     const off = mode === 'OFF';
     const level = levels.get(input.clientId);
-    const { anchor: saved, organizerClientId, individualRuleState } = input.gameContext;
+    const { individualRuleState } = input.gameContext;
+    let admission: Omit<NonNullable<Wire['admissionContext']>, 'proof'> | null = null;
+    if (input.admissionContext) {
+      const { kind, reference, verifiedAt, proof } = input.admissionContext;
+      const expected = createHmac('sha256', token)
+        .update(
+          JSON.stringify([
+            'level-game-admission-v1',
+            input.tenantId,
+            input.activityId,
+            input.action,
+            input.clientId,
+            input.phone,
+            input.minLevel,
+            input.maxLevel,
+            input.gameContext.revision,
+            kind,
+            reference,
+            verifiedAt,
+            input.requestId,
+          ]),
+        )
+        .digest('hex');
+      if (
+        kind !== 'PERSONAL_INVITE' ||
+        input.action !== 'JOIN_GAME' ||
+        !input.phone ||
+        proof !== expected
+      ) {
+        res.writeHead(400).end('{}');
+        return;
+      }
+      admission = { kind, reference, verifiedAt };
+    }
     const evaluatedAt = new Date().toISOString();
-    const snapshot =
-      saved ??
-      (input.action === 'CREATE_GAME' && mode === 'ENFORCE'
-        ? { ratingNumeric: level, scale: 'padel-rating-grade-v1', capturedAt: evaluatedAt }
-        : null);
-    const anchor = snapshot ? { ...snapshot, organizerClientId, source: 'CUP_CANONICAL' } : null;
-    const center = anchor?.ratingNumeric;
-    const networkRange =
-      center === undefined || off
-        ? null
-        : { minLevel: center - 0.5, maxLevel: center + 0.5, organizerLevel: center };
     const individualRange =
-      input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel };
-    const rule = networkRange
-      ? {
-          minLevel: Math.max(input.minLevel ?? 1, networkRange.minLevel),
-          maxLevel: Math.min(input.maxLevel ?? 7, networkRange.maxLevel),
-        }
-      : null;
+      input.minLevel === null || input.maxLevel === null
+        ? null
+        : { minLevel: input.minLevel, maxLevel: input.maxLevel };
+    const rule =
+      off || !individualRange
+        ? null
+        : {
+            minLevel: Math.max(1, individualRange.minLevel - 0.5),
+            maxLevel: Math.min(7, individualRange.maxLevel + 0.5),
+          };
+    const networkRange = rule && {
+      ...rule,
+      organizerLevel: null,
+      clampedLower: false,
+      clampedUpper: false,
+    };
     const code = off
       ? 'GUARD_DISABLED'
       : !rule
-        ? 'SOURCE_UNAVAILABLE'
-        : level === undefined
-          ? 'LEVEL_UNKNOWN'
-          : level >= rule.minLevel && level <= rule.maxLevel
-            ? 'ELIGIBLE'
-            : 'OUT_OF_RANGE';
+        ? 'UNRESTRICTED'
+        : input.action === 'CREATE_GAME' || admission
+          ? 'ELIGIBLE'
+          : level === undefined
+            ? 'LEVEL_UNKNOWN'
+            : level >= rule.minLevel && level <= rule.maxLevel
+              ? 'ELIGIBLE'
+              : 'OUT_OF_RANGE';
     res.end(
       JSON.stringify({
         ...input,
@@ -122,17 +159,22 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
         evaluatedAt,
         individualRuleState,
         mode,
-        decision: malformedDenial ? 'DENY' : off || code === 'ELIGIBLE' ? 'ALLOW' : 'DENY',
-        code: malformedDenial ? 'OUT_OF_RANGE' : code,
-        retryable: code === 'SOURCE_UNAVAILABLE',
+        decision: off || ['ELIGIBLE', 'UNRESTRICTED'].includes(code) ? 'ALLOW' : 'DENY',
+        code,
+        retryable: false,
         enforced: mode === 'ENFORCE',
         shadow: mode === 'SHADOW',
         corridorApplied: !!networkRange,
-        anchor: malformedDenial ? null : anchor,
+        anchor: null,
         individualRange,
         networkRange,
         rule,
-        player: off || level === undefined ? null : { level },
+        effectiveRange: rule,
+        player:
+          off || input.action === 'CREATE_GAME' || admission || !rule || level === undefined
+            ? null
+            : { level },
+        ...(!off && rule && admission ? { admission, reason: 'PERSONAL_INVITE_LEVEL_EXEMPT' } : {}),
       }),
     );
   }
@@ -165,6 +207,10 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       );
       for (const id of people) {
         await client.query(
+          "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164) values ($1,$2,'Fixture player',$3)",
+          [tenantId, id, '+7999000100' + (people.indexOf(id) + 1)],
+        );
+        await client.query(
           "insert into integration.external_entity_map (tenant_id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values ($1,'VIVA','viva_profile',$2,$3,'synced',now())",
           [tenantId, id, subject(id)],
         );
@@ -195,7 +241,7 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     };
   };
 
-  it('commits CREATE anchor once, enforces an invited JOIN and retries the same ACTIVE head after a CUP outage', async () => {
+  it('uses saved CREATE bounds, admits the exact personal JOIN and promotes the accepted queue during a CUP outage', async () => {
     const adapter = createGameLevelD04({ tenantId, origin: 'http://127.0.0.1:' + port, token });
     const games = createGameRepository(pool, { levelD04: adapter });
     const roster = createGameRosterRepository(pool, { levelD04: adapter });
@@ -279,20 +325,13 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
           ).rows,
       );
     const originalAnchor = await readAnchor();
-    expect(originalAnchor).toHaveLength(1);
-    expect(originalAnchor[0]).toMatchObject({
-      organizer_client_id: subject(organizer),
-      rating_numeric: '4.00000',
+    expect(originalAnchor).toHaveLength(0);
+    expect(requests.at(-1)).toMatchObject({
+      minLevel: 3.5,
+      maxLevel: 4.7,
+      policyContract: 'level-game-range-expansion-v2',
     });
-    expect(originalAnchor[0]?.captured_at).toBeInstanceOf(Date);
-    await expect(
-      withTenantTransaction(pool, tenantId, (client) =>
-        client.query(
-          'update integration.game_level_d04_anchors set rating_numeric=6 where tenant_id=$1 and game_id=$2',
-          [tenantId, gameId],
-        ),
-      ),
-    ).rejects.toThrow('GAME_LEVEL_D04_ANCHOR_IMMUTABLE');
+    expect(requests.at(-1)?.gameContext).not.toHaveProperty('anchor');
     const personalInvitation = randomUUID();
     const waitlistInvitation = randomUUID();
     await withTenantTransaction(pool, tenantId, (client) =>
@@ -312,29 +351,55 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     });
     expect(requests).toHaveLength(beforeAcl);
     levels.set(subject(organizer), 6);
-    levels.set(subject(friend), 5);
-    expect(
-      await roster.join({ ...forPlayer(friend), invitationId: personalInvitation }),
-    ).toMatchObject({
-      outcome: 'rejected',
-      code: 'LEVEL_NOT_ALLOWED',
+    levels.set(subject(friend), 6);
+    for (const invitationId of [undefined, randomUUID(), waitlistInvitation]) {
+      expect(
+        await roster.join({ ...forPlayer(friend), ...(invitationId ? { invitationId } : {}) }),
+      ).toMatchObject({
+        outcome: 'rejected',
+        code: 'LEVEL_NOT_ALLOWED',
+      });
+    }
+    const join = { ...forPlayer(friend), invitationId: personalInvitation };
+    expect(await roster.join(join)).toMatchObject({ outcome: 'applied' });
+    expect(requests.at(-1)?.admissionContext).toMatchObject({
+      kind: 'PERSONAL_INVITE',
+      reference: personalInvitation,
     });
-    expect(requests.at(-1)?.gameContext.anchor?.ratingNumeric).toBe(4);
     await withTenantTransaction(pool, tenantId, async (client) => {
       const result = await client.query(
         'select use_count from eligibility.personal_invitations where tenant_id=$1 and id=$2',
         [tenantId, personalInvitation],
       );
-      expect(result.rows).toEqual([{ use_count: 0 }]);
+      expect(result.rows).toEqual([{ use_count: 1 }]);
     });
-    levels.set(subject(friend), 4);
-    const join = forPlayer(friend);
-    expect(await roster.join(join)).toMatchObject({ outcome: 'applied' });
+    levels.set(subject(waiting), 6);
+    expect(
+      await roster.joinWaitlist({ ...forPlayer(waiting), invitationId: waitlistInvitation }),
+    ).toMatchObject({
+      outcome: 'rejected',
+      code: 'LEVEL_NOT_ALLOWED',
+    });
+    levels.set(subject(waiting), 4);
+    const firstQueue = await roster.joinWaitlist({
+      ...forPlayer(waiting),
+      invitationId: waitlistInvitation,
+    });
+    expect(firstQueue).toMatchObject({ outcome: 'applied' });
+    expect(await roster.leaveWaitlist(forPlayer(waiting))).toMatchObject({ outcome: 'applied' });
+    levels.set(subject(waiting), 6);
+    expect(
+      await roster.joinWaitlist({ ...forPlayer(waiting), invitationId: waitlistInvitation }),
+    ).toMatchObject({ outcome: 'rejected', code: 'LEVEL_NOT_ALLOWED' });
+    levels.set(subject(waiting), 4);
     const queued = await roster.joinWaitlist({
       ...forPlayer(waiting),
       invitationId: waitlistInvitation,
     });
     if (queued.outcome !== 'applied' || !queued.waitlistEntryId) throw new Error('WAITLIST failed');
+    expect(queued.waitlistEntryId).not.toBe(
+      firstQueue.outcome === 'applied' ? firstQueue.waitlistEntryId : null,
+    );
     const readWaitlistInvitation = () =>
       withTenantTransaction(pool, tenantId, async (client) => {
         const { rows } = await client.query<{ personal_invitation_id: string; use_count: number }>(
@@ -398,31 +463,17 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       reservations: 0,
       promotion_decisions: 0,
     });
+    levels.set(subject(waiting), 6);
     outage = true;
-    expect(await runCycle()).toMatchObject({ claimed: 1, retryScheduled: 1, applied: 0 });
-    expect(requests.at(-1)).toMatchObject({
-      action: 'PROMOTE_GAME_WAITLIST',
-      clientId: subject(waiting),
-      gameContext: { anchor: { ratingNumeric: 4 } },
-    });
-    expect(await queueState()).toEqual(beforePromotion);
-    const retry = await withTenantTransaction(
-      pool,
-      tenantId,
-      async (client) =>
-        (
-          await client.query<{ id: string; state: string; last_error_code: string }>(
-            "select id,state,last_error_code from games.scheduled_commands where tenant_id=$1 and game_id=$2 and command_type='game.waitlist.promote.v1'",
-            [tenantId, gameId],
-          )
-        ).rows,
-    );
-    expect(retry).toHaveLength(1);
-    expect(retry[0]).toMatchObject({
-      state: 'FAILED',
-      last_error_code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
-    });
     const callCount = requests.length;
+    expect(await runCycle()).toMatchObject({ claimed: 1, applied: 1, retryScheduled: 0 });
+    expect(await queueState()).toMatchObject({
+      state: 'PROMOTED',
+      participations: 1,
+      promotion_events: 1,
+      reservations: 0,
+      promotion_decisions: 0,
+    });
     expect(await games.create(create)).toMatchObject({
       outcome: 'applied',
       gameId,
@@ -430,34 +481,12 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     });
     expect(await roster.join(join)).toMatchObject({ outcome: 'applied', replayed: true });
     expect(requests).toHaveLength(callCount);
-    outage = false;
-    malformedDenial = true;
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    expect(await runCycle()).toMatchObject({ claimed: 1, retryScheduled: 1, applied: 0 });
-    expect(await queueState()).toEqual(beforePromotion);
-    malformedDenial = false;
-    // Keep the worker's real backoff, then let its ordinary claim path recover the same command.
-    await new Promise((resolve) => setTimeout(resolve, 2100));
-    expect(await runCycle()).toMatchObject({ claimed: 1, applied: 1, retryScheduled: 0 });
-    expect(await queueState()).toMatchObject({
-      state: 'PROMOTED',
-      participations: 1,
-      promotion_events: 1,
-      reservations: 0,
-      promotion_decisions: 1,
-    });
     expect(await readWaitlistInvitation()).toEqual([
       { personal_invitation_id: waitlistInvitation, use_count: 0 },
     ]);
-    await withTenantTransaction(pool, tenantId, async (client) => {
-      const completed = await client.query<{ id: string; state: string }>(
-        "select id,state from games.scheduled_commands where tenant_id=$1 and game_id=$2 and command_type='game.waitlist.promote.v1'",
-        [tenantId, gameId],
-      );
-      expect(completed.rows).toEqual([{ id: retry[0]?.id, state: 'COMPLETED' }]);
-    });
     expect(await readAnchor()).toEqual(originalAnchor);
     expect(await runCycle()).toMatchObject({ claimed: 0, applied: 0 });
+    outage = false;
 
     const control = {
       ...create,
@@ -474,14 +503,14 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     const shadow = await roster.join({ ...command(), actorUserId: stranger, gameId: off.gameId });
     expect(shadow).toMatchObject({ outcome: 'applied' });
     mode = 'ENFORCE';
-    const historicalUnavailable = await roster.join({
+    const historical = await roster.join({
       ...command(),
       actorUserId: waiting,
       gameId: off.gameId,
     });
-    expect(historicalUnavailable).toMatchObject({
+    expect(historical).toMatchObject({
       outcome: 'rejected',
-      code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
+      code: 'LEVEL_NOT_ALLOWED',
     });
   }, 15_000);
 });

@@ -787,19 +787,19 @@ describe('game roster repository', () => {
 
       expect(result).toMatchObject({ outcome: 'applied', waitlistEntryId });
       const [sql, params] = query.mock.calls[lookup]!;
-      expect(params).toEqual([tenantId, invitationId, gameId, playerId]);
+      expect(params).toEqual([tenantId, gameId, playerId, invitationId]);
       for (const predicate of [
-        'tenant_id = $1',
-        'id = $2',
-        "activity_type = 'GAME'",
-        'activity_id = $3',
-        "invitation_type = 'PERSONAL'",
-        'recipient_player_id = $4',
-        "status = 'ACTIVE'",
-        'revoked_at is null',
-        'expires_at > now()',
-        'use_count < max_uses',
-        'for update',
+        'invitation.tenant_id = $1',
+        'invitation.id = $4',
+        "invitation.activity_type = 'GAME'",
+        'invitation.activity_id = $2',
+        "invitation.invitation_type = 'PERSONAL'",
+        'invitation.recipient_player_id = $3',
+        "invitation.status = 'ACTIVE'",
+        'invitation.revoked_at is null',
+        'invitation.expires_at > now()',
+        'invitation.use_count < invitation.max_uses',
+        'for update of invitation',
       ]) {
         expect(sql).toContain(predicate);
       }

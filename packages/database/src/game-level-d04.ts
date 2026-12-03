@@ -1,12 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 
 import { queryOne } from './connection.js';
 
-const policyContract = 'level-game-corridor-v1';
-const scale = 'padel-rating-grade-v1';
+const policyContract = 'level-game-range-expansion-v2';
 const bounds = {
   D: [1, 2],
   'D+': [2, 3],
@@ -24,13 +23,6 @@ const numericLevel = z
   .max(7)
   .refine((value) => Number(value.toFixed(5)) === value);
 const instant = z.iso.datetime({ precision: 3 });
-const anchorSchema = z.object({
-  organizerClientId: bindingId,
-  ratingNumeric: numericLevel,
-  scale: z.literal(scale),
-  capturedAt: instant,
-  source: z.literal('CUP_CANONICAL'),
-});
 const numericRange = z.object({ minLevel: numericLevel, maxLevel: numericLevel });
 const envelope = z.object({
   schemaVersion: z.literal(1),
@@ -50,6 +42,7 @@ const envelope = z.object({
   code: z.enum([
     'GUARD_DISABLED',
     'ELIGIBLE',
+    'UNRESTRICTED',
     'OUT_OF_RANGE',
     'LEVEL_UNKNOWN',
     'LEVEL_IDENTITY_CONFLICT',
@@ -59,15 +52,31 @@ const envelope = z.object({
   enforced: z.boolean(),
   shadow: z.boolean(),
   corridorApplied: z.boolean(),
-  anchor: anchorSchema.nullable(),
+  anchor: z.null(),
   individualRange: numericRange.nullable(),
-  networkRange: numericRange.extend({ organizerLevel: numericLevel }).nullable(),
+  networkRange: numericRange
+    .extend({ organizerLevel: z.null(), clampedLower: z.boolean(), clampedUpper: z.boolean() })
+    .nullable(),
+  effectiveRange: numericRange.nullable(),
   rule: numericRange.nullable(),
   player: z.object({ level: numericLevel }).nullable(),
+  admission: z
+    .object({
+      kind: z.literal('PERSONAL_INVITE'),
+      reference: z.uuid(),
+      verifiedAt: instant,
+    })
+    .optional(),
   reason: z.string().optional(),
 });
 
-type Anchor = z.infer<typeof anchorSchema>;
+type Anchor = {
+  organizerClientId: string;
+  ratingNumeric: number;
+  scale: 'padel-rating-grade-v1';
+  capturedAt: string;
+  source: 'CUP_CANONICAL';
+};
 type Envelope = z.infer<typeof envelope>;
 type Rule = z.infer<typeof numericRange> | null | undefined;
 export type GameLevelD04Rejection =
@@ -78,6 +87,7 @@ type Verdict = {
   readonly code: Envelope['code'];
   readonly policyRevision: number;
   readonly anchor: Anchor | null;
+  readonly personalInvitationId?: string;
   readonly deniedCode?: GameLevelD04Rejection;
 };
 type Admission = {
@@ -91,6 +101,7 @@ type Admission = {
   maximumLevelId?: string | null;
   expectedProviderClientId?: string;
   expectedProviderMappingId?: string;
+  verifiedInvitationId?: string;
   action: Envelope['action'];
 };
 
@@ -149,12 +160,18 @@ export function isValidGameLevelD04IndividualRule(rule: unknown): boolean {
 }
 
 async function resolveIdentity(client: PoolClient, input: Admission) {
-  const result = await client.query<{ client_id: string; tenant_key: string; mapping_id: string }>(
-    `select m.external_id as client_id, b.provider_tenant_key as tenant_key, m.id as mapping_id
+  const result = await client.query<{
+    client_id: string;
+    tenant_key: string;
+    mapping_id: string;
+    phone_e164: string | null;
+  }>(
+    `select m.external_id as client_id, b.provider_tenant_key as tenant_key, m.id as mapping_id, profile.phone_e164
        from integration.external_entity_map m
        join identity.users u on u.tenant_id=m.tenant_id and u.id=m.internal_id and u.status='ACTIVE'
        join identity.tenants t on t.id=m.tenant_id and t.active
        join integration.identity_provider_bindings b on b.tenant_id=m.tenant_id and b.provider='VIVA'
+       left join profile.user_summaries profile on profile.tenant_id=u.tenant_id and profile.user_id=u.id
       where m.tenant_id=$1 and m.internal_id=$2 and m.external_system='VIVA'
         and m.entity_type='viva_profile' and m.sync_status='synced'
         and m.sync_error_code is null and m.last_synced_at is not null
@@ -170,41 +187,23 @@ async function resolveIdentity(client: PoolClient, input: Admission) {
   return result.rows.length === 1 ? result.rows[0] : undefined;
 }
 
-async function readAnchor(
-  client: PoolClient,
-  input: Admission,
-): Promise<{ anchor: Anchor; individualRule?: Rule } | null> {
+async function readSavedIndividualRule(client: PoolClient, input: Admission): Promise<Rule> {
   const row = await queryOne<{
-    organizer_client_id: string;
-    rating_numeric: string;
-    captured_at: Date;
-    individual_rule_bound: boolean;
     individual_min_level: string | null;
     individual_max_level: string | null;
   }>(
     client,
-    `select organizer_client_id, rating_numeric, captured_at, individual_rule_bound,
-            individual_min_level, individual_max_level
-       from integration.game_level_d04_anchors where tenant_id=$1 and game_id=$2`,
+    `select individual_min_level, individual_max_level
+       from integration.game_level_d04_anchors
+      where tenant_id=$1 and game_id=$2 and individual_rule_bound`,
     [input.tenantId, input.gameId],
   );
-  if (!row) return null;
-  const anchor = anchorSchema.parse({
-    organizerClientId: row.organizer_client_id,
-    ratingNumeric: Number(row.rating_numeric),
-    capturedAt: row.captured_at.toISOString(),
-    scale,
-    source: 'CUP_CANONICAL',
+  if (!row) return undefined;
+  if (row.individual_min_level === null && row.individual_max_level === null) return null;
+  return numericRange.parse({
+    minLevel: Number(row.individual_min_level),
+    maxLevel: Number(row.individual_max_level),
   });
-  if (!row.individual_rule_bound) return { anchor };
-  const individualRule =
-    row.individual_min_level === null && row.individual_max_level === null
-      ? null
-      : numericRange.parse({
-          minLevel: Number(row.individual_min_level),
-          maxLevel: Number(row.individual_max_level),
-        });
-  return { anchor, individualRule };
 }
 
 export async function insertGameLevelD04Anchor(
@@ -266,28 +265,21 @@ const denials = {
   OUT_OF_RANGE: 'LEVEL_NOT_ALLOWED',
 } as const;
 
-function effectiveRangeMatches(result: Envelope, individual: Rule, anchor: Anchor | null): boolean {
-  const { networkRange, rule } = result;
+function effectiveRangeMatches(result: Envelope, individual: Rule): boolean {
+  const { networkRange, rule, effectiveRange } = result;
   return Boolean(
-    anchor &&
+    individual &&
     networkRange &&
-    networkRange.organizerLevel === anchor.ratingNumeric &&
-    networkRange.minLevel <= anchor.ratingNumeric &&
-    anchor.ratingNumeric <= networkRange.maxLevel &&
     rule &&
+    effectiveRange &&
     result.corridorApplied &&
-    individual !== undefined &&
-    rule.minLevel === Math.max(networkRange.minLevel, individual?.minLevel ?? 1) &&
-    rule.maxLevel === Math.min(networkRange.maxLevel, individual?.maxLevel ?? 7),
+    rule.minLevel <= individual.minLevel &&
+    rule.maxLevel >= individual.maxLevel &&
+    rule.minLevel === networkRange.minLevel &&
+    rule.maxLevel === networkRange.maxLevel &&
+    rule.minLevel === effectiveRange.minLevel &&
+    rule.maxLevel === effectiveRange.maxLevel,
   );
-}
-
-function provesRangeDenial(result: Envelope): boolean {
-  const { rule, player } = result;
-  if (!rule) return false;
-  if (rule.minLevel > rule.maxLevel)
-    return result.reason === 'EMPTY_INTERSECTION' && player === null;
-  return Boolean(player && (player.level < rule.minLevel || player.level > rule.maxLevel));
 }
 
 export function createGameLevelD04(options: {
@@ -320,14 +312,19 @@ export function createGameLevelD04(options: {
           input.expectedProviderMappingId !== identity.mapping_id)
       )
         return null;
-      const saved = input.action === 'CREATE_GAME' ? null : await readAnchor(client, input);
-      const savedAnchor = saved?.anchor ?? null;
-      const organizerClientId =
-        input.action === 'CREATE_GAME'
-          ? identity.client_id
-          : (savedAnchor?.organizerClientId ?? null);
-      const individual =
-        saved?.individualRule === undefined ? readIndividualRule(input) : saved.individualRule;
+      const saved =
+        input.action === 'CREATE_GAME' ? undefined : await readSavedIndividualRule(client, input);
+      const individual = saved === undefined ? readIndividualRule(input) : saved;
+      const verifiedInvite = input.verifiedInvitationId;
+      const phone = verifiedInvite ? identity.phone_e164 : null;
+      if (
+        verifiedInvite &&
+        (input.action !== 'JOIN_GAME' ||
+          !z.uuid().safeParse(verifiedInvite).success ||
+          !phone ||
+          !/^\+[1-9]\d{7,14}$/.test(phone))
+      )
+        return null;
       const body = {
         requestId: randomUUID(),
         activityId: input.gameId,
@@ -336,18 +333,42 @@ export function createGameLevelD04(options: {
         action: input.action,
         minLevel: individual?.minLevel ?? null,
         maxLevel: individual?.maxLevel ?? null,
+        ...(phone ? { phone } : {}),
         policyContract,
         gameContext: {
           revision: input.revision,
-          organizerClientId,
-          anchor: savedAnchor && {
-            ratingNumeric: savedAnchor.ratingNumeric,
-            scale,
-            capturedAt: savedAnchor.capturedAt,
-          },
           individualRuleState: individual === undefined ? 'UNRESOLVED' : 'RESOLVED',
         },
       };
+      const admission =
+        phone && verifiedInvite
+          ? {
+              kind: 'PERSONAL_INVITE' as const,
+              reference: verifiedInvite,
+              verifiedAt: new Date().toISOString(),
+            }
+          : null;
+      const proof = admission
+        ? createHmac('sha256', options.token)
+            .update(
+              JSON.stringify([
+                'level-game-admission-v1',
+                body.tenantId,
+                body.activityId,
+                body.action,
+                body.clientId,
+                phone,
+                body.minLevel,
+                body.maxLevel,
+                body.gameContext.revision,
+                admission.kind,
+                admission.reference,
+                admission.verifiedAt,
+                body.requestId,
+              ]),
+            )
+            .digest('hex')
+        : undefined;
       const started = Date.now();
       let result: Envelope | null;
       try {
@@ -359,7 +380,10 @@ export function createGameLevelD04(options: {
             'content-type': 'application/json',
             'x-cup-game-eligibility-token': options.token,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            ...body,
+            ...(admission ? { admissionContext: { ...admission, proof } } : {}),
+          }),
         });
         if (response.redirected || response.url !== url) return null;
         result = await readReply(response);
@@ -395,55 +419,69 @@ export function createGameLevelD04(options: {
         latest.client_id !== identity.client_id ||
         latest.tenant_key !== identity.tenant_key ||
         latest.mapping_id !== identity.mapping_id ||
+        (admission !== null && latest.phone_e164 !== identity.phone_e164) ||
         Date.now() - evaluated >= 10_000
       )
         return null;
-      const { mode, code, policyRevision } = result;
+      const { mode, code, policyRevision, rule, player } = result;
       const base = { mode, code, policyRevision, anchor: null };
+      const noRange =
+        !result.corridorApplied &&
+        result.networkRange === null &&
+        rule === null &&
+        result.effectiveRange === null;
       if (mode === 'OFF') {
         return result.decision === 'ALLOW' &&
           code === 'GUARD_DISABLED' &&
           !result.retryable &&
-          !result.corridorApplied &&
-          result.networkRange === null &&
-          result.rule === null
+          noRange &&
+          player === null &&
+          result.admission === undefined
           ? base
           : null;
       }
-      const anchor = result.anchor;
-      const matchesAnchor =
-        anchor !== null &&
-        anchor.organizerClientId === organizerClientId &&
-        (savedAnchor
-          ? savedAnchor.ratingNumeric === anchor.ratingNumeric &&
-            savedAnchor.capturedAt === anchor.capturedAt
-          : input.action === 'CREATE_GAME' &&
-            Date.parse(anchor.capturedAt) >= started - 1000 &&
-            Date.parse(anchor.capturedAt) <= evaluated);
-      if (anchor && !matchesAnchor) return null;
+      if (result.admission !== undefined || (admission && individual !== null)) {
+        return admission &&
+          result.admission?.kind === admission.kind &&
+          result.admission.reference === admission.reference &&
+          result.admission.verifiedAt === admission.verifiedAt &&
+          result.reason === 'PERSONAL_INVITE_LEVEL_EXEMPT' &&
+          result.decision === 'ALLOW' &&
+          code === 'ELIGIBLE' &&
+          !result.retryable &&
+          player === null &&
+          (noRange || effectiveRangeMatches(result, individual))
+          ? { ...base, personalInvitationId: admission.reference }
+          : null;
+      }
       if (code === 'SOURCE_UNAVAILABLE') {
-        return result.decision === 'DENY' && result.retryable && mode === 'SHADOW' ? base : null;
+        return result.decision === 'DENY' &&
+          result.retryable &&
+          mode === 'SHADOW' &&
+          player === null &&
+          (noRange || effectiveRangeMatches(result, individual))
+          ? base
+          : null;
       }
       if (code === 'GUARD_DISABLED' || result.retryable) return null;
-      // CREATE may report an identity conflict before CUP can produce a snapshot.
-      const identityConflictBeforeSnapshot =
-        input.action === 'CREATE_GAME' && code === 'LEVEL_IDENTITY_CONFLICT' && anchor === null;
-      if (!identityConflictBeforeSnapshot && !effectiveRangeMatches(result, individual, anchor))
-        return null;
-      const { rule, player } = result;
+      if (code === 'UNRESTRICTED') {
+        return result.decision === 'ALLOW' && individual === null && noRange && player === null
+          ? base
+          : null;
+      }
+      if (!rule || !effectiveRangeMatches(result, individual)) return null;
+      const inside =
+        player !== null && player.level >= rule.minLevel && player.level <= rule.maxLevel;
       if (code === 'ELIGIBLE') {
         return result.decision === 'ALLOW' &&
-          player &&
-          rule &&
-          player.level >= rule.minLevel &&
-          player.level <= rule.maxLevel &&
-          (input.action !== 'CREATE_GAME' || player.level === anchor?.ratingNumeric)
-          ? { ...base, anchor }
+          (input.action === 'CREATE_GAME' ? player === null : inside)
+          ? base
           : null;
       }
       if (
+        input.action === 'CREATE_GAME' ||
         result.decision !== 'DENY' ||
-        (code === 'OUT_OF_RANGE' ? !provesRangeDenial(result) : player !== null)
+        (code === 'OUT_OF_RANGE' ? player === null || inside : player !== null)
       )
         return null;
       return mode === 'SHADOW' ? base : { ...base, deniedCode: denials[code] };
