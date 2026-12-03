@@ -159,7 +159,11 @@ interface RawParticipant {
 
 interface RawLegacyGame extends Document {
   readonly tenantKey?: unknown;
-  readonly payment?: { readonly paid?: unknown; readonly paymentRef?: unknown };
+  readonly payment?: {
+    readonly [key: string]: unknown;
+    readonly paid?: unknown;
+    readonly paymentRef?: unknown;
+  };
   readonly id?: unknown;
   readonly status?: unknown;
   readonly archived?: unknown;
