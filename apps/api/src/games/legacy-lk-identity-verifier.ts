@@ -83,6 +83,7 @@ export class CupLegacyLkIdentityVerifier implements LegacyLkIdentityVerifier {
     try {
       const response = await (this.options.fetchImplementation ?? fetch)(this.options.url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           Authorization: authorization,

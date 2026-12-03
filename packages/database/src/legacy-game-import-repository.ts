@@ -59,12 +59,15 @@ export interface LegacyGameImportSnapshot {
   readonly participants: readonly LegacyGameImportParticipant[];
 }
 
-export interface LegacyGameCreateAnchorObservation {
+export interface LegacyGameOrganizerObservation {
   readonly externalId: string;
   readonly externalVersion: string;
-  readonly sourceUpdatedAt: string;
   readonly providerTenantKey: string;
   readonly organizerClientId: string;
+}
+
+export interface LegacyGameCreateAnchorObservation extends LegacyGameOrganizerObservation {
+  readonly sourceUpdatedAt: string;
   readonly ratingNumeric: number;
   readonly capturedAt: string;
   readonly individualRule: { readonly minLevel: number; readonly maxLevel: number } | null;
@@ -307,6 +310,8 @@ export async function readExactRosterUiIdentityPreimage(
   };
 }
 
+type ProtectedLegacyGame = { readonly legacyId: string; readonly canonicalId: string };
+
 export interface LegacyGameImportRepository {
   /** Server-only lookup used to bind the authenticated viewer to a sanitized CUP participant. */
   resolveVivaProfileExternalId(input: {
@@ -334,6 +339,8 @@ export interface LegacyGameImportRepository {
     readonly correlationId: string;
     /** From the private primary/majority LK1 roster reader only. */
     readonly trustedCreateAnchors?: readonly LegacyGameCreateAnchorObservation[];
+    /** Verified organizer evidence from the private primary/majority LK1 roster reader. */
+    readonly trustedOrganizers?: readonly LegacyGameOrganizerObservation[];
     readonly participantUserBindings?: readonly {
       readonly externalId: string;
       readonly sourcePlayerAssociationId?: string;
@@ -1104,18 +1111,14 @@ function getTrustedCreateOrganizerParticipant(
   return organizer;
 }
 
-async function resolveTrustedCreateOrganizer(
+async function resolveObservedOrganizerIdentity(
   client: PoolClient,
   tenantId: string,
-  snapshot: LegacyGameImportSnapshot,
-  observation: LegacyGameCreateAnchorObservation | undefined,
-  now: Date,
+  organizer: LegacyGameImportParticipant,
+  observation: LegacyGameOrganizerObservation,
   suppliedUserId?: string,
   lockBindings = true,
 ): Promise<string | undefined> {
-  if (!observation) return undefined;
-  const organizer = getTrustedCreateOrganizerParticipant(snapshot, observation, now);
-  if (!organizer) return undefined;
   const mapping = await client.query<{ internal_id: string }>(
     `select m.internal_id
        from integration.external_entity_map m
@@ -1145,6 +1148,73 @@ async function resolveTrustedCreateOrganizer(
     [tenantId, organizer.externalId],
   );
   return !binding || binding.user_id === userId ? userId : undefined;
+}
+
+async function resolveTrustedCreateOrganizer(
+  client: PoolClient,
+  tenantId: string,
+  snapshot: LegacyGameImportSnapshot,
+  observation: LegacyGameCreateAnchorObservation | undefined,
+  now: Date,
+  suppliedUserId?: string,
+  lockBindings = true,
+): Promise<string | undefined> {
+  if (!observation) return undefined;
+  const organizer = getTrustedCreateOrganizerParticipant(snapshot, observation, now);
+  if (!organizer) return undefined;
+  return resolveObservedOrganizerIdentity(
+    client,
+    tenantId,
+    organizer,
+    observation,
+    suppliedUserId,
+    lockBindings,
+  );
+}
+
+async function resolveVerifiedImportedOrganizer(
+  client: PoolClient,
+  tenantId: string,
+  snapshot: LegacyGameImportSnapshot,
+  observation: LegacyGameOrganizerObservation | undefined,
+  now: Date,
+  suppliedUserId?: string,
+): Promise<string | undefined> {
+  if (
+    !observation ||
+    snapshot.cancelled ||
+    snapshot.visibility !== 'PRIVATE' ||
+    !(Date.parse(snapshot.startsAt) > now.getTime()) ||
+    observation.externalId !== snapshot.externalId ||
+    observation.externalVersion !== snapshot.externalVersion ||
+    !/^[A-Za-z0-9._:-]{1,200}$/.test(observation.organizerClientId) ||
+    !/^[A-Za-z0-9._:-]{1,200}$/.test(observation.providerTenantKey)
+  )
+    return undefined;
+
+  const organizers = snapshot.participants.filter(
+    (participant) => participant.role === 'ORGANIZER',
+  );
+  const organizer = organizers.length === 1 ? organizers[0] : undefined;
+  if (
+    !organizer ||
+    organizer.externalId !== snapshot.organizerExternalId ||
+    !/^[a-f0-9]{64}$/.test(organizer.externalId) ||
+    organizer.paymentState !== 'PAID' ||
+    organizer.externalAliases?.length !== 1 ||
+    organizer.externalAliases[0] !== observation.organizerClientId ||
+    snapshot.participants.some(
+      (participant) =>
+        participant !== organizer &&
+        (participant.externalId === organizer.externalId ||
+          canonicalAndAliases(participant.externalId, participant.externalAliases).includes(
+            observation.organizerClientId,
+          )),
+    )
+  )
+    return undefined;
+
+  return resolveObservedOrganizerIdentity(client, tenantId, organizer, observation, suppliedUserId);
 }
 
 async function findConflictingCreateAnchor(
@@ -1204,12 +1274,34 @@ async function findConflictingCreateAnchor(
   return organizer ? conflict.game_id : undefined;
 }
 
+async function isProtectedLegacyGame(
+  client: PoolClient,
+  tenantId: string,
+  externalIds: readonly string[],
+  mappings: readonly MappingRow[],
+  protectedGames: readonly ProtectedLegacyGame[] = [],
+): Promise<boolean> {
+  if (!protectedGames.length) return false;
+  if (protectedGames.some(({ legacyId }) => externalIds.includes(legacyId))) return true;
+  for (const id of new Set(mappings.map(({ internal_id }) => internal_id))) {
+    const canonicalId = await canonicalRedirectTarget(client, tenantId, id);
+    if (
+      protectedGames.some((game) => game.canonicalId === id || game.canonicalId === canonicalId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function importOne(
   pool: Pool,
   input: {
     readonly tenantId: string;
+    readonly protectedGames?: readonly ProtectedLegacyGame[];
     readonly snapshot: LegacyGameImportSnapshot;
     readonly trustedCreateAnchor?: LegacyGameCreateAnchorObservation;
+    readonly trustedOrganizer?: LegacyGameOrganizerObservation;
     readonly correlationId: string;
     readonly now: Date;
     readonly participantUserBindings: ReadonlyMap<
@@ -1227,6 +1319,7 @@ async function importOne(
       readonly gameId: string;
       readonly projectionEventId: string;
     }
+  | { readonly outcome: 'protected' }
   | {
       readonly outcome: 'conflict';
       readonly conflict: LegacyGameImportConflict;
@@ -1246,6 +1339,18 @@ async function importOne(
       input.snapshot.externalAliases,
     );
     const gameMappings = await findMappings(client, input.tenantId, 'game', gameExternalIds);
+    if (
+      await isProtectedLegacyGame(
+        client,
+        input.tenantId,
+        gameExternalIds,
+        gameMappings,
+        input.protectedGames,
+      )
+    ) {
+      return { outcome: 'protected' };
+    }
+
     const conflictingGameId = await findConflictingCreateAnchor(
       client,
       input.tenantId,
@@ -1481,7 +1586,7 @@ async function importOne(
       return { outcome: 'existing', gameId: existingGameId, projectionEventId };
     }
 
-    const trustedOrganizer = await resolveTrustedCreateOrganizer(
+    const anchoredOrganizer = await resolveTrustedCreateOrganizer(
       client,
       input.tenantId,
       input.snapshot,
@@ -1489,6 +1594,17 @@ async function importOne(
       input.now,
       input.participantUserBindings.get(input.snapshot.organizerExternalId)?.userId,
     );
+    // Fresh import only. Existing associations are left to their established owner/repair path.
+    const trustedOrganizer =
+      anchoredOrganizer ??
+      (await resolveVerifiedImportedOrganizer(
+        client,
+        input.tenantId,
+        input.snapshot,
+        input.trustedOrganizer,
+        input.now,
+        input.participantUserBindings.get(input.snapshot.organizerExternalId)?.userId,
+      ));
     const participantIds = new Map<string, string>();
     for (const participant of input.snapshot.participants) {
       const isTrustedOrganizer =
@@ -1596,7 +1712,7 @@ async function importOne(
     });
 
     const trustedAnchor = input.trustedCreateAnchor;
-    if (trustedOrganizer === organizerUserId && trustedAnchor) {
+    if (anchoredOrganizer === organizerUserId && trustedAnchor) {
       await insertGameLevelD04Anchor(
         client,
         input.tenantId,
@@ -1839,6 +1955,7 @@ async function synchronizeOne(
   pool: Pool,
   input: {
     readonly tenantId: string;
+    readonly protectedGames?: readonly ProtectedLegacyGame[];
     readonly snapshot: LegacyGameImportSnapshot;
     readonly correlationId: string;
     readonly now: Date;
@@ -1852,12 +1969,22 @@ async function synchronizeOne(
     await client.query("select set_config('app.profile_level_history_origin', $1, true)", [
       EXTERNAL_SYSTEM,
     ]);
-    const mappings = await findMappings(
-      client,
-      input.tenantId,
-      'game',
-      canonicalAndAliases(input.snapshot.externalId, input.snapshot.externalAliases),
+    const externalIds = canonicalAndAliases(
+      input.snapshot.externalId,
+      input.snapshot.externalAliases,
     );
+    const mappings = await findMappings(client, input.tenantId, 'game', externalIds);
+    if (
+      await isProtectedLegacyGame(
+        client,
+        input.tenantId,
+        externalIds,
+        mappings,
+        input.protectedGames,
+      )
+    ) {
+      return { outcome: 'skipped' };
+    }
     const mapping = mappings[0];
     if (!mapping) return { outcome: 'skipped' };
     const gameId = await canonicalRedirectTarget(client, input.tenantId, mapping.internal_id);
@@ -2571,7 +2698,10 @@ async function rebaselineOne(
   });
 }
 
-export function createLegacyGameImportRepository(pool: Pool): LegacyGameImportRepository {
+export function createLegacyGameImportRepository(
+  pool: Pool,
+  scope?: { readonly tenantKey: string; readonly games: readonly ProtectedLegacyGame[] },
+): LegacyGameImportRepository {
   return {
     resolveVivaProfileExternalId(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
@@ -2780,17 +2910,31 @@ export function createLegacyGameImportRepository(pool: Pool): LegacyGameImportRe
           anchors.has(observation.externalId) ? null : observation,
         );
       }
+      const organizers = new Map<string, LegacyGameOrganizerObservation | null>();
+      for (const observation of input.trustedOrganizers ?? []) {
+        organizers.set(
+          observation.externalId,
+          organizers.has(observation.externalId) ? null : observation,
+        );
+      }
       let skipped = 0;
       for (const snapshot of input.snapshots) {
         const trustedCreateAnchor = anchors.get(snapshot.externalId);
+        const trustedOrganizer = organizers.get(snapshot.externalId);
         const result = await importOne(pool, {
           tenantId: tenant.id,
           snapshot,
+          ...(scope?.tenantKey === input.tenantKey ? { protectedGames: scope.games } : {}),
           ...(trustedCreateAnchor ? { trustedCreateAnchor } : {}),
+          ...(trustedOrganizer ? { trustedOrganizer } : {}),
           correlationId: input.correlationId,
           now: input.now ?? new Date(),
           participantUserBindings,
         });
+        if (result.outcome === 'protected') {
+          skipped += 1;
+          continue;
+        }
         if (result.outcome === 'conflict') {
           conflicts.push(result.conflict);
           continue;
@@ -2831,6 +2975,7 @@ export function createLegacyGameImportRepository(pool: Pool): LegacyGameImportRe
         const result = await synchronizeOne(pool, {
           tenantId: tenant.id,
           snapshot,
+          ...(scope?.tenantKey === input.tenantKey ? { protectedGames: scope.games } : {}),
           correlationId: input.correlationId,
           now: input.now ?? new Date(),
         });

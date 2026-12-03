@@ -32,7 +32,11 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
 import { gameLevelD04Unavailable, type GameLevelD04 } from './game-level-d04.js';
-import { readActiveGamePersonalInvitation } from './game-personal-invitation.js';
+import {
+  readActiveGamePersonalInvitation,
+  recheckLegacyGamePersonalInvitation,
+  type LegacyGameInvitationSource,
+} from './game-personal-invitation.js';
 import {
   auditGameTestCourtDenial,
   hasGameTestCourtAccess,
@@ -105,10 +109,28 @@ export interface GameRosterUserCommandInput {
   readonly invitationId?: string;
 }
 
+export interface LegacySplitWaitlistPaymentInput extends GameRosterUserCommandInput {
+  readonly externalGameId: string;
+  readonly waitlistEntryId: string;
+  readonly ownerOperationId: string;
+  readonly amountMinor: number;
+  readonly exerciseId: string;
+  readonly exerciseAssociationId: string;
+}
+
+export interface AbandonLegacySplitWaitlistPaymentInput extends GameRosterUserCommandInput {
+  readonly reservationId: string;
+  readonly ownerOperationId: string;
+}
+
 export interface ConfirmGamePaymentInput extends GameRosterUserCommandInput {
   readonly reservationId: string;
   /** Only the authenticated LK1 roster bridge can identify an unbound legacy confirmation. */
-  readonly legacyBridge?: { readonly previousRequestHash: string };
+  readonly legacyBridge?: {
+    readonly previousRequestHash: string;
+    readonly replayOnly?: boolean;
+    readonly ownerOperationId?: string;
+  };
   /** Required for new paid JOIN snapshots. The repository validates it in the confirmation transaction. */
   readonly paidJoinBinding?: PaidJoinProviderBinding;
   readonly managedJoinReceipt?: ManagedJoinReceipt;
@@ -181,7 +203,16 @@ export interface GameRosterRepository {
   readLegacyJoinSettlement(input: LegacyJoinSettlementInput): Promise<LegacyJoinSettlement>;
   join(input: GameRosterUserCommandInput): Promise<GameRosterCommandResult>;
   joinFromLegacyBridge(
-    input: GameRosterUserCommandInput & { readonly externalGameId: string },
+    input: GameRosterUserCommandInput & {
+      readonly externalGameId: string;
+      readonly noPaymentOnly?: boolean;
+    },
+  ): Promise<GameRosterCommandResult>;
+  prepareLegacySplitWaitlistPayment(
+    input: LegacySplitWaitlistPaymentInput,
+  ): Promise<GameRosterCommandResult>;
+  abandonLegacySplitWaitlistPayment(
+    input: AbandonLegacySplitWaitlistPaymentInput,
   ): Promise<GameRosterCommandResult>;
   beginPaidJoin(input: BeginPaidJoinInput): Promise<BeginPaidJoinResult>;
   getPaidJoinAttempt(input: GameRosterOperationInput): Promise<PaidJoinAttemptView | null>;
@@ -466,6 +497,7 @@ interface ExpirableReservationRow extends QueryResultRow {
   readonly user_id: string;
   readonly state: 'ACTIVE' | 'CONFIRMED' | 'EXPIRED' | 'CANCELLED';
   readonly expires_at: Date | string;
+  readonly legacy_owner_unresolved?: boolean;
 }
 
 interface PromotableWaitlistRow extends QueryResultRow {
@@ -474,6 +506,7 @@ interface PromotableWaitlistRow extends QueryResultRow {
   readonly position: string | number;
   readonly state: 'ACTIVE' | 'PROMOTED' | 'LEFT' | 'EXPIRED';
   readonly eligibility_decision_id: string | null;
+  readonly personal_invitation_id: string | null;
 }
 
 interface EligibilityFactsRow extends QueryResultRow {
@@ -744,6 +777,17 @@ async function lockProcessGame(
   );
 }
 
+// A dispatch bound to the existing owner stays reserved after its checkout TTL until the owner
+// proves the outcome. The expired TTL blocks a new checkout; it does not release capacity.
+const capacityReservation = `seat.state = 'ACTIVE' and (seat.expires_at > now() or exists (
+  select 1 from eligibility.payment_snapshots snapshot
+   where snapshot.tenant_id = seat.tenant_id and snapshot.activity_type = 'GAME'
+     and snapshot.activity_id = seat.game_id and snapshot.player_id = seat.user_id
+     and snapshot.decision_id = seat.eligibility_decision_id
+     and snapshot.snapshot->>'reservationId' = seat.id::text
+     and snapshot.snapshot ? 'legacyOwnerOperationId'
+))`;
+
 async function loadCapacity(
   client: PoolClient,
   tenantId: string,
@@ -754,8 +798,8 @@ async function loadCapacity(
     `select
        (select count(*)::integer from games.participations
          where tenant_id = $1 and game_id = $2 and state = 'ACTIVE') as active_participant_count,
-       (select count(*)::integer from games.seat_reservations
-         where tenant_id = $1 and game_id = $2 and state = 'ACTIVE' and expires_at > now())
+       (select count(*)::integer from games.seat_reservations seat
+         where seat.tenant_id = $1 and seat.game_id = $2 and ${capacityReservation})
          as active_reservation_count`,
     [tenantId, gameId],
   );
@@ -774,8 +818,8 @@ async function loadRosterFacts(
           from games.participations
          where tenant_id = $1 and game_id = $2 and state = 'ACTIVE') as active_participant_count,
        (select count(*)::integer
-          from games.seat_reservations
-         where tenant_id = $1 and game_id = $2 and state = 'ACTIVE' and expires_at > now())
+          from games.seat_reservations seat
+         where seat.tenant_id = $1 and seat.game_id = $2 and ${capacityReservation})
          as active_reservation_count,
        participant.id as participation_id,
        participant.role as participation_role,
@@ -1815,12 +1859,36 @@ async function matchLegacyJoinSnapshot(
   )
     return false;
 
+  const waitlistEntryId = typeof row.waitlistEntryId === 'string' ? row.waitlistEntryId : undefined;
+  if (
+    Object.hasOwn(row, 'waitlistEntryId') &&
+    (!waitlistEntryId ||
+      paymentMode !== 'SPLIT' ||
+      !row.legacyProviderExerciseId ||
+      row.reservationId !== input.reservationId ||
+      typeof row.legacyOwnerOperationId !== 'string' ||
+      row.legacyOwnerOperationId !== input.legacyBridge.ownerOperationId ||
+      input.evidence.operationType !== 'TRANSACTION' ||
+      input.evidence.operationId === input.evidence.bookingId ||
+      !Number.isSafeInteger(row.amountMinor) ||
+      Number(row.amountMinor) <= 0 ||
+      row.amountMinor !== input.evidence.amountMinor ||
+      row.currency !== 'RUB' ||
+      row.currency !== input.evidence.currency)
+  )
+    return false;
   const decision = await queryOne<{ status: string; outcome: string }>(
     client,
     `select status, outcome from eligibility.decisions
       where tenant_id=$1 and id=$2 and player_id=$3 and activity_type='GAME' and activity_id=$4
-        and action='JOIN' and status in ('ALLOWED','WARNING') and outcome <> 'FAIL'`,
-    [input.tenantId, decisionId, input.actorUserId, input.gameId],
+        and action=$5 and status in ('ALLOWED','WARNING') and outcome <> 'FAIL'`,
+    [
+      input.tenantId,
+      decisionId,
+      input.actorUserId,
+      input.gameId,
+      waitlistEntryId ? 'JOIN_WAITLIST' : 'JOIN',
+    ],
   );
   if (!decision) return false;
   if (!Object.hasOwn(row, 'decision'))
@@ -2041,6 +2109,8 @@ async function privateFriendAccessDenied(
   input: { tenantId: string; gameId: string },
   game: LockedGameRow,
   playerId: string,
+  invitationId?: string,
+  legacyInvitationSource?: LegacyGameInvitationSource,
 ): Promise<boolean> {
   if (game.visibility !== 'PRIVATE') return false;
   const invitation = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
@@ -2060,7 +2130,14 @@ async function privateFriendAccessDenied(
        ) as legacy`,
       [input.tenantId, input.gameId],
     );
-    return mapped?.legacy !== false;
+    if (mapped?.legacy === false) return false;
+    if (!mapped?.legacy || !invitationId) return true;
+    await lockGameFriendPair(client, input.tenantId, game.organizer_user_id, playerId);
+    const grantInput = { ...input, playerId, invitationId };
+    return (
+      !(await readActiveGamePersonalInvitation(client, grantInput, true, true)) ||
+      !(await recheckLegacyGamePersonalInvitation(client, grantInput, legacyInvitationSource))
+    );
   }
   await lockGameFriendPair(client, input.tenantId, game.organizer_user_id, playerId);
   const locked = await readGameFriendInvitation(client, input.tenantId, input.gameId, playerId);
@@ -2072,6 +2149,8 @@ async function prepareCommand(
   input: GameRosterUserCommandInput,
   commandType: string,
   testCourtsEnabled = false,
+  legacyGrantEnabled = false,
+  legacyInvitationSource?: LegacyGameInvitationSource,
 ): Promise<
   | {
       readonly ready: true;
@@ -2114,7 +2193,14 @@ async function prepareCommand(
   if (
     (commandType === 'game.join.v1' || commandType === 'game.waitlist.join.v1') &&
     viewerRelation(facts) === 'NONE' &&
-    (await privateFriendAccessDenied(client, input, game, input.actorUserId))
+    (await privateFriendAccessDenied(
+      client,
+      input,
+      game,
+      input.actorUserId,
+      legacyGrantEnabled ? input.invitationId : undefined,
+      legacyInvitationSource,
+    ))
   ) {
     return {
       ready: false,
@@ -2261,17 +2347,44 @@ export function createGameRosterRepository(
     readonly onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void;
     readonly testCourtsEnabled?: boolean;
     readonly levelD04?: GameLevelD04;
+    readonly legacyInvitationSource?: LegacyGameInvitationSource;
   } = {},
 ): GameRosterRepository {
   function join(
     input: GameRosterUserCommandInput,
     externalGameId?: string,
+    waitlistPayment?: Pick<
+      LegacySplitWaitlistPaymentInput,
+      | 'waitlistEntryId'
+      | 'ownerOperationId'
+      | 'amountMinor'
+      | 'exerciseId'
+      | 'exerciseAssociationId'
+    >,
+    noPaymentOnly = false,
   ): Promise<GameRosterCommandResult> {
-    const commandType = 'game.join.v1';
+    const commandType = waitlistPayment ? 'game.waitlist.split.prepare.v1' : 'game.join.v1';
     return withTenantTransaction(pool, input.tenantId, async (client) => {
-      const prepared = await prepareCommand(client, input, commandType, options.testCourtsEnabled);
+      const prepared = await prepareCommand(
+        client,
+        input,
+        commandType,
+        options.testCourtsEnabled,
+        options.levelD04?.appliesTo(input.tenantId),
+        options.legacyInvitationSource,
+      );
+      if (prepared.ready && noPaymentOnly && prepared.game.payment_mode !== 'NO_PAYMENT') {
+        return { outcome: 'rejected', code: 'GAME_PAYMENT_MODE_MISMATCH', replayed: false };
+      }
       if (!prepared.ready) {
         const result = prepared.result;
+        if (
+          noPaymentOnly &&
+          result.outcome === 'applied' &&
+          result.viewerRelation === 'SEAT_RESERVED'
+        ) {
+          return { outcome: 'rejected', code: 'GAME_PAYMENT_MODE_MISMATCH', replayed: true };
+        }
         if (
           externalGameId &&
           result.outcome === 'applied' &&
@@ -2292,6 +2405,10 @@ export function createGameRosterRepository(
       }
       const paymentMode = prepared.game.payment_mode;
       const needsPayment = paymentMode === 'SPLIT' || paymentMode === 'SUBSCRIPTION';
+      if (waitlistPayment && paymentMode !== 'SPLIT') {
+        return { outcome: 'rejected', code: 'GAME_PAYMENT_MODE_MISMATCH', replayed: false };
+      }
+
       if (needsPayment && !externalGameId) {
         return storeRejected(
           client,
@@ -2323,6 +2440,15 @@ export function createGameRosterRepository(
           [input.tenantId, externalGameId, input.gameId],
         );
         legacyExerciseId = rows.length === 1 ? rows[0]?.exercise_id : undefined;
+        if (waitlistPayment && legacyExerciseId) {
+          if (
+            ![waitlistPayment.exerciseId, waitlistPayment.exerciseAssociationId].includes(
+              legacyExerciseId,
+            )
+          )
+            return { outcome: 'rejected', code: 'GAME_PAYMENT_EVIDENCE_CONFLICT', replayed: false };
+          legacyExerciseId = waitlistPayment.exerciseId;
+        }
         if (!legacyExerciseId)
           return storeRejected(
             client,
@@ -2334,30 +2460,98 @@ export function createGameRosterRepository(
           );
       }
       const now = timestamp(prepared.game.database_now);
+      const entry = waitlistPayment
+        ? await queryOne<PromotableWaitlistRow>(
+            client,
+            `select entry.id, entry.user_id, entry.position, entry.state, entry.personal_invitation_id,
+                    entry.eligibility_decision_id
+               from games.waitlist_entries entry
+               join eligibility.decisions decision on decision.tenant_id = entry.tenant_id
+                and decision.id = entry.eligibility_decision_id and decision.player_id = entry.user_id
+                and decision.activity_type = 'GAME' and decision.activity_id = entry.game_id
+                and decision.action = 'JOIN_WAITLIST' and decision.status in ('ALLOWED','WARNING')
+                and decision.outcome <> 'FAIL'
+              where entry.tenant_id = $1 and entry.game_id = $2 and entry.user_id = $3
+                and entry.id = $4 and entry.state = 'ACTIVE'
+                and entry.position = (select min(first.position) from games.waitlist_entries first
+                  where first.tenant_id = entry.tenant_id and first.game_id = entry.game_id
+                    and first.state = 'ACTIVE')
+              for update of entry`,
+            [input.tenantId, input.gameId, input.actorUserId, waitlistPayment.waitlistEntryId],
+          )
+        : undefined;
+      if (waitlistPayment) {
+        if (
+          !entry?.eligibility_decision_id ||
+          isRestrictedGameTestCourt(input.tenantId, prepared.game.court_id) ||
+          (await privateFriendAccessDenied(
+            client,
+            input,
+            prepared.game,
+            input.actorUserId,
+            entry.personal_invitation_id ?? undefined,
+            options.legacyInvitationSource,
+          ))
+        ) {
+          return { outcome: 'rejected', code: 'GAME_NOT_FOUND', replayed: false };
+        }
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          `game-legacy-split-owner:${input.tenantId}:${waitlistPayment.ownerOperationId}`,
+        ]);
+        const previous = await queryOne<IdentifierRow>(
+          client,
+          `select operation_id as id from eligibility.payment_snapshots
+            where tenant_id=$1 and activity_type='GAME'
+              and ((activity_id=$2 and player_id=$3 and decision_id=$4)
+                or snapshot->>'legacyOwnerOperationId'=$5)
+            limit 1`,
+          [
+            input.tenantId,
+            input.gameId,
+            input.actorUserId,
+            entry.eligibility_decision_id,
+            waitlistPayment.ownerOperationId,
+          ],
+        );
+        if (previous)
+          return { outcome: 'rejected', code: 'GAME_ALREADY_RESERVED', replayed: false };
+      }
       const rejected = await policyRejection(
         client,
         input,
         commandType,
         prepared.commandId,
         prepared.game,
-        () => assertCanJoinGameFacts(commandFacts(prepared.game, prepared.facts), now),
+        () =>
+          assertCanJoinGameFacts(
+            commandFacts(
+              prepared.game,
+              entry
+                ? { ...prepared.facts, waitlist_entry_id: null, waitlist_position: null }
+                : prepared.facts,
+            ),
+            now,
+          ),
       );
       if (rejected) return rejected;
 
-      const eligibility = await evaluateGameParticipationEligibility(
-        client,
-        {
-          tenantId: input.tenantId,
-          gameId: input.gameId,
-          playerId: input.actorUserId,
-          ...(input.invitationId ? { invitationId: input.invitationId } : {}),
-          action: 'JOIN',
-          correlationId: input.correlationId,
-        },
-        prepared.game,
-        options.onEligibilityDecision,
-        options.levelD04,
-      );
+      const eligibility: Awaited<ReturnType<typeof evaluateGameParticipationEligibility>> =
+        entry?.eligibility_decision_id
+          ? { decisionId: entry.eligibility_decision_id }
+          : await evaluateGameParticipationEligibility(
+              client,
+              {
+                tenantId: input.tenantId,
+                gameId: input.gameId,
+                playerId: input.actorUserId,
+                ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+                action: 'JOIN',
+                correlationId: input.correlationId,
+              },
+              prepared.game,
+              options.onEligibilityDecision,
+              options.levelD04,
+            );
       if ('unavailable' in eligibility) {
         return { outcome: 'rejected', code: gameLevelD04Unavailable, replayed: false };
       }
@@ -2399,10 +2593,10 @@ export function createGameRosterRepository(
                     'levelScaleVersion', level_scale_version, 'constraintSource', constraint_source,
                     'invitationId', invitation_id, 'details', details, 'evaluatedAt', evaluated_at,
                     'paymentMode', $6::text, 'legacyProviderExerciseId', $7::text
-                  )
+                  ) || $9::jsonb
              from eligibility.decisions
             where tenant_id=$1 and id=$3 and player_id=$4 and activity_type='GAME' and activity_id=$5
-              and action='JOIN' and status in ('ALLOWED','WARNING') and outcome <> 'FAIL'`,
+              and action=$8 and status in ('ALLOWED','WARNING') and outcome <> 'FAIL'`,
           [
             input.tenantId,
             prepared.commandId,
@@ -2411,6 +2605,18 @@ export function createGameRosterRepository(
             input.gameId,
             paymentMode,
             legacyExerciseId,
+            waitlistPayment ? 'JOIN_WAITLIST' : 'JOIN',
+            JSON.stringify(
+              waitlistPayment
+                ? {
+                    waitlistEntryId: waitlistPayment.waitlistEntryId,
+                    legacyOwnerOperationId: waitlistPayment.ownerOperationId,
+                    amountMinor: waitlistPayment.amountMinor,
+                    currency: 'RUB',
+                    reservationId: reservation.id,
+                  }
+                : {},
+            ),
           ],
         );
         if (snapshot.rowCount !== 1) throw new Error('GAME_PAYMENT_SNAPSHOT_MISSING');
@@ -2446,6 +2652,7 @@ export function createGameRosterRepository(
           revision,
           viewerRelation: 'SEAT_RESERVED' as const,
           reservationId: reservation.id,
+          ...(waitlistPayment ? { waitlistEntryId: waitlistPayment.waitlistEntryId } : {}),
           expiresAt,
           committedAt: now,
           replayed: false,
@@ -2504,7 +2711,94 @@ export function createGameRosterRepository(
 
   return {
     join: (input) => join(input),
-    joinFromLegacyBridge: ({ externalGameId, ...input }) => join(input, externalGameId),
+    joinFromLegacyBridge: ({ externalGameId, noPaymentOnly, ...input }) =>
+      join(input, externalGameId, undefined, noPaymentOnly),
+    prepareLegacySplitWaitlistPayment: ({
+      externalGameId,
+      waitlistEntryId,
+      ownerOperationId,
+      amountMinor,
+      exerciseId,
+      exerciseAssociationId,
+      ...input
+    }) =>
+      join(input, externalGameId, {
+        waitlistEntryId,
+        ownerOperationId,
+        amountMinor,
+        exerciseId,
+        exerciseAssociationId,
+      }),
+
+    abandonLegacySplitWaitlistPayment(input) {
+      const commandType = 'game.waitlist.split.abandon.v1';
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const replay = replayCommand(
+          await lockIdempotency(client, input),
+          commandType,
+          input.requestHash,
+        );
+        if (replay) return replay;
+        const game = await lockGame(client, input);
+        if (!game || game.payment_mode !== 'SPLIT') {
+          return { outcome: 'rejected', code: 'GAME_NOT_FOUND', replayed: false };
+        }
+        // Only the existing owner can attest a terminal no-effect outcome for its operation.
+        const closed = await queryOne<{ waitlist_entry_id: string }>(
+          client,
+          `update games.seat_reservations seat
+              set state='CANCELLED', payment_state='FAILED', terminal_at=now(), updated_at=now()
+             from eligibility.payment_snapshots snapshot, games.waitlist_entries entry
+            where seat.tenant_id=$1 and seat.game_id=$2 and seat.user_id=$3 and seat.id=$4 and seat.state='ACTIVE'
+              and snapshot.tenant_id=seat.tenant_id and snapshot.activity_type='GAME'
+              and snapshot.activity_id=seat.game_id and snapshot.player_id=seat.user_id
+              and snapshot.decision_id=seat.eligibility_decision_id
+              and snapshot.snapshot->>'reservationId'=seat.id::text
+              and snapshot.snapshot->>'legacyOwnerOperationId'=$5
+              and entry.tenant_id=seat.tenant_id and entry.game_id=seat.game_id and entry.user_id=seat.user_id
+              and entry.state='ACTIVE' and entry.eligibility_decision_id=seat.eligibility_decision_id
+              and entry.id::text=snapshot.snapshot->>'waitlistEntryId'
+              and not exists (select 1 from games.payment_confirmation_evidence evidence
+                where evidence.tenant_id=seat.tenant_id and evidence.reservation_id=seat.id)
+            returning entry.id as waitlist_entry_id`,
+          [
+            input.tenantId,
+            input.gameId,
+            input.actorUserId,
+            input.reservationId,
+            input.ownerOperationId,
+          ],
+        );
+        if (!closed)
+          return { outcome: 'rejected', code: 'GAME_PAYMENT_EVIDENCE_CONFLICT', replayed: false };
+        const revision = await bumpRevision(client, input);
+        const commandId = randomUUID();
+        const now = timestamp(game.database_now);
+        const base = eventBase(input, commandId, revision, now);
+        await appendEvent(client, {
+          ...base,
+          type: 'game.participation.expired.v1',
+          payload: {
+            ...base.payload,
+            userId: input.actorUserId,
+            reservationId: input.reservationId,
+            reasonCode: 'PAYMENT_FAILED',
+          },
+        });
+        const result = {
+          outcome: 'applied' as const,
+          commandId,
+          gameId: input.gameId,
+          revision,
+          committedAt: now,
+          viewerRelation: 'WAITLISTED' as const,
+          waitlistEntryId: closed.waitlist_entry_id,
+          replayed: false,
+        };
+        await recordSuccess(client, input, commandType, result);
+        return result;
+      });
+    },
 
     async beginPaidJoin(input) {
       const bindingRefs =
@@ -2590,7 +2884,13 @@ export function createGameRosterRepository(
         }
         if (
           options.levelD04?.appliesTo(input.tenantId) &&
-          (await privateFriendAccessDenied(client, input, game, input.actorUserId))
+          (await privateFriendAccessDenied(
+            client,
+            input,
+            game,
+            input.actorUserId,
+            input.invitationId,
+          ))
         ) {
           return { outcome: 'rejected' as const, code: 'GAME_NOT_FOUND' as const };
         }
@@ -2906,7 +3206,19 @@ export function createGameRosterRepository(
     confirmPayment(input) {
       const commandType = 'game.payment.confirm.v1';
       return withTenantTransaction(pool, input.tenantId, async (client) => {
-        const command = await lockIdempotency(client, input);
+        let command = await lockIdempotency(client, input);
+        if (!command && input.legacyBridge?.replayOnly) {
+          const previous = await client.query<CommandRow>(
+            `select id, command_type, request_hash, state, result_payload, error_code
+               from games.command_idempotency
+              where tenant_id=$1 and actor_user_id=$2 and aggregate_id=$3
+                and command_type=$4 and state='COMPLETED'
+                and result_payload->>'reservationId'=$5 and id::text = result_payload->>'commandId'
+              limit 2`,
+            [input.tenantId, input.actorUserId, input.gameId, commandType, input.reservationId],
+          );
+          if (previous.rows.length === 1) command = previous.rows[0];
+        }
         const previousRequestHash = input.legacyBridge?.previousRequestHash;
         const replayHash =
           previousRequestHash && previousRequestHash === command?.request_hash
@@ -2916,7 +3228,7 @@ export function createGameRosterRepository(
         let replayingHistoricalReceipt = false;
         if (
           input.legacyBridge &&
-          replay?.outcome === 'idempotency_conflict' &&
+          (replay?.outcome === 'idempotency_conflict' || input.legacyBridge.replayOnly) &&
           command?.command_type === commandType &&
           command.state === 'COMPLETED'
         ) {
@@ -2947,6 +3259,9 @@ export function createGameRosterRepository(
               replayingHistoricalReceipt = true;
             }
           }
+        }
+        if (input.legacyBridge?.replayOnly && !replayingHistoricalReceipt) {
+          return { outcome: 'rejected', code: 'GAME_PAYMENT_EVIDENCE_CONFLICT', replayed: false };
         }
         if (replay?.outcome === 'applied') {
           // Recheck the original actor/reservation snapshot without repeating any mutation.
@@ -3338,7 +3653,10 @@ export function createGameRosterRepository(
               limit 1`,
             [input.tenantId, reservation.eligibility_decision_id, PAID_JOIN_COMMAND_TYPE],
           );
-          if (!pendingPaidAttempt) return rejectEvidence('GAME_RESERVATION_EXPIRED');
+          const ownerSnapshot = paidSnapshot?.binding_snapshot as
+            { waitlistEntryId?: string } | undefined;
+          if (!pendingPaidAttempt && !(ownerSnapshot?.waitlistEntryId && legacyMatch === true))
+            return rejectEvidence('GAME_RESERVATION_EXPIRED');
         }
         const operationTypeAllowed =
           (game.payment_mode === 'SPLIT' &&
@@ -3350,6 +3668,27 @@ export function createGameRosterRepository(
         }
         if (!['REQUIRES_ACTION', 'PROCESSING'].includes(reservation.payment_state)) {
           return rejectEvidence('GAME_NOT_CONFIRMABLE');
+        }
+
+        const binding = paidSnapshot?.binding_snapshot as { waitlistEntryId?: string } | undefined;
+        const promotion =
+          binding?.waitlistEntryId && legacyMatch === true
+            ? await queryOne<{ id: string; position: string }>(
+                client,
+                `update games.waitlist_entries set state='PROMOTED', terminal_at=now(), updated_at=now()
+                where tenant_id=$1 and game_id=$2 and user_id=$3 and id=$4
+                  and eligibility_decision_id=$5 and state='ACTIVE' returning id, position`,
+                [
+                  input.tenantId,
+                  input.gameId,
+                  input.actorUserId,
+                  binding.waitlistEntryId,
+                  reservation.eligibility_decision_id,
+                ],
+              )
+            : undefined;
+        if (binding?.waitlistEntryId && !promotion) {
+          return rejectEvidence('GAME_PAYMENT_EVIDENCE_CONFLICT');
         }
 
         const participation = await queryOne<IdentifierRow>(
@@ -3403,10 +3742,26 @@ export function createGameRosterRepository(
           viewerRelation: 'PARTICIPANT' as const,
           participationId: participation.id,
           reservationId: reservation.id,
+          ...(promotion ? { waitlistEntryId: promotion.id } : {}),
           committedAt: now,
           replayed: false,
         };
         const base = eventBase(input, commandId, revision, now);
+        if (promotion) {
+          await appendEvent(client, {
+            ...base,
+            id: randomUUID(),
+            type: 'game.waitlist.promoted.v1',
+            payload: {
+              ...base.payload,
+              userId: input.actorUserId,
+              waitlistEntryId: promotion.id,
+              position: positiveInteger(promotion.position),
+              targetRelation: 'PARTICIPANT',
+              targetId: participation.id,
+            },
+          });
+        }
         await appendEvent(client, {
           ...base,
           type: 'game.participation.confirmed.v1',
@@ -3439,6 +3794,8 @@ export function createGameRosterRepository(
           input,
           commandType,
           options.testCourtsEnabled,
+          options.levelD04?.appliesTo(input.tenantId),
+          options.legacyInvitationSource,
         );
         if (!prepared.ready) return prepared.result;
         const now = timestamp(prepared.game.database_now);
@@ -3605,6 +3962,10 @@ export function createGameRosterRepository(
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const prepared = await prepareCommand(client, input, commandType);
         if (!prepared.ready) return prepared.result;
+        if (prepared.facts.reservation_id && prepared.facts.waitlist_entry_id) {
+          return { outcome: 'rejected', code: 'GAME_ALREADY_RESERVED', replayed: false };
+        }
+
         const now = timestamp(prepared.game.database_now);
         const rejected = await policyRejection(
           client,
@@ -3666,14 +4027,22 @@ export function createGameRosterRepository(
         if (!game) throw new Error('GAME_NOT_FOUND');
         const reservation = await queryOne<ExpirableReservationRow>(
           client,
-          `select id, user_id, state, expires_at::text as expires_at
-             from games.seat_reservations
-            where tenant_id = $1 and game_id = $2 and id = $3
-            for update`,
+          `select seat.id, seat.user_id, seat.state, seat.expires_at::text as expires_at,
+                  exists (
+                    select 1 from eligibility.payment_snapshots snapshot
+                     where snapshot.tenant_id=seat.tenant_id and snapshot.activity_type='GAME'
+                       and snapshot.activity_id=seat.game_id and snapshot.player_id=seat.user_id
+                       and snapshot.decision_id=seat.eligibility_decision_id
+                       and snapshot.snapshot->>'reservationId'=seat.id::text
+                       and snapshot.snapshot ? 'legacyOwnerOperationId'
+                  ) as legacy_owner_unresolved
+             from games.seat_reservations seat
+            where seat.tenant_id = $1 and seat.game_id = $2 and seat.id = $3
+            for update of seat`,
           [input.tenantId, input.gameId, input.reservationId],
         );
         const currentRevision = positiveInteger(game.revision);
-        if (!reservation || reservation.state !== 'ACTIVE') {
+        if (!reservation || reservation.state !== 'ACTIVE' || reservation.legacy_owner_unresolved) {
           const result = {
             outcome: 'no_op' as const,
             commandId: input.commandId,
@@ -3745,7 +4114,7 @@ export function createGameRosterRepository(
         const game = await lockProcessGame(client, input);
         if (!game) throw new Error('GAME_NOT_FOUND');
         const currentRevision = positiveInteger(game.revision);
-        if (game.payment_mode !== 'NO_PAYMENT') {
+        if (game.payment_mode !== 'NO_PAYMENT' && game.payment_mode !== 'ORGANIZER_PAYS') {
           const result = {
             outcome: 'no_op' as const,
             commandId: input.commandId,
@@ -3759,7 +4128,7 @@ export function createGameRosterRepository(
         const capacity = await loadCapacity(client, input.tenantId, input.gameId);
         const entry = await queryOne<PromotableWaitlistRow>(
           client,
-          `select id, user_id, position, state, eligibility_decision_id
+          `select id, user_id, position, state, eligibility_decision_id, personal_invitation_id
              from games.waitlist_entries
             where tenant_id = $1 and game_id = $2 and id = $3
               and position = (
@@ -3789,11 +4158,19 @@ export function createGameRosterRepository(
         const testCourtAccessDenied =
           isRestrictedGameTestCourt(input.tenantId, game.court_id) &&
           (!options.testCourtsEnabled ||
+            game.payment_mode !== 'NO_PAYMENT' ||
             !isExactGameTestCourtPair(input.tenantId, game.station_id, game.court_id) ||
             !(await hasGameTestCourtAccess(client, input.tenantId, entry.user_id)));
         const inviteAccessDenied =
           options.levelD04?.appliesTo(input.tenantId) &&
-          (await privateFriendAccessDenied(client, input, game, entry.user_id));
+          (await privateFriendAccessDenied(
+            client,
+            input,
+            game,
+            entry.user_id,
+            entry.personal_invitation_id ?? undefined,
+            options.legacyInvitationSource,
+          ));
         if (testCourtAccessDenied || inviteAccessDenied) {
           await client.query(
             `update games.waitlist_entries

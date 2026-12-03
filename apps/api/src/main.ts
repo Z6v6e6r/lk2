@@ -484,25 +484,48 @@ const clientResidencyService = new ClientResidencyService({
   photoRepository: profileSummaryRepository,
   onMetric: (metric) => logger.info({ metric }, 'client residency read'),
 });
-const gameRosterRepository = config.GAMES_COMMANDS_ENABLED
-  ? createGameRosterRepository(pool, {
-      ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
-      testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
-      onEligibilityDecision: (decision) => {
-        recordLevelEligibilityMetrics({
-          tenant: decision.tenantId,
-          sport: decision.sportId,
-          activityType: decision.activityType,
-          mode: decision.mode,
-          outcome: decision.outcome,
-          reasonCode: decision.reasonCode,
-          constraintSource: decision.constraintSource,
-          action: decision.action,
-        });
-        logger.info({ eligibility: decision }, 'participation eligibility evaluated');
-      },
-    })
-  : undefined;
+const legacyGameInvitationMongo =
+  config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED &&
+  gameLevelD04 &&
+  config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo' &&
+  config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+  config.LEGACY_GAMES_MONGODB_URI
+    ? new LegacyGamesMongoAdapter({
+        uri: config.LEGACY_GAMES_MONGODB_URI,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        maxAttempts: 1,
+      })
+    : undefined;
+const legacyGameInvitationIssuerPool =
+  legacyGameInvitationMongo && config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL
+    ? createDatabasePool(config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL, { max: 2 })
+    : undefined;
+const gameRosterRepository =
+  config.GAMES_COMMANDS_ENABLED || config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED
+    ? createGameRosterRepository(pool, {
+        ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
+        ...(legacyGameInvitationMongo
+          ? {
+              legacyInvitationSource: (input) =>
+                legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+            }
+          : {}),
+        testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
+        onEligibilityDecision: (decision) => {
+          recordLevelEligibilityMetrics({
+            tenant: decision.tenantId,
+            sport: decision.sportId,
+            activityType: decision.activityType,
+            mode: decision.mode,
+            outcome: decision.outcome,
+            reasonCode: decision.reasonCode,
+            constraintSource: decision.constraintSource,
+            action: decision.action,
+          });
+          logger.info({ eligibility: decision }, 'participation eligibility evaluated');
+        },
+      })
+    : undefined;
 const participationCommandRepository = createParticipationCommandRepository(pool, {
   onDecision: (decision) => {
     recordLevelEligibilityMetrics({
@@ -612,7 +635,7 @@ const activityHistoryGameBackfill =
     ? new ActivityHistoryGameBackfill({
         tenantKey: config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
         source: activityHistoryGameBackfillSource,
-        repository: createLegacyGameImportRepository(pool),
+        repository: createLegacyGameImportRepository(pool, config.LEGACY_GAME_WRITER_SCOPE),
         projectGameCard: (input) => gameReadRepository.projectCardEvent(input),
       })
     : undefined;
@@ -1016,49 +1039,50 @@ const gameManagedSelfLeave = createManagedSelfLeaveRuntime({
   },
   onMetric: (outcome) => logger.info({ outcome }, 'managed self leave boundary'),
 });
-const gameCommercialJoin = gameRosterRepository
-  ? createGameCommercialJoinRuntime({
-      config,
-      pool,
-      rosterRepository: gameRosterRepository,
-      ...(gameJoinConditionsOwner ? { conditionsOwner: gameJoinConditionsOwner } : {}),
-      ...(subscriptionRuntimeWarnBoundary
-        ? {
-            ownerBoundary: {
-              delegationIssuer: subscriptionRuntimeWarnBoundary.delegationIssuer,
-              actorContextRepository: subscriptionRuntimeWarnBoundary.actorContextRepository,
-              // The provider subscription mapping is resolved server-side for the selected product;
-              // without it the owner cannot execute and the flow fails closed before dispatch.
-              resolveProviderClientSubscriptionId: async (input) => {
-                const context = await createGameJoinConditionsContextRepository(
-                  pool,
-                  config.VIVA_AUTH_TENANT_KEY ?? 'iSkq6G',
-                ).resolve({
-                  tenantId: input.tenantId,
-                  userId: input.userId,
-                  sessionId: input.sessionId,
-                  gameId: input.gameId,
-                  subscriptionInstanceId: input.subscriptionInstanceId,
-                });
-                return context?.providerSubscriptionId;
+const gameCommercialJoin =
+  config.GAMES_COMMANDS_ENABLED && gameRosterRepository
+    ? createGameCommercialJoinRuntime({
+        config,
+        pool,
+        rosterRepository: gameRosterRepository,
+        ...(gameJoinConditionsOwner ? { conditionsOwner: gameJoinConditionsOwner } : {}),
+        ...(subscriptionRuntimeWarnBoundary
+          ? {
+              ownerBoundary: {
+                delegationIssuer: subscriptionRuntimeWarnBoundary.delegationIssuer,
+                actorContextRepository: subscriptionRuntimeWarnBoundary.actorContextRepository,
+                // The provider subscription mapping is resolved server-side for the selected product;
+                // without it the owner cannot execute and the flow fails closed before dispatch.
+                resolveProviderClientSubscriptionId: async (input) => {
+                  const context = await createGameJoinConditionsContextRepository(
+                    pool,
+                    config.VIVA_AUTH_TENANT_KEY ?? 'iSkq6G',
+                  ).resolve({
+                    tenantId: input.tenantId,
+                    userId: input.userId,
+                    sessionId: input.sessionId,
+                    gameId: input.gameId,
+                    subscriptionInstanceId: input.subscriptionInstanceId,
+                  });
+                  return context?.providerSubscriptionId;
+                },
               },
-            },
-          }
-        : {}),
-      // Short-lived, user-scoped provider credential for exactly one operation. The runtime refuses
-      // to execute without it, so an unwired OAuth contour cannot produce an unattributable write.
-      issueActorToken: async (actor) => {
-        const issued = await authService.issueVivaAccessToken({
-          tenantKey: actor.tenantKey,
-          tenantId: actor.tenantId,
-          userId: actor.userId,
-          sessionId: actor.sessionId,
-          correlationId: actor.correlationId,
-        });
-        return { token: issued.accessToken, expiresAt: issued.expiresAt };
-      },
-    })
-  : undefined;
+            }
+          : {}),
+        // Short-lived, user-scoped provider credential for exactly one operation. The runtime refuses
+        // to execute without it, so an unwired OAuth contour cannot produce an unattributable write.
+        issueActorToken: async (actor) => {
+          const issued = await authService.issueVivaAccessToken({
+            tenantKey: actor.tenantKey,
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            sessionId: actor.sessionId,
+            correlationId: actor.correlationId,
+          });
+          return { token: issued.accessToken, expiresAt: issued.expiresAt };
+        },
+      })
+    : undefined;
 // Managed commercial CREATE (WARN contour). Without the flag the factory returns undefined and the
 // create route keeps its byte-identical GAME_PAYMENT_REQUIRED guard; the activatable WARN transport
 // is the advisory owner, which never charges, books or calls LK1/Viva.
@@ -1427,18 +1451,32 @@ const app = await buildApp({
   ...(gameCommandRepository ? { gameCommandRepository } : {}),
   gameTestCourtRepository,
   ...(tournamentSummarySource ? { tournamentSummarySource } : {}),
-  ...(gameRosterRepository
+  ...(config.GAMES_COMMANDS_ENABLED && gameRosterRepository
     ? {
         gameRosterRepository,
-        ...(config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED && legacyLkIdentityVerifier
-          ? {
-              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(pool),
-              legacyLkIdentityVerifier,
-            }
-          : {}),
         ...(config.GAMES_RESULTS_WRITE_MODE === 'local_primary'
           ? { gameResultRepository: createGameResultRepository(pool) }
           : {}),
+      }
+    : {}),
+  ...(config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED && gameRosterRepository && legacyLkIdentityVerifier
+    ? {
+        legacyGameBridgeRosterRepository: gameRosterRepository,
+        legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(
+          pool,
+          legacyGameInvitationMongo && gameLevelD04
+            ? {
+                ...(legacyGameInvitationIssuerPool
+                  ? { issuerPool: legacyGameInvitationIssuerPool }
+                  : {}),
+                enabledFor: (tenantKey, tenantId) =>
+                  tenantKey === config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+                  gameLevelD04.appliesTo(tenantId),
+                read: (input) => legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+              }
+            : undefined,
+        ),
+        legacyLkIdentityVerifier,
       }
     : {}),
   ...(notificationEndpointCipher ? { notificationEndpointCipher } : {}),
@@ -1451,7 +1489,7 @@ const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
-  await pool.end();
+  await Promise.all([pool.end(), legacyGameInvitationIssuerPool?.end()]);
   await telemetry?.shutdown();
   process.exit(0);
 };

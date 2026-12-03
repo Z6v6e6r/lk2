@@ -73,6 +73,13 @@ export interface LegacyGameRosterMembershipSnapshot extends Omit<
   })[];
 }
 
+export interface LegacyGameOrganizerObservation {
+  readonly externalId: string;
+  readonly externalVersion: string;
+  readonly providerTenantKey: string;
+  readonly organizerClientId: string;
+}
+
 export interface LegacyGameCreateAnchorObservation {
   readonly externalId: string;
   readonly externalVersion: string;
@@ -151,10 +158,18 @@ interface RawParticipant {
 }
 
 interface RawLegacyGame extends Document {
+  readonly tenantKey?: unknown;
+  readonly payment?: {
+    readonly [key: string]: unknown;
+    readonly paid?: unknown;
+    readonly paymentRef?: unknown;
+  };
   readonly id?: unknown;
   readonly status?: unknown;
   readonly archived?: unknown;
   readonly updatedAt?: unknown;
+  readonly organizerBookingEvidence?: { readonly source?: unknown; readonly sha256?: unknown };
+  readonly invitedPhones?: unknown;
   readonly organizer?: RawParticipant;
   readonly participants?: readonly RawParticipant[];
   readonly settings?: {
@@ -177,6 +192,7 @@ interface RawLegacyGame extends Document {
     readonly studioName?: unknown;
     readonly roomId?: unknown;
     readonly roomName?: unknown;
+    readonly bookingIds?: unknown;
     readonly timeFromIso?: unknown;
     readonly timeToIso?: unknown;
     readonly vivaExerciseId?: unknown;
@@ -235,6 +251,7 @@ const LEGACY_CREATE_ANCHOR_PROJECTION = {
   'payment.paymentRef': 1,
   'booking.bookingIds': 1,
   'booking.exerciseId': 1,
+  organizerBookingEvidence: 1,
   'metadata.splitPayment.organizerPaymentConfirmationSource': 1,
   'metadata.splitPayment.organizerPaymentConfirmedAt': 1,
   'metadata.splitPayment.payments.role': 1,
@@ -433,6 +450,65 @@ function sanitizeSnapshot(
 
 function normalizeMongoSnapshot(snapshot: LegacyGameSourceSnapshot): LegacyGameSourceSnapshot {
   return sanitizeSnapshot(snapshot, true);
+}
+
+function observedOrganizer(
+  raw: RawLegacyGame,
+  snapshot: LegacyGameSourceSnapshot,
+): LegacyGameOrganizerObservation | undefined {
+  const proof = raw.organizerBookingEvidence;
+  const booking = raw.booking;
+  const validId = (v: unknown): v is string =>
+    typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(v);
+  const providerTenantKey = raw.tenantKey;
+  const organizerClientId = raw.organizer?.id;
+  if (
+    !proof ||
+    proof.source !== 'LK1_AUTHENTICATED_BOOKING_V1' ||
+    typeof proof.sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(proof.sha256) ||
+    raw.createdByFlow !== true ||
+    raw.status !== 'PAID' ||
+    raw.payment?.paid !== true ||
+    raw.settings?.isPrivate !== true ||
+    snapshot.cancelled ||
+    !validId(providerTenantKey) ||
+    !validId(raw.id) ||
+    !validId(organizerClientId) ||
+    !validId(booking?.vivaExerciseId) ||
+    !validId(booking.studioId) ||
+    !validId(booking.roomId) ||
+    !Array.isArray(booking.bookingIds) ||
+    booking.bookingIds.length > 16 ||
+    !booking.bookingIds.every(validId)
+  )
+    return undefined;
+  const matchingBookings = [...new Set(booking.bookingIds)].filter(
+    (bookingId) =>
+      createHash('sha256')
+        .update(
+          JSON.stringify([
+            proof.source,
+            providerTenantKey,
+            raw.id,
+            organizerClientId,
+            booking.vivaExerciseId,
+            bookingId,
+            booking.studioId,
+            booking.roomId,
+            snapshot.startsAt,
+            snapshot.endsAt,
+          ]),
+        )
+        .digest('hex') === proof.sha256,
+  );
+  if (matchingBookings.length !== 1) return undefined;
+  return {
+    externalId: snapshot.externalId,
+    externalVersion: snapshot.externalVersion,
+    providerTenantKey,
+    organizerClientId,
+  };
 }
 
 function observedCreateAnchor(
@@ -1031,6 +1107,7 @@ export class LegacyGamesMongoAdapter {
   }): Promise<{
     readonly snapshots: readonly LegacyGameSourceSnapshot[];
     readonly createAnchors: readonly LegacyGameCreateAnchorObservation[];
+    readonly organizers: readonly LegacyGameOrganizerObservation[];
   }> {
     const from = isoInstant(input.from);
     const to = isoInstant(input.to);
@@ -1051,12 +1128,17 @@ export class LegacyGamesMongoAdapter {
         const mapped = mapLegacyGame(raw);
         if (!mapped) return undefined;
         const snapshot = normalizeMongoSnapshot(mapped);
-        return { snapshot, anchor: observedCreateAnchor(raw, snapshot) };
+        return {
+          snapshot,
+          anchor: observedCreateAnchor(raw, snapshot),
+          organizer: observedOrganizer(raw, snapshot),
+        };
       },
     });
     return {
       snapshots: rows.map((row) => row.snapshot),
       createAnchors: rows.flatMap((row) => (row.anchor ? [row.anchor] : [])),
+      organizers: rows.flatMap((row) => (row.organizer ? [row.organizer] : [])),
     };
   }
 
@@ -1086,6 +1168,43 @@ export class LegacyGamesMongoAdapter {
     });
     if (snapshots.length > input.limit) throw new Error('LEGACY_GAMES_SOURCE_LIMIT_EXCEEDED');
     return snapshots.map(normalizeMongoSnapshot);
+  }
+
+  /** Server-side evidence for an invitation freshly confirmed by the authenticated organizer. */
+  public async readConfirmedInviteCandidate(input: {
+    readonly externalGameId: string;
+    readonly organizerClientId: string;
+    readonly recipientPhoneE164: string;
+  }): Promise<string | null> {
+    const phone = normalizedPhoneKey(input.recipientPhoneE164);
+    if (!phone || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(input.externalGameId)) return null;
+    const primary = new LegacyGamesMongoAdapter({
+      ...this.options,
+      consistency: 'reminder-primary',
+      maxAttempts: 1,
+    });
+    const exact = await primary.readMatching({
+      filter: { id: input.externalGameId },
+      projection: { ...LEGACY_CREATE_ANCHOR_PROJECTION, archived: 1, invitedPhones: 1 },
+      limit: 2,
+      sort: { _id: 1 },
+      mapper: (raw) => ({ raw }),
+    });
+    const evidence = exact.length === 1 ? exact[0]?.raw : undefined;
+    if (
+      !evidence ||
+      evidence.archived === true ||
+      evidence.status !== 'PAID' ||
+      evidence.settings?.isPrivate !== true ||
+      stringValue(evidence.organizer?.id) !== input.organizerClientId ||
+      !Array.isArray(evidence.invitedPhones) ||
+      !evidence.invitedPhones.some((candidate) => normalizedPhoneKey(candidate) === phone)
+    )
+      return null;
+    const mapped = mapLegacyGame(evidence);
+    if (!mapped) return null;
+    const verified = observedOrganizer(evidence, normalizeMongoSnapshot(mapped));
+    return verified?.externalVersion ?? null;
   }
 
   /** Exact current reads for already tracked games. These bypass the future window so cancellation,
@@ -1384,6 +1503,7 @@ export class LegacyGamesMongoAdapter {
     readonly reminderOnly?: boolean;
     readonly exactPaidRoster?: boolean;
     readonly observeCreateAnchor?: boolean;
+    readonly projection?: Document;
     readonly mapper?: (raw: RawLegacyGame) => T | undefined;
   }): Promise<readonly T[]> {
     const attempts = this.options.maxAttempts ?? 2;
@@ -1407,9 +1527,11 @@ export class LegacyGamesMongoAdapter {
           .db(this.options.dbName ?? 'games')
           .collection<RawLegacyGame>(this.options.collectionName ?? 'lk_games')
           .find(input.filter, {
-            projection: input.observeCreateAnchor
-              ? LEGACY_CREATE_ANCHOR_PROJECTION
-              : LEGACY_GAME_PROJECTION,
+            projection:
+              input.projection ??
+              (input.observeCreateAnchor
+                ? LEGACY_CREATE_ANCHOR_PROJECTION
+                : LEGACY_GAME_PROJECTION),
             maxTimeMS: this.options.timeoutMs ?? 5_000,
           })
           .sort(input.sort)

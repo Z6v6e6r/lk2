@@ -73,6 +73,46 @@ function fakePool(
 }
 
 describe('legacy game import repository', () => {
+  it.each(['direct', 'redirected'])(
+    'fences both import and mirror for a protected %s game',
+    async (mapping) => {
+      const canonicalId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+      const redirectedId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+      const direct = mapping === 'direct';
+      const { pool, clientQuery } = fakePool((sql) => {
+        if (sql.includes('identity.tenants')) return { rows: [{ id: tenantId }] };
+        if (sql.includes('from integration.external_entity_map')) {
+          return { rows: [{ internal_id: direct ? canonicalId : redirectedId }] };
+        }
+        if (sql.includes('integration.legacy_game_merge_redirects')) {
+          return { rows: [{ target_game_id: canonicalId }] };
+        }
+        return { rows: [] };
+      });
+      const repository = createLegacyGameImportRepository(pool, {
+        tenantKey: 'local-padel',
+        games: [{ legacyId: 'approved-id', canonicalId }],
+      });
+      const input = {
+        tenantKey: 'local-padel',
+        correlationId: 'original-level-handoff',
+        snapshots: [{ ...snapshot, externalAliases: direct ? ['approved-id'] : [] }],
+      };
+      expect(await repository.importSnapshots(input)).toMatchObject({
+        imported: [],
+        existing: [],
+        skipped: 1,
+      });
+      expect(await repository.synchronizeParticipants(input)).toMatchObject({
+        synced: [],
+        skipped: 1,
+      });
+      expect(clientQuery.mock.calls.map(([sql]) => sql).join(' ')).not.toMatch(
+        /(?:insert into|update) games\.|integration\.legacy_game_roster_sync_state/i,
+      );
+    },
+  );
+
   it.each([
     'matching',
     'rating',
@@ -258,6 +298,95 @@ describe('legacy game import repository', () => {
       ),
     ).toBeDefined();
   });
+
+  it.each(['exact', 'stale witness', 'ambiguous alias', 'existing game', 'other user alias'])(
+    'binds the private imported organizer only with unambiguous fresh authority (%s)',
+    async (scenario) => {
+      const ownerId = 'e68c6e6e-0b0a-4ad9-8e3d-4bc08c1eea11';
+      const previousId = 'c68c6e6e-0b0a-4ad9-8e3d-4bc08c1eea19';
+      const gameId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+      const organizerId = 'c'.repeat(64);
+      const sourceClientId = 'viva-authenticated-organizer';
+      const trustedSnapshot: LegacyGameImportSnapshot = {
+        ...snapshot,
+        visibility: 'PRIVATE',
+        organizerExternalId: organizerId,
+        participants: [
+          {
+            ...snapshot.participants[0]!,
+            externalId: organizerId,
+            externalAliases:
+              scenario === 'ambiguous alias'
+                ? [sourceClientId, 'competing-external-id']
+                : [sourceClientId],
+          },
+          snapshot.participants[1]!,
+        ],
+      };
+      const { pool, clientQuery } = fakePool((sql, values) => {
+        if (sql.includes('from identity.tenants')) return { rows: [{ id: tenantId }] };
+        if (sql.includes("m.entity_type='viva_profile'"))
+          return { rows: [{ internal_id: ownerId }] };
+        if (sql.includes('select id from identity.users')) return { rows: [{ id: ownerId }] };
+        if (sql.includes('from integration.external_entity_map')) {
+          if (values[2] === 'game' && scenario === 'existing game') {
+            return { rows: [{ internal_id: gameId }] };
+          }
+          if (
+            values[2] === 'game_player' &&
+            scenario === 'other user alias' &&
+            Array.isArray(values[3]) &&
+            values[3].includes(sourceClientId)
+          ) {
+            return { rows: [{ internal_id: previousId }] };
+          }
+        }
+        return {};
+      });
+      const result = await createLegacyGameImportRepository(pool).importSnapshots({
+        tenantKey: 'fixture-tenant',
+        snapshots: [trustedSnapshot],
+        trustedOrganizers: [
+          {
+            externalId: trustedSnapshot.externalId,
+            externalVersion:
+              scenario === 'stale witness' ? 'b'.repeat(64) : trustedSnapshot.externalVersion,
+            providerTenantKey: 'fixture-viva',
+            organizerClientId: sourceClientId,
+          },
+        ],
+        correlationId: 'legacy-verified-organizer-import-test',
+        now: new Date('2026-07-19T13:00:00.000Z'),
+      });
+      const binding = clientQuery.mock.calls.find(([sql]) =>
+        sql.includes('insert into integration.legacy_game_player_bindings'),
+      );
+      const gameWrite = clientQuery.mock.calls.find(([sql]) =>
+        sql.includes('insert into games.games'),
+      );
+      if (scenario === 'exact') {
+        expect(binding?.[1]).toEqual([tenantId, organizerId, ownerId, 'VIVA_PROFILE']);
+        expect(gameWrite?.[1]?.[2]).toBe(ownerId);
+        const profile = clientQuery.mock.calls.find(
+          ([sql, values]) =>
+            sql.includes('insert into profile.user_summaries') && values?.[1] === ownerId,
+        );
+        expect(profile?.[0]).toContain('do nothing');
+      } else {
+        expect(binding).toBeUndefined();
+        expect(gameWrite?.[1]?.[2]).not.toBe(ownerId);
+      }
+      if (scenario === 'existing game') {
+        expect(result.existing).toEqual([expect.objectContaining({ gameId })]);
+        expect(clientQuery.mock.calls.some(([sql]) => sql.includes('set organizer_user_id'))).toBe(
+          false,
+        );
+        expect(clientQuery.mock.calls.some(([sql]) => sql.includes('set user_id = $4'))).toBe(
+          false,
+        );
+      }
+    },
+  );
 
   it('moves an existing imported participation to the proven PadlHub viewer', async () => {
     const gameId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';

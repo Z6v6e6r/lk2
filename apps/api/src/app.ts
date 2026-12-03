@@ -352,9 +352,16 @@ export interface BuildAppOptions {
     Partial<
       Pick<
         GameRosterRepository,
-        'joinFromLegacyBridge' | 'confirmPayment' | 'readLegacyJoinSettlement'
+        | 'joinFromLegacyBridge'
+        | 'confirmPayment'
+        | 'readLegacyJoinSettlement'
+        | 'prepareLegacySplitWaitlistPayment'
+        | 'abandonLegacySplitWaitlistPayment'
       >
     >;
+  readonly legacyGameBridgeRosterRepository?: Parameters<
+    typeof registerLegacyGameRosterBridgeRoutes
+  >[1]['rosterRepository'];
   readonly legacyGameRosterBridgeRepository?: LegacyGameRosterBridgeRepository;
   readonly legacyLkIdentityVerifier?: LegacyLkIdentityVerifier;
   readonly gameResultRepository?: Pick<GameResultRepository, 'submit' | 'confirm' | 'dispute'>;
@@ -1625,10 +1632,23 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     commandHandlers: [authenticate, authorizeGamesPlayer, resolveTenant, requireIdempotencyKey],
   });
+  const bridgeRoster =
+    options.legacyGameBridgeRosterRepository ??
+    (options.config.LEGACY_GAME_WRITER_SCOPE ? undefined : options.gameRosterRepository);
   registerLegacyGameRosterBridgeRoutes(app as unknown as FastifyInstance, {
     enabled: options.config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED,
+    ...(options.config.LEGACY_GAME_WRITER_SCOPE
+      ? {
+          scope: options.config.LEGACY_GAME_WRITER_SCOPE,
+          admissionEnabled: options.config.LEGACY_GAME_ADMISSION_ENABLED,
+          continuationEnabled: options.config.LEGACY_GAME_CONTINUATION_ENABLED,
+        }
+      : {}),
     ...(options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN
       ? { integrationToken: options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN }
+      : {}),
+    ...(options.config.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN
+      ? { splitWaitlistOwnerToken: options.config.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN }
       : {}),
     ...(options.legacyLkIdentityVerifier
       ? { identityVerifier: options.legacyLkIdentityVerifier }
@@ -1636,15 +1656,24 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.legacyGameRosterBridgeRepository
       ? { contextRepository: options.legacyGameRosterBridgeRepository }
       : {}),
-    ...(options.gameRosterRepository?.confirmPayment &&
-    options.gameRosterRepository.joinFromLegacyBridge
+    ...(bridgeRoster?.confirmPayment && bridgeRoster.joinFromLegacyBridge
       ? {
           rosterRepository: {
-            joinFromLegacyBridge: options.gameRosterRepository.joinFromLegacyBridge,
-            joinWaitlist: options.gameRosterRepository.joinWaitlist,
-            confirmPayment: options.gameRosterRepository.confirmPayment,
-            ...(options.gameRosterRepository.readLegacyJoinSettlement
-              ? { readLegacyJoinSettlement: options.gameRosterRepository.readLegacyJoinSettlement }
+            joinFromLegacyBridge: bridgeRoster.joinFromLegacyBridge,
+            joinWaitlist: bridgeRoster.joinWaitlist,
+            confirmPayment: bridgeRoster.confirmPayment,
+            ...(bridgeRoster.prepareLegacySplitWaitlistPayment
+              ? {
+                  prepareLegacySplitWaitlistPayment: bridgeRoster.prepareLegacySplitWaitlistPayment,
+                }
+              : {}),
+            ...(bridgeRoster.abandonLegacySplitWaitlistPayment
+              ? {
+                  abandonLegacySplitWaitlistPayment: bridgeRoster.abandonLegacySplitWaitlistPayment,
+                }
+              : {}),
+            ...(bridgeRoster.readLegacyJoinSettlement
+              ? { readLegacyJoinSettlement: bridgeRoster.readLegacyJoinSettlement }
               : {}),
           },
         }

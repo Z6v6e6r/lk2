@@ -1,0 +1,30 @@
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:19444 {
+	bind 127.0.0.1
+	@level {
+		method POST
+		path_regexp roster ^/internal/api/v1/local-padel/legacy-games/[A-Za-z0-9][A-Za-z0-9._:-]{0,199}/roster-commands$
+		expression {http.request.uri.query} == ""
+	}
+	handle @level {
+		request_body {
+			max_size 16KiB
+		}
+		request_header -Forwarded
+		request_header -X-Forwarded-*
+		request_header -X-Real-IP
+		reverse_proxy 172.30.26.12:3000 {
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 5s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

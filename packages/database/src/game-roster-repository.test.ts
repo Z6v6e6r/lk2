@@ -787,7 +787,7 @@ describe('game roster repository', () => {
 
       expect(result).toMatchObject({ outcome: 'applied', waitlistEntryId });
       const [sql, params] = query.mock.calls[lookup]!;
-      expect(params).toEqual([tenantId, gameId, playerId, invitationId]);
+      expect(params).toEqual([tenantId, gameId, playerId, invitationId, false]);
       for (const predicate of [
         'invitation.tenant_id = $1',
         'invitation.id = $4',
@@ -1097,63 +1097,80 @@ describe('game roster repository', () => {
     },
   );
 
-  it('promotes only the selected first waitlist entry into the available seat', async () => {
-    const commandId = '5c495f29-c3e6-426f-a855-28301b447152';
-    const { pool, query } = poolWithHandler((text) => {
-      if (text.includes('active_participant_count') && !text.includes('participation_id')) {
-        return {
-          rows: [{ active_participant_count: 1, active_reservation_count: 0 }],
-        };
-      }
-      if (text.includes('from games.waitlist_entries') && text.includes('min(position)')) {
-        return {
-          rows: [
-            {
-              id: waitlistEntryId,
-              user_id: playerId,
-              position: '1',
-              state: 'ACTIVE',
-              personal_invitation_id: null,
-            },
-          ],
-        };
-      }
-      if (text.includes('insert into games.participations')) {
-        return { rows: [{ id: participationId }] };
-      }
-      if (text.includes('array_agg(user_id')) {
-        return { rows: [{ user_ids: [organizerId, playerId] }] };
-      }
-      return baseHandler(text);
-    });
+  it.each(['NO_PAYMENT', 'ORGANIZER_PAYS'] as const)(
+    'promotes the accepted first entry without charging the player in %s',
+    async (paymentMode) => {
+      const decisionId = 'c82556ad-e38c-4835-832d-bebbd6c23dda';
+      const commandId = '5c495f29-c3e6-426f-a855-28301b447152';
+      const { pool, query } = poolWithHandler((text) => {
+        if (text.includes('active_participant_count') && !text.includes('participation_id')) {
+          return {
+            rows: [{ active_participant_count: 1, active_reservation_count: 0 }],
+          };
+        }
+        if (text.includes('from games.waitlist_entries') && text.includes('min(position)')) {
+          return {
+            rows: [
+              {
+                id: waitlistEntryId,
+                user_id: playerId,
+                position: '1',
+                state: 'ACTIVE',
+                eligibility_decision_id: decisionId,
+              },
+            ],
+          };
+        }
+        if (text.includes('insert into games.participations')) {
+          return { rows: [{ id: participationId }] };
+        }
+        if (text.includes('array_agg(user_id')) {
+          return { rows: [{ user_ids: [organizerId, playerId] }] };
+        }
+        return baseHandler(text, { paymentMode });
+      });
 
-    await expect(
-      createGameRosterRepository(pool as never).promoteWaitlist({
-        tenantId,
-        gameId,
+      await expect(
+        createGameRosterRepository(pool as never).promoteWaitlist({
+          tenantId,
+          gameId,
+          commandId,
+          idempotencyKey: 'games-promote-command-0001',
+          requestHash: 'd'.repeat(64),
+          correlationId: 'corr-games-promote-0001',
+          waitlistEntryId,
+        }),
+      ).resolves.toEqual({
+        outcome: 'applied',
         commandId,
-        idempotencyKey: 'games-promote-command-0001',
-        requestHash: 'd'.repeat(64),
-        correlationId: 'corr-games-promote-0001',
-        waitlistEntryId,
-      }),
-    ).resolves.toEqual({
-      outcome: 'applied',
-      commandId,
-      gameId,
-      revision: 2,
-      replayed: false,
-    });
-    expect(
-      query.mock.calls
-        .filter(([text]) => text.includes('insert into audit.outbox_events'))
-        .map((call) => call[1]?.[2]),
-    ).toEqual([
-      'game.waitlist.promoted.v1',
-      'game.participation.confirmed.v1',
-      'game.roster.completed.v1',
-    ]);
-  });
+        gameId,
+        revision: 2,
+        replayed: false,
+      });
+      expect(
+        query.mock.calls.find(([text]) => text.includes('insert into games.participations'))?.[1],
+      ).toEqual([tenantId, gameId, playerId, decisionId]);
+      expect(
+        query.mock.calls.find(([text]) => text.includes('update games.waitlist_entries'))?.[1],
+      ).toEqual([tenantId, gameId, waitlistEntryId]);
+      expect(
+        query.mock.calls.some(([text]) =>
+          /insert into (eligibility\.decisions|games\.seat_reservations|games\.payment_intents)/.test(
+            text,
+          ),
+        ),
+      ).toBe(false);
+      expect(
+        query.mock.calls
+          .filter(([text]) => text.includes('insert into audit.outbox_events'))
+          .map((call) => call[1]?.[2]),
+      ).toEqual([
+        'game.waitlist.promoted.v1',
+        'game.participation.confirmed.v1',
+        'game.roster.completed.v1',
+      ]);
+    },
+  );
 
   it('fails closed without touching the waitlist for a paid promotion command', async () => {
     const commandId = '6c495f29-c3e6-426f-a855-28301b447152';

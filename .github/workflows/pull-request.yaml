@@ -484,6 +484,7 @@ jobs:
           node scripts/verify-timeweb-deployment-contract.js \
             --diagnostic "$RUNNER_TEMP/timeweb-deployment-diagnostic.json"
           node scripts/verify-timeweb-api-web-observability.js --contract-only
+          bash deploy/timeweb/level-roster/check-profile.sh
           npx vitest run \
             scripts/verify-timeweb-deployment-contract.test.ts \
             scripts/verify-timeweb-api-web-observability.test.ts
@@ -524,6 +525,9 @@ jobs:
           test "$caddy_image_id" = "$CADDY_CONFIG_DIGEST" || test "$caddy_image_id" = "${CADDY_IMAGE##*@}"
           docker run --rm --network none "$CADDY_IMAGE" caddy version \
             | grep --quiet "^$CADDY_VERSION "
+          docker run --rm --network none \
+            --volume "$PWD/deploy/timeweb/level-roster/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           docker run --rm --network none \
             --volume "$PWD/deploy/timeweb/Caddyfile:/etc/caddy/Caddyfile:ro" \
             "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

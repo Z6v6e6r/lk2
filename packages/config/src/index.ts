@@ -4,6 +4,32 @@ import { isIP } from 'node:net';
 
 import { z } from 'zod';
 
+const legacyGameWriterScope = z
+  .object({
+    tenantKey: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),
+    handoffId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/),
+    games: z
+      .array(
+        z
+          .object({
+            legacyId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/),
+            canonicalId: z.string().uuid(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+  })
+  .strict()
+  .refine(
+    ({ games }) =>
+      new Set(games.map(({ legacyId }) => legacyId)).size === games.length &&
+      new Set(games.map(({ canonicalId }) => canonicalId)).size === games.length,
+    'Duplicate game IDs',
+  );
+
+export type LegacyGameWriterScope = z.infer<typeof legacyGameWriterScope>;
+
 const booleanFromEnvironment = z
   .enum(['true', 'false'])
   .default('false')
@@ -366,6 +392,22 @@ const environmentSchema = z.object({
   GAME_CREATE_LOCATION_BINDING_ADMIN_CREDENTIAL_FILE: z.string().min(1).optional(),
   LEGACY_GAMES_ROSTER_SYNC_ENABLED: booleanFromEnvironment,
   LEGACY_GAME_COMMAND_BRIDGE_ENABLED: booleanFromEnvironment,
+  LEGACY_GAME_ADMISSION_ENABLED: booleanFromEnvironment,
+  LEGACY_GAME_CONTINUATION_ENABLED: booleanFromEnvironment,
+  LEGACY_GAME_WRITER_SCOPE: z
+    .string()
+    .optional()
+    .transform((input, ctx) => {
+      if (input === undefined) return undefined;
+      try {
+        const result = legacyGameWriterScope.safeParse(JSON.parse(input));
+        if (result.success) return result.data;
+      } catch {
+        // Report a configuration error without exposing the supplied value.
+      }
+      ctx.addIssue({ code: 'custom', message: 'Invalid legacy game writer scope' });
+      return z.NEVER;
+    }),
   TOURNAMENT_LOCAL_COMMANDS_ENABLED: booleanFromEnvironment,
   TOURNAMENT_CHAT_ENABLED: booleanFromEnvironment,
   TOURNAMENT_CHAT_OWNER_BASE_URL: z.string().url().optional(),
@@ -392,6 +434,8 @@ const environmentSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9_-]{0,62}$/)
     .optional(),
   LEGACY_GAME_COMMAND_BRIDGE_TOKEN: z.string().min(32).optional(),
+  LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: z.string().min(32).optional(),
+  LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL: z.string().url().optional(),
   LEGACY_GAME_IDENTITY_VERIFY_URL: z.string().url().optional(),
   LEGACY_GAME_IDENTITY_VERIFY_TOKEN: z.string().min(32).optional(),
   LEGACY_GAME_IDENTITY_VERIFY_TIMEOUT_MS: z.coerce
@@ -929,6 +973,16 @@ export function loadConfig(
       'PARTICIPATION_COMMAND_TOKEN',
       'PARTICIPATION_COMMAND_TOKEN_FILE',
     ),
+    LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: materializeFileSecret(
+      environment,
+      'LEGACY_SPLIT_WAITLIST_OWNER_TOKEN',
+      'LEGACY_SPLIT_WAITLIST_OWNER_TOKEN_FILE',
+    ),
+    LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL: materializeFileSecret(
+      environment,
+      'LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL',
+      'LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL_FILE',
+    ),
     LEGACY_GAME_COMMAND_BRIDGE_TOKEN: materializeFileSecret(
       environment,
       'LEGACY_GAME_COMMAND_BRIDGE_TOKEN',
@@ -1231,8 +1285,52 @@ export function loadConfig(
       );
     }
   }
+  if (
+    parsed.data.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN &&
+    (!parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED ||
+      parsed.data.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN ===
+        parsed.data.LEGACY_GAME_COMMAND_BRIDGE_TOKEN)
+  ) {
+    throw new Error(
+      'SPLIT waitlist requires the Legacy Roster Bridge and a distinct owner credential',
+    );
+  }
+  const scopedGameBridge = parsed.data.LEGACY_GAME_WRITER_SCOPE;
+  if (
+    (parsed.data.LEGACY_GAME_ADMISSION_ENABLED || parsed.data.LEGACY_GAME_CONTINUATION_ENABLED) &&
+    (!scopedGameBridge || !parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED)
+  ) {
+    throw new Error('Legacy game admission and continuation require an enabled scoped bridge');
+  }
+  if (
+    scopedGameBridge &&
+    (parsed.data.GAMES_COMMANDS_ENABLED ||
+      (parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED &&
+        parsed.data.LEGACY_GAMES_ROSTER_SYNC_ENABLED))
+  ) {
+    throw new Error('A scoped legacy game bridge requires native commands and roster sync off');
+  }
+  if (scopedGameBridge && parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED) {
+    if (
+      parsed.data.LEGACY_GAME_COMMAND_BRIDGE_TOKEN === parsed.data.LEGACY_GAME_IDENTITY_VERIFY_TOKEN
+    ) {
+      throw new Error('The scoped legacy game bridge requires distinct service credentials');
+    }
+    if (
+      ['staging', 'production'].includes(parsed.data.APP_ENV) &&
+      (environment.LEGACY_GAME_COMMAND_BRIDGE_TOKEN !== undefined ||
+        environment.LEGACY_GAME_IDENTITY_VERIFY_TOKEN !== undefined ||
+        !environment.LEGACY_GAME_COMMAND_BRIDGE_TOKEN_FILE?.startsWith('/') ||
+        !environment.LEGACY_GAME_IDENTITY_VERIFY_TOKEN_FILE?.startsWith('/'))
+    ) {
+      throw new Error('A deployed scoped legacy game bridge requires absolute credential files');
+    }
+  }
   if (parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED) {
-    if (!parsed.data.GAMES_COMMANDS_ENABLED || !parsed.data.GAMES_READ_ENABLED) {
+    if (
+      (!scopedGameBridge && !parsed.data.GAMES_COMMANDS_ENABLED) ||
+      !parsed.data.GAMES_READ_ENABLED
+    ) {
       throw new Error(
         'LEGACY_GAME_COMMAND_BRIDGE_ENABLED requires GAMES_COMMANDS_ENABLED and GAMES_READ_ENABLED',
       );
@@ -2164,6 +2262,21 @@ export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): 
     throw new Error(
       'CREATE location binding worker requires tenant, Mongo source and absolute dedicated credential reference',
     );
+  }
+  if (config.LEGACY_GAME_WRITER_SCOPE) {
+    if (
+      config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED ||
+      config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN ||
+      config.LEGACY_GAME_IDENTITY_VERIFY_TOKEN
+    ) {
+      throw new Error('A scoped Worker must not receive legacy game bridge credentials');
+    }
+    if (
+      config.LEGACY_GAMES_ROSTER_SYNC_ENABLED &&
+      config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY !== config.LEGACY_GAME_WRITER_SCOPE.tenantKey
+    ) {
+      throw new Error('The scoped Worker roster sync requires the same tenant as the writer fence');
+    }
   }
   const { JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, ...workerConfig } = config;
   void JWT_ACCESS_SECRET;
