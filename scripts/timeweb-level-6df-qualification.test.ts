@@ -56,7 +56,8 @@ describe('exact LEVEL controller preflight', () => {
       );
       expect(output.status).toBe(1);
       expect(output.stderr).toBe('');
-      return JSON.parse(output.stdout);
+      const report: unknown = JSON.parse(output.stdout);
+      return report;
     };
     expect(invoke([directory])).toMatchObject({
       status: 'STOP',
