@@ -229,6 +229,105 @@ function writtenStatements(query: ReturnType<typeof poolWithHandler>['query']): 
     .filter((text) => /^(insert|update|delete)\b/i.test(text));
 }
 
+describe('scoped legacy payment recovery', () => {
+  const input = {
+    ...confirmPaymentInput(),
+    legacyBridge: { previousRequestHash: 'b'.repeat(64), replayOnly: true },
+  };
+
+  it('holds a new callback without creating an idempotency record, evidence, or participation', async () => {
+    const { pool, query } = poolWithHandler(() => ({ rows: [] }));
+    await expect(
+      createGameRosterRepository(pool as never).confirmPayment(input),
+    ).resolves.toMatchObject({
+      outcome: 'rejected',
+      code: 'GAME_PAYMENT_EVIDENCE_CONFLICT',
+    });
+    expect(writtenStatements(query)).toEqual([]);
+  });
+
+  it('uses the original completed command and matching evidence after the caller lost its transport key', async () => {
+    const commandId = operationId;
+    const participationId = otherPlayerId;
+    const original = {
+      outcome: 'applied',
+      commandId,
+      gameId,
+      revision: 3,
+      viewerRelation: 'PARTICIPANT',
+      participationId,
+      reservationId,
+      committedAt,
+    };
+    const { pool, query } = poolWithHandler((statement) => {
+      if (statement.includes("id::text = result_payload->>'commandId'")) {
+        return {
+          rows: [
+            {
+              id: commandId,
+              command_type: 'game.payment.confirm.v1',
+              request_hash: 'a'.repeat(64),
+              state: 'COMPLETED',
+              result_payload: original,
+            },
+          ],
+        };
+      }
+      if (statement.includes('from games.payment_confirmation_evidence')) {
+        const { evidence } = input;
+        return {
+          rows: [
+            {
+              game_id: gameId,
+              user_id: playerId,
+              reservation_id: reservationId,
+              provider: evidence.provider,
+              provider_operation_type: evidence.operationType,
+              provider_operation_id: evidence.operationId,
+              provider_booking_id: evidence.bookingId,
+              provider_exercise_id: evidence.exerciseId,
+              client_phone_e164: evidence.clientPhoneE164,
+              amount_minor: evidence.amountMinor,
+              currency: evidence.currency,
+              verified_by: evidence.verifiedBy,
+              resolution: 'APPLIED',
+            },
+          ],
+        };
+      }
+      if (statement.includes('join eligibility.payment_snapshots')) {
+        return {
+          rows: [
+            {
+              decision_id: eligibilityDecisionId,
+              operation_id: commandId,
+              payment_mode: 'SPLIT',
+              binding_snapshot: {
+                decisionId: eligibilityDecisionId,
+                paymentMode: 'SPLIT',
+                legacyProviderExerciseId: input.evidence.exerciseId,
+                status: 'ALLOWED',
+                outcome: 'PASS',
+              },
+            },
+          ],
+        };
+      }
+      if (statement.includes('from eligibility.decisions')) {
+        return { rows: [{ status: 'ALLOWED', outcome: 'PASS' }] };
+      }
+      return { rows: [] };
+    });
+    await expect(
+      createGameRosterRepository(pool as never).confirmPayment(input),
+    ).resolves.toMatchObject({
+      ...original,
+      replayed: true,
+    });
+    expect(writtenStatements(query)).toEqual([]);
+  });
+});
+
 describe('game roster commercial paid join', () => {
   it('reserves a paid seat with a durable IN_PROGRESS attempt, snapshot and reserved fact in one transaction', async () => {
     const { pool, query, connect } = poolWithHandler((text) => baseHandler(text));

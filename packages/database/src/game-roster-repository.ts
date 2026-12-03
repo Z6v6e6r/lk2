@@ -3213,7 +3213,7 @@ export function createGameRosterRepository(
                from games.command_idempotency
               where tenant_id=$1 and actor_user_id=$2 and aggregate_id=$3
                 and command_type=$4 and state='COMPLETED'
-                and result_payload->>'reservationId'=$5
+                and result_payload->>'reservationId'=$5 and id::text = result_payload->>'commandId'
               limit 2`,
             [input.tenantId, input.actorUserId, input.gameId, commandType, input.reservationId],
           );
