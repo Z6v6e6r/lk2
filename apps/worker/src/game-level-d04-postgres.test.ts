@@ -241,7 +241,79 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     };
   };
 
+  it('issues one addressed LEVEL grant through the scheduled private-game invitation', async () => {
+    await withTenantTransaction(pool, tenantId, (client) =>
+      client.query(
+        `insert into notifications.tenant_runtime_settings (tenant_id, in_app_enabled)
+         values ($1, true) on conflict (tenant_id) do update set in_app_enabled = true`,
+        [tenantId],
+      ),
+    );
+    const games = createGameRepository(pool, {
+      levelD04: createGameLevelD04({ tenantId, origin: 'http://127.0.0.1:' + port, token }),
+    });
+    const start = Date.now() + 172_800_000;
+    const input = {
+      ...command(),
+      actorUserId: organizer,
+      title: 'Addressed invitation fixture',
+      kind: 'FRIENDLY',
+      visibility: 'PRIVATE',
+      stationId: station,
+      startsAt: new Date(start).toISOString(),
+      endsAt: new Date(start + 3_600_000).toISOString(),
+      timezone: 'Europe/Moscow',
+      paymentMode: 'NO_PAYMENT',
+      capacity: 4,
+      waitlistEnabled: true,
+      inviteeUserIds: [friend, waiting],
+      levelFrom: 'C+',
+      levelTo: 'B',
+    } as const;
+    const replies = await Promise.all([games.create(input), games.create(input)]);
+    const [created] = replies;
+    if (created?.outcome !== 'applied') throw new Error('addressed invitation CREATE failed');
+    expect(replies.filter((reply) => reply.outcome === 'applied' && reply.replayed)).toHaveLength(
+      1,
+    );
+    const { rows } = await withTenantTransaction(pool, tenantId, (client) =>
+      client.query<{
+        id: string;
+        recipient_player_id: string;
+        deep_link: string;
+        status: string;
+        max_uses: number;
+        valid_expiry: boolean;
+        issued_by_organizer: boolean;
+      }>(
+        `select grant_row.id, grant_row.recipient_player_id, inbox.deep_link,
+                grant_row.status, grant_row.max_uses,
+                grant_row.expires_at = coalesce(game.join_cutoff_at, game.starts_at) as valid_expiry,
+                grant_row.created_by = game.organizer_user_id as issued_by_organizer
+           from eligibility.personal_invitations grant_row
+           join games.games game on game.tenant_id = grant_row.tenant_id and game.id = grant_row.activity_id
+           join notifications.intents intent on intent.tenant_id = grant_row.tenant_id
+            and intent.dedupe_key = concat('game-friend-invite:', game.id, ':', grant_row.recipient_player_id)
+           join notifications.inbox_items inbox on inbox.tenant_id = grant_row.tenant_id
+            and inbox.intent_id = intent.id and inbox.user_id = grant_row.recipient_player_id
+          where grant_row.tenant_id = $1 and grant_row.activity_id = $2`,
+        [tenantId, created.gameId],
+      ),
+    );
+    expect(rows.map((row) => row.recipient_player_id).sort()).toEqual([friend, waiting].sort());
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        deep_link: `/games/${created.gameId}?invitationId=${row.id}`,
+        max_uses: 1,
+        status: 'ACTIVE',
+        valid_expiry: true,
+        issued_by_organizer: true,
+      });
+    }
+  }, 15_000);
+
   it('uses saved CREATE bounds, admits the exact personal JOIN and promotes the accepted queue during a CUP outage', async () => {
+    const requestCountBeforeCreate = requests.length;
     const adapter = createGameLevelD04({ tenantId, origin: 'http://127.0.0.1:' + port, token });
     const games = createGameRepository(pool, { levelD04: adapter });
     const roster = createGameRosterRepository(pool, { levelD04: adapter });
@@ -307,7 +379,9 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     if (created.outcome !== 'applied') throw new Error('CREATE failed');
     const gameId = created.gameId;
     expect(replay).toMatchObject({ outcome: 'applied', gameId, operationId: created.operationId });
-    expect(requests.filter((r) => r.action === 'CREATE_GAME')).toHaveLength(3);
+    expect(
+      requests.slice(requestCountBeforeCreate).filter((r) => r.action === 'CREATE_GAME'),
+    ).toHaveLength(3);
     const readAnchor = () =>
       withTenantTransaction(
         pool,

@@ -1004,10 +1004,11 @@ async function issueGameFriendInvitations(
     readonly gameId: string;
     readonly organizerId: string;
     readonly correlationId: string;
+    readonly issueLevelGrant?: boolean;
   },
   recipientIds: readonly string[],
 ): Promise<void> {
-  const { tenantId, gameId, organizerId, correlationId } = input;
+  const { tenantId, gameId, organizerId, correlationId, issueLevelGrant } = input;
   if (recipientIds.length === 0) return;
   const issued = await client.query<{ recipient_user_id: string }>(
     `update games.friend_invitations invite set issued_at = now()
@@ -1021,6 +1022,22 @@ async function issueGameFriendInvitations(
     [tenantId, gameId, recipientIds, organizerId],
   );
   if (issued.rows.length === 0) return;
+  const recipients = issued.rows.map((row) => row.recipient_user_id);
+  const grantIds = new Map<string, string>();
+  if (issueLevelGrant) {
+    const grants = await client.query<{ recipient_player_id: string; id: string }>(
+      `insert into eligibility.personal_invitations
+         (tenant_id, activity_type, activity_id, invitation_type, recipient_player_id, expires_at, created_by)
+       select game.tenant_id, 'GAME', game.id, 'PERSONAL', recipient.id,
+              coalesce(game.join_cutoff_at, game.starts_at), game.organizer_user_id
+         from games.games game cross join unnest($3::uuid[]) recipient(id)
+        where game.tenant_id = $1 and game.id = $2
+       returning recipient_player_id, id`,
+      [tenantId, gameId, recipients],
+    );
+    for (const grant of grants.rows) grantIds.set(grant.recipient_player_id, grant.id);
+    if (grantIds.size !== recipients.length) throw new Error('GAME_PERSONAL_INVITATION_ISSUE_LOST');
+  }
   await client.query(
     `insert into audit.audit_log
        (tenant_id, actor_id, action, resource_type, resource_id, result, correlation_id, new_value)
@@ -1046,8 +1063,8 @@ async function issueGameFriendInvitations(
          (tenant_id, recipient_user_id, source_event_id, template_id, dedupe_key, render_data,
           rendered_title, rendered_body, rendered_deep_link, state, completed_at)
        select $1, recipient.id, $2, template.id, concat('game-friend-invite:', $3::uuid, ':', recipient.id),
-              '{}'::jsonb, $4, $5, $6, 'DELIVERED', now()
-         from unnest($7::uuid[]) recipient(id)
+              '{}'::jsonb, $4, $5, concat($6::text, '?invitationId=' || recipient.grant_id), 'DELIVERED', now()
+         from unnest($7::uuid[], $9::uuid[]) recipient(id, grant_id)
          join notifications.templates template on template.tenant_id = $1
            and template.template_key = 'game.friend.invited' and template.version = 1
            and template.locale = 'ru-RU'
@@ -1059,13 +1076,13 @@ async function issueGameFriendInvitations(
               and preference.category = 'GAME' and preference.channel = 'IN_APP'
               and not preference.enabled
         )
-       on conflict (tenant_id, dedupe_key) do nothing returning id, recipient_user_id
+       on conflict (tenant_id, dedupe_key) do nothing returning id, recipient_user_id, rendered_deep_link
      ), deliveries as (
        insert into notifications.deliveries (tenant_id, intent_id, channel, state, completed_at)
        select $1, id, 'IN_APP', 'DELIVERED', now() from intents returning id
      ), inbox as (
        insert into notifications.inbox_items (tenant_id, intent_id, user_id, category, title, body, deep_link)
-       select $1, id, recipient_user_id, 'GAME', $4, $5, $6 from intents returning id, user_id
+       select $1, id, recipient_user_id, 'GAME', $4, $5, rendered_deep_link from intents returning id, user_id
      )
      insert into audit.outbox_events (tenant_id, event_type, aggregate_id, correlation_id, payload)
      select $1, 'notifications.inbox.created.v1', id, $8,
@@ -1080,8 +1097,9 @@ async function issueGameFriendInvitations(
       title,
       body,
       link,
-      issued.rows.map((row) => row.recipient_user_id),
+      recipients,
       correlationId,
+      recipients.map((recipient) => grantIds.get(recipient) ?? null),
     ],
   );
 }
@@ -1474,6 +1492,10 @@ export function createGameRepository(
                 gameId: game.id,
                 organizerId: input.actorUserId,
                 correlationId: input.correlationId,
+                issueLevelGrant:
+                  guarded !== undefined &&
+                  input.visibility === 'PRIVATE' &&
+                  minimumLevelId !== null,
               },
               recipients,
             );
