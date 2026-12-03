@@ -316,6 +316,53 @@ describePostgres('game create durable recovery on real PostgreSQL', () => {
     ).resolves.toMatchObject({ outcome: 'rejected', code: 'GAME_ALREADY_JOINED' });
   });
 
+  it('issues one LEVEL grant per recipient from the existing friend invitation writer', async () => {
+    const friends = playerUserIds.slice(0, 2);
+    const guardedRepository = createGameRepository(pool, {
+      levelD04: {
+        appliesTo: (id) => id === tenantId,
+        evaluate: () =>
+          Promise.resolve({ mode: 'ENFORCE', code: 'ELIGIBLE', policyRevision: 7, anchor: null }),
+      },
+    });
+    const command = input('level-friend-grant', new Date(Date.now() + 60 * 60_000), {
+      visibility: 'PRIVATE',
+      inviteeUserIds: friends,
+    });
+    const [first, second] = await Promise.all([
+      guardedRepository.create(command),
+      guardedRepository.create(command),
+    ]);
+    if (first?.outcome !== 'applied' || second?.outcome !== 'applied')
+      throw new Error('Expected addressed game creation');
+    expect([first.gameId, second.gameId]).toEqual([first.gameId, first.gameId]);
+    expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
+    await withTenantTransaction(pool, tenantId, async (client) => {
+      const { rows } = await client.query<{
+        id: string;
+        recipient: string;
+        deep_link: string;
+        usable: boolean;
+      }>(
+        `select personal.id, personal.recipient_player_id as recipient, inbox.deep_link,
+                (personal.activity_type = 'GAME' and personal.invitation_type = 'PERSONAL'
+                  and personal.created_by = $3 and personal.use_count = 0 and personal.max_uses = 1
+                  and personal.status = 'ACTIVE' and personal.expires_at = $4::timestamptz) as usable
+           from eligibility.personal_invitations personal
+           join games.friend_invitations friend on friend.tenant_id = personal.tenant_id
+             and friend.game_id = personal.activity_id and friend.personal_invitation_id = personal.id
+           join notifications.inbox_items inbox on inbox.tenant_id = personal.tenant_id
+             and inbox.user_id = friend.recipient_user_id
+            and inbox.deep_link = '/games/' || $2::uuid::text || '?invitationId=' || personal.id::text
+          where personal.tenant_id = $1 and personal.activity_id = $2`,
+        [tenantId, first.gameId, actorUserId, command.joinCutoffAt],
+      );
+      expect(rows.map((row) => row.recipient).sort()).toEqual([...friends].sort());
+      expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+      expect(rows.every((row) => row.usable)).toBe(true);
+    });
+  });
+
   it.skipIf(process.env.GAME_FRIEND_INVITATION_RUNTIME_ACL_TESTS !== '1')(
     'restricts the provisioned invitation runtime role to its columns and tenant',
     async () => {

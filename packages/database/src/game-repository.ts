@@ -1009,7 +1009,10 @@ async function issueGameFriendInvitations(
 ): Promise<void> {
   const { tenantId, gameId, organizerId, correlationId } = input;
   if (recipientIds.length === 0) return;
-  const issued = await client.query<{ recipient_user_id: string }>(
+  const issued = await client.query<{
+    recipient_user_id: string;
+    personal_invitation_id: string | null;
+  }>(
     `update games.friend_invitations invite set issued_at = now()
        from games.games game
       where invite.tenant_id = $1 and invite.game_id = $2
@@ -1017,7 +1020,7 @@ async function issueGameFriendInvitations(
         and game.tenant_id = $1 and game.id = $2 and game.organizer_user_id = $4
         and game.lifecycle_state = 'SCHEDULED'
         and coalesce(game.join_cutoff_at, game.starts_at) > now()
-      returning invite.recipient_user_id`,
+      returning invite.recipient_user_id, invite.personal_invitation_id`,
     [tenantId, gameId, recipientIds, organizerId],
   );
   if (issued.rows.length === 0) return;
@@ -1046,8 +1049,11 @@ async function issueGameFriendInvitations(
          (tenant_id, recipient_user_id, source_event_id, template_id, dedupe_key, render_data,
           rendered_title, rendered_body, rendered_deep_link, state, completed_at)
        select $1, recipient.id, $2, template.id, concat('game-friend-invite:', $3::uuid, ':', recipient.id),
-              '{}'::jsonb, $4, $5, $6, 'DELIVERED', now()
-         from unnest($7::uuid[]) recipient(id)
+              '{}'::jsonb, $4, $5,
+              case when recipient.grant_id is null then $6
+                   else $6 || '?invitationId=' || recipient.grant_id::text end,
+              'DELIVERED', now()
+         from unnest($7::uuid[], $9::uuid[]) recipient(id, grant_id)
          join notifications.templates template on template.tenant_id = $1
            and template.template_key = 'game.friend.invited' and template.version = 1
            and template.locale = 'ru-RU'
@@ -1059,13 +1065,13 @@ async function issueGameFriendInvitations(
               and preference.category = 'GAME' and preference.channel = 'IN_APP'
               and not preference.enabled
         )
-       on conflict (tenant_id, dedupe_key) do nothing returning id, recipient_user_id
+       on conflict (tenant_id, dedupe_key) do nothing returning id, recipient_user_id, rendered_deep_link
      ), deliveries as (
        insert into notifications.deliveries (tenant_id, intent_id, channel, state, completed_at)
        select $1, id, 'IN_APP', 'DELIVERED', now() from intents returning id
      ), inbox as (
        insert into notifications.inbox_items (tenant_id, intent_id, user_id, category, title, body, deep_link)
-       select $1, id, recipient_user_id, 'GAME', $4, $5, $6 from intents returning id, user_id
+       select $1, id, recipient_user_id, 'GAME', $4, $5, rendered_deep_link from intents returning id, user_id
      )
      insert into audit.outbox_events (tenant_id, event_type, aggregate_id, correlation_id, payload)
      select $1, 'notifications.inbox.created.v1', id, $8,
@@ -1082,6 +1088,7 @@ async function issueGameFriendInvitations(
       link,
       issued.rows.map((row) => row.recipient_user_id),
       correlationId,
+      issued.rows.map((row) => row.personal_invitation_id),
     ],
   );
 }
@@ -1466,7 +1473,12 @@ export function createGameRepository(
              select $1, $2, unnest($3::uuid[])`,
             [input.tenantId, game.id, recipients],
           );
-          if (immediateSchedule)
+          if (immediateSchedule) {
+            if (guarded && game.visibility === 'PRIVATE') {
+              await client.query(
+                "select set_config('app.game_friend_level_grant_enabled', 'on', true)",
+              );
+            }
             await issueGameFriendInvitations(
               client,
               {
@@ -1477,6 +1489,7 @@ export function createGameRepository(
               },
               recipients,
             );
+          }
         }
         return { ...result, replayed: false };
       });
