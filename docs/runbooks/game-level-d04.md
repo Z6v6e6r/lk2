@@ -18,7 +18,9 @@ rating. Existing game rows preserve their provenance.
 Friend invitation access and roster capacity are evaluated separately. A verified
 personal grant can permit a new out-of-range JOIN. The writer validates the
 recipient, game, tenant and grant under lock. It consumes a bypass in the same
-transaction as the roster or seat operation. The legacy bridge can read the
+transaction as the roster or seat operation. Only the server signs the verified
+invitation context for CUP, which returns an exception bound to that request.
+The legacy bridge can read the
 actor's own active invitation or exact previously accepted seat under the same
 identity binding. This read creates no membership or payment authorization.
 

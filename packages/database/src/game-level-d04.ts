@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -60,6 +60,13 @@ const envelope = z.object({
   effectiveRange: numericRange.nullable(),
   rule: numericRange.nullable(),
   player: z.object({ level: numericLevel }).nullable(),
+  admission: z
+    .object({
+      kind: z.literal('PERSONAL_INVITE'),
+      reference: z.uuid(),
+      verifiedAt: instant,
+    })
+    .optional(),
   reason: z.string().optional(),
 });
 
@@ -80,6 +87,7 @@ type Verdict = {
   readonly code: Envelope['code'];
   readonly policyRevision: number;
   readonly anchor: Anchor | null;
+  readonly personalInvitationId?: string;
   readonly deniedCode?: GameLevelD04Rejection;
 };
 type Admission = {
@@ -93,6 +101,7 @@ type Admission = {
   maximumLevelId?: string | null;
   expectedProviderClientId?: string;
   expectedProviderMappingId?: string;
+  verifiedInvitationId?: string;
   action: Envelope['action'];
 };
 
@@ -151,12 +160,18 @@ export function isValidGameLevelD04IndividualRule(rule: unknown): boolean {
 }
 
 async function resolveIdentity(client: PoolClient, input: Admission) {
-  const result = await client.query<{ client_id: string; tenant_key: string; mapping_id: string }>(
-    `select m.external_id as client_id, b.provider_tenant_key as tenant_key, m.id as mapping_id
+  const result = await client.query<{
+    client_id: string;
+    tenant_key: string;
+    mapping_id: string;
+    phone_e164: string | null;
+  }>(
+    `select m.external_id as client_id, b.provider_tenant_key as tenant_key, m.id as mapping_id, profile.phone_e164
        from integration.external_entity_map m
        join identity.users u on u.tenant_id=m.tenant_id and u.id=m.internal_id and u.status='ACTIVE'
        join identity.tenants t on t.id=m.tenant_id and t.active
        join integration.identity_provider_bindings b on b.tenant_id=m.tenant_id and b.provider='VIVA'
+       left join profile.user_summaries profile on profile.tenant_id=u.tenant_id and profile.user_id=u.id
       where m.tenant_id=$1 and m.internal_id=$2 and m.external_system='VIVA'
         and m.entity_type='viva_profile' and m.sync_status='synced'
         and m.sync_error_code is null and m.last_synced_at is not null
@@ -300,6 +315,16 @@ export function createGameLevelD04(options: {
       const saved =
         input.action === 'CREATE_GAME' ? undefined : await readSavedIndividualRule(client, input);
       const individual = saved === undefined ? readIndividualRule(input) : saved;
+      const verifiedInvite = input.verifiedInvitationId;
+      const phone = verifiedInvite ? identity.phone_e164 : null;
+      if (
+        verifiedInvite &&
+        (input.action !== 'JOIN_GAME' ||
+          !z.uuid().safeParse(verifiedInvite).success ||
+          !phone ||
+          !/^\+[1-9]\d{7,14}$/.test(phone))
+      )
+        return null;
       const body = {
         requestId: randomUUID(),
         activityId: input.gameId,
@@ -308,12 +333,42 @@ export function createGameLevelD04(options: {
         action: input.action,
         minLevel: individual?.minLevel ?? null,
         maxLevel: individual?.maxLevel ?? null,
+        ...(phone ? { phone } : {}),
         policyContract,
         gameContext: {
           revision: input.revision,
           individualRuleState: individual === undefined ? 'UNRESOLVED' : 'RESOLVED',
         },
       };
+      const admission =
+        phone && verifiedInvite
+          ? {
+              kind: 'PERSONAL_INVITE' as const,
+              reference: verifiedInvite,
+              verifiedAt: new Date().toISOString(),
+            }
+          : null;
+      const proof = admission
+        ? createHmac('sha256', options.token)
+            .update(
+              JSON.stringify([
+                'level-game-admission-v1',
+                body.tenantId,
+                body.activityId,
+                body.action,
+                body.clientId,
+                phone,
+                body.minLevel,
+                body.maxLevel,
+                body.gameContext.revision,
+                admission.kind,
+                admission.reference,
+                admission.verifiedAt,
+                body.requestId,
+              ]),
+            )
+            .digest('hex')
+        : undefined;
       const started = Date.now();
       let result: Envelope | null;
       try {
@@ -325,7 +380,10 @@ export function createGameLevelD04(options: {
             'content-type': 'application/json',
             'x-cup-game-eligibility-token': options.token,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            ...body,
+            ...(admission ? { admissionContext: { ...admission, proof } } : {}),
+          }),
         });
         if (response.redirected || response.url !== url) return null;
         result = await readReply(response);
@@ -361,6 +419,7 @@ export function createGameLevelD04(options: {
         latest.client_id !== identity.client_id ||
         latest.tenant_key !== identity.tenant_key ||
         latest.mapping_id !== identity.mapping_id ||
+        (admission !== null && latest.phone_e164 !== identity.phone_e164) ||
         Date.now() - evaluated >= 10_000
       )
         return null;
@@ -376,8 +435,23 @@ export function createGameLevelD04(options: {
           code === 'GUARD_DISABLED' &&
           !result.retryable &&
           noRange &&
-          player === null
+          player === null &&
+          result.admission === undefined
           ? base
+          : null;
+      }
+      if (result.admission !== undefined || (admission && individual !== null)) {
+        return admission &&
+          result.admission?.kind === admission.kind &&
+          result.admission.reference === admission.reference &&
+          result.admission.verifiedAt === admission.verifiedAt &&
+          result.reason === 'PERSONAL_INVITE_LEVEL_EXEMPT' &&
+          result.decision === 'ALLOW' &&
+          code === 'ELIGIBLE' &&
+          !result.retryable &&
+          player === null &&
+          (noRange || effectiveRangeMatches(result, individual))
+          ? { ...base, personalInvitationId: admission.reference }
           : null;
       }
       if (code === 'SOURCE_UNAVAILABLE') {

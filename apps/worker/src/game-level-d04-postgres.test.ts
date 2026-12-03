@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -48,6 +48,13 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     policyContract: string;
     minLevel: number | null;
     maxLevel: number | null;
+    phone?: string;
+    admissionContext?: {
+      kind: 'PERSONAL_INVITE';
+      reference: string;
+      verifiedAt: string;
+      proof: string;
+    };
     gameContext: {
       revision: string;
       individualRuleState: string;
@@ -79,6 +86,39 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     const off = mode === 'OFF';
     const level = levels.get(input.clientId);
     const { individualRuleState } = input.gameContext;
+    let admission: Omit<NonNullable<Wire['admissionContext']>, 'proof'> | null = null;
+    if (input.admissionContext) {
+      const { kind, reference, verifiedAt, proof } = input.admissionContext;
+      const expected = createHmac('sha256', token)
+        .update(
+          JSON.stringify([
+            'level-game-admission-v1',
+            input.tenantId,
+            input.activityId,
+            input.action,
+            input.clientId,
+            input.phone,
+            input.minLevel,
+            input.maxLevel,
+            input.gameContext.revision,
+            kind,
+            reference,
+            verifiedAt,
+            input.requestId,
+          ]),
+        )
+        .digest('hex');
+      if (
+        kind !== 'PERSONAL_INVITE' ||
+        input.action !== 'JOIN_GAME' ||
+        !input.phone ||
+        proof !== expected
+      ) {
+        res.writeHead(400).end('{}');
+        return;
+      }
+      admission = { kind, reference, verifiedAt };
+    }
     const evaluatedAt = new Date().toISOString();
     const individualRange =
       input.minLevel === null || input.maxLevel === null
@@ -101,7 +141,7 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       ? 'GUARD_DISABLED'
       : !rule
         ? 'UNRESTRICTED'
-        : input.action === 'CREATE_GAME'
+        : input.action === 'CREATE_GAME' || admission
           ? 'ELIGIBLE'
           : level === undefined
             ? 'LEVEL_UNKNOWN'
@@ -131,7 +171,10 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
         rule,
         effectiveRange: rule,
         player:
-          off || input.action === 'CREATE_GAME' || !rule || level === undefined ? null : { level },
+          off || input.action === 'CREATE_GAME' || admission || !rule || level === undefined
+            ? null
+            : { level },
+        ...(!off && rule && admission ? { admission, reason: 'PERSONAL_INVITE_LEVEL_EXEMPT' } : {}),
       }),
     );
   }
@@ -163,6 +206,10 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
         [tenantId, providerTenantKey],
       );
       for (const id of people) {
+        await client.query(
+          "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164) values ($1,$2,'Fixture player',$3)",
+          [tenantId, id, '+7999000100' + (people.indexOf(id) + 1)],
+        );
         await client.query(
           "insert into integration.external_entity_map (tenant_id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values ($1,'VIVA','viva_profile',$2,$3,'synced',now())",
           [tenantId, id, subject(id)],
@@ -315,6 +362,10 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
     }
     const join = { ...forPlayer(friend), invitationId: personalInvitation };
     expect(await roster.join(join)).toMatchObject({ outcome: 'applied' });
+    expect(requests.at(-1)?.admissionContext).toMatchObject({
+      kind: 'PERSONAL_INVITE',
+      reference: personalInvitation,
+    });
     await withTenantTransaction(pool, tenantId, async (client) => {
       const result = await client.query(
         'select use_count from eligibility.personal_invitations where tenant_id=$1 and id=$2',

@@ -855,6 +855,10 @@ async function evaluateGameParticipationEligibility(
   | { readonly unavailable: true }
 > {
   if (levelD04?.appliesTo(input.tenantId)) {
+    const joinGrant =
+      input.action === 'JOIN'
+        ? await readActiveGamePersonalInvitation(client, input, true)
+        : undefined;
     const verdict = await levelD04.evaluate(client, {
       tenantId: input.tenantId,
       gameId: input.gameId,
@@ -865,6 +869,7 @@ async function evaluateGameParticipationEligibility(
       levelTo: game.level_to,
       minimumLevelId: game.min_level_id,
       maximumLevelId: game.max_level_id,
+      ...(joinGrant ? { verifiedInvitationId: joinGrant } : {}),
       ...(input.providerIdentity
         ? {
             expectedProviderClientId: input.providerIdentity.providerClientId,
@@ -874,13 +879,12 @@ async function evaluateGameParticipationEligibility(
     });
     if (!verdict) return { unavailable: true };
     const grantId =
-      (input.action === 'JOIN' && verdict.deniedCode === 'LEVEL_NOT_ALLOWED') ||
-      (input.action === 'JOIN_WAITLIST' && !verdict.deniedCode)
+      input.action === 'JOIN_WAITLIST' && !verdict.deniedCode
         ? await readActiveGamePersonalInvitation(client, input, true)
         : undefined;
     const usedInvitationId =
-      input.action === 'JOIN' && verdict.deniedCode === 'LEVEL_NOT_ALLOWED' ? grantId : undefined;
-    const deniedCode = usedInvitationId ? undefined : verdict.deniedCode;
+      joinGrant && verdict.personalInvitationId === joinGrant ? joinGrant : undefined;
+    const deniedCode = verdict.deniedCode;
     const decisionId = randomUUID();
     const outcome = deniedCode
       ? 'FAIL'
