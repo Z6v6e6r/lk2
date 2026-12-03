@@ -34,6 +34,7 @@ export * from './gift-certificate-sale-repository.js';
 export * from './gift-certificate-issuance-repository.js';
 export * from './legacy-game-import-repository.js';
 export * from './legacy-viewer-identity-repository.js';
+export { LegacyGameInvitationSourceUnavailableError } from './game-personal-invitation.js';
 export * from './legacy-game-roster-bridge-repository.js';
 export * from './legacy-game-reconciliation-repository.js';
 export * from './level-eligibility-policy-repository.js';

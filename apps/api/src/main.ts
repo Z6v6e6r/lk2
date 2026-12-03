@@ -484,9 +484,31 @@ const clientResidencyService = new ClientResidencyService({
   photoRepository: profileSummaryRepository,
   onMetric: (metric) => logger.info({ metric }, 'client residency read'),
 });
+const legacyGameInvitationMongo =
+  config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED &&
+  gameLevelD04 &&
+  config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo' &&
+  config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+  config.LEGACY_GAMES_MONGODB_URI
+    ? new LegacyGamesMongoAdapter({
+        uri: config.LEGACY_GAMES_MONGODB_URI,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        maxAttempts: 1,
+      })
+    : undefined;
+const legacyGameInvitationIssuerPool =
+  legacyGameInvitationMongo && config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL
+    ? createDatabasePool(config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL, { max: 2 })
+    : undefined;
 const gameRosterRepository = config.GAMES_COMMANDS_ENABLED
   ? createGameRosterRepository(pool, {
       ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
+      ...(legacyGameInvitationMongo
+        ? {
+            legacyInvitationSource: (input) =>
+              legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+          }
+        : {}),
       testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
       onEligibilityDecision: (decision) => {
         recordLevelEligibilityMetrics({
@@ -1432,7 +1454,21 @@ const app = await buildApp({
         gameRosterRepository,
         ...(config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED && legacyLkIdentityVerifier
           ? {
-              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(pool),
+              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(
+                pool,
+                legacyGameInvitationMongo && gameLevelD04
+                  ? {
+                      ...(legacyGameInvitationIssuerPool
+                        ? { issuerPool: legacyGameInvitationIssuerPool }
+                        : {}),
+                      enabledFor: (tenantKey, tenantId) =>
+                        tenantKey === config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+                        gameLevelD04.appliesTo(tenantId),
+                      read: (input) =>
+                        legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+                    }
+                  : undefined,
+              ),
               legacyLkIdentityVerifier,
             }
           : {}),
@@ -1451,7 +1487,7 @@ const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
-  await pool.end();
+  await Promise.all([pool.end(), legacyGameInvitationIssuerPool?.end()]);
   await telemetry?.shutdown();
   process.exit(0);
 };

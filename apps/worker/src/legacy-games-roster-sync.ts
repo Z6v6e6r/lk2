@@ -71,6 +71,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
     tenantKey: input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
     snapshots,
     ...(trusted ? { trustedCreateAnchors: trusted.createAnchors } : {}),
+    ...(trusted?.organizers?.length ? { trustedOrganizers: trusted.organizers } : {}),
     correlationId,
     now,
   });

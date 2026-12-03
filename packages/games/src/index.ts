@@ -283,6 +283,7 @@ const seatReservationSchema = z
     userId: uuid,
     expiresAt: dateTime,
     paymentState: z.enum(['REQUIRES_ACTION', 'PROCESSING', 'PAID', 'FAILED', 'EXPIRED']),
+    ownerSettlementPending: z.literal(true).optional(),
   })
   .strict();
 
@@ -663,7 +664,8 @@ function activeReservations(input: GameCardProjectionInput, nowMs: number) {
   return input.seatReservations.filter(
     (reservation) =>
       ACTIVE_RESERVATION_PAYMENT_STATES.includes(reservation.paymentState) &&
-      parseInstant(reservation.expiresAt, 'seatReservations.expiresAt') > nowMs,
+      (reservation.ownerSettlementPending === true ||
+        parseInstant(reservation.expiresAt, 'seatReservations.expiresAt') > nowMs),
   );
 }
 
@@ -750,6 +752,7 @@ function deriveViewerPaymentState(
   const reservation = activeReservations(input, parseInstant(now, 'now')).find(
     (item) => item.userId === viewerUserId,
   );
+  if (reservation?.ownerSettlementPending) return 'PROCESSING';
   return reservation?.paymentState ?? 'NOT_REQUIRED';
 }
 
