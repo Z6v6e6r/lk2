@@ -924,7 +924,7 @@ describe('client-assisted booking screen read routes', () => {
     expect(response.json()).toMatchObject({ code: 'CATALOG_CURSOR_INVALID' });
   });
 
-  it('reads two tournament days for the initial Home slice and the full range after expansion', async () => {
+  it('reads the Home tournament windows independently of schedule results', async () => {
     const app = Fastify();
     apps.push(app);
     const authenticate = (request: FastifyRequest): Promise<void> => {
@@ -978,6 +978,27 @@ describe('client-assisted booking screen read routes', () => {
       readonly commands: readonly { readonly commandId: string; readonly date: string }[];
     }>();
     expect(job.commands).toHaveLength(7);
+
+    for (const [phase, expectedDays] of [
+      ['HOME_TOURNAMENTS', 2],
+      ['FULL', 7],
+    ] as const) {
+      const completion = await app.inject({
+        method: 'POST',
+        url: `/user/api/v1/local-padel/booking-screen-read-jobs/${job.jobId}/complete`,
+        payload: { limit: 6, phase },
+      });
+      expect(completion.statusCode).toBe(200);
+      expect(completion.json()).toMatchObject({
+        state: 'PARTIAL',
+        completedCommands: 0,
+        totalCommands: 7,
+      });
+      expect(readTournamentDate.mock.calls.map(([date]) => date)).toEqual(
+        job.commands.slice(0, expectedDays).map((command) => command.date),
+      );
+      readTournamentDate.mockClear();
+    }
 
     for (const command of job.commands.slice(0, 3)) {
       const accepted = await app.inject({
