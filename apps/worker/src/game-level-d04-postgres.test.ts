@@ -335,7 +335,7 @@ describe.skipIf(!connectionString)('native game D04 on PostgreSQL', () => {
       invitationId: waitlistInvitation,
     });
     expect(firstQueue).toMatchObject({ outcome: 'applied' });
-    expect(await roster.leave(forPlayer(waiting))).toMatchObject({ outcome: 'applied' });
+    expect(await roster.leaveWaitlist(forPlayer(waiting))).toMatchObject({ outcome: 'applied' });
     levels.set(subject(waiting), 6);
     expect(
       await roster.joinWaitlist({ ...forPlayer(waiting), invitationId: waitlistInvitation }),

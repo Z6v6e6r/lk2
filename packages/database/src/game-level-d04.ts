@@ -6,7 +6,6 @@ import { z } from 'zod';
 import { queryOne } from './connection.js';
 
 const policyContract = 'level-game-range-expansion-v2';
-const scale = 'padel-rating-grade-v1';
 const bounds = {
   D: [1, 2],
   'D+': [2, 3],
@@ -24,13 +23,6 @@ const numericLevel = z
   .max(7)
   .refine((value) => Number(value.toFixed(5)) === value);
 const instant = z.iso.datetime({ precision: 3 });
-const anchorSchema = z.object({
-  organizerClientId: bindingId,
-  ratingNumeric: numericLevel,
-  scale: z.literal(scale),
-  capturedAt: instant,
-  source: z.literal('CUP_CANONICAL'),
-});
 const numericRange = z.object({ minLevel: numericLevel, maxLevel: numericLevel });
 const envelope = z.object({
   schemaVersion: z.literal(1),
@@ -71,7 +63,13 @@ const envelope = z.object({
   reason: z.string().optional(),
 });
 
-type Anchor = z.infer<typeof anchorSchema>;
+type Anchor = {
+  organizerClientId: string;
+  ratingNumeric: number;
+  scale: 'padel-rating-grade-v1';
+  capturedAt: string;
+  source: 'CUP_CANONICAL';
+};
 type Envelope = z.infer<typeof envelope>;
 type Rule = z.infer<typeof numericRange> | null | undefined;
 export type GameLevelD04Rejection =
