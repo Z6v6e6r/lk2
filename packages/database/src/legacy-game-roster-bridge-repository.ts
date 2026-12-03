@@ -92,6 +92,7 @@ export function createLegacyGameRosterBridgeRepository(
           );
           return Boolean(reservation);
         }
+        if (!invitationId) return false;
         return Boolean(
           await readActiveGamePersonalInvitation(
             client,
