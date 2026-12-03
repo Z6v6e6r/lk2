@@ -26,6 +26,9 @@ export default tseslint.config(
       'deploy/jetson/staging-realtime-smoke-session.d.mts',
       'deploy/jetson/install-communities-role-split-disabled-candidate.mjs',
       'deploy/jetson/install-communities-role-split-disabled-candidate.d.mts',
+      'scripts/reconcile-level-roster-pending.mjs',
+      'scripts/reconcile-level-roster-pending.d.mts',
+      'scripts/verify-timeweb-level-roster-profile.mjs',
     ],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {

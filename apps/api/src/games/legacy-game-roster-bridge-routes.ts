@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+import type { LegacyGameWriterScope } from '@phub/config';
 import {
   LegacyGameInvitationSourceUnavailableError,
   type GameRosterCommandErrorCode,
@@ -177,6 +178,9 @@ export function registerLegacyGameRosterBridgeRoutes(
   app: FastifyInstance,
   options: {
     readonly enabled: boolean;
+    readonly scope?: LegacyGameWriterScope;
+    readonly admissionEnabled?: boolean;
+    readonly continuationEnabled?: boolean;
     readonly integrationToken?: string;
     readonly splitWaitlistOwnerToken?: string;
     readonly identityVerifier?: LegacyLkIdentityVerifier;
@@ -270,6 +274,48 @@ export function registerLegacyGameRosterBridgeRoutes(
         );
       }
 
+      const command = parsed.data.command;
+      const isContinuation =
+        command === 'READ_OWN_PROMOTION' ||
+        command === 'READ_OWN_GAME_ADMISSION' ||
+        command === 'READ_PAID_JOIN_SETTLEMENT' ||
+        command === 'READ_SPLIT_WAITLIST_PAYMENT' ||
+        command === 'CONFIRM_PAYMENT' ||
+        command === 'ABANDON_SPLIT_WAITLIST_PAYMENT';
+      const scopedGame = options.scope?.games.find(({ legacyId }) => legacyId === externalGameId);
+      if (options.scope) {
+        if (tenantKey !== options.scope.tenantKey || !scopedGame) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'LEGACY_GAME_SCOPE_DENIED',
+            'Игра вне допуска моста.',
+          );
+        }
+        if (request.headers['x-phub-legacy-roster-handoff'] !== options.scope.handoffId) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'LEGACY_GAME_SCOPE_DENIED',
+            'Вход моста вне допуска.',
+          );
+        }
+        const allowed = isContinuation
+          ? options.continuationEnabled
+          : options.admissionEnabled && command === 'JOIN_GAME' && !parsed.data.invitationId;
+        if (!allowed) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_GAME_WRITER_HOLD',
+            'Операция ожидает подтверждения владельца.',
+          );
+        }
+      }
+
       if ('ownerOperationId' in parsed.data && parsed.data.ownerOperationId) {
         const ownerCredential = request.headers['x-phub-split-waitlist-owner-token'];
         if (
@@ -350,6 +396,15 @@ export function registerLegacyGameRosterBridgeRoutes(
           409,
           'LEGACY_GAME_NOT_MAPPED',
           'Игра ещё не перенесена в канонический контур.',
+        );
+      }
+      if (scopedGame && resolved.context.gameId !== scopedGame.canonicalId) {
+        return sendApiError(
+          request,
+          reply,
+          409,
+          'LEGACY_GAME_MAPPING_CHANGED',
+          'Сопоставление игры изменилось.',
         );
       }
       if (parsed.data.command === 'CONFIRM_LEGACY_PERSONAL_INVITATION') {
@@ -551,7 +606,7 @@ export function registerLegacyGameRosterBridgeRoutes(
           transactionId,
           amountMinor,
         });
-        if (settlement.state === 'CONFLICT') {
+        if (settlement.state === 'CONFLICT' || (options.scope && settlement.state === 'PENDING')) {
           return sendApiError(
             request,
             reply,
@@ -681,6 +736,7 @@ export function registerLegacyGameRosterBridgeRoutes(
           requestHash: paymentProofHash,
           legacyBridge: {
             previousRequestHash: requestHash({ ...proof, evidence: parsed.data.evidence }),
+            ...(options.scope && !parsed.data.ownerOperationId ? { replayOnly: true } : {}),
             ...(parsed.data.ownerOperationId
               ? { ownerOperationId: parsed.data.ownerOperationId }
               : {}),
@@ -712,6 +768,7 @@ export function registerLegacyGameRosterBridgeRoutes(
               ? await options.rosterRepository.joinFromLegacyBridge({
                   ...joinInput,
                   externalGameId,
+                  ...(scopedGame ? { noPaymentOnly: true } : {}),
                 })
               : await options.rosterRepository.joinWaitlist(joinInput);
         } catch (error) {

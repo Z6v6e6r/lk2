@@ -1013,6 +1013,46 @@ describe('loadConfig', () => {
     ).not.toThrow('GAMES_READ_ENABLED is staging-only'); // first-version mode: no APP_ENV feature lock
   });
 
+  it('admits a managed API bridge without native writers and shares its scope with a dormant worker', () => {
+    const game = { legacyId: 'legacy-game', canonicalId: '6418f90b-0fa6-4c04-a3da-57707e2f0ae2' };
+    const scope = { tenantKey: 'local-padel', handoffId: 'example-handoff-v1', games: [game] };
+    const flags = {
+      ...validEnvironment,
+      GAMES_READ_ENABLED: 'true',
+      LEGACY_GAME_WRITER_SCOPE: JSON.stringify(scope),
+    };
+    const active = {
+      ...flags,
+      LEGACY_GAME_COMMAND_BRIDGE_ENABLED: 'true',
+      LEGACY_GAME_CONTINUATION_ENABLED: 'true',
+      LEGACY_GAME_COMMAND_BRIDGE_TOKEN: 'synthetic-roster-service-credential',
+      LEGACY_GAME_IDENTITY_VERIFY_URL: 'https://identity.example.test/verify',
+      LEGACY_GAME_IDENTITY_VERIFY_TOKEN: 'synthetic-identity-service-credential',
+    };
+    expect(loadConfig(active)).toMatchObject({
+      LEGACY_GAME_WRITER_SCOPE: scope,
+      GAMES_COMMANDS_ENABLED: false,
+      LEGACY_GAME_ADMISSION_ENABLED: false,
+      LEGACY_GAME_CONTINUATION_ENABLED: true,
+    });
+    expect(loadWorkerConfig(flags)).toMatchObject({ LEGACY_GAME_WRITER_SCOPE: scope });
+    expect(() => loadConfig({ ...active, GAMES_COMMANDS_ENABLED: 'true' })).toThrow(
+      'native commands and roster sync off',
+    );
+    expect(() => loadConfig({ ...active, APP_ENV: 'staging' })).toThrow(
+      'requires absolute credential files',
+    );
+    expect(() => loadConfig({ ...active, LEGACY_GAME_WRITER_SCOPE: undefined })).toThrow(
+      'enabled scoped bridge',
+    );
+    expect(() =>
+      loadConfig({
+        ...flags,
+        LEGACY_GAME_WRITER_SCOPE: JSON.stringify({ ...scope, games: [game, game] }),
+      }),
+    ).toThrow('Invalid application configuration');
+  });
+
   it('permits the anonymized public roster bridge in read-only local and staging runtimes', () => {
     expect(() =>
       loadConfig({

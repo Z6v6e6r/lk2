@@ -128,6 +128,7 @@ export interface ConfirmGamePaymentInput extends GameRosterUserCommandInput {
   /** Only the authenticated LK1 roster bridge can identify an unbound legacy confirmation. */
   readonly legacyBridge?: {
     readonly previousRequestHash: string;
+    readonly replayOnly?: boolean;
     readonly ownerOperationId?: string;
   };
   /** Required for new paid JOIN snapshots. The repository validates it in the confirmation transaction. */
@@ -202,7 +203,10 @@ export interface GameRosterRepository {
   readLegacyJoinSettlement(input: LegacyJoinSettlementInput): Promise<LegacyJoinSettlement>;
   join(input: GameRosterUserCommandInput): Promise<GameRosterCommandResult>;
   joinFromLegacyBridge(
-    input: GameRosterUserCommandInput & { readonly externalGameId: string },
+    input: GameRosterUserCommandInput & {
+      readonly externalGameId: string;
+      readonly noPaymentOnly?: boolean;
+    },
   ): Promise<GameRosterCommandResult>;
   prepareLegacySplitWaitlistPayment(
     input: LegacySplitWaitlistPaymentInput,
@@ -2357,6 +2361,7 @@ export function createGameRosterRepository(
       | 'exerciseId'
       | 'exerciseAssociationId'
     >,
+    noPaymentOnly = false,
   ): Promise<GameRosterCommandResult> {
     const commandType = waitlistPayment ? 'game.waitlist.split.prepare.v1' : 'game.join.v1';
     return withTenantTransaction(pool, input.tenantId, async (client) => {
@@ -2368,8 +2373,18 @@ export function createGameRosterRepository(
         options.levelD04?.appliesTo(input.tenantId),
         options.legacyInvitationSource,
       );
+      if (prepared.ready && noPaymentOnly && prepared.game.payment_mode !== 'NO_PAYMENT') {
+        return { outcome: 'rejected', code: 'GAME_PAYMENT_MODE_MISMATCH', replayed: false };
+      }
       if (!prepared.ready) {
         const result = prepared.result;
+        if (
+          noPaymentOnly &&
+          result.outcome === 'applied' &&
+          result.viewerRelation === 'SEAT_RESERVED'
+        ) {
+          return { outcome: 'rejected', code: 'GAME_PAYMENT_MODE_MISMATCH', replayed: true };
+        }
         if (
           externalGameId &&
           result.outcome === 'applied' &&
@@ -2696,7 +2711,8 @@ export function createGameRosterRepository(
 
   return {
     join: (input) => join(input),
-    joinFromLegacyBridge: ({ externalGameId, ...input }) => join(input, externalGameId),
+    joinFromLegacyBridge: ({ externalGameId, noPaymentOnly, ...input }) =>
+      join(input, externalGameId, undefined, noPaymentOnly),
     prepareLegacySplitWaitlistPayment: ({
       externalGameId,
       waitlistEntryId,
@@ -3190,7 +3206,19 @@ export function createGameRosterRepository(
     confirmPayment(input) {
       const commandType = 'game.payment.confirm.v1';
       return withTenantTransaction(pool, input.tenantId, async (client) => {
-        const command = await lockIdempotency(client, input);
+        let command = await lockIdempotency(client, input);
+        if (!command && input.legacyBridge?.replayOnly) {
+          const previous = await client.query<CommandRow>(
+            `select id, command_type, request_hash, state, result_payload, error_code
+               from games.command_idempotency
+              where tenant_id=$1 and actor_user_id=$2 and aggregate_id=$3
+                and command_type=$4 and state='COMPLETED'
+                and result_payload->>'reservationId'=$5
+              limit 2`,
+            [input.tenantId, input.actorUserId, input.gameId, commandType, input.reservationId],
+          );
+          if (previous.rows.length === 1) command = previous.rows[0];
+        }
         const previousRequestHash = input.legacyBridge?.previousRequestHash;
         const replayHash =
           previousRequestHash && previousRequestHash === command?.request_hash
@@ -3200,7 +3228,7 @@ export function createGameRosterRepository(
         let replayingHistoricalReceipt = false;
         if (
           input.legacyBridge &&
-          replay?.outcome === 'idempotency_conflict' &&
+          (replay?.outcome === 'idempotency_conflict' || input.legacyBridge.replayOnly) &&
           command?.command_type === commandType &&
           command.state === 'COMPLETED'
         ) {
@@ -3231,6 +3259,9 @@ export function createGameRosterRepository(
               replayingHistoricalReceipt = true;
             }
           }
+        }
+        if (input.legacyBridge?.replayOnly && !replayingHistoricalReceipt) {
+          return { outcome: 'rejected', code: 'GAME_PAYMENT_EVIDENCE_CONFLICT', replayed: false };
         }
         if (replay?.outcome === 'applied') {
           // Recheck the original actor/reservation snapshot without repeating any mutation.

@@ -168,7 +168,10 @@ async function synchronizeLegacyGameRostersForHome(input: {
   const viewerParticipant = snapshots
     .flatMap((snapshot) => snapshot.participants)
     .find((participant) => viewerAssociationIds.has(participant.externalId));
-  const repository = createLegacyGameImportRepository(input.pool);
+  const repository = createLegacyGameImportRepository(
+    input.pool,
+    input.config.LEGACY_GAME_WRITER_SCOPE,
+  );
   const imported = await repository.importSnapshots({
     tenantKey: input.bridge.tenantKey,
     snapshots,

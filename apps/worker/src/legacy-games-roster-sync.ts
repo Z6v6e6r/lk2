@@ -66,9 +66,13 @@ export async function runLegacyGamesRosterSyncCycle(input: {
       ? await input.source.readTrustedRosterWindow?.(window)
       : undefined;
   const snapshots = trusted?.snapshots ?? (await input.source.read(window));
-  const repository = createLegacyGameImportRepository(input.pool);
+  const repository = createLegacyGameImportRepository(
+    input.pool,
+    input.config.LEGACY_GAME_WRITER_SCOPE,
+  );
+  const tenantKey = input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string;
   const imported = await repository.importSnapshots({
-    tenantKey: input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
+    tenantKey,
     snapshots,
     ...(trusted ? { trustedCreateAnchors: trusted.createAnchors } : {}),
     ...(trusted?.organizers?.length ? { trustedOrganizers: trusted.organizers } : {}),
@@ -91,7 +95,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
     ? snapshots.filter(canSynchronize)
     : snapshots;
   const mirrored = await repository.synchronizeParticipants({
-    tenantKey: input.config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY as string,
+    tenantKey,
     snapshots: acceptedSnapshots,
     correlationId,
     now,

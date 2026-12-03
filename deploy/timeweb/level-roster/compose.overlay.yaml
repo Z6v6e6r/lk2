@@ -1,0 +1,32 @@
+services:
+  api:
+    environment:
+      GAMES_COMMANDS_ENABLED: 'false'
+      LEGACY_GAMES_ROSTER_SYNC_ENABLED: 'false'
+      LEGACY_GAME_COMMAND_BRIDGE_ENABLED: ${LEVEL_ROSTER_TRANSPORT_ENABLED:-false}
+      LEGACY_GAME_ADMISSION_ENABLED: 'false'
+      LEGACY_GAME_CONTINUATION_ENABLED: ${LEVEL_ROSTER_CONTINUATION_ENABLED:-false}
+      LEGACY_GAME_WRITER_SCOPE: ${LEVEL_ROSTER_SCOPE:?LEVEL_ROSTER_SCOPE is required}
+      LEGACY_GAME_COMMAND_BRIDGE_TOKEN_FILE: /run/phub/level-roster/bridge
+      LEGACY_GAME_IDENTITY_VERIFY_TOKEN_FILE: /run/phub/level-roster/identity
+      LEGACY_GAME_IDENTITY_VERIFY_URL: ${LEVEL_ROSTER_IDENTITY_VERIFY_URL:?LEVEL_ROSTER_IDENTITY_VERIFY_URL is required}
+    volumes:
+      - type: bind
+        source: ${LEVEL_ROSTER_BRIDGE_TOKEN_SOURCE:?LEVEL_ROSTER_BRIDGE_TOKEN_SOURCE is required}
+        target: /run/phub/level-roster/bridge
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LEVEL_ROSTER_IDENTITY_TOKEN_SOURCE:?LEVEL_ROSTER_IDENTITY_TOKEN_SOURCE is required}
+        target: /run/phub/level-roster/identity
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    environment:
+      GAMES_COMMANDS_ENABLED: 'false'
+      LEGACY_GAME_COMMAND_BRIDGE_ENABLED: 'false'
+      LEGACY_GAME_ADMISSION_ENABLED: 'false'
+      LEGACY_GAME_CONTINUATION_ENABLED: 'false'
+      LEGACY_GAME_WRITER_SCOPE: ${LEVEL_ROSTER_SCOPE:?LEVEL_ROSTER_SCOPE is required}

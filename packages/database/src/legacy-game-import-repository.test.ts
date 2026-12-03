@@ -73,6 +73,46 @@ function fakePool(
 }
 
 describe('legacy game import repository', () => {
+  it.each(['direct', 'redirected'])(
+    'fences both import and mirror for a protected %s game',
+    async (mapping) => {
+      const canonicalId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+      const redirectedId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+      const direct = mapping === 'direct';
+      const { pool, clientQuery } = fakePool((sql) => {
+        if (sql.includes('identity.tenants')) return { rows: [{ id: tenantId }] };
+        if (sql.includes('from integration.external_entity_map')) {
+          return { rows: [{ internal_id: direct ? canonicalId : redirectedId }] };
+        }
+        if (sql.includes('integration.legacy_game_merge_redirects')) {
+          return { rows: [{ target_game_id: canonicalId }] };
+        }
+        return { rows: [] };
+      });
+      const repository = createLegacyGameImportRepository(pool, {
+        tenantKey: 'local-padel',
+        games: [{ legacyId: 'approved-id', canonicalId }],
+      });
+      const input = {
+        tenantKey: 'local-padel',
+        correlationId: 'original-level-handoff',
+        snapshots: [{ ...snapshot, externalAliases: direct ? ['approved-id'] : [] }],
+      };
+      expect(await repository.importSnapshots(input)).toMatchObject({
+        imported: [],
+        existing: [],
+        skipped: 1,
+      });
+      expect(await repository.synchronizeParticipants(input)).toMatchObject({
+        synced: [],
+        skipped: 1,
+      });
+      expect(clientQuery.mock.calls.map(([sql]) => sql).join(' ')).not.toMatch(
+        /(?:insert into|update) games\.|integration\.legacy_game_roster_sync_state/i,
+      );
+    },
+  );
+
   it.each([
     'matching',
     'rating',

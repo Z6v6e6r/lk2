@@ -66,6 +66,10 @@ function rosterRepository(
 }
 
 async function appWith(input: {
+  readonly policy?: Pick<
+    Parameters<typeof registerLegacyGameRosterBridgeRoutes>[1],
+    'scope' | 'admissionEnabled' | 'continuationEnabled'
+  >;
   readonly context?: LegacyGameRosterBridgeRepository;
   readonly splitWaitlistOwnerToken?: string;
   readonly verifier?: LegacyLkIdentityVerifier;
@@ -80,6 +84,7 @@ async function appWith(input: {
   const app = Fastify();
   registerLegacyGameRosterBridgeRoutes(app, {
     enabled: true,
+    ...input.policy,
     integrationToken: bridgeToken,
     ...(input.splitWaitlistOwnerToken
       ? { splitWaitlistOwnerToken: input.splitWaitlistOwnerToken }
@@ -680,6 +685,127 @@ describe('canonical paid JOIN settlement read on the guarded bridge', () => {
     const app = await appWith({ roster, verifier });
     expect((await submit(app)).statusCode).toBe(503);
     expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
+    expect(roster.confirmPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe('scoped roster ownership', () => {
+  const scope = {
+    tenantKey: 'local-padel',
+    handoffId: 'approved-scope-revision-1',
+    games: [{ legacyId: 'pay_legacy-game', canonicalId: gameId }],
+  };
+  const url = '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands';
+  const headers = {
+    authorization: 'Bearer signed-legacy-jwt',
+    'idempotency-key': 'original-command-confirmation-key',
+    'x-phub-legacy-roster-token': bridgeToken,
+  };
+
+  it('requires exact tenant, credential, handoff and approved admission command', async () => {
+    const roster = rosterRepository();
+    const app = await appWith({ roster, policy: { scope, admissionEnabled: true } });
+    const join = { method: 'POST' as const, url, headers, payload: { command: 'JOIN_GAME' } };
+    expect(
+      (
+        await app.inject({
+          ...join,
+          headers: { ...headers, 'x-phub-legacy-roster-token': 'wrong' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ ...join, url: url.replace('local-padel', 'other') })).statusCode,
+    ).toBe(403);
+    expect((await app.inject(join)).statusCode).toBe(403);
+    const approved = {
+      ...join,
+      headers: { ...headers, 'x-phub-legacy-roster-handoff': scope.handoffId },
+    };
+    expect(
+      (await app.inject({ ...approved, payload: { command: 'JOIN_WAITLIST' } })).statusCode,
+    ).toBe(503);
+    expect(verifyIdentity).not.toHaveBeenCalled();
+    expect((await app.inject(approved)).statusCode).toBe(200);
+    expect(roster.joinFromLegacyBridge).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        noPaymentOnly: true,
+        gameId,
+        idempotencyKey: headers['idempotency-key'],
+      }),
+    );
+  });
+
+  it('holds a changed canonical mapping before the roster write', async () => {
+    const roster = rosterRepository();
+    const app = await appWith({
+      roster,
+      policy: {
+        scope: { ...scope, games: [{ ...scope.games[0]!, canonicalId: userId }] },
+        admissionEnabled: true,
+      },
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: { ...headers, 'x-phub-legacy-roster-handoff': scope.handoffId },
+      payload: { command: 'JOIN_GAME' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
+  });
+
+  it('keeps exact original-ID readback available while admission is stopped', async () => {
+    const continuationHeaders = { ...headers, 'x-phub-legacy-roster-handoff': scope.handoffId };
+    const readLegacyJoinSettlement = vi
+      .fn()
+      .mockResolvedValueOnce({ state: 'PENDING' })
+      .mockResolvedValueOnce({ state: 'CONFIRMED', reservationId: waitlistEntryId });
+    const roster = { ...rosterRepository(), readLegacyJoinSettlement };
+    const verifier = {
+      verify: vi.fn().mockResolvedValue({
+        ...(await identityVerifier.verify('Bearer unused')),
+        clientId: 'original-client',
+      }),
+    };
+    const app = await appWith({ roster, verifier, policy: { scope, continuationEnabled: true } });
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url,
+          headers: continuationHeaders,
+          payload: { command: 'JOIN_GAME' },
+        })
+      ).statusCode,
+    ).toBe(503);
+    const original = {
+      clientId: 'original-client',
+      exerciseId: 'original-exercise',
+      bookingId: 'original-booking',
+      transactionId: 'original-transaction',
+      amountMinor: 12000,
+    };
+    const read = {
+      method: 'POST' as const,
+      url,
+      headers: continuationHeaders,
+      payload: { command: 'READ_PAID_JOIN_SETTLEMENT', ...original },
+    };
+    expect((await app.inject(read)).statusCode).toBe(409);
+    const receipt = await app.inject(read);
+    expect(receipt.statusCode).toBe(200);
+    expect(receipt.json()).toMatchObject({ ...original, reservationId: waitlistEntryId });
+    expect(readLegacyJoinSettlement).toHaveBeenCalledTimes(2);
+    expect(readLegacyJoinSettlement).toHaveBeenLastCalledWith({
+      tenantId,
+      gameId,
+      actorUserId: userId,
+      exerciseId: original.exerciseId,
+      bookingId: original.bookingId,
+      transactionId: original.transactionId,
+      amountMinor: original.amountMinor,
+    });
     expect(roster.confirmPayment).not.toHaveBeenCalled();
   });
 });
