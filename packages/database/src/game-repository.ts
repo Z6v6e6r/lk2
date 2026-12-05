@@ -610,9 +610,11 @@ interface ProjectionReservationRow extends QueryResultRow {
   readonly user_id: string;
   readonly expires_at: Date | string;
   readonly payment_state: 'REQUIRES_ACTION' | 'PROCESSING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  readonly owner_waitlist_entry_id: string | null;
 }
 
 interface ProjectionWaitlistRow extends QueryResultRow {
+  readonly id: string;
   readonly user_id: string;
   readonly position: string | number;
 }
@@ -1944,7 +1946,8 @@ export function createGameRepository(
                       coalesce(base_payload -> 'seatReservations', '[]'::jsonb)
                     ) as reservation
                    where reservation ->> 'userId' = $2
-                     and (reservation ->> 'expiresAt')::timestamptz > now()
+                     and (reservation -> 'ownerSettlementPending' = 'true'::jsonb
+                       or (reservation ->> 'expiresAt')::timestamptz > now())
                 )
                 or base_payload @> jsonb_build_object(
                   'waitlist', jsonb_build_array(jsonb_build_object('userId', $2))
@@ -2159,18 +2162,37 @@ export function createGameRepository(
           [input.tenantId, input.gameId],
         );
         const reservations = await client.query<ProjectionReservationRow>(
-          `select id, user_id, expires_at, payment_state
-               from games.seat_reservations
-              where tenant_id = $1 and game_id = $2 and state = 'ACTIVE'
-              order by created_at, id`,
+          `select seat.id, seat.user_id, seat.expires_at, seat.payment_state,
+                  (select entry.id from eligibility.payment_snapshots snapshot
+                     join games.waitlist_entries entry on entry.tenant_id = seat.tenant_id
+                      and entry.game_id = seat.game_id and entry.user_id = seat.user_id
+                      and entry.eligibility_decision_id = seat.eligibility_decision_id
+                      and entry.id::text = snapshot.snapshot->>'waitlistEntryId' and entry.state = 'ACTIVE'
+                    where snapshot.tenant_id = seat.tenant_id and snapshot.activity_type = 'GAME'
+                      and snapshot.activity_id = seat.game_id and snapshot.player_id = seat.user_id
+                      and snapshot.decision_id = seat.eligibility_decision_id
+                      and snapshot.snapshot->>'reservationId' = seat.id::text
+                      and snapshot.snapshot->>'paymentMode' = 'SPLIT'
+                      and nullif(snapshot.snapshot->>'legacyOwnerOperationId', '') is not null
+                      and seat.payment_state in ('REQUIRES_ACTION', 'PROCESSING')
+                    limit 1) as owner_waitlist_entry_id
+               from games.seat_reservations seat
+              where seat.tenant_id = $1 and seat.game_id = $2 and seat.state = 'ACTIVE'
+              order by seat.created_at, seat.id`,
           [input.tenantId, input.gameId],
         );
         const waitlist = await client.query<ProjectionWaitlistRow>(
-          `select user_id, position
+          `select id, user_id, position
                from games.waitlist_entries
               where tenant_id = $1 and game_id = $2 and state = 'ACTIVE'
               order by position, created_at, id`,
           [input.tenantId, input.gameId],
+        );
+        // Keep the accepted row durable. Only the exact owner-bound seat represents it on the card.
+        const ownerWaitlistIds = new Set(
+          reservations.rows.flatMap(({ owner_waitlist_entry_id: entryId }) =>
+            entryId ? [entryId] : [],
+          ),
         );
 
         let result: GameCardProjectionInput['result'];
@@ -2280,16 +2302,24 @@ export function createGameRepository(
             role: participant.role,
             paymentState: participant.payment_state,
           })),
-          seatReservations: reservations.rows.map((reservation) => ({
-            id: reservation.id,
-            userId: reservation.user_id,
-            expiresAt: timestamp(reservation.expires_at),
-            paymentState: reservation.payment_state,
-          })),
-          waitlist: waitlist.rows.map((entry) => ({
-            userId: entry.user_id,
-            position: positiveInteger(entry.position),
-          })),
+          seatReservations: reservations.rows
+            .filter(
+              (reservation) =>
+                !reservation.owner_waitlist_entry_id || game.lifecycleState === 'SCHEDULED',
+            )
+            .map((reservation) => ({
+              id: reservation.id,
+              userId: reservation.user_id,
+              expiresAt: timestamp(reservation.expires_at),
+              paymentState: reservation.payment_state,
+              ...(reservation.owner_waitlist_entry_id ? { ownerSettlementPending: true } : {}),
+            })),
+          waitlist: waitlist.rows
+            .filter((entry) => !ownerWaitlistIds.has(entry.id))
+            .map((entry) => ({
+              userId: entry.user_id,
+              position: positiveInteger(entry.position),
+            })),
           waitlistEnabled: game.waitlistEnabled,
           joinCutoffAt: game.joinCutoffAt,
           priceSummary: null,

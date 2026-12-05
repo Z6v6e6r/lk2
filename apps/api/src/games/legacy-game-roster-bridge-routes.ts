@@ -1,12 +1,14 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-import type {
-  GameRosterCommandErrorCode,
-  GameRosterCommandResult,
-  GameRosterRepository,
-  LegacyGameRosterBridgeRepository,
+import {
+  LegacyGameInvitationSourceUnavailableError,
+  type GameRosterCommandErrorCode,
+  type GameRosterCommandResult,
+  type GameRosterRepository,
+  type LegacyGameRosterBridgeRepository,
 } from '@phub/database';
-import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
+import { localVivaExerciseAssociationId } from '@phub/legacy-games-adapter';
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 
 import { sendApiError } from '../http-errors.js';
@@ -21,10 +23,40 @@ const commandSchema = z.discriminatedUnion('command', [
   z.object({ command: z.literal('READ_OWN_PROMOTION') }).strict(),
   z
     .object({
+      command: z.literal('READ_SPLIT_WAITLIST_PAYMENT'),
+      ownerOperationId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+    })
+    .strict(),
+  z
+    .object({
+      command: z.literal('PREPARE_SPLIT_WAITLIST_PAYMENT'),
+      waitlistEntryId: z.string().uuid(),
+      ownerOperationId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      amountMinor: z.number().int().positive().safe(),
+      exerciseId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      command: z.literal('ABANDON_SPLIT_WAITLIST_PAYMENT'),
+      reservationId: z.string().uuid(),
+      ownerOperationId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+      outcome: z.literal('NO_PROVIDER_EFFECT'),
+    })
+    .strict(),
+  z
+    .object({
+      command: z.literal('CONFIRM_LEGACY_PERSONAL_INVITATION'),
+      recipientClientId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
+    })
+    .strict(),
+  z
+    .object({
       command: z.literal('READ_OWN_GAME_ADMISSION'),
       clientId: z.string().regex(EXTERNAL_GAME_ID_PATTERN),
       invitationId: z.string().uuid().optional(),
       reservationId: z.string().uuid().optional(),
+      ownerOperationId: z.string().regex(EXTERNAL_GAME_ID_PATTERN).optional(),
     })
     .strict(),
   z
@@ -47,6 +79,7 @@ const commandSchema = z.discriminatedUnion('command', [
     .object({
       command: z.literal('CONFIRM_PAYMENT'),
       reservationId: z.string().uuid(),
+      ownerOperationId: z.string().regex(EXTERNAL_GAME_ID_PATTERN).optional(),
       evidence: z
         .object({
           provider: z.literal('VIVA'),
@@ -107,12 +140,21 @@ function constantTimeEqual(expected: string, supplied: string | undefined): bool
 }
 
 function requestHash(input: {
-  readonly command: 'JOIN_GAME' | 'JOIN_WAITLIST' | 'CONFIRM_PAYMENT';
+  readonly command:
+    | 'JOIN_GAME'
+    | 'JOIN_WAITLIST'
+    | 'CONFIRM_PAYMENT'
+    | 'PREPARE_SPLIT_WAITLIST_PAYMENT'
+    | 'ABANDON_SPLIT_WAITLIST_PAYMENT';
   readonly gameId: string;
   readonly externalGameId: string;
   readonly invitationId?: string;
   readonly reservationId?: string;
   readonly evidence?: unknown;
+  readonly waitlistEntryId?: string;
+  readonly ownerOperationId?: string;
+  readonly amountMinor?: number;
+  readonly exerciseId?: string;
 }): string {
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
@@ -122,18 +164,37 @@ function idempotencyKey(request: FastifyRequest): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+const invitationSourceUnavailable = (request: FastifyRequest, reply: FastifyReply) =>
+  sendApiError(
+    request,
+    reply,
+    503,
+    'LEGACY_INVITATION_SOURCE_UNAVAILABLE',
+    'Проверка приглашения временно недоступна.',
+  );
+
 export function registerLegacyGameRosterBridgeRoutes(
   app: FastifyInstance,
   options: {
     readonly enabled: boolean;
+    readonly recoveryReadEnabled?: boolean;
     readonly integrationToken?: string;
+    readonly splitWaitlistOwnerToken?: string;
     readonly identityVerifier?: LegacyLkIdentityVerifier;
     readonly contextRepository?: LegacyGameRosterBridgeRepository;
     readonly rosterRepository?: Pick<
       GameRosterRepository,
       'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
     > &
-      Partial<Pick<GameRosterRepository, 'readLegacyJoinSettlement'>>;
+      Partial<
+        Pick<
+          GameRosterRepository,
+          | 'readLegacyJoinSettlement'
+          | 'prepareLegacySplitWaitlistPayment'
+          | 'abandonLegacySplitWaitlistPayment'
+        >
+      >;
+    readonly settlementReader?: GameRosterRepository['readLegacyJoinSettlement'];
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
@@ -142,20 +203,21 @@ export function registerLegacyGameRosterBridgeRoutes(
     { preHandler: [...options.commandHandlers] },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (
-        !options.enabled ||
-        !options.integrationToken ||
-        !options.identityVerifier ||
-        !options.contextRepository ||
-        !options.rosterRepository
-      ) {
-        return sendApiError(
+      const disabled = () =>
+        sendApiError(
           request,
           reply,
           503,
           'LEGACY_GAME_BRIDGE_DISABLED',
           'Legacy-маршрутизация записи отключена.',
         );
+      if (
+        (!options.enabled && !options.recoveryReadEnabled) ||
+        !options.integrationToken ||
+        !options.identityVerifier ||
+        !options.contextRepository
+      ) {
+        return disabled();
       }
       const suppliedIntegrationToken = request.headers['x-phub-legacy-roster-token'];
       if (
@@ -209,6 +271,43 @@ export function registerLegacyGameRosterBridgeRoutes(
           'LEGACY_GAME_COMMAND_INVALID',
           'Некорректная команда записи.',
         );
+      }
+
+      const { command } = parsed.data;
+      const isRecoveryRead =
+        command === 'READ_OWN_PROMOTION' ||
+        command === 'READ_SPLIT_WAITLIST_PAYMENT' ||
+        command === 'READ_PAID_JOIN_SETTLEMENT' ||
+        (command === 'READ_OWN_GAME_ADMISSION' && parsed.data.reservationId !== undefined);
+      if (!options.enabled && (!options.recoveryReadEnabled || !isRecoveryRead)) return disabled();
+      if (options.enabled && !options.rosterRepository) return disabled();
+
+      if ('ownerOperationId' in parsed.data && parsed.data.ownerOperationId) {
+        const ownerCredential = request.headers['x-phub-split-waitlist-owner-token'];
+        if (
+          !options.splitWaitlistOwnerToken ||
+          (options.enabled && !options.rosterRepository?.prepareLegacySplitWaitlistPayment)
+        ) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_SPLIT_WAITLIST_OWNER_UNAVAILABLE',
+            'Продолжение оплаты места временно недоступно.',
+          );
+        }
+        if (
+          typeof ownerCredential !== 'string' ||
+          !constantTimeEqual(options.splitWaitlistOwnerToken, ownerCredential)
+        ) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'LEGACY_SPLIT_WAITLIST_OWNER_FORBIDDEN',
+            'Не подтверждён сервис оплаты исходной операции.',
+          );
+        }
       }
 
       let actor;
@@ -265,15 +364,104 @@ export function registerLegacyGameRosterBridgeRoutes(
           'Игра ещё не перенесена в канонический контур.',
         );
       }
+      if (parsed.data.command === 'CONFIRM_LEGACY_PERSONAL_INVITATION') {
+        if (!options.contextRepository.confirmLegacyPersonalInvitation) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_INVITATION_ISSUER_UNAVAILABLE',
+            'Подтверждение приглашений временно недоступно.',
+          );
+        }
+        if (!actor.clientId || !EXTERNAL_GAME_ID_PATTERN.test(actor.clientId)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'LEGACY_INVITATION_ACTOR_MISMATCH',
+            'Организатор не подтверждён.',
+          );
+        }
+        let invitationId;
+        try {
+          invitationId = await options.contextRepository.confirmLegacyPersonalInvitation({
+            tenantKey,
+            context: resolved.context,
+            externalGameId,
+            organizerClientId: actor.clientId,
+            recipientClientId: parsed.data.recipientClientId,
+            idempotencyKey: commandIdempotencyKey,
+            correlationId: request.id,
+          });
+        } catch {
+          request.log.warn(
+            { code: 'LEGACY_INVITATION_ISSUER_UNAVAILABLE', correlationId: request.id },
+            'Legacy invitation issuer could not confirm the source',
+          );
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_INVITATION_ISSUER_UNAVAILABLE',
+            'Подтверждение приглашений временно недоступно.',
+          );
+        }
+        if (invitationId === 'conflict') {
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            'Idempotency-Key уже использован для другой команды.',
+          );
+        }
+        if (!invitationId) {
+          return sendApiError(
+            request,
+            reply,
+            404,
+            'LEGACY_INVITATION_NOT_CONFIRMED',
+            'Действующее приглашение не найдено.',
+          );
+        }
+        return reply.status(200).send({
+          legacyGameId: externalGameId,
+          canonicalGameId: resolved.context.gameId,
+          recipientClientId: parsed.data.recipientClientId,
+          invitationId,
+        });
+      }
       const projectionPlayer = {
         ...resolved.context.player,
         ...(actor.clientId && EXTERNAL_GAME_ID_PATTERN.test(actor.clientId)
           ? { legacyClientId: actor.clientId }
           : {}),
       };
+      if (parsed.data.command === 'READ_SPLIT_WAITLIST_PAYMENT') {
+        if (!options.contextRepository.readSplitWaitlistPayment) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_SPLIT_WAITLIST_OWNER_UNAVAILABLE',
+            'Сверка оплаты места временно недоступна.',
+          );
+        }
+        const { ownerOperationId } = parsed.data;
+        const match = await options.contextRepository.readSplitWaitlistPayment(
+          resolved.context,
+          ownerOperationId,
+        );
+        if (!match) return reply.status(204).send();
+        return reply.status(200).send({ ...match, ownerOperationId, recoveryOnly: true });
+      }
       if (parsed.data.command === 'READ_OWN_GAME_ADMISSION') {
-        const { clientId, invitationId, reservationId } = parsed.data;
-        if (Boolean(invitationId) === Boolean(reservationId)) {
+        const { clientId, invitationId, reservationId, ownerOperationId } = parsed.data;
+        if (
+          Boolean(invitationId) === Boolean(reservationId) ||
+          (ownerOperationId && !reservationId)
+        ) {
           return sendApiError(
             request,
             reply,
@@ -300,11 +488,18 @@ export function registerLegacyGameRosterBridgeRoutes(
             'Проверка приглашения временно недоступна.',
           );
         }
-        const valid = await options.contextRepository.readOwnGameAdmission(
-          resolved.context,
-          invitationId,
-          reservationId,
-        );
+        let valid;
+        try {
+          valid = await options.contextRepository.readOwnGameAdmission(
+            resolved.context,
+            invitationId,
+            reservationId,
+            ...(ownerOperationId ? [ownerOperationId] : []),
+          );
+        } catch (error) {
+          if (!(error instanceof LegacyGameInvitationSourceUnavailableError)) throw error;
+          return invitationSourceUnavailable(request, reply);
+        }
         return reply.status(200).send({
           valid,
           clientId,
@@ -326,6 +521,19 @@ export function registerLegacyGameRosterBridgeRoutes(
         }
         const promotion = await options.contextRepository.readOwnPromotion(resolved.context);
         if (!promotion) return reply.status(204).send();
+        if (!options.enabled) {
+          // A stopped reader must not feed the legacy roster projection writer.
+          return reply.status(200).send({
+            recoveryOnly: true,
+            canonicalUserId: resolved.context.userId,
+            commandId: promotion.id,
+            legacyGameId: externalGameId,
+            canonicalGameId: resolved.context.gameId,
+            aggregateRevision: promotion.revision,
+            relation: 'PARTICIPANT',
+            waitlistEntryId: promotion.waitlistEntryId,
+          });
+        }
         return reply.status(200).send({
           commandId: promotion.id,
           replayed: false,
@@ -334,6 +542,7 @@ export function registerLegacyGameRosterBridgeRoutes(
             canonicalGameId: resolved.context.gameId,
             aggregateRevision: promotion.revision,
             relation: 'PARTICIPANT',
+            waitlistEntryId: promotion.waitlistEntryId,
             player: projectionPlayer,
           },
         });
@@ -349,7 +558,9 @@ export function registerLegacyGameRosterBridgeRoutes(
             'Платёж не соответствует исходной записи.',
           );
         }
-        if (!options.rosterRepository.readLegacyJoinSettlement) {
+        const readSettlement =
+          options.settlementReader ?? options.rosterRepository?.readLegacyJoinSettlement;
+        if (!readSettlement) {
           return sendApiError(
             request,
             reply,
@@ -358,7 +569,7 @@ export function registerLegacyGameRosterBridgeRoutes(
             'Сверка оплаты участия временно недоступна.',
           );
         }
-        const settlement = await options.rosterRepository.readLegacyJoinSettlement({
+        const settlement = await readSettlement({
           tenantId,
           gameId: resolved.context.gameId,
           actorUserId: resolved.context.userId,
@@ -386,6 +597,9 @@ export function registerLegacyGameRosterBridgeRoutes(
           amountMinor,
         });
       }
+      const rosterRepository = options.rosterRepository;
+      if (!options.enabled || !rosterRepository) return disabled();
+
       if (
         parsed.data.command === 'CONFIRM_PAYMENT' &&
         parsed.data.evidence.clientPhoneE164 !== resolved.context.player.phoneE164
@@ -421,7 +635,58 @@ export function registerLegacyGameRosterBridgeRoutes(
         correlationId: request.id,
       };
       let result: GameRosterCommandResult;
-      if (parsed.data.command === 'CONFIRM_PAYMENT') {
+      if (parsed.data.command === 'PREPARE_SPLIT_WAITLIST_PAYMENT') {
+        const { command, waitlistEntryId, ownerOperationId, amountMinor } = parsed.data;
+        const exerciseId = parsed.data.exerciseId.toLowerCase();
+        const prepare = rosterRepository.prepareLegacySplitWaitlistPayment;
+        if (!prepare) throw new Error('LEGACY_SPLIT_WAITLIST_OWNER_UNAVAILABLE');
+        try {
+          result = await prepare({
+            ...actorInput,
+            externalGameId,
+            waitlistEntryId,
+            ownerOperationId,
+            amountMinor,
+            exerciseId,
+            exerciseAssociationId: localVivaExerciseAssociationId(exerciseId),
+            requestHash: requestHash({
+              command,
+              gameId: actorInput.gameId,
+              externalGameId,
+              waitlistEntryId,
+              ownerOperationId,
+              amountMinor,
+              exerciseId,
+            }),
+          });
+        } catch (error) {
+          if (!(error instanceof LegacyGameInvitationSourceUnavailableError)) throw error;
+          return invitationSourceUnavailable(request, reply);
+        }
+      } else if (parsed.data.command === 'ABANDON_SPLIT_WAITLIST_PAYMENT') {
+        const { command, reservationId, ownerOperationId } = parsed.data;
+        const abandon = rosterRepository.abandonLegacySplitWaitlistPayment;
+        if (!abandon)
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'LEGACY_SPLIT_WAITLIST_OWNER_UNAVAILABLE',
+            'Продолжение оплаты места временно недоступно.',
+          );
+        result = await abandon({
+          ...actorInput,
+          reservationId,
+          ownerOperationId,
+          requestHash: requestHash({
+            command,
+            gameId: actorInput.gameId,
+            externalGameId,
+            reservationId,
+            ownerOperationId,
+          }),
+        });
+      } else if (parsed.data.command === 'CONFIRM_PAYMENT') {
         const { verifiedAt, status, exerciseId, amountMinor, currency, ...providerProof } =
           parsed.data.evidence;
         const payment = {
@@ -435,14 +700,20 @@ export function registerLegacyGameRosterBridgeRoutes(
           gameId: actorInput.gameId,
           externalGameId,
           reservationId: parsed.data.reservationId,
+          ...(parsed.data.ownerOperationId
+            ? { ownerOperationId: parsed.data.ownerOperationId }
+            : {}),
         };
         // Each provider reread refreshes the observation time for the same payment.
         const paymentProofHash = requestHash({ ...proof, evidence: { ...payment, status } });
-        result = await options.rosterRepository.confirmPayment({
+        result = await rosterRepository.confirmPayment({
           ...actorInput,
           requestHash: paymentProofHash,
           legacyBridge: {
             previousRequestHash: requestHash({ ...proof, evidence: parsed.data.evidence }),
+            ...(parsed.data.ownerOperationId
+              ? { ownerOperationId: parsed.data.ownerOperationId }
+              : {}),
           },
           reservationId: parsed.data.reservationId,
           evidence: {
@@ -465,10 +736,18 @@ export function registerLegacyGameRosterBridgeRoutes(
           expectedRevision: resolved.context.gameRevision,
           ...(invitationId ? { invitationId } : {}),
         };
-        result =
-          command === 'JOIN_GAME'
-            ? await options.rosterRepository.joinFromLegacyBridge({ ...joinInput, externalGameId })
-            : await options.rosterRepository.joinWaitlist(joinInput);
+        try {
+          result =
+            command === 'JOIN_GAME'
+              ? await rosterRepository.joinFromLegacyBridge({
+                  ...joinInput,
+                  externalGameId,
+                })
+              : await rosterRepository.joinWaitlist(joinInput);
+        } catch (error) {
+          if (!(error instanceof LegacyGameInvitationSourceUnavailableError)) throw error;
+          return invitationSourceUnavailable(request, reply);
+        }
       }
       if (result.outcome === 'idempotency_conflict') {
         return sendApiError(
@@ -506,6 +785,7 @@ export function registerLegacyGameRosterBridgeRoutes(
           aggregateRevision: result.revision,
           relation: result.viewerRelation,
           ...(result.reservationId ? { reservationId: result.reservationId } : {}),
+          ...(result.waitlistEntryId ? { waitlistEntryId: result.waitlistEntryId } : {}),
           player: projectionPlayer,
         },
       });

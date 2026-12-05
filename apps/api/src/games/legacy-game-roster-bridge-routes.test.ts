@@ -10,6 +10,7 @@ const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
 const gameId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
 const commandId = 'd39e4287-e65c-4e75-88e4-4447e4c91ddb';
+const waitlistEntryId = '05d8cc21-9ab9-4ec2-a966-cb52ef13dd29';
 const bridgeToken = 'legacy-bridge-token-at-least-32-characters';
 const apps: FastifyInstance[] = [];
 
@@ -66,17 +67,23 @@ function rosterRepository(
 
 async function appWith(input: {
   readonly context?: LegacyGameRosterBridgeRepository;
+  readonly splitWaitlistOwnerToken?: string;
   readonly verifier?: LegacyLkIdentityVerifier;
   readonly roster?: Pick<
     GameRosterRepository,
     'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
   > &
-    Partial<Pick<GameRosterRepository, 'readLegacyJoinSettlement'>>;
+    Partial<
+      Pick<GameRosterRepository, 'readLegacyJoinSettlement' | 'prepareLegacySplitWaitlistPayment'>
+    >;
 }) {
   const app = Fastify();
   registerLegacyGameRosterBridgeRoutes(app, {
     enabled: true,
     integrationToken: bridgeToken,
+    ...(input.splitWaitlistOwnerToken
+      ? { splitWaitlistOwnerToken: input.splitWaitlistOwnerToken }
+      : {}),
     identityVerifier: input.verifier ?? identityVerifier,
     contextRepository: input.context ?? contextRepository(),
     rosterRepository: input.roster ?? rosterRepository(),
@@ -94,6 +101,218 @@ async function appWith(input: {
 afterEach(async () => {
   vi.clearAllMocks();
   await Promise.all(apps.splice(0).map((app) => app.close()));
+});
+
+describe('legacy game bridge recovery reads with writes disabled', () => {
+  const ownerToken = 'fixture-split-owner-token-at-least-32-characters';
+  const clientId = 'client-with-existing-reservation';
+  const reservationId = '238df6f5-fec4-44dd-ad8c-39e98ade8366';
+  const ownerOperationId = 'server-journal-original';
+  const url = '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands';
+
+  function recoveryApp(recoveryReadEnabled: boolean) {
+    const app = Fastify();
+    const context = contextRepository();
+    const readOwnGameAdmission = vi
+      .fn<NonNullable<LegacyGameRosterBridgeRepository['readOwnGameAdmission']>>()
+      .mockImplementation((_, __, seat, owner) =>
+        Promise.resolve(seat === reservationId && owner === ownerOperationId),
+      );
+    const readOwnPromotion = vi
+      .fn<NonNullable<LegacyGameRosterBridgeRepository['readOwnPromotion']>>()
+      .mockResolvedValue({ id: commandId, revision: 5, waitlistEntryId });
+    const readSplitWaitlistPayment = vi
+      .fn<NonNullable<LegacyGameRosterBridgeRepository['readSplitWaitlistPayment']>>()
+      .mockImplementation((_, owner) =>
+        Promise.resolve(
+          owner === ownerOperationId
+            ? { reservationId, waitlistEntryId, eligibilityDecisionId: commandId, state: 'ACTIVE' }
+            : null,
+        ),
+      );
+    const verify = vi.fn<LegacyLkIdentityVerifier['verify']>().mockResolvedValue({
+      issuer: 'https://identity.example.invalid/fixture',
+      subject: 'verified-fixture-actor',
+      phoneNorm: '79000000001',
+      tenantKey: 'local-padel',
+      authorizedParty: 'widget',
+      clientId,
+    });
+    const settlementReader = vi
+      .fn<GameRosterRepository['readLegacyJoinSettlement']>()
+      .mockResolvedValue({ state: 'CONFIRMED', reservationId });
+    registerLegacyGameRosterBridgeRoutes(app, {
+      enabled: false,
+      recoveryReadEnabled,
+      settlementReader,
+      integrationToken: bridgeToken,
+      splitWaitlistOwnerToken: ownerToken,
+      identityVerifier: { verify },
+      contextRepository: {
+        ...context,
+        readOwnGameAdmission,
+        readOwnPromotion,
+        readSplitWaitlistPayment,
+      },
+      commandHandlers: [
+        (request) => {
+          request.tenantId = tenantId;
+          return Promise.resolve();
+        },
+      ],
+    });
+    apps.push(app);
+    const request = (payload: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: {
+          authorization: 'Bearer fixture-signed-legacy-jwt',
+          'idempotency-key': 'level-original-read-fixture',
+          'x-phub-legacy-roster-token': bridgeToken,
+          ...headers,
+        },
+        payload,
+      });
+    return {
+      request,
+      readOwnGameAdmission,
+      readOwnPromotion,
+      readSplitWaitlistPayment,
+      settlementReader,
+      verify,
+    };
+  }
+
+  it('reads just the original waitlist seat using both service credentials and the verified actor', async () => {
+    const target = recoveryApp(true);
+    const admission = {
+      command: 'READ_OWN_GAME_ADMISSION',
+      clientId,
+      reservationId,
+      ownerOperationId,
+    };
+    expect((await target.request(admission)).statusCode).toBe(403);
+    expect(target.verify).not.toHaveBeenCalled();
+    const ownerHeaders = { 'x-phub-split-waitlist-owner-token': ownerToken };
+    expect(
+      (
+        await target.request(admission, {
+          ...ownerHeaders,
+          'x-phub-legacy-roster-token': 'invalid',
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await target.request({ ...admission, clientId: 'other-actor' }, ownerHeaders)).statusCode,
+    ).toBe(403);
+    expect(target.readOwnGameAdmission).not.toHaveBeenCalled();
+
+    expect((await target.request(admission, ownerHeaders)).json()).toMatchObject({ valid: true });
+    expect(target.readOwnGameAdmission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tenantId, userId, gameId }),
+      undefined,
+      reservationId,
+      ownerOperationId,
+    );
+    expect(
+      (
+        await target.request({ ...admission, ownerOperationId: 'other-original' }, ownerHeaders)
+      ).json(),
+    ).toMatchObject({ valid: false });
+    expect(
+      (
+        await target.request(
+          { command: 'READ_SPLIT_WAITLIST_PAYMENT', ownerOperationId },
+          ownerHeaders,
+        )
+      ).json(),
+    ).toMatchObject({ recoveryOnly: true, reservationId, waitlistEntryId, ownerOperationId });
+  });
+
+  it('reads the scoped original settlement without a write repository', async () => {
+    const target = recoveryApp(true);
+    const original = {
+      command: 'READ_PAID_JOIN_SETTLEMENT',
+      clientId,
+      exerciseId: 'original-exercise',
+      bookingId: 'original-booking',
+      transactionId: 'original-transaction',
+      amountMinor: 123,
+    };
+    expect((await target.request(original)).json()).toMatchObject({
+      state: 'CONFIRMED',
+      reservationId,
+    });
+    expect(target.settlementReader).toHaveBeenCalledExactlyOnceWith({
+      tenantId,
+      gameId,
+      actorUserId: userId,
+      exerciseId: original.exerciseId,
+      bookingId: original.bookingId,
+      transactionId: original.transactionId,
+      amountMinor: original.amountMinor,
+    });
+  });
+
+  it('keeps expansion and invitation-only checks off while a promotion read remains available', async () => {
+    const target = recoveryApp(true);
+    for (const body of [
+      { command: 'JOIN_GAME' },
+      { command: 'JOIN_WAITLIST' },
+      { command: 'CONFIRM_LEGACY_PERSONAL_INVITATION', recipientClientId: clientId },
+      {
+        command: 'CONFIRM_PAYMENT',
+        reservationId,
+        ownerOperationId,
+        evidence: {
+          provider: 'VIVA',
+          operationType: 'TRANSACTION',
+          operationId: 'original-transaction',
+          bookingId: 'original-booking',
+          clientPhoneE164: '+79000000001',
+          status: 'CONFIRMED',
+          verifiedAt: '2026-12-05T07:00:00.000Z',
+        },
+      },
+      {
+        command: 'PREPARE_SPLIT_WAITLIST_PAYMENT',
+        waitlistEntryId,
+        ownerOperationId,
+        amountMinor: 123,
+        exerciseId: gameId,
+      },
+      {
+        command: 'ABANDON_SPLIT_WAITLIST_PAYMENT',
+        reservationId,
+        ownerOperationId,
+        outcome: 'NO_PROVIDER_EFFECT',
+      },
+      { command: 'READ_OWN_GAME_ADMISSION', clientId, invitationId: reservationId },
+    ]) {
+      const response = await target.request(body);
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({ code: 'LEGACY_GAME_BRIDGE_DISABLED' });
+    }
+    expect(target.verify).not.toHaveBeenCalled();
+    expect((await target.request({ command: 'READ_OWN_PROMOTION' })).json()).toEqual({
+      recoveryOnly: true,
+      canonicalUserId: userId,
+      commandId,
+      legacyGameId: 'pay_legacy-game',
+      canonicalGameId: gameId,
+      aggregateRevision: 5,
+      relation: 'PARTICIPANT',
+      waitlistEntryId,
+    });
+    expect(target.readOwnPromotion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tenantId, userId, gameId }),
+    );
+
+    const fullyDisabled = recoveryApp(false);
+    expect((await fullyDisabled.request({ command: 'READ_OWN_PROMOTION' })).statusCode).toBe(503);
+    expect(fullyDisabled.verify).not.toHaveBeenCalled();
+  });
 });
 
 describe('legacy game roster bridge routes', () => {
@@ -220,7 +439,7 @@ describe('legacy game roster bridge routes', () => {
     const readOwnPromotion = vi
       .fn()
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: commandId, revision: 5 });
+      .mockResolvedValueOnce({ id: commandId, revision: 5, waitlistEntryId });
     const roster = rosterRepository();
     const app = await appWith({
       context: { ...contextRepository(), readOwnPromotion },
@@ -265,12 +484,60 @@ describe('legacy game roster bridge routes', () => {
       projection: {
         relation: 'PARTICIPANT',
         aggregateRevision: 5,
+        waitlistEntryId,
         player: { userId, legacyClientId: 'viva-client-fixture' },
       },
     });
     expect(roster.joinFromLegacyBridge).not.toHaveBeenCalled();
     expect(roster.joinWaitlist).not.toHaveBeenCalled();
     expect(roster.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('requires the existing payment owner credential for recovery and returns the original IDs', async () => {
+    const ownerOperationId = 'fixture-original-split';
+    const ownerToken = 'fixture-separate-split-owner-integration-token';
+    const reservationId = '238df6f5-fec4-44dd-ad8c-39e98ade8366';
+    const eligibilityDecisionId = 'c82556ad-e38c-4835-832d-bebbd6c23dda';
+    const readSplitWaitlistPayment = vi.fn().mockResolvedValue({
+      reservationId,
+      waitlistEntryId,
+      eligibilityDecisionId,
+      state: 'ACTIVE',
+    });
+    const prepareLegacySplitWaitlistPayment = vi.fn();
+    const context = { ...contextRepository(), readSplitWaitlistPayment };
+    const roster = { ...rosterRepository(), prepareLegacySplitWaitlistPayment };
+    const app = await appWith({ context, roster, splitWaitlistOwnerToken: ownerToken });
+    const request = {
+      method: 'POST' as const,
+      url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+      headers: {
+        authorization: 'Bearer signed-legacy-jwt',
+        'idempotency-key': 'split-waitlist-recovery-fixture',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+      payload: { command: 'READ_SPLIT_WAITLIST_PAYMENT', ownerOperationId },
+    };
+    expect((await app.inject(request)).statusCode).toBe(403);
+    expect(readSplitWaitlistPayment).not.toHaveBeenCalled();
+    const response = await app.inject({
+      ...request,
+      headers: { ...request.headers, 'x-phub-split-waitlist-owner-token': ownerToken },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      reservationId,
+      waitlistEntryId,
+      eligibilityDecisionId,
+      ownerOperationId,
+      state: 'ACTIVE',
+      recoveryOnly: true,
+    });
+    expect(readSplitWaitlistPayment).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId, gameId, userId }),
+      ownerOperationId,
+    );
+    expect(prepareLegacySplitWaitlistPayment).not.toHaveBeenCalled();
   });
 
   it('uses the same empty promotion response for an unmapped game', async () => {

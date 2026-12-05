@@ -194,10 +194,18 @@ describe('legacy Games roster synchronization', () => {
   });
 
   it.each(['mongo', 'public'] as const)(
-    'uses the private CREATE observation only for %s source',
+    'uses private CREATE and organizer observations only for %s source',
     async (kind) => {
       const snapshots = [{ externalId: 'legacy-game', participants: [] }];
       const createAnchors = [{ externalId: 'legacy-game', ratingNumeric: 4 }];
+      const organizers = [
+        {
+          externalId: 'legacy-game',
+          externalVersion: 'a'.repeat(64),
+          providerTenantKey: 'fixture-viva',
+          organizerClientId: 'fixture-organizer',
+        },
+      ];
       mocks.importSnapshots.mockResolvedValue({ tenantId: 'fixture-tenant', imported: [] });
       mocks.synchronizeParticipants.mockResolvedValue({
         synced: [],
@@ -214,7 +222,9 @@ describe('legacy Games roster synchronization', () => {
       mocks.listLegacyHistoryParticipantPhotoAliases.mockResolvedValue([]);
       const source = {
         read: vi.fn().mockResolvedValue(snapshots),
-        readTrustedRosterWindow: vi.fn().mockResolvedValue({ snapshots, createAnchors }),
+        readTrustedRosterWindow: vi
+          .fn()
+          .mockResolvedValue({ snapshots, createAnchors, organizers }),
       };
       await runLegacyGamesRosterSyncCycle({
         pool: {} as never,
@@ -236,14 +246,21 @@ describe('legacy Games roster synchronization', () => {
       if (kind === 'mongo') {
         expect(source.readTrustedRosterWindow).toHaveBeenCalledOnce();
         expect(source.read).not.toHaveBeenCalled();
-        expect(importInput).toMatchObject({ trustedCreateAnchors: createAnchors });
+        expect(importInput).toMatchObject({
+          trustedCreateAnchors: createAnchors,
+          trustedOrganizers: organizers,
+        });
       } else {
         expect(source.readTrustedRosterWindow).not.toHaveBeenCalled();
         expect(source.read).toHaveBeenCalledOnce();
         expect(importInput).not.toHaveProperty('trustedCreateAnchors');
+        expect(importInput).not.toHaveProperty('trustedOrganizers');
       }
       expect(mocks.synchronizeParticipants.mock.calls[0]?.[0]).not.toHaveProperty(
         'trustedCreateAnchors',
+      );
+      expect(mocks.synchronizeParticipants.mock.calls[0]?.[0]).not.toHaveProperty(
+        'trustedOrganizers',
       );
     },
   );

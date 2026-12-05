@@ -19,9 +19,23 @@ paths:
         reservation and current participation. It performs no game command or provider operation.
         READ_OWN_GAME_ADMISSION reads one actor's personal invitation or accepted seat reservation
         for the mapped game. It performs no roster or provider mutation.
+        CONFIRM_LEGACY_PERSONAL_INVITATION records a single-use grant after the authenticated
+        organizer confirms a stored LK1 invitation and the server verifies the recipient and game.
+        An existing SPLIT payment owner may reserve a place against the original accepted
+        waitlist decision. The owner supplies its exact operation ID and quote. Confirmation
+        uses the existing verified Viva evidence path. An owner-attested no-effect outcome
+        releases only its reservation and leaves the original queue entry active.
       security:
         - LegacyLkBearer: []
           LegacyRosterIntegrationToken: []
+      parameters:
+        - name: X-Phub-Split-Waitlist-Owner-Token
+          in: header
+          required: false
+          description: Server credential required for commands carrying an ownerOperationId.
+          schema:
+            type: string
+            minLength: 32
       requestBody:
         required: true
         content:
@@ -41,6 +55,10 @@ paths:
                   - $ref: '#/components/schemas/LegacyGameRosterCommandResult'
                   - $ref: '#/components/schemas/LegacyPaidJoinSettlementResult'
                   - $ref: '#/components/schemas/LegacyGameAdmissionReadResult'
+                  - $ref: '#/components/schemas/LegacyPersonalInvitationGrant'
+                  - $ref: '#/components/schemas/SplitWaitlistPaymentRecovery'
+        '204':
+          description: No current promotion or exact owner operation was found.
         '202':
           description: Canonical seat reservation committed and awaiting payment confirmation.
           headers:
@@ -190,6 +208,112 @@ components:
         - $ref: '#/components/schemas/LegacyGamePaymentConfirmationCommand'
         - $ref: '#/components/schemas/LegacyPaidJoinSettlementReadCommand'
         - $ref: '#/components/schemas/LegacyGameAdmissionReadCommand'
+        - $ref: '#/components/schemas/LegacyPersonalInvitationConfirmationCommand'
+        - $ref: '#/components/schemas/PrepareSplitWaitlistPayment'
+        - $ref: '#/components/schemas/AbandonSplitWaitlistPayment'
+        - $ref: '#/components/schemas/ReadSplitWaitlistPayment'
+    ReadSplitWaitlistPayment:
+      type: object
+      additionalProperties: false
+      required: [command, ownerOperationId]
+      properties:
+        command:
+          type: string
+          const: READ_SPLIT_WAITLIST_PAYMENT
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+    SplitWaitlistPaymentRecovery:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          reservationId,
+          waitlistEntryId,
+          eligibilityDecisionId,
+          state,
+          ownerOperationId,
+          recoveryOnly,
+        ]
+      properties:
+        reservationId:
+          type: string
+          format: uuid
+        waitlistEntryId:
+          type: string
+          format: uuid
+        eligibilityDecisionId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [ACTIVE, CONFIRMED, CANCELLED, EXPIRED]
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        recoveryOnly:
+          type: boolean
+          const: true
+    PrepareSplitWaitlistPayment:
+      type: object
+      additionalProperties: false
+      required: [command, waitlistEntryId, ownerOperationId, exerciseId, amountMinor]
+      properties:
+        command:
+          type: string
+          const: PREPARE_SPLIT_WAITLIST_PAYMENT
+        waitlistEntryId:
+          type: string
+          format: uuid
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        exerciseId:
+          type: string
+          format: uuid
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: The existing payment owner's verified quote in kopecks.
+    AbandonSplitWaitlistPayment:
+      type: object
+      additionalProperties: false
+      required: [command, reservationId, ownerOperationId, outcome]
+      properties:
+        command:
+          type: string
+          const: ABANDON_SPLIT_WAITLIST_PAYMENT
+        reservationId:
+          type: string
+          format: uuid
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        outcome:
+          type: string
+          const: NO_PROVIDER_EFFECT
+    LegacyPersonalInvitationConfirmationCommand:
+      type: object
+      additionalProperties: false
+      required: [command, recipientClientId]
+      properties:
+        command:
+          type: string
+          const: CONFIRM_LEGACY_PERSONAL_INVITATION
+        recipientClientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+    LegacyPersonalInvitationGrant:
+      type: object
+      additionalProperties: false
+      required: [legacyGameId, canonicalGameId, recipientClientId, invitationId]
+      properties:
+        legacyGameId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        canonicalGameId:
+          type: string
+          format: uuid
+        recipientClientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        invitationId:
+          type: string
+          format: uuid
     LegacyGameAdmissionReadCommand:
       type: object
       additionalProperties: false
@@ -209,6 +333,8 @@ components:
         reservationId:
           type: string
           format: uuid
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
     LegacyGameAdmissionReadResult:
       type: object
       additionalProperties: false
@@ -250,6 +376,8 @@ components:
         reservationId:
           type: string
           format: uuid
+        ownerOperationId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
         evidence:
           $ref: '#/components/schemas/LegacyGamePaymentEvidence'
     LegacyPaidJoinSettlementReadCommand:
@@ -369,6 +497,9 @@ components:
           type: string
           enum: [SEAT_RESERVED, PARTICIPANT, WAITLISTED, NONE]
         reservationId:
+          type: string
+          format: uuid
+        waitlistEntryId:
           type: string
           format: uuid
         player:

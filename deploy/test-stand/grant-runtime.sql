@@ -52,6 +52,30 @@ begin
 end
 $grants$;
 
+-- Preserve the games issuer/custody boundary after the broad test-stand provisioning above.
+do $issuer_custody$
+begin
+  if to_regclass('games.friend_invitations') is not null then
+    revoke all on games.friend_invitations from phub_runtime;
+    grant select, insert (tenant_id, game_id, recipient_user_id), update (issued_at)
+      on games.friend_invitations to phub_runtime;
+  end if;
+  if to_regprocedure('games.issue_friend_personal_grant()') is not null then
+    revoke execute on function games.issue_friend_personal_grant() from phub_runtime;
+    revoke all on eligibility.personal_invitations from phub_runtime;
+    grant select, update (status, updated_at, use_count, used_at)
+      on eligibility.personal_invitations to phub_runtime;
+  end if;
+  if to_regclass('games.legacy_personal_grant_origins') is not null then
+    revoke all on games.legacy_personal_grant_origins from phub_runtime;
+    grant select on games.legacy_personal_grant_origins to phub_runtime;
+    revoke execute on function games.confirm_legacy_personal_grant(
+      uuid, uuid, uuid, text, text, text, text, text, text, text, text
+    ) from phub_runtime;
+  end if;
+end
+$issuer_custody$;
+
 -- The migration ledger stays read-only for the application.
 revoke insert, update, delete on public.schema_migrations from phub_runtime;
 
@@ -62,4 +86,9 @@ select count(*) as runtime_tables_without_dml
    and n.nspname !~ '^pg_'
    and n.nspname <> 'information_schema'
    and c.relname <> 'schema_migrations'
+   and (n.nspname, c.relname) not in (
+     ('games', 'friend_invitations'),
+     ('games', 'legacy_personal_grant_origins'),
+     ('eligibility', 'personal_invitations')
+   )
    and not has_table_privilege('phub_runtime', c.oid, 'select, insert, update, delete');
