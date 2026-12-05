@@ -360,6 +360,7 @@ export interface BuildAppOptions {
       >
     >;
   readonly legacyGameRosterBridgeRepository?: LegacyGameRosterBridgeRepository;
+  readonly legacyGameRosterSettlementReader?: GameRosterRepository['readLegacyJoinSettlement'];
   readonly legacyLkIdentityVerifier?: LegacyLkIdentityVerifier;
   readonly gameResultRepository?: Pick<GameResultRepository, 'submit' | 'confirm' | 'dispute'>;
   readonly gameCommandRepository?: Pick<
@@ -1631,6 +1632,10 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerLegacyGameRosterBridgeRoutes(app as unknown as FastifyInstance, {
     enabled: options.config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED,
+    recoveryReadEnabled: options.config.LEGACY_GAME_RECOVERY_READ_ENABLED,
+    ...(options.legacyGameRosterSettlementReader
+      ? { settlementReader: options.legacyGameRosterSettlementReader }
+      : {}),
     ...(options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN
       ? { integrationToken: options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN }
       : {}),

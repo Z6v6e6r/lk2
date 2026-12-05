@@ -165,6 +165,7 @@ describe('loadConfig', () => {
       ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
       LEGACY_GAMES_ROSTER_SYNC_ENABLED: false,
       LEGACY_GAME_COMMAND_BRIDGE_ENABLED: false,
+      LEGACY_GAME_RECOVERY_READ_ENABLED: false,
       LEGACY_GAME_IDENTITY_VERIFY_TIMEOUT_MS: 5_000,
       LEGACY_GAMES_ROSTER_SYNC_INTERVAL_MS: 120_000,
       LEGACY_GAME_REMINDERS_SOURCE_ENABLED: false,
@@ -1011,6 +1012,35 @@ describe('loadConfig', () => {
         LEGACY_GAME_IDENTITY_VERIFY_TOKEN: 'cup-verifier-token-at-least-32-characters',
       }),
     ).not.toThrow('GAMES_READ_ENABLED is staging-only'); // first-version mode: no APP_ENV feature lock
+  });
+
+  it('requires the private identity boundary for recovery reads with game commands disabled', () => {
+    const recovery = {
+      ...validEnvironment,
+      LEGACY_GAME_RECOVERY_READ_ENABLED: 'true',
+      LEGACY_GAME_COMMAND_BRIDGE_ENABLED: 'false',
+      GAMES_COMMANDS_ENABLED: 'false',
+      GAMES_READ_ENABLED: 'true',
+      LEGACY_GAME_COMMAND_BRIDGE_TOKEN: 'node-red-bridge-token-at-least-32-characters',
+      LEGACY_GAME_IDENTITY_VERIFY_URL: 'https://cup.example.test/api/internal/lk/identity/verify',
+      LEGACY_GAME_IDENTITY_VERIFY_TOKEN: 'cup-verifier-token-at-least-32-characters',
+      LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: 'split-owner-token-at-least-32-characters',
+    };
+    expect(loadConfig(recovery)).toMatchObject({
+      LEGACY_GAME_RECOVERY_READ_ENABLED: true,
+      LEGACY_GAME_COMMAND_BRIDGE_ENABLED: false,
+      GAMES_COMMANDS_ENABLED: false,
+    });
+    expect(() => loadConfig({ ...recovery, GAMES_READ_ENABLED: 'false' })).toThrow(
+      'LEGACY_GAME_RECOVERY_READ_ENABLED requires GAMES_READ_ENABLED',
+    );
+    expect(() => loadConfig({ ...recovery, LEGACY_GAME_IDENTITY_VERIFY_TOKEN: '' })).toThrow();
+    expect(() =>
+      loadConfig({
+        ...recovery,
+        LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: recovery.LEGACY_GAME_COMMAND_BRIDGE_TOKEN,
+      }),
+    ).toThrow('distinct owner credential');
   });
 
   it('permits the anonymized public roster bridge in read-only local and staging runtimes', () => {
