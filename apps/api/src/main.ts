@@ -1,3 +1,8 @@
+import { createLegacyDiscoverySource } from '@phub/legacy-games-adapter';
+import {
+  createLegacyDiscoveryRuntime,
+  excludeCanonicalLegacyGames,
+} from './games/legacy-discovery.js';
 import { createMonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-runtime.js';
 import { createMonthlyPurchaseRepository } from '@phub/database/subscription-purchase';
 import { MonthlyPurchaseOwnerClient } from '@phub/subscription-runtime-adapter';
@@ -1240,7 +1245,27 @@ const monthlyPurchase = (() => {
   });
 })();
 const organizerProfileLookup = createOrganizerProfileLookup(config, pool, redis);
+const legacyDiscovery =
+  config.LK1_DISCOVERY_ENABLED &&
+  config.LK1_DISCOVERY_MONGO_URI &&
+  config.LK1_DISCOVERY_SOURCE_TENANT &&
+  config.LK1_DISCOVERY_TARGET_TENANT
+    ? createLegacyDiscoveryRuntime({
+        targetTenantKey: config.LK1_DISCOVERY_TARGET_TENANT,
+        source: createLegacyDiscoverySource(
+          config.LK1_DISCOVERY_MONGO_URI,
+          config.LK1_DISCOVERY_SOURCE_TENANT,
+        ),
+        excludeCanonical: (tenantId, items) => excludeCanonicalLegacyGames(pool, tenantId, items),
+        onRefreshFailure: () =>
+          logger.warn(
+            { event: 'lk1_game_discovery_unavailable' },
+            'LK1 game discovery unavailable',
+          ),
+      })
+    : undefined;
 const app = await buildApp({
+  ...(legacyDiscovery ? { legacyDiscovery } : {}),
   monthlyPurchase,
   ...(gameWholeCourt ? { gameWholeCourt } : {}),
   ...(gameQuarterCreate ? { gameQuarterCreate } : {}),

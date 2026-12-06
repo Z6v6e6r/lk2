@@ -3710,6 +3710,12 @@ export function App({
           recordPromotionEngagement={(promotionId, kind) =>
             gateway.recordPromotionEngagement(promotionId, kind)
           }
+          {...(!realAccountPreview && gateway.listLegacyGameDiscovery
+            ? {
+                loadLegacyGameDiscovery: gateway.listLegacyGameDiscovery,
+                legacyGameDiscoveryScope: `${context.tenant.id}:${context.user.id}`,
+              }
+            : {})}
           loadActivityHistory={gateway.getActivityHistory}
           logoutBusy={state.busy === 'logout'}
           error={state.error}

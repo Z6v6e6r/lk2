@@ -209,6 +209,19 @@ const environmentSchema = z.object({
   VIVA_MODE: z.enum(['mock', 'sandbox', 'production', 'disabled']).default('mock'),
   HOME_READ_MODE: z.enum(['mock', 'projection']).default('mock'),
   GAMES_READ_ENABLED: booleanFromEnvironment,
+  LK1_DISCOVERY_ENABLED: booleanFromEnvironment,
+  LK1_DISCOVERY_MONGO_URI: z
+    .string()
+    .regex(/^mongodb(?:\+srv)?:\/\//u)
+    .optional(),
+  LK1_DISCOVERY_SOURCE_TENANT: z
+    .string()
+    .regex(/^[a-z0-9-]{1,60}$/u)
+    .optional(),
+  LK1_DISCOVERY_TARGET_TENANT: z
+    .string()
+    .regex(/^[a-z0-9-]{1,60}$/u)
+    .optional(),
   GAMES_COMMANDS_ENABLED: booleanFromEnvironment,
   GAMES_TEST_COURTS_ENABLED: booleanFromEnvironment,
   TRAINING_REGISTRATION_ENABLED: booleanFromEnvironment,
@@ -1258,6 +1271,19 @@ export function loadConfig(
     throw new Error(
       'TOURNAMENT_LOCAL_COMMANDS_ENABLED requires discovery and trusted actor identity',
     );
+  const discoveryInputs = [
+    parsed.data.LK1_DISCOVERY_MONGO_URI,
+    parsed.data.LK1_DISCOVERY_SOURCE_TENANT,
+    parsed.data.LK1_DISCOVERY_TARGET_TENANT,
+  ];
+  if (
+    parsed.data.LK1_DISCOVERY_ENABLED &&
+    (!discoveryInputs.every(Boolean) || !parsed.data.GAMES_READ_ENABLED)
+  ) {
+    throw new Error(
+      'LK1 discovery requires a dedicated Mongo URI, both tenant keys and GAMES_READ_ENABLED',
+    );
+  }
   if (
     parsed.data.GAMES_RESULTS_WRITE_MODE === 'local_primary' &&
     !parsed.data.GAMES_COMMANDS_ENABLED

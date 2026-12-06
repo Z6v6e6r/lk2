@@ -2450,3 +2450,5 @@ export const testing = {
 };
 
 export { TournamentLocalOwnerClient } from './tournament-local-owner.js';
+
+export * from './discovery.js';

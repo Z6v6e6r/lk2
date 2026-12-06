@@ -15443,3 +15443,36 @@ button.participant-avatar-stack__open-slot:focus-visible {
   line-height: 1.45;
   text-align: center;
 }
+
+.legacy-game-discovery {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.fh-for-me > .legacy-game-discovery {
+  margin: 12px 20px;
+}
+
+.legacy-game-discovery h2,
+.legacy-game-discovery h3,
+.legacy-game-discovery p {
+  margin: 0;
+}
+
+.legacy-game-discovery h2 {
+  font-size: 19px;
+}
+
+.legacy-game-discovery__card {
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.legacy-game-discovery__card h3 {
+  font-size: 17px;
+}
+
+.legacy-game-discovery__status {
+  color: var(--games-muted, inherit);
+}

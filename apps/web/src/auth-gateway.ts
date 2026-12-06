@@ -61,6 +61,7 @@ import type {
   CancelGameRequest,
   GameCard,
   GameCardPage,
+  LegacyGameDiscoveryPage,
   GameCommandResult,
   GetOrCreateGameConversationResult,
   SubmitGameResultRequest,
@@ -589,6 +590,7 @@ export interface AuthGateway {
   readonly getGiftCertificateOrder: (orderId: string) => Promise<GiftCertificateOrder>;
   readonly downloadGiftCertificate: (orderId: string) => Promise<Blob>;
   readonly listPublicGames: (input?: PublicGameFilters) => Promise<PublicGameCardPage>;
+  readonly listLegacyGameDiscovery?: () => Promise<LegacyGameDiscoveryPage>;
   readonly listPublicTournamentSummaries?: (
     input: PublicTournamentFilters,
   ) => Promise<PublicTournamentSummaryPage>;
@@ -2825,6 +2827,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     listPublicGames(input = {}) {
       return client.listPublicGames(input);
+    },
+
+    listLegacyGameDiscovery() {
+      return client.listLegacyGameDiscovery();
     },
 
     listPublicTournamentSummaries(input) {
