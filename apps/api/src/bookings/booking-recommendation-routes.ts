@@ -1086,15 +1086,17 @@ export function registerBookingRecommendationRoutes(
       }
       try {
         const tenantKey = (request.params as { tenantKey: string }).tenantKey;
-        const completedDates = completedScheduleDates(job, results);
+        const requestedDates = job.commands.flatMap((command) =>
+          command.operation === 'schedule.read' ? [command.date] : [],
+        );
         const tournamentDates = job.localDate
           ? [job.localDate]
           : phase === 'HOME_INITIAL'
             ? []
             : phase === 'HOME_TOURNAMENTS' ||
                 (phase === undefined && results.length < job.commands.length)
-              ? completedDates.slice(0, 2)
-              : completedDates;
+              ? requestedDates.slice(0, 2)
+              : requestedDates;
         const [profile, tournaments] = await Promise.all([
           options.preferencesRepository.getRecommendationProfile(current.tenantId, current.userId),
           readTournaments({

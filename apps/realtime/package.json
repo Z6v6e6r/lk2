@@ -10,7 +10,7 @@
     "test": "vitest run src"
   },
   "dependencies": {
-    "@fastify/websocket": "11.3.0",
+    "@fastify/websocket": "11.3.8",
     "@opentelemetry/api": "1.9.1",
     "@phub/auth": "0.1.0",
     "@phub/config": "0.1.0",
@@ -22,6 +22,6 @@
     "ioredis": "5.11.1",
     "jose": "6.2.3",
     "pg": "8.22.0",
-    "ws": "8.21.0"
+    "ws": "8.23.1"
   }
 }
