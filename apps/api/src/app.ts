@@ -352,10 +352,15 @@ export interface BuildAppOptions {
     Partial<
       Pick<
         GameRosterRepository,
-        'joinFromLegacyBridge' | 'confirmPayment' | 'readLegacyJoinSettlement'
+        | 'joinFromLegacyBridge'
+        | 'confirmPayment'
+        | 'readLegacyJoinSettlement'
+        | 'prepareLegacySplitWaitlistPayment'
+        | 'abandonLegacySplitWaitlistPayment'
       >
     >;
   readonly legacyGameRosterBridgeRepository?: LegacyGameRosterBridgeRepository;
+  readonly legacyGameRosterSettlementReader?: GameRosterRepository['readLegacyJoinSettlement'];
   readonly legacyLkIdentityVerifier?: LegacyLkIdentityVerifier;
   readonly gameResultRepository?: Pick<GameResultRepository, 'submit' | 'confirm' | 'dispute'>;
   readonly gameCommandRepository?: Pick<
@@ -1627,8 +1632,15 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerLegacyGameRosterBridgeRoutes(app as unknown as FastifyInstance, {
     enabled: options.config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED,
+    recoveryReadEnabled: options.config.LEGACY_GAME_RECOVERY_READ_ENABLED,
+    ...(options.legacyGameRosterSettlementReader
+      ? { settlementReader: options.legacyGameRosterSettlementReader }
+      : {}),
     ...(options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN
       ? { integrationToken: options.config.LEGACY_GAME_COMMAND_BRIDGE_TOKEN }
+      : {}),
+    ...(options.config.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN
+      ? { splitWaitlistOwnerToken: options.config.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN }
       : {}),
     ...(options.legacyLkIdentityVerifier
       ? { identityVerifier: options.legacyLkIdentityVerifier }
@@ -1643,6 +1655,18 @@ export async function buildApp(options: BuildAppOptions) {
             joinFromLegacyBridge: options.gameRosterRepository.joinFromLegacyBridge,
             joinWaitlist: options.gameRosterRepository.joinWaitlist,
             confirmPayment: options.gameRosterRepository.confirmPayment,
+            ...(options.gameRosterRepository.prepareLegacySplitWaitlistPayment
+              ? {
+                  prepareLegacySplitWaitlistPayment:
+                    options.gameRosterRepository.prepareLegacySplitWaitlistPayment,
+                }
+              : {}),
+            ...(options.gameRosterRepository.abandonLegacySplitWaitlistPayment
+              ? {
+                  abandonLegacySplitWaitlistPayment:
+                    options.gameRosterRepository.abandonLegacySplitWaitlistPayment,
+                }
+              : {}),
             ...(options.gameRosterRepository.readLegacyJoinSettlement
               ? { readLegacyJoinSettlement: options.gameRosterRepository.readLegacyJoinSettlement }
               : {}),

@@ -45,6 +45,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0122_game_level_d04_anchors.sql',
       '0123_legacy_game_level_d04_individual_rule.sql',
       '0124_game_friend_personal_grants.sql',
+      '0125_lk1_confirmed_game_personal_grant.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(

@@ -366,6 +366,8 @@ const environmentSchema = z.object({
   GAME_CREATE_LOCATION_BINDING_ADMIN_CREDENTIAL_FILE: z.string().min(1).optional(),
   LEGACY_GAMES_ROSTER_SYNC_ENABLED: booleanFromEnvironment,
   LEGACY_GAME_COMMAND_BRIDGE_ENABLED: booleanFromEnvironment,
+  // LEVEL #66: review the read-only bridge after the original-operation drain.
+  LEGACY_GAME_RECOVERY_READ_ENABLED: booleanFromEnvironment,
   TOURNAMENT_LOCAL_COMMANDS_ENABLED: booleanFromEnvironment,
   TOURNAMENT_CHAT_ENABLED: booleanFromEnvironment,
   TOURNAMENT_CHAT_OWNER_BASE_URL: z.string().url().optional(),
@@ -392,6 +394,8 @@ const environmentSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9_-]{0,62}$/)
     .optional(),
   LEGACY_GAME_COMMAND_BRIDGE_TOKEN: z.string().min(32).optional(),
+  LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: z.string().min(32).optional(),
+  LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL: z.string().url().optional(),
   LEGACY_GAME_IDENTITY_VERIFY_URL: z.string().url().optional(),
   LEGACY_GAME_IDENTITY_VERIFY_TOKEN: z.string().min(32).optional(),
   LEGACY_GAME_IDENTITY_VERIFY_TIMEOUT_MS: z.coerce
@@ -929,6 +933,16 @@ export function loadConfig(
       'PARTICIPATION_COMMAND_TOKEN',
       'PARTICIPATION_COMMAND_TOKEN_FILE',
     ),
+    LEGACY_SPLIT_WAITLIST_OWNER_TOKEN: materializeFileSecret(
+      environment,
+      'LEGACY_SPLIT_WAITLIST_OWNER_TOKEN',
+      'LEGACY_SPLIT_WAITLIST_OWNER_TOKEN_FILE',
+    ),
+    LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL: materializeFileSecret(
+      environment,
+      'LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL',
+      'LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL_FILE',
+    ),
     LEGACY_GAME_COMMAND_BRIDGE_TOKEN: materializeFileSecret(
       environment,
       'LEGACY_GAME_COMMAND_BRIDGE_TOKEN',
@@ -1231,20 +1245,37 @@ export function loadConfig(
       );
     }
   }
+  if (
+    parsed.data.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN &&
+    ((!parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED &&
+      !parsed.data.LEGACY_GAME_RECOVERY_READ_ENABLED) ||
+      parsed.data.LEGACY_SPLIT_WAITLIST_OWNER_TOKEN ===
+        parsed.data.LEGACY_GAME_COMMAND_BRIDGE_TOKEN)
+  ) {
+    throw new Error(
+      'SPLIT waitlist requires the Legacy Roster Bridge and a distinct owner credential',
+    );
+  }
   if (parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED) {
     if (!parsed.data.GAMES_COMMANDS_ENABLED || !parsed.data.GAMES_READ_ENABLED) {
       throw new Error(
         'LEGACY_GAME_COMMAND_BRIDGE_ENABLED requires GAMES_COMMANDS_ENABLED and GAMES_READ_ENABLED',
       );
     }
+  }
+  if (parsed.data.LEGACY_GAME_RECOVERY_READ_ENABLED && !parsed.data.GAMES_READ_ENABLED) {
+    throw new Error('LEGACY_GAME_RECOVERY_READ_ENABLED requires GAMES_READ_ENABLED');
+  }
+  if (
+    parsed.data.LEGACY_GAME_COMMAND_BRIDGE_ENABLED ||
+    parsed.data.LEGACY_GAME_RECOVERY_READ_ENABLED
+  ) {
     if (
       !parsed.data.LEGACY_GAME_COMMAND_BRIDGE_TOKEN ||
       !parsed.data.LEGACY_GAME_IDENTITY_VERIFY_URL ||
       !parsed.data.LEGACY_GAME_IDENTITY_VERIFY_TOKEN
     ) {
-      throw new Error(
-        'LEGACY_GAME_COMMAND_BRIDGE_ENABLED requires bridge and identity-verifier configuration',
-      );
+      throw new Error('Legacy game bridge requires bridge and identity-verifier configuration');
     }
   }
   if (

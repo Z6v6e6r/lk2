@@ -167,8 +167,24 @@ const workerMetrics = createWorkerMetricRecorder({
 });
 const pool = createDatabasePool(config.DATABASE_URL);
 const gameRepository = createGameRepository(pool);
+const legacyGameInvitationMongo =
+  gameLevelD04 &&
+  config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo' &&
+  config.LEGACY_GAMES_MONGODB_URI
+    ? new LegacyGamesMongoAdapter({
+        uri: config.LEGACY_GAMES_MONGODB_URI,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        maxAttempts: 1,
+      })
+    : undefined;
 const gameRosterRepository = createGameRosterRepository(pool, {
   ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
+  ...(legacyGameInvitationMongo
+    ? {
+        legacyInvitationSource: (input) =>
+          legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+      }
+    : {}),
   testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
 });
 const messagingRepository = createMessagingRepository(pool);

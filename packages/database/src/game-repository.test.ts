@@ -1,3 +1,4 @@
+import { gameCardProjectionInputSchema, projectGameCard, projectPublicGameCard } from '@phub/games';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGameRepository } from './game-repository.js';
@@ -804,6 +805,7 @@ describe('game repository', () => {
     expect(call?.[0]).toContain('and not exists (select 1 from games.games canonical');
     expect(call?.[0]).toContain("canonical.ends_at + interval '12 hours' > now()");
     expect(call?.[0]).toContain("reservation ->> 'expiresAt'");
+    expect(call?.[0]).toContain("reservation -> 'ownerSettlementPending' = 'true'::jsonb");
     expect(call?.[0]).toContain('::timestamptz > now()');
     expect(call?.[0]).toContain('(starts_at, game_id) <');
     expect(call?.[0]).toContain('order by starts_at desc, game_id desc');
@@ -904,6 +906,108 @@ describe('game repository', () => {
     ).toBe(true);
     expect(query).toHaveBeenCalledWith('commit');
   });
+
+  it.each(['owner bound', 'unrelated duplicate'] as const)(
+    'projects a single effective reservation only for the exact SPLIT handoff: %s',
+    async (scenario) => {
+      const { pool, query } = poolWithHandler((sql) => {
+        if (sql.includes('insert into audit.inbox_events'))
+          return { rows: [{ event_id: eventId }] };
+        if (sql.includes('from games.games g'))
+          return {
+            rows: [
+              { ...gameRow, capacity: 2, lifecycle_state: 'SCHEDULED', station_name: 'Падел' },
+            ],
+          };
+        if (sql.includes('from games.participations p'))
+          return {
+            rows: [
+              {
+                user_id: actorUserId,
+                display_name: 'Организатор',
+                role: 'ORGANIZER',
+                photo_url: null,
+                level_label: null,
+                level_value: null,
+                payment_state: 'NOT_REQUIRED',
+              },
+            ],
+          };
+        if (sql.includes('from games.seat_reservations seat'))
+          return {
+            rows: [
+              {
+                id: eventId,
+                user_id: levelCId,
+                expires_at: '2026-07-20T14:30:00.000Z',
+                payment_state: 'REQUIRES_ACTION',
+                owner_waitlist_entry_id: scenario === 'owner bound' ? operationId : null,
+              },
+            ],
+          };
+        if (sql.includes('from games.waitlist_entries'))
+          return {
+            rows: [
+              { id: operationId, user_id: levelCId, position: 1 },
+              { id: gameId, user_id: levelBId, position: 2 },
+            ],
+          };
+        if (sql.includes('insert into games.card_projections')) return { rowCount: 1 };
+        return { rows: [] };
+      });
+      const project = createGameRepository(pool as never).projectCardEvent({
+        tenantId,
+        eventId,
+        gameId,
+      });
+      if (scenario === 'unrelated duplicate') {
+        await expect(project).rejects.toThrow('A user cannot occupy multiple roster states');
+        expect(query).toHaveBeenCalledWith('rollback');
+        return;
+      }
+
+      await expect(project).resolves.toBe('applied');
+      const reservationQuery = query.mock.calls.find(([sql]) =>
+        sql.includes('from games.seat_reservations seat'),
+      );
+      expect(reservationQuery?.[0]).toContain(
+        "snapshot.snapshot->>'reservationId' = seat.id::text",
+      );
+      expect(reservationQuery?.[0]).toContain(
+        "entry.id::text = snapshot.snapshot->>'waitlistEntryId'",
+      );
+      expect(reservationQuery?.[0]).toContain("snapshot.snapshot->>'legacyOwnerOperationId'");
+      expect(reservationQuery?.[0]).toContain(
+        'entry.eligibility_decision_id = seat.eligibility_decision_id',
+      );
+      const write = query.mock.calls.find(([sql]) =>
+        sql.includes('insert into games.card_projections'),
+      );
+      const snapshot = gameCardProjectionInputSchema.parse(JSON.parse(String(write?.[1]?.[7])));
+      expect(snapshot.seatReservations).toEqual([
+        {
+          id: eventId,
+          userId: levelCId,
+          expiresAt: '2026-07-20T14:30:00.000Z',
+          paymentState: 'REQUIRES_ACTION',
+          ownerSettlementPending: true,
+        },
+      ]);
+      expect(snapshot.waitlist).toEqual([{ userId: levelBId, position: 2 }]);
+      const context = { surface: 'DISCOVER', now: '2026-07-20T15:00:00.000Z' } as const;
+      const viewer = projectGameCard(snapshot, { ...context, viewerUserId: levelCId });
+      expect(viewer).toMatchObject({
+        viewerRelation: 'SEAT_RESERVED',
+        viewerPaymentState: 'PROCESSING',
+        capacity: { reserved: 1, open: 0 },
+        allowedActions: ['OPEN_DETAILS'],
+      });
+      const publicCard = projectPublicGameCard(snapshot, context);
+      expect(publicCard.capacity).toMatchObject({ reserved: 1, open: 0 });
+      expect(publicCard).not.toHaveProperty('seatReservations');
+      expect(JSON.stringify(publicCard)).not.toContain(eventId);
+    },
+  );
 
   it('deduplicates a repeated projector event before loading aggregate state', async () => {
     const { pool, query } = poolWithHandler((text) =>

@@ -484,25 +484,49 @@ const clientResidencyService = new ClientResidencyService({
   photoRepository: profileSummaryRepository,
   onMetric: (metric) => logger.info({ metric }, 'client residency read'),
 });
-const gameRosterRepository = config.GAMES_COMMANDS_ENABLED
-  ? createGameRosterRepository(pool, {
-      ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
-      testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
-      onEligibilityDecision: (decision) => {
-        recordLevelEligibilityMetrics({
-          tenant: decision.tenantId,
-          sport: decision.sportId,
-          activityType: decision.activityType,
-          mode: decision.mode,
-          outcome: decision.outcome,
-          reasonCode: decision.reasonCode,
-          constraintSource: decision.constraintSource,
-          action: decision.action,
-        });
-        logger.info({ eligibility: decision }, 'participation eligibility evaluated');
-      },
-    })
-  : undefined;
+const legacyGameInvitationMongo =
+  config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED &&
+  gameLevelD04 &&
+  config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo' &&
+  config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+  config.LEGACY_GAMES_MONGODB_URI
+    ? new LegacyGamesMongoAdapter({
+        uri: config.LEGACY_GAMES_MONGODB_URI,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        maxAttempts: 1,
+      })
+    : undefined;
+const legacyGameInvitationIssuerPool =
+  legacyGameInvitationMongo && config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL
+    ? createDatabasePool(config.LEGACY_GAME_INVITATION_ISSUER_DATABASE_URL, { max: 2 })
+    : undefined;
+const gameRosterRuntime =
+  config.GAMES_COMMANDS_ENABLED || config.LEGACY_GAME_RECOVERY_READ_ENABLED
+    ? createGameRosterRepository(pool, {
+        ...(gameLevelD04 ? { levelD04: gameLevelD04 } : {}),
+        ...(legacyGameInvitationMongo
+          ? {
+              legacyInvitationSource: (input) =>
+                legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+            }
+          : {}),
+        testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
+        onEligibilityDecision: (decision) => {
+          recordLevelEligibilityMetrics({
+            tenant: decision.tenantId,
+            sport: decision.sportId,
+            activityType: decision.activityType,
+            mode: decision.mode,
+            outcome: decision.outcome,
+            reasonCode: decision.reasonCode,
+            constraintSource: decision.constraintSource,
+            action: decision.action,
+          });
+          logger.info({ eligibility: decision }, 'participation eligibility evaluated');
+        },
+      })
+    : undefined;
+const gameRosterRepository = config.GAMES_COMMANDS_ENABLED ? gameRosterRuntime : undefined;
 const participationCommandRepository = createParticipationCommandRepository(pool, {
   onDecision: (decision) => {
     recordLevelEligibilityMetrics({
@@ -518,13 +542,14 @@ const participationCommandRepository = createParticipationCommandRepository(pool
     logger.info({ eligibility: decision }, 'participation command eligibility evaluated');
   },
 });
-const legacyLkIdentityVerifier = config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED
-  ? new CupLegacyLkIdentityVerifier({
-      url: config.LEGACY_GAME_IDENTITY_VERIFY_URL as string,
-      integrationToken: config.LEGACY_GAME_IDENTITY_VERIFY_TOKEN as string,
-      timeoutMs: config.LEGACY_GAME_IDENTITY_VERIFY_TIMEOUT_MS,
-    })
-  : undefined;
+const legacyLkIdentityVerifier =
+  config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED || config.LEGACY_GAME_RECOVERY_READ_ENABLED
+    ? new CupLegacyLkIdentityVerifier({
+        url: config.LEGACY_GAME_IDENTITY_VERIFY_URL as string,
+        integrationToken: config.LEGACY_GAME_IDENTITY_VERIFY_TOKEN as string,
+        timeoutMs: config.LEGACY_GAME_IDENTITY_VERIFY_TIMEOUT_MS,
+      })
+    : undefined;
 const tournamentResultSource =
   config.GAMES_READ_ENABLED && config.ACTIVITY_HISTORY_SYNC_ENABLED
     ? new LegacyTournamentResultAdapter({
@@ -1430,15 +1455,34 @@ const app = await buildApp({
   ...(gameRosterRepository
     ? {
         gameRosterRepository,
-        ...(config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED && legacyLkIdentityVerifier
-          ? {
-              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(pool),
-              legacyLkIdentityVerifier,
-            }
-          : {}),
         ...(config.GAMES_RESULTS_WRITE_MODE === 'local_primary'
           ? { gameResultRepository: createGameResultRepository(pool) }
           : {}),
+      }
+    : {}),
+  ...(legacyLkIdentityVerifier
+    ? {
+        legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(
+          pool,
+          legacyGameInvitationMongo && gameLevelD04
+            ? {
+                ...(legacyGameInvitationIssuerPool
+                  ? { issuerPool: legacyGameInvitationIssuerPool }
+                  : {}),
+                enabledFor: (tenantKey, tenantId) =>
+                  tenantKey === config.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY &&
+                  gameLevelD04.appliesTo(tenantId),
+                read: (input) => legacyGameInvitationMongo.readConfirmedInviteCandidate(input),
+              }
+            : undefined,
+        ),
+        legacyLkIdentityVerifier,
+      }
+    : {}),
+  ...(config.LEGACY_GAME_RECOVERY_READ_ENABLED && gameRosterRuntime
+    ? {
+        legacyGameRosterSettlementReader:
+          gameRosterRuntime.readLegacyJoinSettlement.bind(gameRosterRuntime),
       }
     : {}),
   ...(notificationEndpointCipher ? { notificationEndpointCipher } : {}),
@@ -1451,7 +1495,7 @@ const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
-  await pool.end();
+  await Promise.all([pool.end(), legacyGameInvitationIssuerPool?.end()]);
   await telemetry?.shutdown();
   process.exit(0);
 };
