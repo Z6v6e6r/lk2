@@ -89,6 +89,7 @@ describe('legacy Games roster synchronization', () => {
         pool: {} as never,
         config: {
           LEGACY_GAMES_ROSTER_SYNC_ENABLED: true,
+          LEGACY_GAMES_ROSTER_SYNC_SOURCE: 'mongo',
           LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS: 1,
           LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS: 42,
           LEGACY_GAMES_ROSTER_SYNC_LIMIT: 200,
@@ -112,6 +113,17 @@ describe('legacy Games roster synchronization', () => {
     expect(mocks.synchronizeParticipants).toHaveBeenCalledBefore(
       mocks.synchronizeLegacyParticipantPhotos,
     );
+    expect(source.read).toHaveBeenNthCalledWith(1, {
+      from: '2026-07-24T09:00:00.000Z',
+      to: '2026-09-05T09:00:00.000Z',
+      limit: 200,
+      requireComplete: true,
+    });
+    expect(source.read).toHaveBeenNthCalledWith(2, {
+      from: '2026-06-25T09:00:00.000Z',
+      to: now.toISOString(),
+      limit: 500,
+    });
     expect(source.readParticipantPhotos).toHaveBeenCalledWith({
       participantExternalIds: ['legacy-history-player-1'],
     });
@@ -127,6 +139,33 @@ describe('legacy Games roster synchronization', () => {
       expect.objectContaining({ avatarsStored: 1 }),
       'legacy Games roster synchronization completed',
     );
+  });
+
+  it('does not import, mirror or copy photos when the Mongo roster window is rejected', async () => {
+    const source = {
+      read: vi.fn().mockRejectedValue(new Error('LEGACY_GAMES_SOURCE_UNAVAILABLE')),
+    };
+
+    await expect(
+      runLegacyGamesRosterSyncCycle({
+        pool: {} as never,
+        config: {
+          LEGACY_GAMES_ROSTER_SYNC_ENABLED: true,
+          LEGACY_GAMES_ROSTER_SYNC_SOURCE: 'mongo',
+          LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS: 1,
+          LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS: 42,
+          LEGACY_GAMES_ROSTER_SYNC_LIMIT: 200,
+        } as never,
+        logger: {} as never,
+        source,
+        profilePhotoStore: {} as never,
+      }),
+    ).rejects.toThrow('LEGACY_GAMES_SOURCE_UNAVAILABLE');
+
+    expect(source.read).toHaveBeenCalledOnce();
+    expect(mocks.importSnapshots).not.toHaveBeenCalled();
+    expect(mocks.synchronizeParticipants).not.toHaveBeenCalled();
+    expect(mocks.synchronizeLegacyParticipantPhotos).not.toHaveBeenCalled();
   });
 
   it('does no source or storage work when the roster bridge is disabled', async () => {

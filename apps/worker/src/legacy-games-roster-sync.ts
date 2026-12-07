@@ -60,6 +60,7 @@ export async function runLegacyGamesRosterSyncCycle(input: {
     from: isoAtOffset(now, -input.config.LEGACY_GAMES_ROSTER_SYNC_LOOKBACK_DAYS),
     to: isoAtOffset(now, input.config.LEGACY_GAMES_ROSTER_SYNC_LOOKAHEAD_DAYS),
     limit: input.config.LEGACY_GAMES_ROSTER_SYNC_LIMIT,
+    ...(input.config.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'mongo' ? { requireComplete: true } : {}),
   });
   const repository = createLegacyGameImportRepository(input.pool);
   const imported = await repository.importSnapshots({

@@ -73,6 +73,14 @@ export interface LegacyGameRosterMembershipSnapshot extends Omit<
   })[];
 }
 
+type RosterWindowRejection = 'LIMIT_EXCEEDED' | 'ROW_INVALID' | 'DUPLICATE_ID';
+
+class RosterWindowRejected extends Error {
+  constructor(readonly reason: RosterWindowRejection) {
+    super(`LEGACY_GAMES_SOURCE_${reason}`);
+  }
+}
+
 export interface LegacyGamesMongoAdapterOptions {
   readonly uri: string;
   readonly dbName?: string;
@@ -85,6 +93,7 @@ export interface LegacyGamesMongoAdapterOptions {
     readonly outcome: 'success' | 'failure' | 'retry';
     readonly attempt: number;
     readonly durationMs: number;
+    readonly rosterWindowRejection?: RosterWindowRejection;
   }) => void;
 }
 
@@ -837,6 +846,7 @@ export class LegacyGamesMongoAdapter {
     readonly from: string;
     readonly to: string;
     readonly limit: number;
+    readonly requireComplete?: boolean;
   }): Promise<readonly LegacyGameSourceSnapshot[]> {
     const from = isoInstant(input.from);
     const to = isoInstant(input.to);
@@ -854,8 +864,9 @@ export class LegacyGamesMongoAdapter {
           status: { $in: ['PAID', 'CANCELLED'] },
           'booking.timeFromIso': { $gte: from, $lt: to },
         },
-        limit: input.limit,
+        limit: input.requireComplete ? input.limit + 1 : input.limit,
         sort: { 'booking.timeFromIso': 1, _id: 1 },
+        ...(input.requireComplete ? { rosterWindowLimit: input.limit } : {}),
       })
     ).map(normalizeMongoSnapshot);
   }
@@ -1181,6 +1192,7 @@ export class LegacyGamesMongoAdapter {
     readonly sort: Document;
     readonly viewerPhoneE164?: string;
     readonly strict?: boolean;
+    readonly rosterWindowLimit?: number;
     readonly reminderOnly?: boolean;
     readonly exactPaidRoster?: boolean;
     readonly mapper?: (raw: RawLegacyGame) => T | undefined;
@@ -1213,6 +1225,8 @@ export class LegacyGamesMongoAdapter {
           .sort(input.sort)
           .limit(input.limit)
           .toArray();
+        if (input.rosterWindowLimit !== undefined && rows.length > input.rosterWindowLimit)
+          throw new RosterWindowRejected('LIMIT_EXCEEDED');
         const snapshots = rows.flatMap((row) => {
           const mapped = input.mapper
             ? input.mapper(row)
@@ -1221,9 +1235,16 @@ export class LegacyGamesMongoAdapter {
                 : input.reminderOnly
                   ? mapLegacyGameReminder(row)
                   : mapLegacyGame(row, input.viewerPhoneE164)) as T | undefined);
-          if (!mapped && input.strict) throw new Error('LEGACY_GAMES_SOURCE_ROW_INVALID');
-          return mapped ? [mapped] : [];
+          if (mapped) return [mapped];
+          if (input.rosterWindowLimit !== undefined) throw new RosterWindowRejected('ROW_INVALID');
+          if (input.strict) throw new Error('LEGACY_GAMES_SOURCE_ROW_INVALID');
+          return [];
         });
+        if (
+          input.rosterWindowLimit !== undefined &&
+          new Set(rows.map((row) => stringValue(row.id))).size !== rows.length
+        )
+          throw new RosterWindowRejected('DUPLICATE_ID');
         this.options.onMetric?.({
           outcome: 'success',
           attempt,
@@ -1235,6 +1256,7 @@ export class LegacyGamesMongoAdapter {
           outcome: attempt < attempts ? 'retry' : 'failure',
           attempt,
           durationMs: Date.now() - startedAt,
+          ...(error instanceof RosterWindowRejected ? { rosterWindowRejection: error.reason } : {}),
         });
         if (attempt === attempts)
           throw new Error('LEGACY_GAMES_SOURCE_UNAVAILABLE', { cause: error });

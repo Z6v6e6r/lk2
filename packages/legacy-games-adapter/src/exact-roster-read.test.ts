@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 const q = vi.hoisted(() => ({
   find: vi.fn(),
   sort: vi.fn(),
@@ -78,6 +78,47 @@ it('rejects truncated and invalid source documents without returning a partial r
   await expect(
     source().readRosterByExternalIds({ externalIds: [row.id], limit: 1 }),
   ).rejects.toThrow('UNAVAILABLE');
+});
+
+describe('complete periodic roster window', () => {
+  const window = {
+    from: '2026-11-15T00:00:00.000Z',
+    to: '2026-11-16T00:00:00.000Z',
+    limit: 1,
+    requireComplete: true,
+  };
+
+  it('accepts a complete window at capacity and fetches one extra source row', async () => {
+    await expect(source().read(window)).resolves.toMatchObject([{ externalAliases: [row.id] }]);
+    expect(q.find.mock.calls[0]?.[0]).toEqual({
+      archived: { $ne: true },
+      status: { $in: ['PAID', 'CANCELLED'] },
+      'booking.timeFromIso': { $gte: window.from, $lt: window.to },
+    });
+    expect(q.sort).toHaveBeenCalledWith({ 'booking.timeFromIso': 1, _id: 1 });
+    expect(q.limit).toHaveBeenCalledWith(2);
+  });
+
+  it.each([
+    { rows: [row, { ...row, id: 'later' }], limit: 1, reason: 'LIMIT_EXCEEDED' },
+    { rows: [row, { ...row, organizer: null }], limit: 2, reason: 'ROW_INVALID' },
+    { rows: [row, row], limit: 2, reason: 'DUPLICATE_ID' },
+  ])('reports $reason without returning a partial window or a success metric', async (scenario) => {
+    const onMetric = vi.fn();
+    const adapter = new LegacyGamesMongoAdapter({
+      uri: 'mongodb://synthetic.invalid/fixture',
+      maxAttempts: 1,
+      onMetric,
+    });
+    q.toArray.mockResolvedValue(scenario.rows);
+    await expect(adapter.read({ ...window, limit: scenario.limit })).rejects.toMatchObject({
+      message: 'LEGACY_GAMES_SOURCE_UNAVAILABLE',
+      cause: { message: `LEGACY_GAMES_SOURCE_${scenario.reason}` },
+    });
+    expect(onMetric).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ outcome: 'failure', rosterWindowRejection: scenario.reason }),
+    );
+  });
 });
 
 function paidRow() {
