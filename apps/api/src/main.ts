@@ -1361,9 +1361,7 @@ const app = await buildApp({
   giftCertificateCatalogRepository: createGiftCertificateCatalogRepository(pool),
   giftCertificateMediaRepository: createGiftCertificateMediaRepository(pool),
   giftCertificateSaleRepository: createGiftCertificateSaleRepository(pool),
-  ...(config.GIFT_CERTIFICATE_ISSUANCE_ENABLED
-    ? { giftCertificateIssuanceRepository: createGiftCertificateIssuanceRepository(pool) }
-    : {}),
+  giftCertificateIssuanceRepository: createGiftCertificateIssuanceRepository(pool),
   ...(giftCertificateMediaStore ? { giftCertificateMediaStore } : {}),
   ...(locationMediaStore ? { locationMediaStore } : {}),
   profilePhotoMediaRepository: profileSummaryRepository,

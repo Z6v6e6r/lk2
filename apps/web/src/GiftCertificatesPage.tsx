@@ -218,10 +218,11 @@ export function GiftCertificatesPage(props: {
           await reconcileBankTest?.(orderId).catch(() => undefined);
         }
         const current = await getOrder(orderId);
-        if (current.status === 'PAID') reconcile = false;
+        if (current.status !== 'PAYMENT_PENDING') reconcile = false;
         if (!active) return;
         setRecoveredOrder(current);
         setError(null);
+        if (current.status === 'PAYMENT_FAILED' || current.status === 'CANCELLED') return;
         if (!current.fulfillment?.certificate.downloadReady) {
           if (attempts < 60) {
             timer = setTimeout(() => void poll(), 1_000);
@@ -326,6 +327,8 @@ export function GiftCertificatesPage(props: {
   }
 
   if (returnOrderId) {
+    const paymentEnded =
+      recoveredOrder?.status === 'PAYMENT_FAILED' || recoveredOrder?.status === 'CANCELLED';
     return (
       <main className="gift-sale-shell gift-sale-state">
         <h1>Ваш сертификат</h1>
@@ -338,7 +341,11 @@ export function GiftCertificatesPage(props: {
                   ? `Сертификат ${recoveredOrder.fulfillment.certificate.certificateNumber} готов`
                   : recoveredOrder.status === 'PAID'
                     ? 'Оплата подтверждена — выпускаем сертификат'
-                    : 'Ожидаем подтверждение оплаты'}
+                    : recoveredOrder.status === 'PAYMENT_FAILED'
+                      ? 'Оплата отклонена'
+                      : recoveredOrder.status === 'CANCELLED'
+                        ? 'Оплата отменена'
+                        : 'Ожидаем подтверждение оплаты'}
               </strong>
               {recoveredOrder.fulfillment?.delivery ? (
                 <span>
@@ -361,6 +368,10 @@ export function GiftCertificatesPage(props: {
               >
                 {downloadBusy ? 'Готовим файл…' : 'Скачать PDF'}
               </button>
+            ) : paymentEnded ? (
+              <a href={props.standalone ? './' : props.surface === 'user' ? '/' : '/giftcard'}>
+                Оформить новый заказ
+              </a>
             ) : orderCheckExpired || error ? (
               <a href={`?orderId=${returnOrderId}${bankReturn ? '&bankTest=1' : ''}`}>
                 Обновить статус

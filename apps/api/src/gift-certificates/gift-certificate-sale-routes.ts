@@ -21,7 +21,7 @@ import type { GiftCertificateIssuanceRepository } from '@phub/database';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 
 import { sendApiError } from '../http-errors.js';
-import type { GiftCertificateBankTest } from './gift-certificate-bank-test.js';
+import type { GiftBankStatus, GiftCertificateBankTest } from './gift-certificate-bank-test.js';
 import type { GiftCertificateArtifactReadStore } from './gift-certificate-artifact-store.js';
 
 const PURCHASE_COOKIE = 'phub_gift_purchase';
@@ -232,12 +232,13 @@ export function registerGiftCertificateSaleRoutes(
     readonly repository?: GiftCertificateSaleRepository;
     readonly issuanceRepository?: Pick<
       GiftCertificateIssuanceRepository,
-      'getFulfillment' | 'getArtifactForOwnedOrder'
+      'getFulfillment' | 'getArtifactForOwnedOrder' | 'recordOwnedPdfServed'
     >;
     readonly artifactStore?: GiftCertificateArtifactReadStore;
     readonly artifactsEnabled: boolean;
     readonly sandboxEnabled: boolean;
     readonly banks?: Partial<Record<GiftCertificateBankTestProvider, GiftCertificateBankTest>>;
+    readonly sellers?: Partial<Record<GiftCertificateBankTestProvider, string | undefined>>;
     readonly purchaseSecret: string;
     readonly secureCookies: boolean;
     readonly publicTenantHandlers: readonly preHandlerHookHandler[];
@@ -433,10 +434,9 @@ export function registerGiftCertificateSaleRoutes(
       if (!state.claimed || !state.registration || !bank) return reply.status(204).send();
       const { amountMinor } = state.payment;
       const bankPaymentId = state.registration.paymentId;
+      let status: GiftBankStatus;
       try {
-        if (!(await bank.isPaid({ orderId, amountMinor, paymentId: bankPaymentId }))) {
-          return reply.status(204).send();
-        }
+        status = await bank.getStatus({ orderId, amountMinor, paymentId: bankPaymentId });
       } catch {
         request.log.warn(
           { provider: provider.data, orderId },
@@ -449,6 +449,19 @@ export function registerGiftCertificateSaleRoutes(
           'GIFT_BANK_TEST_UNAVAILABLE',
           'Статус платежа пока недоступен.',
         );
+      }
+      if (status === 'PENDING') return reply.status(204).send();
+      const bankIdentity = { provider: provider.data, bankPaymentId, amountMinor };
+      if (status === 'FAILED' || status === 'CANCELLED') {
+        await storage.recordUnsuccessfulPayment({
+          tenantId,
+          orderId,
+          access,
+          bank: bankIdentity,
+          status,
+          correlationId: request.id,
+        });
+        return reply.status(204).send();
       }
       const result = await storage.confirmPayment(
         {
@@ -463,7 +476,7 @@ export function registerGiftCertificateSaleRoutes(
           }),
           correlationId: request.id,
         },
-        { provider: provider.data, bankPaymentId, amountMinor },
+        bankIdentity,
       );
       return result.outcome === 'applied'
         ? reply.status(204).send()
@@ -508,7 +521,7 @@ export function registerGiftCertificateSaleRoutes(
 
     app.get(
       `/${surface}/api/v1/:tenantKey/gift-certificate-orders/:orderId/certificate.pdf`,
-      { preHandler: [...readHandlers] },
+      { preHandler: [...readHandlers], exposeHeadRoute: false },
       async (request, reply) => {
         const tenantId = request.tenantId;
         const orderId = (request.params as { orderId?: string }).orderId;
@@ -546,6 +559,14 @@ export function registerGiftCertificateSaleRoutes(
         }
         try {
           const pdf = await options.artifactStore.readPdf(artifact.objectKey, 8 * 1_024 * 1_024);
+          await options.issuanceRepository
+            .recordOwnedPdfServed(tenantId, orderId, access, artifact.certificateId)
+            .catch(() => {
+              request.log.warn(
+                { certificateId: artifact.certificateId },
+                'Gift certificate PDF marker unavailable',
+              );
+            });
           return reply
             .header('Cache-Control', 'private, no-store')
             .header(
@@ -610,6 +631,7 @@ export function registerGiftCertificateSaleRoutes(
         }
         const provider = parsed.data.provider;
         const bank = provider ? options.banks?.[provider] : undefined;
+        const sellerLegalEntity = provider ? options.sellers?.[provider] : undefined;
         const storage = options.repository.bankTest;
         if (provider && (tenantKey !== bankTestTenantKey || !bank || !storage)) {
           return sendApiError(
@@ -629,6 +651,7 @@ export function registerGiftCertificateSaleRoutes(
           requestHash: requestHash(principal, provider ? { orderId, provider } : { orderId }),
           correlationId: request.id,
           ...(provider ? { provider } : {}),
+          ...(sellerLegalEntity ? { sellerLegalEntity } : {}),
           nextActionUrl: (paymentId) =>
             provider
               ? `/public/api/v1/${tenantKey}/gift-certificate-orders/${orderId}/bank-test-payment`

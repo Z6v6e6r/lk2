@@ -630,6 +630,8 @@ const environmentSchema = z.object({
   GIFT_CERTIFICATE_TBANK_TEST_PASSWORD: z.string().min(1).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_USER: z.string().min(1).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_TBANK_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
   GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: z
     .literal('/run/padlhub-gift-preview-bank.sock')
     .optional(),

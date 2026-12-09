@@ -80,3 +80,17 @@ audited support command once that operational slice exists.
 - To disable a provider on preview, remove its credential pair and restart the API. Preserve all
   payment rows. Authorized reconciliation of previously accepted bank orders may require the
   original credentials and verified status before issuing their certificates.
+
+## Purchase attempts in CUP
+
+- Apply migration `0124_gift_certificate_purchase_journal.sql` before starting the new API on
+  the isolated preview database. An older API can run against the expanded schema.
+- Set `GIFT_CERTIFICATE_TBANK_TEST_SELLER` or `GIFT_CERTIFICATE_ALFA_TEST_SELLER` to the verified
+  legal name attached to the respective test merchant. The API snapshots this value when it creates
+  the payment operation. Older attempts can have an empty seller or PDF timestamp.
+- The CUP bridge uses separate admin grants to list attempts and download an audited operator copy.
+  Buyer download evidence records the first owned-order PDF response. Operator copies leave that
+  evidence untouched. Sandbox delivery remains distinguishable from an accepted email delivery.
+- A receipt link is shown only when the payment has a verified HTTPS fiscal receipt URL stored.
+  The current preview bank adapters do not populate that field. The status check runs on the buyer's
+  return and continues to treat an Alfa UAT decline as an observation eligible for later confirmation.

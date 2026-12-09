@@ -177,6 +177,7 @@ describe('gift certificate sale routes', () => {
     } as const;
     const issuanceRepository = {
       getFulfillment: vi.fn().mockResolvedValue(fulfillment),
+      recordOwnedPdfServed: vi.fn().mockResolvedValue(undefined),
       getArtifactForOwnedOrder: vi.fn().mockResolvedValue({
         certificateId: fulfillment.certificate.id,
         certificateNumber: fulfillment.certificate.certificateNumber,
@@ -227,5 +228,6 @@ describe('gift certificate sale routes', () => {
       'attachment; filename="PH-GC-0123456789ABCDEF.pdf"',
     );
     expect(download.headers['cache-control']).toBe('private, no-store');
+    expect(issuanceRepository.recordOwnedPdfServed).toHaveBeenCalledOnce();
   });
 });
