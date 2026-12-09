@@ -9,11 +9,13 @@ const TBANK_DEMO_ENDPOINT = 'https://securepay.tinkoff.ru/v2';
 const ALFA_UAT_ENDPOINT = 'https://alfa.rbsuat.com/payment/rest';
 const PREVIEW_URL = 'https://padlhub.su/giftcard-preview/';
 
+export type GiftBankStatus = 'CONFIRMED' | 'FAILED' | 'CANCELLED' | 'PENDING';
+
 type Payment = { readonly orderId: string; readonly amountMinor: number };
 export type BankRegistration = { readonly paymentId: string; readonly formUrl: string };
 export interface GiftCertificateBankTest {
   register(payment: Payment): Promise<BankRegistration>;
-  isPaid(payment: Payment & { readonly paymentId: string }): Promise<boolean>;
+  getStatus(payment: Payment & { readonly paymentId: string }): Promise<GiftBankStatus>;
   parseFormUrl(value: unknown, paymentId: string): string;
 }
 
@@ -185,16 +187,20 @@ function createTBank(
       }
       return { paymentId, formUrl: parseFormUrl(result.PaymentURL) };
     },
-    async isPaid(payment) {
+    async getStatus(payment) {
       const result = await request('GetState', { PaymentId: payment.paymentId });
-      return (
-        matches(result, payment) &&
-        statusField(result.PaymentId, payment.paymentId) &&
-        result.Status === 'CONFIRMED' &&
-        (result.Currency === undefined ||
-          statusField(result.Currency, '643') ||
-          result.Currency === 'RUB')
-      );
+      if (
+        !matches(result, payment) ||
+        !statusField(result.PaymentId, payment.paymentId) ||
+        (result.Currency !== undefined &&
+          !statusField(result.Currency, '643') &&
+          result.Currency !== 'RUB')
+      )
+        return 'PENDING';
+
+      if (result.Status === 'REJECTED') return 'FAILED';
+      if (result.Status === 'CANCELED' || result.Status === 'DEADLINE_EXPIRED') return 'CANCELLED';
+      return result.Status === 'CONFIRMED' ? 'CONFIRMED' : 'PENDING';
     },
     parseFormUrl,
   };
@@ -249,23 +255,26 @@ function createAlfa(
       }
       return { paymentId, formUrl: parseFormUrl(result.formUrl, paymentId) };
     },
-    async isPaid(payment) {
+    async getStatus(payment) {
       const result = await request('getOrderStatusExtended.do', { orderId: payment.paymentId });
       if (
         !statusField(result.errorCode, '0') ||
-        !statusField(result.actionCode, '0') ||
-        !statusField(result.orderStatus, '2') ||
         result.orderNumber !== payment.orderId.replaceAll('-', '') ||
         !(statusField(result.currency, '810') || statusField(result.currency, '643')) ||
         minorAmount(result.amount) !== payment.amountMinor
       )
-        return false;
+        return 'PENDING';
+
+      if (statusField(result.orderStatus, '6')) return 'FAILED';
+      if (statusField(result.orderStatus, '3')) return 'CANCELLED';
+      if (!statusField(result.actionCode, '0') || !statusField(result.orderStatus, '2'))
+        return 'PENDING';
       const details = object(result.paymentAmountInfo);
-      return (
-        details.paymentState === 'DEPOSITED' &&
+      return details.paymentState === 'DEPOSITED' &&
         minorAmount(details.depositedAmount) === payment.amountMinor &&
         minorAmount(details.refundedAmount) === 0
-      );
+        ? 'CONFIRMED'
+        : 'PENDING';
     },
     parseFormUrl,
   };

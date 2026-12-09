@@ -85,6 +85,14 @@ interface GiftCertificateBankTestRepository {
     readonly bankPaymentId: string;
     readonly formUrl: string;
   }): Promise<void>;
+  recordUnsuccessfulPayment(input: {
+    tenantId: string;
+    orderId: string;
+    access: GiftCertificateSaleAccess;
+    bank: BankPaymentIdentity;
+    status: 'FAILED' | 'CANCELLED';
+    correlationId: string;
+  }): Promise<void>;
   confirmPayment(
     input: ConfirmPaymentInput,
     bank: BankPaymentIdentity,
@@ -116,6 +124,7 @@ export interface GiftCertificateSaleRepository {
     readonly requestHash: string;
     readonly correlationId: string;
     readonly provider?: GiftCertificateBankTestProvider;
+    readonly sellerLegalEntity?: string;
     readonly nextActionUrl: (paymentId: string) => string;
   }): Promise<GiftCertificatePaymentCommandResult>;
   confirmSandboxPayment(
@@ -705,8 +714,8 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
         const paymentRow = await queryOne<PaymentRow>(
           client,
           `insert into commerce.payment_operations (
-             tenant_id, order_id, provider, amount_minor, currency
-           ) values ($1, $2, $3, $4, $5)
+             tenant_id, order_id, provider, amount_minor, currency, seller_legal_entity
+           ) values ($1, $2, $3, $4, $5, $6)
            on conflict (tenant_id, order_id) do update set order_id = excluded.order_id
            returning ${PAYMENT_COLUMNS}`,
           [
@@ -715,6 +724,7 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             input.provider ?? 'PADLHUB_SANDBOX',
             orderRow.amount_minor,
             orderRow.currency,
+            input.sellerLegalEntity ?? null,
           ],
         );
         if (!paymentRow) throw new Error('GIFT_CERTIFICATE_PAYMENT_WRITE_LOST');
@@ -807,6 +817,66 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             [input.tenantId, input.paymentId, input.provider, input.bankPaymentId, input.formUrl],
           );
           if (saved.rowCount !== 1) throw new Error('GIFT_BANK_REGISTRATION_WRITE_LOST');
+        });
+      },
+      async recordUnsuccessfulPayment(input) {
+        await withTenantTransaction(pool, input.tenantId, async (client) => {
+          const order = await loadOwnedOrder(
+            client,
+            input.tenantId,
+            input.orderId,
+            input.access,
+            true,
+          );
+          if (order?.status !== 'PAYMENT_PENDING') return;
+          // Alfa UAT can report a declined authorization without proving the payment is final.
+          const terminal = input.bank.provider === 'TBANK_TEST';
+          const observed =
+            input.status === 'FAILED' ? 'DECLINED_OBSERVED' : 'CANCELLATION_OBSERVED';
+          const payment = await client.query<{ id: string }>(
+            `update commerce.payment_operations
+                set status = case when $6 then 'FAILED' else status end,
+                    failed_at = case when $6 then now() else failed_at end,
+                    bank_last_decline = $7
+              where tenant_id = $1 and order_id = $2 and provider = $3
+                and bank_payment_id = $4 and amount_minor = $5 and status = 'PENDING'
+                and ($6 or bank_last_decline is distinct from $7)
+              returning id`,
+            [
+              input.tenantId,
+              input.orderId,
+              input.bank.provider,
+              input.bank.bankPaymentId,
+              input.bank.amountMinor,
+              terminal,
+              observed,
+            ],
+          );
+          if (!payment.rows[0]) return;
+          if (terminal) {
+            await client.query(
+              `update gift_certificates.orders
+                  set status = $3, revision = revision + 1, updated_at = now()
+                where tenant_id = $1 and id = $2 and status = 'PAYMENT_PENDING'`,
+              [
+                input.tenantId,
+                input.orderId,
+                input.status === 'FAILED' ? 'PAYMENT_FAILED' : 'CANCELLED',
+              ],
+            );
+          }
+          await client.query(
+            `insert into audit.audit_log (
+               tenant_id, action, resource_type, resource_id, result, correlation_id, new_value
+             ) values ($1, 'GIFT_CERTIFICATE_BANK_DECLINE_OBSERVED', 'GIFT_CERTIFICATE_PAYMENT',
+                       $2, 'SUCCESS', $3, $4::jsonb)`,
+            [
+              input.tenantId,
+              payment.rows[0].id,
+              input.correlationId,
+              JSON.stringify({ orderId: input.orderId, status: input.status, terminal }),
+            ],
+          );
         });
       },
       confirmPayment,

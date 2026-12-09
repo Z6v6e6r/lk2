@@ -57,7 +57,10 @@ function fakePool(): Pool {
   } as unknown as Pool;
 }
 
-async function token(permissions: readonly string[]): Promise<string> {
+async function token(
+  permissions: readonly string[],
+  audience = config.JWT_ADMIN_AUDIENCE,
+): Promise<string> {
   return new SignJWT({
     tenants: [tenantId],
     roles: ['admin'],
@@ -66,7 +69,7 @@ async function token(permissions: readonly string[]): Promise<string> {
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(config.JWT_ISSUER)
-    .setAudience(config.JWT_ADMIN_AUDIENCE)
+    .setAudience(audience)
     .setSubject(userId)
     .setExpirationTime('5m')
     .sign(new TextEncoder().encode(config.JWT_ACCESS_SECRET));
@@ -154,5 +157,82 @@ describe('gift certificate catalog admin routes', () => {
       code: 'GIFT_CERTIFICATE_CATALOG_PERMISSION_REQUIRED',
     });
     expect(giftRepository.value.publishDraft).not.toHaveBeenCalled();
+  });
+});
+
+describe('gift certificate purchase journal', () => {
+  it('requires a separate admin permission to view sales or copy a private PDF', async () => {
+    const path = '/admin/api/v1/local-padel/gift-certificate-purchase-attempts';
+    const orderId = '44444444-4444-4444-8444-444444444444';
+    const artifact = {
+      certificateId: '66666666-6666-4666-8666-666666666666',
+      certificateNumber: 'test',
+      objectKey: 'private-test-object',
+    };
+    const pdf = Buffer.from('%PDF-synthetic');
+    const pdfPath = `${path}/${orderId}/certificate.pdf`;
+    const listPurchaseAttempts = vi
+      .fn()
+      .mockResolvedValue({ items: [{ orderId, certificateReady: true }], nextCursor: null });
+    const getArtifactForOperator = vi.fn().mockResolvedValue(artifact);
+    const recordOperatorCopy = vi.fn().mockResolvedValue(undefined);
+    const readPdf = vi.fn().mockResolvedValue(pdf);
+    const app = await buildApp({
+      config: { ...config, GIFT_CERTIFICATE_ISSUANCE_ENABLED: true },
+      logger: createLogger('gift-journal-admin-test', 'silent'),
+      pool: fakePool(),
+      giftCertificateIssuanceRepository: {
+        listPurchaseAttempts,
+        getArtifactForOperator,
+        recordOperatorCopy,
+      } as never,
+      giftCertificateArtifactStore: { readPdf },
+    });
+    apps.push(app);
+
+    async function get(url: string, permissions: readonly string[], audience?: string) {
+      return app.inject({
+        method: 'GET',
+        url,
+        headers: {
+          authorization: `Bearer ${await token(permissions, audience)}`,
+          'x-app-platform': 'cup-admin',
+        },
+      });
+    }
+    const read = ['gift_certificates.sales.read'];
+    const copy = ['gift_certificates.sales.copy'];
+    expect((await app.inject({ url: path })).statusCode).toBe(401);
+    expect((await get(path, ['gift_certificates.catalog.read'])).statusCode).toBe(403);
+    expect((await get(path, read, config.JWT_AUDIENCE)).statusCode).toBe(401);
+    expect((await get(path, copy)).statusCode).toBe(403);
+    expect((await get(pdfPath, read)).statusCode).toBe(403);
+    expect((await get(path + '?before=invalid', read)).statusCode).toBe(400);
+    expect(listPurchaseAttempts).not.toHaveBeenCalled();
+    expect(readPdf).not.toHaveBeenCalled();
+
+    const list = await get(`${path}?before=${orderId}`, read);
+    expect(list.statusCode).toBe(200);
+    expect(list.headers['cache-control']).toBe('private, no-store');
+    expect(list.json()).toEqual({ items: [{ orderId, certificateReady: true }], nextCursor: null });
+    expect(listPurchaseAttempts).toHaveBeenCalledWith(tenantId, orderId);
+
+    getArtifactForOperator.mockResolvedValueOnce(undefined);
+    expect((await get(pdfPath, copy)).statusCode).toBe(404);
+    expect(readPdf).not.toHaveBeenCalled();
+    const response = await get(pdfPath, copy);
+    expect(response.statusCode).toBe(200);
+    expect(response.rawPayload).toEqual(pdf);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.headers['content-disposition']).toContain('attachment;');
+    expect(getArtifactForOperator).toHaveBeenCalledWith(tenantId, orderId);
+    expect(recordOperatorCopy).toHaveBeenCalledOnce();
+    expect(recordOperatorCopy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId,
+        actorUserId: userId,
+        certificateId: artifact.certificateId,
+      }),
+    );
   });
 });
