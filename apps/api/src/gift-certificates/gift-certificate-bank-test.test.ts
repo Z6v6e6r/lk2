@@ -41,13 +41,13 @@ describe('gift certificate test acquirers', () => {
       Response.json({
         ...tbankResult,
         Status: 'NEW',
-        PaymentURL: 'https://pay.tbank.ru/ABC123',
+        PaymentURL: 'https://pay.tbank-online.com/ABC123',
       }),
     );
     const result = await giftCertificateBankTests(tbank, fetcher).TBANK_TEST?.register(payment);
     expect(result).toEqual({
       paymentId: '12345',
-      formUrl: 'https://pay.tbank.ru/ABC123',
+      formUrl: 'https://pay.tbank-online.com/ABC123',
     });
     const call = fetcher.mock.calls[0];
     expect(call?.[0]).toBe('https://securepay.tinkoff.ru/v2/Init');

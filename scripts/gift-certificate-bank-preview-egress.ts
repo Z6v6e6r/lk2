@@ -46,10 +46,7 @@ function observeRegistration(path: string, response: Buffer): void {
     const rawUrl = result.PaymentURL ?? result.formUrl;
     const url = typeof rawUrl === 'string' ? new URL(rawUrl) : undefined;
     const hostname = url?.hostname;
-    const publicHost =
-      hostname && /^(?:[a-z0-9-]+\.)+(?:tbank\.ru|tinkoff\.ru|rbsuat\.com)$/.test(hostname)
-        ? hostname
-        : undefined;
+    const publicHost = hostname && /^[a-z0-9.-]{1,253}$/.test(hostname) ? hostname : undefined;
     const code = result.ErrorCode ?? result.errorCode;
     const name = url?.pathname.split('/').filter(Boolean) ?? [];
     console.info(

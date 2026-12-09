@@ -149,6 +149,7 @@ function createTBank(
   function parseFormUrl(value: unknown): string {
     const url = formUrl(value, [
       'pay.tbank.ru',
+      'pay.tbank-online.com',
       'securepayments.tinkoff.ru',
       'securepay.tinkoff.ru',
     ]);
