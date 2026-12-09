@@ -60,6 +60,8 @@ tenant, provision a separate `CUP_GIFT_CATALOG_DELEGATION_TOKEN` in LK2 and the 
 configured integration actor exists in that tenant before testing writes. With the new credential
 absent, LK2 rejects gift delegation and continues accepting existing admin JWTs. To roll back the
 console, restore its previous artifact before disabling gift delegation in LK2.
+Timeweb activation requires a release environment contract that admits the new API variable. The
+pinned CUP Support contract is tied to its historical rollout.
 
 Sale-surface reads:
 
