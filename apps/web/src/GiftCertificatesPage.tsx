@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 
+import type { GiftCertificateBankTestProvider } from '@phub/api-sdk';
+
 import type {
   CreateGiftCertificateOrderRequest,
   GiftCertificateOrder,
@@ -18,10 +20,20 @@ export interface GiftCertificateSaleGateway {
   readonly createOrder: (
     input: CreateGiftCertificateOrderRequest,
   ) => Promise<GiftCertificateOrderCommandResult>;
-  readonly createPayment: (orderId: string) => Promise<GiftCertificatePaymentIntent>;
+  readonly createPayment: (
+    orderId: string,
+    provider?: GiftCertificateBankTestProvider,
+  ) => Promise<GiftCertificatePaymentIntent>;
+  readonly getBankTestProviders?: () => Promise<readonly GiftCertificateBankTestProvider[]>;
+  readonly reconcileBankTest?: (orderId: string) => Promise<void>;
   readonly getOrder: (orderId: string) => Promise<GiftCertificateOrder>;
   readonly downloadCertificate: (orderId: string) => Promise<Blob>;
 }
+
+const testBankLabels: Record<GiftCertificateBankTestProvider, string> = {
+  TBANK_TEST: 'Т-Банк · тест',
+  ALFA_TEST: 'Альфа-Банк · тест',
+};
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -55,6 +67,10 @@ function errorMessage(error: unknown): string {
         return 'Витрина обновилась. Перезагрузите страницу и выберите вариант ещё раз.';
       case 'GIFT_PAYMENT_SANDBOX_DISABLED':
         return 'Тестовая оплата сейчас выключена.';
+      case 'GIFT_BANK_TEST_REGISTRATION_PENDING':
+        return 'Регистрация платежа пока не подтверждена. Повторный заказ создавать не нужно.';
+      case 'GIFT_BANK_TEST_UNAVAILABLE':
+        return 'Тестовый эквайринг сейчас недоступен.';
       case 'PREVIEW_EMAIL_REQUIRED':
         return 'Введите тестовые адреса в домене example.test.';
       default:
@@ -110,7 +126,10 @@ export function GiftCertificatesPage(props: {
     !returnOrderId &&
     (props.standalone || query?.get('popup') === '1');
   const requestedDesignKey = popup ? query?.get('design') : null;
-  const { getCatalog, getOrder } = props.gateway;
+  const { getCatalog, getOrder, getBankTestProviders, reconcileBankTest } = props.gateway;
+  const bankReturn = query?.get('bankTest') === '1';
+  const [banks, setBanks] = useState<readonly GiftCertificateBankTestProvider[]>([]);
+  const [bank, setBank] = useState<GiftCertificateBankTestProvider>();
   const [catalog, setCatalog] = useState<PublicGiftCertificateCatalog | null>(null);
   const [audience, setAudience] = useState<'FOR_HER' | 'FOR_HIM'>('FOR_HER');
   const [designId, setDesignId] = useState('');
@@ -163,15 +182,33 @@ export function GiftCertificatesPage(props: {
   }, [getCatalog, requestedDesignKey, returnOrderId]);
 
   useEffect(() => {
+    if (!getBankTestProviders || returnOrderId) return;
+    let active = true;
+    void getBankTestProviders()
+      .then((providers) => {
+        if (active) setBanks(providers);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [getBankTestProviders, returnOrderId]);
+
+  useEffect(() => {
     if (!returnOrderId) return;
     const orderId = returnOrderId;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
+    let reconcile = bankReturn;
     const poll = async (): Promise<void> => {
       attempts += 1;
       try {
+        if (reconcile && (attempts === 1 || attempts % 5 === 0)) {
+          await reconcileBankTest?.(orderId).catch(() => undefined);
+        }
         const current = await getOrder(orderId);
+        if (current.status === 'PAID') reconcile = false;
         if (!active) return;
         setRecoveredOrder(current);
         setError(null);
@@ -196,7 +233,7 @@ export function GiftCertificatesPage(props: {
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [getOrder, returnOrderId]);
+  }, [bankReturn, getOrder, reconcileBankTest, returnOrderId]);
 
   async function downloadIssuedCertificate(): Promise<void> {
     if (!recoveredOrder?.fulfillment?.certificate.downloadReady) return;
@@ -252,23 +289,25 @@ export function GiftCertificatesPage(props: {
     setBusy(true);
     setError(null);
     try {
-      const created = await props.gateway.createOrder({
-        catalogId: catalog.id,
-        designId,
-        denominationId,
-        buyerEmail,
-        recipientName,
-        recipientEmail,
-        message: message.trim() || null,
-        deliveryMode,
-        scheduledFor:
-          deliveryMode === 'SCHEDULED' && scheduledFor
-            ? new Date(scheduledFor).toISOString()
-            : null,
-        termsAccepted: true,
-      });
+      const created =
+        order ??
+        (await props.gateway.createOrder({
+          catalogId: catalog.id,
+          designId,
+          denominationId,
+          buyerEmail,
+          recipientName,
+          recipientEmail,
+          message: message.trim() || null,
+          deliveryMode,
+          scheduledFor:
+            deliveryMode === 'SCHEDULED' && scheduledFor
+              ? new Date(scheduledFor).toISOString()
+              : null,
+          termsAccepted: true,
+        }));
       setOrder(created);
-      setPayment(await props.gateway.createPayment(created.id));
+      setPayment(await props.gateway.createPayment(created.id, bank));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -313,7 +352,9 @@ export function GiftCertificatesPage(props: {
                 {downloadBusy ? 'Готовим файл…' : 'Скачать PDF'}
               </button>
             ) : orderCheckExpired || error ? (
-              <a href={`?orderId=${returnOrderId}`}>Обновить статус</a>
+              <a href={`?orderId=${returnOrderId}${bankReturn ? '&bankTest=1' : ''}`}>
+                Обновить статус
+              </a>
             ) : (
               <span className="loader" aria-hidden="true" />
             )}
@@ -666,6 +707,28 @@ export function GiftCertificatesPage(props: {
               {selectedDenomination ? rubles(selectedDenomination.amountMinor) : '—'}
             </strong>
           </aside>
+          {banks.length > 0 ? (
+            <div className="gift-sale-fields">
+              <label>
+                Способ тестовой оплаты
+                <select
+                  disabled={busy || Boolean(order)}
+                  value={bank ?? ''}
+                  onChange={(event) => {
+                    const selected = banks.find((provider) => provider === event.target.value);
+                    setBank(selected);
+                  }}
+                >
+                  <option value="">Симулятор PadlHub</option>
+                  {banks.map((provider) => (
+                    <option value={provider} key={provider}>
+                      {testBankLabels[provider]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : null}
           <label className="gift-sale-terms">
             <input
               type="checkbox"
@@ -689,12 +752,18 @@ export function GiftCertificatesPage(props: {
             </section>
           ) : (
             <button type="submit" disabled={busy || !termsAccepted}>
-              {busy ? 'Создаём заказ…' : 'Оформить тестовый заказ'}
+              {busy
+                ? 'Готовим оплату…'
+                : order
+                  ? 'Проверить ссылку на оплату'
+                  : 'Оформить тестовый заказ'}
             </button>
           )}
           <p className="gift-sale-sandbox-note">
-            Сейчас оплата и email работают в локальном sandbox: деньги не списываются, а внешнее
-            письмо не отправляется. После подтверждения создаётся приватный PDF для скачивания.
+            {bank
+              ? 'На странице банка используйте только тестовую карту. '
+              : 'Используется симулятор оплаты. '}
+            После подтверждения появится PDF. Письмо в тестовом контуре не отправляется.
           </p>
         </form>
       </Checkout>

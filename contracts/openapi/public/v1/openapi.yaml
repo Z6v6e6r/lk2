@@ -256,9 +256,18 @@ paths:
     post:
       tags: [gift-certificates]
       operationId: createPublicGiftCertificatePaymentIntent
-      summary: Create the local hosted-payment sandbox action
+      summary: Create a hosted test payment action
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                provider:
+                  $ref: '#/components/schemas/GiftCertificateBankTestProvider'
       responses:
         '201':
           description: Provider-neutral payment intent.
@@ -270,6 +279,59 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/NotFound
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/gift-certificate-bank-test:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [gift-certificates]
+      operationId: getPublicGiftCertificateBankTestProviders
+      summary: List enabled bank test payment providers
+      responses:
+        '200':
+          description: Available bank test options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GiftCertificateBankTestProvider'
+  /{tenantKey}/gift-certificate-orders/{orderId}/bank-test-payment:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/GiftCertificateOrderId'
+    get:
+      tags: [gift-certificates]
+      operationId: getPublicGiftCertificateBankTestForm
+      summary: Redirect an owned preview order to the hosted bank form
+      responses:
+        '302':
+          description: Redirect to the hosted bank form.
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+  /{tenantKey}/gift-certificate-orders/{orderId}/bank-test-reconcile:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/GiftCertificateOrderId'
+    post:
+      tags: [gift-certificates]
+      operationId: reconcilePublicGiftCertificateBankTestPayment
+      summary: Check bank status for an owned preview order
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Reconciliation complete or pending. Read the order for the current state.
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/gift-certificate-payment-sandbox/{paymentId}:
@@ -1148,6 +1210,9 @@ components:
           properties:
             replayed:
               type: boolean
+    GiftCertificateBankTestProvider:
+      type: string
+      enum: [TBANK_TEST, ALFA_TEST]
     GiftCertificatePayment:
       type: object
       additionalProperties: false
@@ -1161,7 +1226,7 @@ components:
           format: uuid
         provider:
           type: string
-          const: PADLHUB_SANDBOX
+          enum: [PADLHUB_SANDBOX, TBANK_TEST, ALFA_TEST]
         status:
           type: string
           enum: [PENDING, CONFIRMED, FAILED]

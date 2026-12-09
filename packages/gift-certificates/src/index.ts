@@ -376,11 +376,18 @@ export type GiftCertificateOrderView = z.infer<typeof giftCertificateOrderViewSc
 export const giftCertificatePaymentStatusSchema = z.enum(['PENDING', 'CONFIRMED', 'FAILED']);
 export type GiftCertificatePaymentStatus = z.infer<typeof giftCertificatePaymentStatusSchema>;
 
+export const giftCertificateBankTestProviderSchema = z.enum(['TBANK_TEST', 'ALFA_TEST']);
+export type GiftCertificateBankTestProvider = z.infer<typeof giftCertificateBankTestProviderSchema>;
+
+export const giftCertificatePaymentIntentRequestSchema = z
+  .object({ provider: giftCertificateBankTestProviderSchema.optional() })
+  .strict();
+
 export const giftCertificatePaymentViewSchema = z
   .object({
     id: uuid,
     orderId: uuid,
-    provider: z.literal('PADLHUB_SANDBOX'),
+    provider: z.enum(['PADLHUB_SANDBOX', ...giftCertificateBankTestProviderSchema.options]),
     status: giftCertificatePaymentStatusSchema,
     amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
     currency: z.literal('RUB'),

@@ -30,13 +30,16 @@ const gateway: GiftCertificateSaleGateway = {
     };
   },
   createOrder: (input) => client.createPublicGiftCertificateOrder(input),
-  async createPayment(orderId) {
-    const intent = await client.createPublicGiftCertificatePaymentIntent(orderId);
+  async createPayment(orderId, provider) {
+    const intent = await client.createPublicGiftCertificatePaymentIntent(orderId, provider);
     return {
       ...intent,
       nextAction: { ...intent.nextAction, url: publicSiteUrl(intent.nextAction.url) },
     };
   },
+  getBankTestProviders: async () =>
+    (await client.getPublicGiftCertificateBankTestProviders()).providers,
+  reconcileBankTest: (orderId) => client.reconcilePublicGiftCertificateBankTestPayment(orderId),
   getOrder: (orderId) => client.getPublicGiftCertificateOrder(orderId),
   downloadCertificate: (orderId) => client.downloadPublicGiftCertificate(orderId),
 };

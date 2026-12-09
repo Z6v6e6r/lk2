@@ -179,6 +179,7 @@ import { registerGiftCertificateRoutes } from './gift-certificates/gift-certific
 import type { GiftCertificateArtifactReadStore } from './gift-certificates/gift-certificate-artifact-store.js';
 import { registerGiftCertificateMediaRoutes } from './gift-certificates/gift-certificate-media-routes.js';
 import type { GiftCertificateMediaStore } from './gift-certificates/gift-certificate-media-store.js';
+import { giftCertificateBankTests } from './gift-certificates/gift-certificate-bank-test.js';
 import { registerGiftCertificateSaleRoutes } from './gift-certificates/gift-certificate-sale-routes.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
 import {
@@ -2027,6 +2028,7 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     artifactsEnabled: options.config.GIFT_CERTIFICATE_ISSUANCE_ENABLED,
     sandboxEnabled: options.config.GIFT_CERTIFICATE_PAYMENT_MODE === 'sandbox',
+    banks: giftCertificateBankTests(options.config),
     purchaseSecret: options.config.JWT_REFRESH_SECRET,
     secureCookies: options.config.AUTH_COOKIE_SECURE,
     publicTenantHandlers: [resolvePublicTenant],

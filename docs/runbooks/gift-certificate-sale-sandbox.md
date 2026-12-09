@@ -51,3 +51,32 @@ Set `GIFT_CERTIFICATE_PAYMENT_MODE=disabled` to remove all payment-intent, hoste
 capability. Set `GIFT_CERTIFICATE_MEDIA_ENABLED=false` to disable upload and signed media reads.
 These flags do not mutate existing rows. Do not delete or manually mark orders paid; use a later
 audited support command once that operational slice exists.
+
+## Bank acceptance on the standalone preview
+
+- Use migration `0122_gift_certificate_bank_test_payments.sql` on the isolated preview database. Keep
+  `APP_ENV=local`, `AUTH_COOKIE_SECURE=true` and `GIFT_CERTIFICATE_ISSUANCE_ENABLED=true`.
+- Configure server-only pairs `GIFT_CERTIFICATE_TBANK_TEST_TERMINAL` and
+  `GIFT_CERTIFICATE_TBANK_TEST_PASSWORD`, or `GIFT_CERTIFICATE_ALFA_TEST_USER` and
+  `GIFT_CERTIFICATE_ALFA_TEST_PASSWORD`. T-Bank accepts a terminal ending in `DEMO` on its
+  documented test-case endpoint. Alfa uses the UAT gateway. Only enabled providers appear in the popup.
+- Set `GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET=/run/padlhub-gift-preview-bank.sock`. Start
+  `scripts/gift-certificate-bank-preview-egress.ts` through a systemd socket with write access
+  restricted to the preview service account. Install the verified trust root at
+  `/etc/padlhub-giftcard-preview/bank-tls-root.pem` for that connector. The API remains loopback-only.
+- Allow only the specific preview bank routes through the public gateway. Keep its synthetic-data
+  gate and rate limit for bank initiation. Keep the provider form URL out of access logs. Route the
+  exact `/giftcard-preview/tbank-demo-notification` path to the preview acknowledgment handler.
+  The handler never changes payment state. Verify any Alfa merchant callback is isolated to UAT.
+- From the same popup, choose the bank and pay with the bank's test card. On return, the browser
+  requests a status check and polls for the PDF. Verify that a return before capture does not issue
+  anything. The purchase cookie must be present for reconciliation and download. T-Bank receives a
+  fictitious single-item test receipt with `usn_income`, `none`, and amount equal to the selected
+  denomination. Use the separate test card from the terminal’s receipt scenario and verify the
+  outcome in the bank dashboard. These fiscal values apply to the DEMO scenario only.
+- Retry the same order if its registration response is lost. The server will return a saved form or
+  keep the original registration as unverified. Review that bank order before any new attempt.
+  Background reconciliation for payments whose buyer never returns is outside the preview flow.
+- To disable a provider on preview, remove its credential pair and restart the API. Preserve all
+  payment rows. Authorized reconciliation of previously accepted bank orders may require the
+  original credentials and verified status before issuing their certificates.

@@ -8,6 +8,7 @@ import {
   giftCertificatePaymentViewSchema,
   giftCertificatePolicySchema,
   type CreateGiftCertificateOrderRequest,
+  type GiftCertificateBankTestProvider,
   type GiftCertificateOrderView,
   type GiftCertificatePaymentConfirmation,
   type GiftCertificatePaymentIntent,
@@ -22,7 +23,8 @@ export type GiftCertificateSaleAccess =
   | { readonly buyerUserId: string; readonly purchaseSessionHash?: never }
   | { readonly buyerUserId?: never; readonly purchaseSessionHash: string };
 
-type SaleCommandType = 'CREATE_ORDER' | 'CREATE_PAYMENT' | 'CONFIRM_SANDBOX_PAYMENT';
+type SaleCommandType =
+  'CREATE_ORDER' | 'CREATE_PAYMENT' | 'CONFIRM_SANDBOX_PAYMENT' | 'CONFIRM_BANK_TEST_PAYMENT';
 
 export type GiftCertificateOrderCommandResult =
   | {
@@ -48,6 +50,47 @@ export type GiftCertificatePaymentConfirmationResult =
   | { readonly outcome: 'payment_not_found' }
   | { readonly outcome: 'payment_amount_mismatch' };
 
+interface ConfirmPaymentInput {
+  readonly tenantId: string;
+  readonly paymentId: string;
+  readonly access: GiftCertificateSaleAccess;
+  readonly idempotencyKey: string;
+  readonly requestHash: string;
+  readonly correlationId: string;
+}
+
+interface BankPaymentIdentity {
+  readonly provider: GiftCertificateBankTestProvider;
+  readonly bankPaymentId: string;
+  readonly amountMinor: number;
+}
+
+interface BankPaymentState {
+  readonly payment: GiftCertificatePaymentView;
+  readonly registration: { readonly paymentId: string; readonly formUrl: string } | null;
+  readonly claimed: boolean;
+}
+
+interface GiftCertificateBankTestRepository {
+  findPayment(input: {
+    readonly tenantId: string;
+    readonly access: GiftCertificateSaleAccess;
+    readonly orderId: string;
+    readonly action: 'read' | 'register' | 'verify';
+  }): Promise<BankPaymentState | undefined>;
+  saveRegistration(input: {
+    readonly tenantId: string;
+    readonly paymentId: string;
+    readonly provider: GiftCertificateBankTestProvider;
+    readonly bankPaymentId: string;
+    readonly formUrl: string;
+  }): Promise<void>;
+  confirmPayment(
+    input: ConfirmPaymentInput,
+    bank: BankPaymentIdentity,
+  ): Promise<GiftCertificatePaymentConfirmationResult>;
+}
+
 export interface GiftCertificateSaleRepository {
   createOrder(input: {
     readonly tenantId: string;
@@ -72,16 +115,13 @@ export interface GiftCertificateSaleRepository {
     readonly idempotencyKey: string;
     readonly requestHash: string;
     readonly correlationId: string;
+    readonly provider?: GiftCertificateBankTestProvider;
     readonly nextActionUrl: (paymentId: string) => string;
   }): Promise<GiftCertificatePaymentCommandResult>;
-  confirmSandboxPayment(input: {
-    readonly tenantId: string;
-    readonly paymentId: string;
-    readonly access: GiftCertificateSaleAccess;
-    readonly idempotencyKey: string;
-    readonly requestHash: string;
-    readonly correlationId: string;
-  }): Promise<GiftCertificatePaymentConfirmationResult>;
+  confirmSandboxPayment(
+    input: ConfirmPaymentInput,
+  ): Promise<GiftCertificatePaymentConfirmationResult>;
+  readonly bankTest?: GiftCertificateBankTestRepository;
 }
 
 interface OrderRow extends QueryResultRow {
@@ -109,7 +149,7 @@ interface OrderRow extends QueryResultRow {
 interface PaymentRow extends QueryResultRow {
   readonly id: string;
   readonly order_id: string;
-  readonly provider: 'PADLHUB_SANDBOX';
+  readonly provider: GiftCertificatePaymentView['provider'];
   readonly status: 'PENDING' | 'CONFIRMED' | 'FAILED';
   readonly amount_minor: string | number;
   readonly currency: 'RUB';
@@ -368,6 +408,120 @@ async function recordFact(
 }
 
 export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificateSaleRepository {
+  function confirmPayment(
+    input: ConfirmPaymentInput,
+    bank?: BankPaymentIdentity,
+  ): Promise<GiftCertificatePaymentConfirmationResult> {
+    const commandType = bank ? 'CONFIRM_BANK_TEST_PAYMENT' : 'CONFIRM_SANDBOX_PAYMENT';
+    return withTenantTransaction(pool, input.tenantId, async (client) => {
+      const owner = await queryOne<QueryResultRow & { readonly order_id: string }>(
+        client,
+        `select order_id from commerce.payment_operations
+          where tenant_id = $1 and id = $2 and provider = $3`,
+        [input.tenantId, input.paymentId, bank?.provider ?? 'PADLHUB_SANDBOX'],
+      );
+      if (!owner) return { outcome: 'payment_not_found' };
+      let orderRow = await loadOwnedOrder(
+        client,
+        input.tenantId,
+        owner.order_id,
+        input.access,
+        true,
+      );
+      if (!orderRow || (orderRow.status !== 'PAYMENT_PENDING' && orderRow.status !== 'PAID')) {
+        return { outcome: 'payment_not_found' };
+      }
+      const paymentRow = await queryOne<PaymentRow & { readonly bank_payment_id: string | null }>(
+        client,
+        `select ${PAYMENT_COLUMNS}, bank_payment_id from commerce.payment_operations
+          where tenant_id = $1 and id = $2 and provider = $3`,
+        [input.tenantId, input.paymentId, bank?.provider ?? 'PADLHUB_SANDBOX'],
+      );
+      if (
+        !paymentRow ||
+        paymentRow.status === 'FAILED' ||
+        (bank && paymentRow.bank_payment_id !== bank.bankPaymentId)
+      ) {
+        return { outcome: 'payment_not_found' };
+      }
+      const command = replay(
+        await currentCommand(client, input.tenantId, input.idempotencyKey),
+        commandType,
+        input.requestHash,
+        (payload) => giftCertificatePaymentConfirmationSchema.parse(payload),
+      );
+      if (command?.outcome === 'conflict') return { outcome: 'idempotency_conflict' };
+      if (command?.outcome === 'replayed') {
+        return {
+          outcome: 'applied',
+          confirmation: { ...command.value, replayed: true },
+        };
+      }
+
+      let payment = mapPayment(paymentRow);
+      if (
+        Number(paymentRow.amount_minor) !== Number(orderRow.amount_minor) ||
+        (bank && Number(paymentRow.amount_minor) !== bank.amountMinor)
+      ) {
+        return { outcome: 'payment_amount_mismatch' };
+      }
+      const transitioned = payment.status === 'PENDING' || orderRow.status === 'PAYMENT_PENDING';
+      if (payment.status === 'PENDING') {
+        const confirmedPayment = await queryOne<PaymentRow>(
+          client,
+          `update commerce.payment_operations
+            set status = 'CONFIRMED', confirmed_at = now()
+          where tenant_id = $1 and id = $2 and status = 'PENDING'
+          returning ${PAYMENT_COLUMNS}`,
+          [input.tenantId, input.paymentId],
+        );
+        if (!confirmedPayment) throw new Error('GIFT_CERTIFICATE_PAYMENT_CONFIRM_LOST');
+        payment = mapPayment(confirmedPayment);
+      }
+      if (orderRow.status === 'PAYMENT_PENDING') {
+        const paidOrder = await queryOne<OrderRow>(
+          client,
+          `update gift_certificates.orders
+            set status = 'PAID', revision = revision + 1,
+                paid_at = coalesce(paid_at, now()), updated_at = now()
+          where tenant_id = $1 and id = $2 and status = 'PAYMENT_PENDING'
+          returning ${ORDER_COLUMNS}`,
+          [input.tenantId, orderRow.id],
+        );
+        if (!paidOrder) throw new Error('GIFT_CERTIFICATE_ORDER_CONFIRM_LOST');
+        orderRow = paidOrder;
+      }
+      const order = mapOrder(orderRow);
+      const confirmation = giftCertificatePaymentConfirmationSchema.parse({
+        order,
+        payment,
+        replayed: false,
+      });
+      if (transitioned) {
+        await recordFact(client, {
+          tenantId: input.tenantId,
+          ...(input.access.buyerUserId ? { actorUserId: input.access.buyerUserId } : {}),
+          action: 'GIFT_CERTIFICATE_PAYMENT_CONFIRMED',
+          eventType: GIFT_CERTIFICATE_PAYMENT_CONFIRMED_EVENT,
+          aggregateId: payment.id,
+          order,
+          paymentId: payment.id,
+          correlationId: input.correlationId,
+        });
+      }
+      await storeCommand(client, {
+        tenantId: input.tenantId,
+        idempotencyKey: input.idempotencyKey,
+        commandType,
+        requestHash: input.requestHash,
+        orderId: order.id,
+        ...(input.access.buyerUserId ? { actorUserId: input.access.buyerUserId } : {}),
+        result: confirmation,
+      });
+      return { outcome: 'applied', confirmation };
+    });
+  }
+
   return {
     createOrder(input) {
       const orderInput = createGiftCertificateOrderRequestSchema.parse(input.order);
@@ -526,6 +680,14 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
 
     createPayment(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const orderRow = await loadOwnedOrder(
+          client,
+          input.tenantId,
+          input.orderId,
+          input.access,
+          true,
+        );
+        if (!orderRow) return { outcome: 'order_not_found' };
         const command = replay(
           await currentCommand(client, input.tenantId, input.idempotencyKey),
           'CREATE_PAYMENT',
@@ -539,25 +701,26 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             intent: { ...command.value, replayed: true },
           };
         }
-        const orderRow = await loadOwnedOrder(
-          client,
-          input.tenantId,
-          input.orderId,
-          input.access,
-          true,
-        );
-        if (!orderRow) return { outcome: 'order_not_found' };
         if (orderRow.status !== 'PAYMENT_PENDING') return { outcome: 'order_not_payable' };
         const paymentRow = await queryOne<PaymentRow>(
           client,
           `insert into commerce.payment_operations (
              tenant_id, order_id, provider, amount_minor, currency
-           ) values ($1, $2, 'PADLHUB_SANDBOX', $3, $4)
+           ) values ($1, $2, $3, $4, $5)
            on conflict (tenant_id, order_id) do update set order_id = excluded.order_id
            returning ${PAYMENT_COLUMNS}`,
-          [input.tenantId, input.orderId, orderRow.amount_minor, orderRow.currency],
+          [
+            input.tenantId,
+            input.orderId,
+            input.provider ?? 'PADLHUB_SANDBOX',
+            orderRow.amount_minor,
+            orderRow.currency,
+          ],
         );
         if (!paymentRow) throw new Error('GIFT_CERTIFICATE_PAYMENT_WRITE_LOST');
+        if (paymentRow.provider !== (input.provider ?? 'PADLHUB_SANDBOX')) {
+          return { outcome: 'order_not_payable' };
+        }
         const intent = giftCertificatePaymentIntentSchema.parse({
           payment: mapPayment(paymentRow),
           nextAction: { type: 'REDIRECT', url: input.nextActionUrl(paymentRow.id) },
@@ -577,115 +740,76 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
     },
 
     confirmSandboxPayment(input) {
-      return withTenantTransaction(pool, input.tenantId, async (client) => {
-        const command = replay(
-          await currentCommand(client, input.tenantId, input.idempotencyKey),
-          'CONFIRM_SANDBOX_PAYMENT',
-          input.requestHash,
-          (payload) => giftCertificatePaymentConfirmationSchema.parse(payload),
-        );
-        if (command?.outcome === 'conflict') return { outcome: 'idempotency_conflict' };
-        if (command?.outcome === 'replayed') {
+      return confirmPayment(input);
+    },
+    bankTest: {
+      findPayment(input) {
+        return withTenantTransaction(pool, input.tenantId, async (client) => {
+          const order = await loadOwnedOrder(
+            client,
+            input.tenantId,
+            input.orderId,
+            input.access,
+            true,
+          );
+          if (!order) return undefined;
+          const row = await queryOne<
+            PaymentRow & {
+              readonly bank_payment_id: string | null;
+              readonly bank_form_url: string | null;
+            }
+          >(
+            client,
+            `select ${PAYMENT_COLUMNS}, bank_payment_id, bank_form_url
+              from commerce.payment_operations
+             where tenant_id = $1 and order_id = $2 and provider <> 'PADLHUB_SANDBOX'`,
+            [input.tenantId, input.orderId],
+          );
+          if (!row) return undefined;
+          let claimed = false;
+          const eligible = order.status === 'PAYMENT_PENDING' && row.status === 'PENDING';
+          if (eligible && input.action === 'register') {
+            const claim = await client.query(
+              `update commerce.payment_operations
+                set bank_registration_started_at = now()
+              where tenant_id = $1 and id = $2 and bank_registration_started_at is null`,
+              [input.tenantId, row.id],
+            );
+            claimed = claim.rowCount === 1;
+          }
+          if (eligible && input.action === 'verify' && row.bank_payment_id) {
+            const claim = await client.query(
+              `update commerce.payment_operations
+                set bank_status_checked_at = now()
+              where tenant_id = $1 and id = $2 and (bank_status_checked_at is null
+                  or bank_status_checked_at < now() - interval '8 seconds')`,
+              [input.tenantId, row.id],
+            );
+            claimed = claim.rowCount === 1;
+          }
           return {
-            outcome: 'applied',
-            confirmation: { ...command.value, replayed: true },
+            payment: mapPayment(row),
+            registration:
+              row.bank_payment_id && row.bank_form_url
+                ? { paymentId: row.bank_payment_id, formUrl: row.bank_form_url }
+                : null,
+            claimed,
           };
-        }
-
-        const [buyerUserId, sessionHash] = accessParameters(input.access);
-        const paymentRow = await queryOne<
-          PaymentRow & { readonly order_status: OrderRow['status'] }
-        >(
-          client,
-          `select p.id, p.order_id, p.provider, p.status, p.amount_minor, p.currency,
-                  p.created_at, p.confirmed_at,
-                  o.status as order_status
-             from commerce.payment_operations p
-             join gift_certificates.orders o
-               on o.tenant_id = p.tenant_id and o.id = p.order_id
-            where p.tenant_id = $1 and p.id = $2
-              and (
-                ($3::uuid is not null and o.buyer_user_id = $3::uuid)
-                or
-                ($4::text is not null and exists (
-                  select 1 from gift_certificates.purchase_sessions s
-                   where s.tenant_id = o.tenant_id
-                     and s.id = o.purchase_session_id
-                     and s.secret_hash = $4
-                     and s.expires_at > now()
-                ))
-              )
-            for update of p, o`,
-          [input.tenantId, input.paymentId, buyerUserId, sessionHash],
-        );
-        if (!paymentRow) return { outcome: 'payment_not_found' };
-        let payment = mapPayment(paymentRow);
-        let orderRow = await loadOwnedOrder(
-          client,
-          input.tenantId,
-          payment.orderId,
-          input.access,
-          true,
-        );
-        if (!orderRow) return { outcome: 'payment_not_found' };
-        if (Number(paymentRow.amount_minor) !== Number(orderRow.amount_minor)) {
-          return { outcome: 'payment_amount_mismatch' };
-        }
-        const transitioned = payment.status === 'PENDING' || orderRow.status === 'PAYMENT_PENDING';
-        if (payment.status === 'PENDING') {
-          const confirmedPayment = await queryOne<PaymentRow>(
-            client,
+        });
+      },
+      async saveRegistration(input) {
+        await withTenantTransaction(pool, input.tenantId, async (client) => {
+          const saved = await client.query(
             `update commerce.payment_operations
-                set status = 'CONFIRMED', confirmed_at = now()
-              where tenant_id = $1 and id = $2 and status = 'PENDING'
-              returning ${PAYMENT_COLUMNS}`,
-            [input.tenantId, input.paymentId],
+              set bank_payment_id = $4, bank_form_url = $5
+            where tenant_id = $1 and id = $2 and provider = $3 and status = 'PENDING'
+              and bank_registration_started_at is not null and bank_payment_id is null`,
+            [input.tenantId, input.paymentId, input.provider, input.bankPaymentId, input.formUrl],
           );
-          if (!confirmedPayment) throw new Error('GIFT_CERTIFICATE_PAYMENT_CONFIRM_LOST');
-          payment = mapPayment(confirmedPayment);
-        }
-        if (orderRow.status === 'PAYMENT_PENDING') {
-          const paidOrder = await queryOne<OrderRow>(
-            client,
-            `update gift_certificates.orders
-                set status = 'PAID', revision = revision + 1,
-                    paid_at = coalesce(paid_at, now()), updated_at = now()
-              where tenant_id = $1 and id = $2 and status = 'PAYMENT_PENDING'
-              returning ${ORDER_COLUMNS}`,
-            [input.tenantId, orderRow.id],
-          );
-          if (!paidOrder) throw new Error('GIFT_CERTIFICATE_ORDER_CONFIRM_LOST');
-          orderRow = paidOrder;
-        }
-        const order = mapOrder(orderRow);
-        const confirmation = giftCertificatePaymentConfirmationSchema.parse({
-          order,
-          payment,
-          replayed: false,
+          if (saved.rowCount !== 1) throw new Error('GIFT_BANK_REGISTRATION_WRITE_LOST');
         });
-        if (transitioned) {
-          await recordFact(client, {
-            tenantId: input.tenantId,
-            ...(input.access.buyerUserId ? { actorUserId: input.access.buyerUserId } : {}),
-            action: 'GIFT_CERTIFICATE_PAYMENT_CONFIRMED',
-            eventType: GIFT_CERTIFICATE_PAYMENT_CONFIRMED_EVENT,
-            aggregateId: payment.id,
-            order,
-            paymentId: payment.id,
-            correlationId: input.correlationId,
-          });
-        }
-        await storeCommand(client, {
-          tenantId: input.tenantId,
-          idempotencyKey: input.idempotencyKey,
-          commandType: 'CONFIRM_SANDBOX_PAYMENT',
-          requestHash: input.requestHash,
-          orderId: order.id,
-          ...(input.access.buyerUserId ? { actorUserId: input.access.buyerUserId } : {}),
-          result: confirmation,
-        });
-        return { outcome: 'applied', confirmation };
-      });
+      },
+      confirmPayment,
     },
   };
 }
