@@ -751,6 +751,13 @@ const CUP_ADMIN_DELEGATION_SESSION_ID = '00000000-0000-4000-8000-000000000000';
 // Versioned, tenant-bound, time-bound assertion: `cupv1.<issuedAtMs>.<hmacSha256Hex>`.
 const CUP_ADMIN_DELEGATION_ASSERTION_VERSION = 'cupv1';
 const CUP_ADMIN_DELEGATION_ASSERTION_PATTERN = /^cupv1\.(\d{10,16})\.([0-9a-f]{64})$/;
+const CUP_GIFT_DELEGATION_ASSERTION_PATTERN = /^cupgiftv1\.(\d{10,16})\.([0-9a-f]{64})$/;
+const CUP_GIFT_DELEGATION_PERMISSIONS = new Map<string, string>([
+  ['GET /gift-certificate-catalog', 'gift_certificates.catalog.read'],
+  ['PUT /gift-certificate-catalog/draft', 'gift_certificates.catalog.manage'],
+  ['POST /gift-certificate-catalog/draft/publish', 'gift_certificates.catalog.publish'],
+  ['POST /gift-certificate-media', 'gift_certificates.catalog.manage'],
+] as const);
 
 function cupAdminDelegationMac(secret: string, tenantKey: string, issuedAtMs: string): string {
   return createHmac('sha256', secret)
@@ -772,8 +779,12 @@ function verifyCupAdminDelegationAssertion(input: {
   readonly tenantKey: string;
   readonly maxAgeMs: number;
   readonly nowMs: number;
+  readonly giftRequest?: { readonly request: FastifyRequest; readonly path: string };
 }): boolean {
-  const match = CUP_ADMIN_DELEGATION_ASSERTION_PATTERN.exec(input.presented);
+  const pattern = input.giftRequest
+    ? CUP_GIFT_DELEGATION_ASSERTION_PATTERN
+    : CUP_ADMIN_DELEGATION_ASSERTION_PATTERN;
+  const match = pattern.exec(input.presented);
   if (!match) return false;
   const issuedAtMs = match[1];
   const presentedMac = match[2];
@@ -781,8 +792,51 @@ function verifyCupAdminDelegationAssertion(input: {
   const issuedAt = Number(issuedAtMs);
   if (!Number.isSafeInteger(issuedAt)) return false;
   if (Math.abs(input.nowMs - issuedAt) > input.maxAgeMs) return false;
-  const expectedMac = cupAdminDelegationMac(input.secret, input.tenantKey, issuedAtMs);
+  const expectedMac = input.giftRequest
+    ? cupGiftDelegationMac(input.secret, input.tenantKey, issuedAtMs, input.giftRequest)
+    : cupAdminDelegationMac(input.secret, input.tenantKey, issuedAtMs);
   return timingSafeEqual(Buffer.from(presentedMac, 'hex'), Buffer.from(expectedMac, 'hex'));
+}
+
+function cupGiftDelegationMac(
+  secret: string,
+  tenantKey: string,
+  issuedAtMs: string,
+  { request, path }: { request: FastifyRequest; path: string },
+): string {
+  const body = Buffer.isBuffer(request.body)
+    ? request.body
+    : request.body === undefined
+      ? ''
+      : JSON.stringify(request.body);
+  const bodyHash = createHash('sha256').update(body).digest('hex');
+  return createHmac('sha256', secret)
+    .update(
+      JSON.stringify([
+        'cupgiftv1',
+        tenantKey,
+        issuedAtMs,
+        request.method,
+        path,
+        request.id,
+        request.headers['idempotency-key'] ?? '',
+        request.headers['content-type'] ?? '',
+        bodyHash,
+      ]),
+    )
+    .digest('hex');
+}
+
+function authenticateCupGiftAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const prefix = '/admin/api/v1/:tenantKey';
+  const routeUrl = request.routeOptions.url;
+  if (!routeUrl?.startsWith(prefix + '/')) return authenticateAdmin(request, reply);
+  const path = routeUrl.slice(prefix.length);
+  const operation = `${request.method} ${path}`;
+  const permission = CUP_GIFT_DELEGATION_PERMISSIONS.get(operation);
+  return permission
+    ? authenticateCupDelegation(request, reply, { path, permission })
+    : authenticateAdmin(request, reply);
 }
 
 /**
@@ -794,7 +848,15 @@ function verifyCupAdminDelegationAssertion(input: {
  * tenant-scoped by `CUP_ADMIN_DELEGATION_TENANT_KEYS`, keeps the ЦУП client guard, and its writes are
  * audited under `CUP_ADMIN_DELEGATION_ACTOR_ID`.
  */
-async function authenticateCupAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+function authenticateCupAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  return authenticateCupDelegation(request, reply);
+}
+
+async function authenticateCupDelegation(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  gift?: { readonly path: string; readonly permission: string },
+): Promise<void> {
   const config = request.server.config;
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith('Bearer ')) {
@@ -802,11 +864,12 @@ async function authenticateCupAdmin(request: FastifyRequest, reply: FastifyReply
     return;
   }
   const presented = authorization.slice('Bearer '.length);
-  const delegationSecret = config.CUP_ADMIN_DELEGATION_ENABLED
-    ? (config.CUP_ADMIN_DELEGATION_TOKEN ?? '').trim()
-    : '';
+  const legacySecret = config.CUP_ADMIN_DELEGATION_TOKEN?.trim() ?? '';
+  const giftSecret = config.CUP_GIFT_CATALOG_DELEGATION_TOKEN ?? '';
+  const delegationSecret = gift ? (giftSecret !== legacySecret ? giftSecret : '') : legacySecret;
   const tenantKey = (request.params as { tenantKey?: string }).tenantKey ?? '';
   if (
+    config.CUP_ADMIN_DELEGATION_ENABLED &&
     delegationSecret.length > 0 &&
     verifyCupAdminDelegationAssertion({
       presented,
@@ -814,6 +877,7 @@ async function authenticateCupAdmin(request: FastifyRequest, reply: FastifyReply
       tenantKey,
       maxAgeMs: config.CUP_ADMIN_DELEGATION_MAX_AGE_SECONDS * 1000,
       nowMs: Date.now(),
+      ...(gift ? { giftRequest: { request, path: gift.path } } : {}),
     })
   ) {
     if (request.headers['x-app-platform'] !== 'cup-admin') {
@@ -848,7 +912,7 @@ async function authenticateCupAdmin(request: FastifyRequest, reply: FastifyReply
       sub: actorUserId,
       tenants: [],
       roles: ['admin'],
-      permissions: [...CUP_ADMIN_DELEGATION_PERMISSIONS],
+      permissions: gift ? [gift.permission] : [...CUP_ADMIN_DELEGATION_PERMISSIONS],
       sid: CUP_ADMIN_DELEGATION_SESSION_ID,
     };
     request.cupAdminDelegated = true;
@@ -1917,8 +1981,8 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.giftCertificateCatalogRepository
       ? { repository: options.giftCertificateCatalogRepository }
       : {}),
-    authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
-    commandHandlers: [authenticateAdmin, resolveTenant, requireIdempotencyKey],
+    authenticatedTenantHandlers: [authenticateCupGiftAdmin, resolveTenant],
+    commandHandlers: [authenticateCupGiftAdmin, resolveTenant, requireIdempotencyKey],
   });
   registerLocationRoutes(app as unknown as FastifyInstance, {
     ...(options.locationRepository ? { repository: options.locationRepository } : {}),
@@ -2012,7 +2076,7 @@ export async function buildApp(options: BuildAppOptions) {
     maxDimension: options.config.GIFT_CERTIFICATE_MEDIA_MAX_DIMENSION,
     webpQuality: options.config.GIFT_CERTIFICATE_MEDIA_WEBP_QUALITY,
     authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
-    commandHandlers: [authenticateAdmin, resolveTenant, requireIdempotencyKey],
+    commandHandlers: [authenticateCupGiftAdmin, resolveTenant, requireIdempotencyKey],
     publicTenantHandlers: [resolvePublicTenant],
   });
   registerGiftCertificateSaleRoutes(app as unknown as FastifyInstance, {

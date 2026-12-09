@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 import { loadConfig } from '@phub/config';
 import type { AdminNotificationRepository, LocationRepository } from '@phub/database';
@@ -19,6 +19,7 @@ const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 // rows carry a foreign key to identity.users.
 const actorUserId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
 const delegationToken = 'cup-admin-delegation-token-at-least-32-chars';
+const giftDelegationToken = 'separate-gift-delegation-fixture-credential';
 
 const baseEnvironment = {
   APP_ENV: 'ci',
@@ -48,6 +49,11 @@ const switchedOffConfig = loadConfig({
   CUP_ADMIN_DELEGATION_ACTOR_ID: actorUserId,
   CUP_ADMIN_DELEGATION_TENANT_KEYS: 'local-padel',
 });
+
+const giftEnabledConfig = {
+  ...enabledConfig,
+  CUP_GIFT_CATALOG_DELEGATION_TOKEN: giftDelegationToken,
+};
 
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
 
@@ -118,6 +124,44 @@ function delegationAssertion(
     .update(`cupv1\n${tenantKey}\n${issuedAtMs}`)
     .digest('hex');
   return `cupv1.${issuedAtMs}.${mac}`;
+}
+
+function giftHeaders(input: {
+  method: 'GET' | 'PUT' | 'POST';
+  path: string;
+  tenant?: string;
+  issuedAtMs?: number;
+  body?: string | Buffer;
+  contentType?: string;
+  idempotencyKey?: string;
+}) {
+  const issuedAt = String(input.issuedAtMs ?? Date.now());
+  const correlationId = 'cup-gift-delegation-correlation-01';
+  const bodyHash = createHash('sha256')
+    .update(input.body ?? '')
+    .digest('hex');
+  const mac = createHmac('sha256', giftDelegationToken)
+    .update(
+      JSON.stringify([
+        'cupgiftv1',
+        input.tenant ?? 'local-padel',
+        issuedAt,
+        input.method,
+        input.path,
+        correlationId,
+        input.idempotencyKey ?? '',
+        input.contentType ?? '',
+        bodyHash,
+      ]),
+    )
+    .digest('hex');
+  return {
+    authorization: `Bearer cupgiftv1.${issuedAt}.${mac}`,
+    'x-app-platform': 'cup-admin',
+    'x-correlation-id': correlationId,
+    ...(input.contentType ? { 'content-type': input.contentType } : {}),
+    ...(input.idempotencyKey ? { 'idempotency-key': input.idempotencyKey } : {}),
+  };
 }
 
 async function app(options: {
@@ -320,8 +364,8 @@ describe('CUP admin delegation', () => {
     expect(notification.getCapabilities).not.toHaveBeenCalled();
   });
 
-  it('does not widen to admin contours outside the notification and station blocks', async () => {
-    const built = await app({ sessionActive: true });
+  it('keeps the existing notification and station credential out of the gift catalog', async () => {
+    const built = await app({ sessionActive: true, config: giftEnabledConfig });
 
     const response = await built.inject({
       method: 'GET',
@@ -331,6 +375,122 @@ describe('CUP admin delegation', () => {
 
     expect(response.statusCode).toBe(401);
     expect(response.json()).toMatchObject({ code: 'AUTH_TOKEN_INVALID' });
+  });
+
+  it.each([
+    { method: 'GET', path: '/gift-certificate-catalog' },
+    {
+      method: 'PUT',
+      path: '/gift-certificate-catalog/draft',
+      contentType: 'application/json',
+      payload: '{}',
+    },
+    {
+      method: 'POST',
+      path: '/gift-certificate-catalog/draft/publish',
+      contentType: 'application/json',
+      payload: '{}',
+    },
+    {
+      method: 'POST',
+      path: '/gift-certificate-media',
+      contentType: 'image/png',
+      payload: Buffer.from('synthetic bytes'),
+    },
+  ] as const)(
+    'accepts a gift assertion for $method $path after matching the request',
+    async (input) => {
+      const built = await app({ config: giftEnabledConfig });
+      const headers = giftHeaders({
+        ...input,
+        ...('payload' in input
+          ? { body: input.payload, idempotencyKey: 'gift-catalog-operator-command-01' }
+          : {}),
+      });
+      const response = await built.inject({
+        method: input.method,
+        url: `/admin/api/v1/local-padel${input.path}`,
+        headers,
+        ...('payload' in input ? { payload: input.payload } : {}),
+      });
+      // The catalog repository and media store are deliberately unavailable in this guard test.
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({
+        code:
+          input.path === '/gift-certificate-media'
+            ? 'GIFT_CERTIFICATE_MEDIA_UNAVAILABLE'
+            : 'GIFT_CERTIFICATE_CATALOG_ADMIN_UNAVAILABLE',
+      });
+    },
+  );
+
+  it('rejects gift delegation when absent, disabled, stale, on another tenant or for non-gift routes', async () => {
+    const path = '/gift-certificate-catalog';
+    const headers = giftHeaders({ method: 'GET', path });
+    const url = `/admin/api/v1/local-padel${path}`;
+    const built = await app({ config: giftEnabledConfig });
+    const off = await app({
+      config: { ...giftEnabledConfig, CUP_ADMIN_DELEGATION_ENABLED: false },
+    });
+    const withoutKey = await app({ config: enabledConfig });
+    expect((await off.inject({ url, headers })).statusCode).toBe(401);
+    expect((await withoutKey.inject({ url, headers })).statusCode).toBe(401);
+    expect(
+      (
+        await built.inject({
+          url,
+          headers: giftHeaders({ method: 'GET', path, issuedAtMs: Date.now() - 180_000 }),
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect((await built.inject({ url: `/admin/api/v1/other${path}`, headers })).statusCode).toBe(
+      401,
+    );
+    expect(
+      (
+        await built.inject({
+          url: `/admin/api/v1/other${path}`,
+          headers: giftHeaders({ method: 'GET', path, tenant: 'other' }),
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await built.inject({ url: '/admin/api/v1/local-padel/locations', headers })).statusCode,
+    ).toBe(401);
+    expect(
+      (await built.inject({ url, headers: { ...headers, 'x-app-platform': 'web' } })).statusCode,
+    ).toBe(403);
+  });
+
+  it('rejects gift commands whose signed method, body, content type or idempotency key differs', async () => {
+    const path = '/gift-certificate-catalog/draft';
+    const built = await app({ config: giftEnabledConfig });
+    const headers = giftHeaders({
+      method: 'PUT',
+      path,
+      body: '{}',
+      contentType: 'application/json',
+      idempotencyKey: 'gift-catalog-operator-command-01',
+    });
+    const request = {
+      method: 'PUT',
+      url: `/admin/api/v1/local-padel${path}`,
+      headers,
+      payload: '{}',
+    } as const;
+    const responses = await Promise.all([
+      built.inject({ ...request, payload: '{"expectedRevision":1}' }),
+      built.inject({
+        ...request,
+        headers: { ...headers, 'idempotency-key': 'gift-catalog-operator-command-02' },
+      }),
+      built.inject({
+        ...request,
+        headers: { ...headers, 'content-type': 'application/json; charset=utf-8' },
+      }),
+      built.inject({ ...request, method: 'POST', url: `${request.url}/publish` }),
+    ]);
+    expect(responses.map((response) => response.statusCode)).toEqual([401, 401, 401, 401]);
   });
 
   it('authorizes the binary station-media upload through the delegation', async () => {
