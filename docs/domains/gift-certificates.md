@@ -101,7 +101,8 @@ outbox and logs. Changing the HMAC secret while `PREPARING` certificates exist i
 Internal PadlHub design media is read directly from private object storage and normalized to a
 1990×1280 PNG for the PDF. The uploaded artwork is the complete first page: the worker adds only the
 activation code and server-priced denomination at the percentage coordinates snapshotted with that
-design. Legacy external HTTPS image URLs use the plain fallback instead of a worker-side remote
+design. Leave the denomination area clear in the artwork. The renderer and CUP preview draw the
+amount in a white frame, for example `1 000₽`. Legacy external HTTPS image URLs use the plain fallback instead of a worker-side remote
 fetch. The artifact key is content-addressed and private; buyer/session authorization is rechecked
 before the API streams the bounded PDF with private, no-store caching.
 
