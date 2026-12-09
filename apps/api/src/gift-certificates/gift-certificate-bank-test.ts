@@ -147,7 +147,11 @@ function createTBank(
   }
 
   function parseFormUrl(value: unknown): string {
-    const url = formUrl(value, ['securepayments.tinkoff.ru', 'securepay.tinkoff.ru']);
+    const url = formUrl(value, [
+      'pay.tbank.ru',
+      'securepayments.tinkoff.ru',
+      'securepay.tinkoff.ru',
+    ]);
     if (!/^\/(?:new\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname))
       throw new Error('Invalid T-Bank form path');
     return url.href;
