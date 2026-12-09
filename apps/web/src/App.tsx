@@ -3023,6 +3023,7 @@ export function App({
         surface="public"
         gateway={{
           getCatalog: gateway.getPublicGiftCertificateCatalog,
+          recordOpening: gateway.recordGiftCertificateOpening,
           createOrder: gateway.createPublicGiftCertificateOrder,
           createPayment: gateway.createPublicGiftCertificatePaymentIntent,
           getOrder: gateway.getPublicGiftCertificateOrder,
@@ -3612,6 +3613,7 @@ export function App({
           surface="user"
           gateway={{
             getCatalog: gateway.getPublicGiftCertificateCatalog,
+            recordOpening: gateway.recordGiftCertificateOpening,
             createOrder: gateway.createGiftCertificateOrder,
             createPayment: gateway.createGiftCertificatePaymentIntent,
             getOrder: gateway.getGiftCertificateOrder,

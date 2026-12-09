@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 
 import type {
+  GiftCertificateAnalyticsRepository,
   GiftCertificateCatalogCommandResult,
   GiftCertificateCatalogRepository,
 } from '@phub/database';
 import {
   giftCertificateAdminCatalogStateSchema,
+  giftCertificateAnalyticsPeriodSchema,
   giftCertificateCatalogViewSchema,
   publishGiftCertificateCatalogRequestSchema,
   saveGiftCertificateCatalogDraftRequestSchema,
@@ -14,7 +16,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandl
 
 import { sendApiError } from '../http-errors.js';
 
-type PermissionMode = 'read' | 'manage' | 'publish';
+type PermissionMode = 'read' | 'manage' | 'publish' | 'analytics';
 
 function principal(request: FastifyRequest): { tenantId: string; actorUserId: string } | undefined {
   const tenantId = request.tenantId;
@@ -26,6 +28,7 @@ function hasPermission(request: FastifyRequest, mode: PermissionMode): boolean {
   const roles = request.padlHubClaims?.roles ?? [];
   const permissions = request.padlHubClaims?.permissions ?? [];
   if (!roles.includes('admin')) return false;
+  if (mode === 'analytics') return permissions.includes('gift_certificates.analytics.read');
   if (mode === 'manage') return permissions.includes('gift_certificates.catalog.manage');
   if (mode === 'publish') return permissions.includes('gift_certificates.catalog.publish');
   return permissions.some((permission) =>
@@ -47,6 +50,16 @@ function requirePermission(
     return false;
   }
   if (hasPermission(request, mode)) return true;
+  if (mode === 'analytics') {
+    sendApiError(
+      request,
+      reply,
+      403,
+      'GIFT_CERTIFICATE_ANALYTICS_PERMISSION_REQUIRED',
+      'Нет доступа к аналитике сертификатов.',
+    );
+    return false;
+  }
   sendApiError(
     request,
     reply,
@@ -130,10 +143,39 @@ export function registerGiftCertificateAdminRoutes(
   app: FastifyInstance,
   options: {
     readonly repository?: GiftCertificateCatalogRepository;
+    readonly analyticsRepository?: GiftCertificateAnalyticsRepository;
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  app.get(
+    '/admin/api/v1/:tenantKey/gift-certificate-analytics',
+    { preHandler: [...options.authenticatedTenantHandlers] },
+    async (request, reply) => {
+      if (!requirePermission(request, reply, 'analytics')) return;
+      const current = principal(request);
+      if (!current) {
+        return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
+      }
+      const period = giftCertificateAnalyticsPeriodSchema.safeParse(request.query);
+      if (!period.success) {
+        return sendApiError(
+          request,
+          reply,
+          400,
+          'GIFT_ANALYTICS_PERIOD_INVALID',
+          'Выберите период не длиннее 366 дней.',
+        );
+      }
+      if (!options.analyticsRepository) return unavailable(request, reply);
+      const { from, through } = period.data;
+      reply.header('Cache-Control', 'private, no-store');
+      return {
+        rows: await options.analyticsRepository.readPeriod(current.tenantId, from, through),
+      };
+    },
+  );
+
   app.get(
     '/admin/api/v1/:tenantKey/gift-certificate-catalog',
     { preHandler: [...options.authenticatedTenantHandlers] },

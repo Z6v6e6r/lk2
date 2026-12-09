@@ -102,6 +102,7 @@ export interface GiftCertificateSaleRepository {
     readonly requestHash: string;
     readonly correlationId: string;
     readonly order: CreateGiftCertificateOrderRequest;
+    readonly analyticsOpeningId?: string | undefined;
   }): Promise<GiftCertificateOrderCommandResult>;
   getOrder(
     tenantId: string,
@@ -620,10 +621,10 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
              buyer_email, recipient_name, recipient_email, recipient_message,
              delivery_mode, scheduled_for, catalog_id, catalog_number,
              design_id, denomination_id, design_snapshot, policy_snapshot,
-             amount_minor, currency
+             amount_minor, currency, analytics_opening_id
            ) values (
              $1, $2, $3, $4, $5, $6, $7, $8, $9,
-             $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18, $19
+             $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18, $19, $20
            ) returning ${ORDER_COLUMNS}`,
           [
             input.tenantId,
@@ -645,6 +646,7 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             JSON.stringify(policy),
             Number(denomination.amount_minor),
             denomination.currency,
+            input.analyticsOpeningId ?? null,
           ],
         );
         if (!inserted) throw new Error('GIFT_CERTIFICATE_ORDER_WRITE_LOST');

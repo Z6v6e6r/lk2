@@ -1,6 +1,24 @@
 import { z } from 'zod';
 
 const uuid = z.string().uuid();
+
+export const giftCertificateOpeningSchema = z.strictObject({
+  openingId: z.uuidv4(),
+  designId: uuid,
+});
+
+export const giftCertificateAnalyticsPeriodSchema = z
+  .strictObject({
+    from: z.iso.date(),
+    through: z.iso.date(),
+  })
+  .refine(
+    ({ from, through }) =>
+      from >= '0001-01-01' &&
+      from <= through &&
+      Date.parse(through) - Date.parse(from) < 366 * 86_400_000,
+  );
+
 const dateTime = z.string().datetime({ offset: true });
 const nullableDateTime = dateTime.nullable();
 const nullableText = (maxLength: number) => z.string().trim().min(1).max(maxLength).nullable();

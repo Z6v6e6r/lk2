@@ -130,3 +130,24 @@ External provider payloads do not exist in this slice.
 
 Production sale remains blocked until provider webhook replay/reconciliation, real email delivery,
 activation abuse controls, expiry/refund runbooks and credit-ledger invariants are proven.
+
+## Analytics in CUP
+
+The report uses calendar dates in `Europe/Moscow`, including both selected days (at most
+366 days). It groups by the stable design key across catalog publications. Openings count
+once per displayed design per checkout page instance, including design changes. The random
+opening ID contains no account or contact data. A fresh page load can count as a new opening.
+
+An opening converts once when at least one linked order for that exact design is paid
+within the selected dates. An opening may be recorded after order creation, up to 30 seconds later and by the
+time of payment confirmation.
+Conversion is unavailable without openings. Purchases and gross sales use the order's
+confirmed `paid_at` and recorded `amount_minor`, including existing orders without an
+opening ID. The report covers orders from this service, so Bitrix sales and earlier
+unrecorded openings are outside its figures. On the isolated preview it reports test orders.
+
+Apply the expand-only migration before rolling API code forward. A code rollback may
+leave the nullable attribution column and opening rows in place. The anonymous event
+uses a bounded payload and rate limit. Financial aggregates require the dedicated
+`gift_certificates.analytics.read` admin permission. The CUP preview bridge delegates
+only this permission for the report and requires an active CUP SUPER_ADMIN session.

@@ -48,6 +48,7 @@ import {
   createGiftCertificateIssuanceRepository,
   createGiftCertificateMediaRepository,
   createGiftCertificateSaleRepository,
+  createGiftCertificateAnalyticsRepository,
   createGameRosterRepository,
   createHomeBaseProjectionRepository,
   createHomeDashboardProjectionRepository,
@@ -1361,6 +1362,7 @@ const app = await buildApp({
   giftCertificateCatalogRepository: createGiftCertificateCatalogRepository(pool),
   giftCertificateMediaRepository: createGiftCertificateMediaRepository(pool),
   giftCertificateSaleRepository: createGiftCertificateSaleRepository(pool),
+  giftCertificateAnalyticsRepository: createGiftCertificateAnalyticsRepository(pool),
   ...(config.GIFT_CERTIFICATE_ISSUANCE_ENABLED
     ? { giftCertificateIssuanceRepository: createGiftCertificateIssuanceRepository(pool) }
     : {}),
