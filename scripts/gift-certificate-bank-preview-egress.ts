@@ -39,6 +39,57 @@ async function collect(stream: IncomingMessage, maximum: number): Promise<Buffer
   return Buffer.concat(chunks);
 }
 
+function observeRegistration(path: string, response: Buffer): void {
+  if (path !== '/v2/Init' && path !== '/payment/rest/register.do') return;
+  try {
+    const result = JSON.parse(response.toString('utf8')) as Record<string, unknown>;
+    const rawUrl = result.PaymentURL ?? result.formUrl;
+    const url = typeof rawUrl === 'string' ? new URL(rawUrl) : undefined;
+    const hostname = url?.hostname;
+    const publicHost =
+      hostname && /^(?:[a-z0-9-]+\.)+(?:tbank\.ru|tinkoff\.ru|rbsuat\.com)$/.test(hostname)
+        ? hostname
+        : undefined;
+    const code = result.ErrorCode ?? result.errorCode;
+    const name = url?.pathname.split('/').filter(Boolean) ?? [];
+    console.info(
+      JSON.stringify({
+        operation: path,
+        code:
+          typeof code === 'number' || (typeof code === 'string' && /^\d{1,8}$/.test(code))
+            ? code
+            : undefined,
+        accepted: result.Success === true || typeof result.orderId === 'string',
+        tbankFields:
+          path === '/v2/Init'
+            ? ['TerminalKey', 'OrderId', 'Amount', 'PaymentId'].filter((key) => key in result)
+            : undefined,
+        formHost: publicHost,
+        formPath: name
+          .map((part) =>
+            [
+              'new',
+              'payment',
+              'merchants',
+              'eacq',
+              'payment_ru.html',
+              'v2',
+              'pay',
+              'demo',
+              'test',
+              'form',
+            ].includes(part)
+              ? part
+              : 'id',
+          )
+          .join('/'),
+      }),
+    );
+  } catch {
+    console.info(JSON.stringify({ operation: path, malformedResponse: true }));
+  }
+}
+
 async function forward(
   input: IncomingMessage,
   output: ServerResponse,
@@ -76,7 +127,10 @@ async function forward(
         void collect(response, maxBytes)
           .then((data) => {
             if (response.statusCode !== 200) output.writeHead(502).end();
-            else output.writeHead(200, { 'Content-Type': 'application/json' }).end(data);
+            else {
+              observeRegistration(path, data);
+              output.writeHead(200, { 'Content-Type': 'application/json' }).end(data);
+            }
             resolve();
           })
           .catch(reject);
