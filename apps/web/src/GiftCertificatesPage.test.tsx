@@ -136,7 +136,7 @@ describe('GiftCertificatesPage', () => {
       termsAccepted: true,
     });
     expect(createOrder.mock.calls[0]?.[0]).not.toHaveProperty('amountMinor');
-    expect(createPayment).toHaveBeenCalledWith(order.id);
+    expect(createPayment).toHaveBeenCalledWith(order.id, undefined);
     expect(await screen.findByRole('link', { name: 'Перейти к тестовой оплате' })).toHaveAttribute(
       'href',
       '/public/api/v1/local-padel/gift-certificate-payment-sandbox/payment-id',

@@ -13,7 +13,7 @@ import giftCardStackUrl from './assets/gift-certificates/gift-card-stack.webp';
 import glassHeartUrl from './assets/gift-certificates/glass-heart.webp';
 import heartCoinFlatUrl from './assets/gift-certificates/heart-coin-flat.webp';
 import heartCoinSideUrl from './assets/gift-certificates/heart-coin-side.webp';
-import { GiftCardNominalStep } from './GiftCardNominalStep.js';
+import { GiftCardNominalStep, GiftPopupNominalStep } from './GiftCardNominalStep.js';
 
 export interface GiftCertificateSaleGateway {
   readonly getCatalog: () => Promise<PublicGiftCertificateCatalog>;
@@ -49,6 +49,13 @@ function rubles(amountMinor: number): string {
     currency: 'RUB',
     maximumFractionDigits: 0,
   }).format(amountMinor / 100);
+}
+
+function artworkRubles(amountMinor: number): string {
+  return `${new Intl.NumberFormat('ru-RU', {
+    minimumFractionDigits: amountMinor % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(amountMinor / 100)}₽`;
 }
 
 function scrollToStep(id: string): void {
@@ -167,7 +174,10 @@ export function GiftCertificatesPage(props: {
         setCatalog(loaded);
         setDesignId(design.id);
         if (design.audience === 'FOR_HIM') setAudience('FOR_HIM');
-        setDenominationId(loaded.denominations[0]?.id ?? '');
+        const preset = popup
+          ? loaded.denominations.find(({ amountMinor }) => amountMinor === 500_000)
+          : undefined;
+        setDenominationId((preset ?? loaded.denominations[0])?.id ?? '');
         setLoading(false);
       },
       () => {
@@ -179,7 +189,7 @@ export function GiftCertificatesPage(props: {
     return () => {
       active = false;
     };
-  }, [getCatalog, requestedDesignKey, returnOrderId]);
+  }, [getCatalog, popup, requestedDesignKey, returnOrderId]);
 
   useEffect(() => {
     if (!getBankTestProviders || returnOrderId) return;
@@ -387,6 +397,29 @@ export function GiftCertificatesPage(props: {
   }
 
   const Checkout = popup ? GiftCheckoutDialog : Fragment;
+  const CheckoutBody = popup ? 'div' : Fragment;
+  const amountMinor = selectedDenomination?.amountMinor;
+  const cardAmount = amountMinor === undefined ? '—' : artworkRubles(amountMinor);
+  const paymentAction =
+    payment && order ? (
+      <section className="gift-sale-ready" role="status">
+        <div>
+          <small>Заказ {order.orderNumber}</small>
+          <strong>Сумма подтверждена сервером: {rubles(order.amountMinor)}</strong>
+        </div>
+        <a href={payment.nextAction.url}>Перейти к тестовой оплате</a>
+      </section>
+    ) : (
+      <button type="submit" disabled={busy || !termsAccepted || !denominationId}>
+        {busy
+          ? 'Готовим оплату…'
+          : order
+            ? 'Проверить ссылку на оплату'
+            : popup
+              ? 'Перейти к оплате'
+              : 'Оформить тестовый заказ'}
+      </button>
+    );
   return (
     <main className="gift-sale-shell" data-popup={popup}>
       {popup ? null : props.surface === 'user' ? (
@@ -514,257 +547,308 @@ export function GiftCertificatesPage(props: {
       )}
 
       <Checkout>
-        <form className="gift-sale-form" onSubmit={(event) => void submit(event)}>
-          <section
-            className="gift-sale-builder"
-            id="gift-design-builder"
-            data-design-preselected={Boolean(requestedDesignKey)}
-          >
-            <header className="gift-sale-builder-header">
-              <small>■ BL–02</small>
-              <h2>Собери карту в 3 шага</h2>
-              <span aria-hidden="true">＋</span>
-            </header>
-
-            <div className="gift-sale-audience-row">
-              <span className="gift-sale-step-pill">01&nbsp;&nbsp;|&nbsp;&nbsp;Для кого</span>
-              <div
-                className="gift-sale-audience-tabs"
-                role="group"
-                aria-label="Для кого сертификат"
+        <form
+          className="gift-sale-form"
+          data-v4={popup || undefined}
+          onSubmit={(event) => void submit(event)}
+        >
+          <CheckoutBody {...(popup ? { className: 'gift-sale-popup-scroll' } : {})}>
+            {popup ? (
+              <>
+                <section className="gift-sale-popup-preview" aria-label="Выбранный дизайн">
+                  {selectedDesign ? (
+                    <div className="gift-sale-popup-card">
+                      <img src={selectedDesign.imageUrl} alt={selectedDesign.alt} />
+                      <span
+                        className="gift-sale-popup-card-amount"
+                        style={{
+                          left: `${Math.min(selectedDesign.amountXPercent, 84.5)}%`,
+                          top: `${Math.min(selectedDesign.amountYPercent, 92.5)}%`,
+                          fontSize: `${Math.min(3.2, 20 / cardAmount.length)}cqw`,
+                        }}
+                      >
+                        {cardAmount}
+                      </span>
+                    </div>
+                  ) : null}
+                  {requestedDesignKey || catalog.designs.length === 1 ? null : (
+                    <label className="gift-sale-popup-design">
+                      Дизайн сертификата
+                      <select
+                        value={designId}
+                        disabled={busy || Boolean(order)}
+                        onChange={(event) => setDesignId(event.currentTarget.value)}
+                      >
+                        {catalog.designs.map((design) => (
+                          <option key={design.id} value={design.id}>
+                            {design.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </section>
+                <GiftPopupNominalStep
+                  denominations={catalog.denominations}
+                  value={denominationId || null}
+                  onChange={setDenominationId}
+                  disabled={busy || Boolean(order)}
+                />
+              </>
+            ) : (
+              <section
+                className="gift-sale-builder"
+                id="gift-design-builder"
+                data-design-preselected={Boolean(requestedDesignKey)}
               >
-                <button
-                  type="button"
-                  className={audience === 'FOR_HER' ? 'is-selected' : ''}
-                  onClick={() => selectAudience('FOR_HER')}
-                >
-                  Для неё
-                </button>
-                <button
-                  type="button"
-                  className={audience === 'FOR_HIM' ? 'is-selected' : ''}
-                  onClick={() => selectAudience('FOR_HIM')}
-                >
-                  Для него
-                </button>
-              </div>
-            </div>
+                <header className="gift-sale-builder-header">
+                  <small>■ BL–02</small>
+                  <h2>Собери карту в 3 шага</h2>
+                  <span aria-hidden="true">＋</span>
+                </header>
 
-            <div className="gift-sale-design-stage">
-              {selectedDesign ? (
-                <img src={selectedDesign.imageUrl} alt={selectedDesign.alt} />
-              ) : null}
-            </div>
-
-            <footer className="gift-sale-builder-footer">
-              <div className="gift-sale-design-picker" id="gift-design-step">
-                <span className="gift-sale-step-pill">02&nbsp;&nbsp;|&nbsp;&nbsp;Дизайн</span>
-                <div className="gift-sale-designs">
-                  {visibleDesigns.map((design) => (
-                    <label className={design.id === designId ? 'is-selected' : ''} key={design.id}>
-                      <input
-                        type="radio"
-                        name="design"
-                        value={design.id}
-                        checked={design.id === designId}
-                        onChange={() => setDesignId(design.id)}
-                      />
-                      <img src={design.imageUrl} alt={design.alt} />
-                      <span className="sr-only">{design.title}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div className="gift-sale-denomination-picker">
-                <span className="gift-sale-step-pill">03&nbsp;&nbsp;|&nbsp;&nbsp;Номинал</span>
-                <div className="gift-sale-denominations">
-                  {catalog.denominations.map((denomination) => (
-                    <label
-                      className={denomination.id === denominationId ? 'is-selected' : ''}
-                      key={denomination.id}
+                <div className="gift-sale-audience-row">
+                  <span className="gift-sale-step-pill">01&nbsp;&nbsp;|&nbsp;&nbsp;Для кого</span>
+                  <div
+                    className="gift-sale-audience-tabs"
+                    role="group"
+                    aria-label="Для кого сертификат"
+                  >
+                    <button
+                      type="button"
+                      className={audience === 'FOR_HER' ? 'is-selected' : ''}
+                      onClick={() => selectAudience('FOR_HER')}
                     >
-                      <input
-                        type="radio"
-                        name="denomination"
-                        value={denomination.id}
-                        checked={denomination.id === denominationId}
-                        onChange={() => setDenominationId(denomination.id)}
-                      />
-                      <strong>{rubles(denomination.amountMinor)}</strong>
-                    </label>
-                  ))}
+                      Для неё
+                    </button>
+                    <button
+                      type="button"
+                      className={audience === 'FOR_HIM' ? 'is-selected' : ''}
+                      onClick={() => selectAudience('FOR_HIM')}
+                    >
+                      Для него
+                    </button>
+                  </div>
+                </div>
+
+                <div className="gift-sale-design-stage">
+                  {selectedDesign ? (
+                    <img src={selectedDesign.imageUrl} alt={selectedDesign.alt} />
+                  ) : null}
+                </div>
+
+                <footer className="gift-sale-builder-footer">
+                  <div className="gift-sale-design-picker" id="gift-design-step">
+                    <span className="gift-sale-step-pill">02&nbsp;&nbsp;|&nbsp;&nbsp;Дизайн</span>
+                    <div className="gift-sale-designs">
+                      {visibleDesigns.map((design) => (
+                        <label
+                          className={design.id === designId ? 'is-selected' : ''}
+                          key={design.id}
+                        >
+                          <input
+                            type="radio"
+                            name="design"
+                            value={design.id}
+                            checked={design.id === designId}
+                            onChange={() => setDesignId(design.id)}
+                          />
+                          <img src={design.imageUrl} alt={design.alt} />
+                          <span className="sr-only">{design.title}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="gift-sale-denomination-picker">
+                    <span className="gift-sale-step-pill">03&nbsp;&nbsp;|&nbsp;&nbsp;Номинал</span>
+                    <div className="gift-sale-denominations">
+                      {catalog.denominations.map((denomination) => (
+                        <label
+                          className={denomination.id === denominationId ? 'is-selected' : ''}
+                          key={denomination.id}
+                        >
+                          <input
+                            type="radio"
+                            name="denomination"
+                            value={denomination.id}
+                            checked={denomination.id === denominationId}
+                            onChange={() => setDenominationId(denomination.id)}
+                          />
+                          <strong>{rubles(denomination.amountMinor)}</strong>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <GiftCardNominalStep
+                    denominations={catalog.denominations}
+                    value={denominationId || null}
+                    onChange={setDenominationId}
+                  />
+                </footer>
+              </section>
+            )}
+
+            <section className="gift-sale-section gift-sale-checkout" id="gift-checkout-step">
+              <div className="gift-sale-section-title">
+                <span>04</span>
+                <div>
+                  <small>Финальный шаг</small>
+                  <h2>Оформление карты</h2>
+                  <p>Укажите получателя — адреса защищены и не попадают в события или логи.</p>
                 </div>
               </div>
-              <GiftCardNominalStep
-                denominations={catalog.denominations}
-                value={denominationId || null}
-                onChange={setDenominationId}
-              />
-            </footer>
-          </section>
-
-          <section className="gift-sale-section gift-sale-checkout" id="gift-checkout-step">
-            <div className="gift-sale-section-title">
-              <span>04</span>
-              <div>
-                <small>Финальный шаг</small>
-                <h2>Оформление карты</h2>
-                <p>Укажите получателя — адреса защищены и не попадают в события или логи.</p>
-              </div>
-            </div>
-            <div className="gift-sale-fields">
-              <label>
-                Ваша почта
-                <input
-                  type="email"
-                  required
-                  value={buyerEmail}
-                  onChange={(event) => setBuyerEmail(event.target.value)}
-                  placeholder="buyer@example.ru"
-                />
-              </label>
-              <label>
-                Имя получателя
-                <input
-                  required
-                  maxLength={120}
-                  value={recipientName}
-                  onChange={(event) => setRecipientName(event.target.value)}
-                />
-              </label>
-              <label>
-                Почта получателя
-                <input
-                  type="email"
-                  required
-                  value={recipientEmail}
-                  onChange={(event) => setRecipientEmail(event.target.value)}
-                  placeholder="recipient@example.ru"
-                />
-              </label>
-              {catalog.flowSteps.includes('MESSAGE') ? (
-                <label className="gift-sale-wide">
-                  Поздравление
-                  <textarea
-                    maxLength={500}
-                    value={message}
-                    onChange={(event) => setMessage(event.target.value)}
+              <div className="gift-sale-fields">
+                <label>
+                  Ваша почта
+                  <input
+                    type="email"
+                    required
+                    value={buyerEmail}
+                    onChange={(event) => setBuyerEmail(event.target.value)}
+                    placeholder="buyer@example.ru"
                   />
                 </label>
-              ) : null}
-              {catalog.flowSteps.includes('DELIVERY') && catalog.policy.scheduledDeliveryEnabled ? (
-                <>
-                  <label>
-                    Доставка
-                    <select
-                      value={deliveryMode}
-                      onChange={(event) => {
-                        const next = event.target.value as 'IMMEDIATE' | 'SCHEDULED';
-                        setDeliveryMode(next);
-                        if (next === 'IMMEDIATE') setScheduledFor('');
-                      }}
-                    >
-                      <option value="IMMEDIATE">Сразу после выпуска</option>
-                      <option value="SCHEDULED">В выбранное время</option>
-                    </select>
+                <label>
+                  Имя получателя
+                  <input
+                    required
+                    maxLength={120}
+                    value={recipientName}
+                    onChange={(event) => setRecipientName(event.target.value)}
+                  />
+                </label>
+                <label>
+                  Почта получателя
+                  <input
+                    type="email"
+                    required
+                    value={recipientEmail}
+                    onChange={(event) => setRecipientEmail(event.target.value)}
+                    placeholder="recipient@example.ru"
+                  />
+                </label>
+                {catalog.flowSteps.includes('MESSAGE') ? (
+                  <label className="gift-sale-wide">
+                    Поздравление
+                    <textarea
+                      maxLength={500}
+                      value={message}
+                      onChange={(event) => setMessage(event.target.value)}
+                    />
                   </label>
-                  {deliveryMode === 'SCHEDULED' ? (
+                ) : null}
+                {catalog.flowSteps.includes('DELIVERY') &&
+                catalog.policy.scheduledDeliveryEnabled ? (
+                  <>
                     <label>
-                      Дата и время
-                      <input
-                        type="datetime-local"
-                        required
-                        value={scheduledFor}
-                        onChange={(event) => setScheduledFor(event.target.value)}
-                      />
+                      Доставка
+                      <select
+                        value={deliveryMode}
+                        onChange={(event) => {
+                          const next = event.target.value as 'IMMEDIATE' | 'SCHEDULED';
+                          setDeliveryMode(next);
+                          if (next === 'IMMEDIATE') setScheduledFor('');
+                        }}
+                      >
+                        <option value="IMMEDIATE">Сразу после выпуска</option>
+                        <option value="SCHEDULED">В выбранное время</option>
+                      </select>
                     </label>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-          </section>
+                    {deliveryMode === 'SCHEDULED' ? (
+                      <label>
+                        Дата и время
+                        <input
+                          type="datetime-local"
+                          required
+                          value={scheduledFor}
+                          onChange={(event) => setScheduledFor(event.target.value)}
+                        />
+                      </label>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </section>
 
-          <aside className="gift-sale-summary" aria-label="Ваш выбор">
-            {selectedDesign ? (
-              <div className="gift-sale-summary-card">
-                <img
-                  src={selectedDesign.imageUrl}
-                  alt={`${selectedDesign.alt}. Номинал ${
-                    selectedDenomination ? rubles(selectedDenomination.amountMinor) : 'не выбран'
-                  }`}
-                />
-                <strong className="gift-sale-summary-card-amount" aria-hidden="true">
+            {popup ? null : (
+              <aside className="gift-sale-summary" aria-label="Ваш выбор">
+                {selectedDesign ? (
+                  <div className="gift-sale-summary-card">
+                    <img
+                      src={selectedDesign.imageUrl}
+                      alt={`${selectedDesign.alt}. Номинал ${
+                        selectedDenomination
+                          ? rubles(selectedDenomination.amountMinor)
+                          : 'не выбран'
+                      }`}
+                    />
+                    <strong className="gift-sale-summary-card-amount" aria-hidden="true">
+                      {selectedDenomination ? rubles(selectedDenomination.amountMinor) : '—'}
+                    </strong>
+                  </div>
+                ) : null}
+                <div className="gift-sale-summary-copy">
+                  <small>Ваш выбор</small>
+                  <strong>{selectedDesign?.title ?? 'Дизайн'}</strong>
+                </div>
+                <strong className="gift-sale-summary-amount">
                   {selectedDenomination ? rubles(selectedDenomination.amountMinor) : '—'}
                 </strong>
+              </aside>
+            )}
+            {banks.length > 0 ? (
+              <div className="gift-sale-fields">
+                <label>
+                  Способ тестовой оплаты
+                  <select
+                    disabled={busy || Boolean(order)}
+                    value={bank ?? ''}
+                    onChange={(event) => {
+                      const selected = banks.find((provider) => provider === event.target.value);
+                      setBank(selected);
+                    }}
+                  >
+                    <option value="">Симулятор PadlHub</option>
+                    {banks.map((provider) => (
+                      <option value={provider} key={provider}>
+                        {testBankLabels[provider]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
             ) : null}
-            <div className="gift-sale-summary-copy">
-              <small>Ваш выбор</small>
-              <strong>{selectedDesign?.title ?? 'Дизайн'}</strong>
-            </div>
-            <strong className="gift-sale-summary-amount">
-              {selectedDenomination ? rubles(selectedDenomination.amountMinor) : '—'}
-            </strong>
-          </aside>
-          {banks.length > 0 ? (
-            <div className="gift-sale-fields">
-              <label>
-                Способ тестовой оплаты
-                <select
-                  disabled={busy || Boolean(order)}
-                  value={bank ?? ''}
-                  onChange={(event) => {
-                    const selected = banks.find((provider) => provider === event.target.value);
-                    setBank(selected);
-                  }}
-                >
-                  <option value="">Симулятор PadlHub</option>
-                  {banks.map((provider) => (
-                    <option value={provider} key={provider}>
-                      {testBankLabels[provider]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          ) : null}
-          <label className="gift-sale-terms">
-            <input
-              type="checkbox"
-              checked={termsAccepted}
-              onChange={(event) => setTermsAccepted(event.target.checked)}
-            />
-            <span>Принимаю условия тестового оформления и обработку данных заказа.</span>
-          </label>
-          {error ? (
-            <p className="gift-sale-error" role="alert">
-              {error}
+            <label className="gift-sale-terms">
+              <input
+                type="checkbox"
+                checked={termsAccepted}
+                onChange={(event) => setTermsAccepted(event.target.checked)}
+              />
+              <span>Принимаю условия тестового оформления и обработку данных заказа.</span>
+            </label>
+            {error ? (
+              <p className="gift-sale-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            {popup ? null : paymentAction}
+            <p className="gift-sale-sandbox-note">
+              {bank
+                ? 'На странице банка используйте только тестовую карту. '
+                : 'Используется симулятор оплаты. '}
+              После подтверждения появится PDF. Письмо в тестовом контуре не отправляется.
             </p>
-          ) : null}
-          {payment && order ? (
-            <section className="gift-sale-ready" role="status">
-              <div>
-                <small>Заказ {order.orderNumber}</small>
-                <strong>Сумма подтверждена сервером: {rubles(order.amountMinor)}</strong>
+          </CheckoutBody>
+          {popup ? (
+            <footer className="gift-sale-popup-footer">
+              <div className="gift-sale-popup-total" aria-live="polite">
+                <small>К оплате</small>
+                <strong>{amountMinor === undefined ? '—' : rubles(amountMinor)}</strong>
               </div>
-              <a href={payment.nextAction.url}>Перейти к тестовой оплате</a>
-            </section>
-          ) : (
-            <button type="submit" disabled={busy || !termsAccepted}>
-              {busy
-                ? 'Готовим оплату…'
-                : order
-                  ? 'Проверить ссылку на оплату'
-                  : 'Оформить тестовый заказ'}
-            </button>
-          )}
-          <p className="gift-sale-sandbox-note">
-            {bank
-              ? 'На странице банка используйте только тестовую карту. '
-              : 'Используется симулятор оплаты. '}
-            После подтверждения появится PDF. Письмо в тестовом контуре не отправляется.
-          </p>
+              {paymentAction}
+            </footer>
+          ) : null}
         </form>
       </Checkout>
     </main>
