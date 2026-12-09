@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGiftCertificateCatalogRepository } from './gift-certificate-repository.js';
+import { createGiftCertificateSaleRepository } from './gift-certificate-sale-repository.js';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const actorUserId = '22222222-2222-4222-8222-222222222222';
@@ -146,3 +147,61 @@ describe('gift certificate catalog repository', () => {
     expect(connect).not.toHaveBeenCalled();
   });
 });
+
+it.each([false, true])(
+  'returns the public design for a stored order with coordinates present = %s',
+  async (hasCoordinates) => {
+    const orderId = '66666666-6666-4666-8666-666666666666';
+    const {
+      key,
+      title,
+      imageUrl,
+      alt,
+      codeXPercent,
+      codeYPercent,
+      amountXPercent,
+      amountYPercent,
+    } = catalog.designs[0]!;
+    const design = { key, title, imageUrl, alt };
+    const designSnapshot = hasCoordinates
+      ? { ...design, codeXPercent, codeYPercent, amountXPercent, amountYPercent }
+      : design;
+    const client = {
+      query: vi.fn((sql: string) =>
+        Promise.resolve({
+          rows: sql.includes('from gift_certificates.orders o')
+            ? [
+                {
+                  id: orderId,
+                  order_number: 'GC-VERIFY000001',
+                  sales_channel: 'PUBLIC_WEB',
+                  status: 'PAYMENT_PENDING',
+                  revision: 1,
+                  catalog_id: catalogId,
+                  catalog_number: 1,
+                  design_id: designId,
+                  design_snapshot: designSnapshot,
+                  policy_snapshot: catalog.policy,
+                  amount_minor: 500000,
+                  currency: 'RUB',
+                  buyer_email: 'buyer@example.test',
+                  recipient_name: 'Test',
+                  recipient_email: 'recipient@example.test',
+                  delivery_mode: 'IMMEDIATE',
+                  scheduled_for: null,
+                  created_at: now,
+                  paid_at: null,
+                },
+              ]
+            : [],
+        }),
+      ),
+      release: vi.fn(),
+    };
+    const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
+    const order = await createGiftCertificateSaleRepository(pool).getOrder(tenantId, orderId, {
+      purchaseSessionHash: '0'.repeat(64),
+    });
+    expect(order?.design).toEqual({ id: designId, ...design });
+  },
+);
