@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { GiftCertificateCheckRepository } from '@phub/database';
-import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 
 import { sendApiError } from '../http-errors.js';

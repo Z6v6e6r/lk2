@@ -12,20 +12,29 @@ const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKe
   format: 'pem',
 });
 
+function fetchUrl(input: Parameters<typeof fetch>[0]): URL {
+  if (input instanceof URL) return input;
+  return new URL(typeof input === 'string' ? input : input.url);
+}
+
+function respond(body: unknown, status = 200): Promise<Response> {
+  return Promise.resolve(Response.json(body, { status }));
+}
+
 function setup(sheetStatus = 200, category = '9') {
-  const fetchRequest = vi.fn<typeof fetch>(async (input, init) => {
-    const url = new URL(String(input));
+  const fetchRequest = vi.fn<typeof fetch>((input, init) => {
+    const url = fetchUrl(input);
     if (url.hostname === 'oauth2.googleapis.com') {
       const assertion = (init?.body as URLSearchParams).get('assertion') as string;
       expect(decodeJwt(assertion).scope).toBe(
         'https://www.googleapis.com/auth/spreadsheets.readonly',
       );
-      return Response.json({ access_token: 'synthetic-oauth-token', expires_in: 3600 });
+      return respond({ access_token: 'synthetic-oauth-token', expires_in: 3600 });
     }
     if (url.hostname === 'sheets.googleapis.com') {
       expect(url.searchParams.getAll('ranges')).toHaveLength(10);
       expect(init?.headers).toEqual({ Authorization: 'Bearer synthetic-oauth-token' });
-      return Response.json(
+      return respond(
         {
           valueRanges: [
             {
@@ -40,13 +49,13 @@ function setup(sheetStatus = 200, category = '9') {
             ...Array.from({ length: 8 }, () => ({})),
           ],
         },
-        { status: sheetStatus },
+        sheetStatus,
       );
     }
     const id = url.searchParams.get('id');
     if (url.pathname.endsWith('/crm.deal.get')) {
       expect(id === '11' || id === '12').toBe(true);
-      return Response.json({
+      return respond({
         result: {
           ID: id,
           CONTACT_ID: '21',
@@ -59,7 +68,7 @@ function setup(sheetStatus = 200, category = '9') {
     }
     expect(url.pathname.endsWith('/crm.contact.get')).toBe(true);
     expect(id).toBe('21');
-    return Response.json({
+    return respond({
       result: {
         ID: '21',
         EMAIL: [{ VALUE: 'buyer@example.test' }],
@@ -73,10 +82,8 @@ function setup(sheetStatus = 200, category = '9') {
     serviceAccountFile: '/unused',
     bitrixWebhookBase: 'https://example.bitrix24.ru/rest/1/synthetic/',
     bitrixCategoryIds: ['9'],
-    loadServiceAccount: async () => ({
-      client_email: 'sheets@example.test',
-      private_key: privateKey,
-    }),
+    loadServiceAccount: () =>
+      Promise.resolve({ client_email: 'sheets@example.test', private_key: privateKey }),
     fetch: fetchRequest,
   });
   return { source, fetchRequest };
@@ -115,8 +122,8 @@ describe('lookup of old certificates from the registry', () => {
   it('does not request contact details for a deal outside the configured certificate CRM funnel', async () => {
     const { source, fetchRequest } = setup(200, '10');
     expect(await source.lookup(tenantId, code)).toBeNull();
-    expect(fetchRequest.mock.calls.some(([url]) => String(url).includes('crm.contact.get'))).toBe(
-      false,
-    );
+    expect(
+      fetchRequest.mock.calls.some(([url]) => fetchUrl(url).pathname.endsWith('/crm.contact.get')),
+    ).toBe(false);
   });
 });
