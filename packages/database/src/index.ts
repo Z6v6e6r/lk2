@@ -30,6 +30,7 @@ export * from './game-roster-repository.js';
 export * from './gift-certificate-repository.js';
 export * from './gift-certificate-media-repository.js';
 export * from './gift-certificate-sale-repository.js';
+export * from './gift-certificate-analytics-repository.js';
 export * from './gift-certificate-issuance-repository.js';
 export * from './legacy-game-import-repository.js';
 export * from './legacy-viewer-identity-repository.js';

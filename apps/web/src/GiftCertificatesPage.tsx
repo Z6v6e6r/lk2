@@ -16,9 +16,11 @@ import heartCoinSideUrl from './assets/gift-certificates/heart-coin-side.webp';
 import { GiftCardNominalStep } from './GiftCardNominalStep.js';
 
 export interface GiftCertificateSaleGateway {
+  readonly recordOpening?: ((designId: string, openingId: string) => Promise<void>) | undefined;
   readonly getCatalog: () => Promise<PublicGiftCertificateCatalog>;
   readonly createOrder: (
     input: CreateGiftCertificateOrderRequest,
+    analyticsOpeningId?: string,
   ) => Promise<GiftCertificateOrderCommandResult>;
   readonly createPayment: (
     orderId: string,
@@ -126,7 +128,9 @@ export function GiftCertificatesPage(props: {
     !returnOrderId &&
     (props.standalone || query?.get('popup') === '1');
   const requestedDesignKey = popup ? query?.get('design') : null;
-  const { getCatalog, getOrder, getBankTestProviders, reconcileBankTest } = props.gateway;
+  const { getCatalog, getOrder, getBankTestProviders, reconcileBankTest, recordOpening } =
+    props.gateway;
+  const openings = useRef(new Map<string, string>());
   const bankReturn = query?.get('bankTest') === '1';
   const [banks, setBanks] = useState<readonly GiftCertificateBankTestProvider[]>([]);
   const [bank, setBank] = useState<GiftCertificateBankTestProvider>();
@@ -260,6 +264,16 @@ export function GiftCertificatesPage(props: {
     () => catalog?.designs.find((design) => design.id === designId),
     [catalog, designId],
   );
+  useEffect(() => {
+    if (returnOrderId || !selectedDesign || !recordOpening || !globalThis.crypto?.randomUUID)
+      return;
+    if (openings.current.has(selectedDesign.id)) return;
+    const openingId = globalThis.crypto.randomUUID();
+    openings.current.set(selectedDesign.id, openingId);
+    // Telemetry is best effort. It must not delay checkout or be retried by a React remount.
+    void recordOpening(selectedDesign.id, openingId).catch(() => undefined);
+  }, [recordOpening, returnOrderId, selectedDesign]);
+
   const selectedDenomination = useMemo(
     () => catalog?.denominations.find((item) => item.id === denominationId),
     [catalog, denominationId],
@@ -291,21 +305,24 @@ export function GiftCertificatesPage(props: {
     try {
       const created =
         order ??
-        (await props.gateway.createOrder({
-          catalogId: catalog.id,
-          designId,
-          denominationId,
-          buyerEmail,
-          recipientName,
-          recipientEmail,
-          message: message.trim() || null,
-          deliveryMode,
-          scheduledFor:
-            deliveryMode === 'SCHEDULED' && scheduledFor
-              ? new Date(scheduledFor).toISOString()
-              : null,
-          termsAccepted: true,
-        }));
+        (await props.gateway.createOrder(
+          {
+            catalogId: catalog.id,
+            designId,
+            denominationId,
+            buyerEmail,
+            recipientName,
+            recipientEmail,
+            message: message.trim() || null,
+            deliveryMode,
+            scheduledFor:
+              deliveryMode === 'SCHEDULED' && scheduledFor
+                ? new Date(scheduledFor).toISOString()
+                : null,
+            termsAccepted: true,
+          },
+          openings.current.get(designId),
+        ));
       setOrder(created);
       setPayment(await props.gateway.createPayment(created.id, bank));
     } catch (cause) {

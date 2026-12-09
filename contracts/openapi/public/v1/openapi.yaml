@@ -174,6 +174,39 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/NotFound
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/gift-certificate-openings:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    post:
+      tags: [gift-certificates]
+      operationId: recordGiftCertificateOpening
+      summary: Record an anonymous checkout opening for a published gift design
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [openingId, designId]
+              properties:
+                openingId:
+                  type: string
+                  format: uuid
+                  description: Random version 4 UUID reused for repeats of the same opening.
+                designId:
+                  type: string
+                  format: uuid
+      responses:
+        '204':
+          description: The event was processed. Repeated and unavailable designs return the same response.
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/gift-certificate-orders:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -184,6 +217,12 @@ paths:
       summary: Create a guest order from one published catalog version
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - name: X-Gift-Certificate-Opening
+          in: header
+          description: Optional anonymous opening UUID for analytics attribution.
+          schema:
+            type: string
+            format: uuid
       requestBody:
         required: true
         content:

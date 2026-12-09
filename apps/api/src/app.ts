@@ -66,6 +66,7 @@ import type {
   GameRosterRepository,
   GameRepository,
   GameTestCourtRepository,
+  GiftCertificateAnalyticsRepository,
   GiftCertificateCatalogRepository,
   GiftCertificateIssuanceRepository,
   GiftCertificateMediaRepository,
@@ -401,6 +402,7 @@ export interface BuildAppOptions {
   readonly organizerProfileLookup?: OrganizerLookupOptions;
   readonly participationCommandRepository?: ParticipationCommandRepository;
   readonly locationMediaRepository?: LocationMediaRepository;
+  readonly giftCertificateAnalyticsRepository?: GiftCertificateAnalyticsRepository;
   readonly giftCertificateCatalogRepository?: GiftCertificateCatalogRepository;
   readonly giftCertificateMediaRepository?: GiftCertificateMediaRepository;
   readonly giftCertificateSaleRepository?: GiftCertificateSaleRepository;
@@ -1132,6 +1134,7 @@ export async function buildApp(options: BuildAppOptions) {
       'X-App-Version',
       'X-Correlation-ID',
       'X-Profile-Photo-Grant',
+      'X-Gift-Certificate-Opening',
       'X-Session-Intent',
     ],
     exposedHeaders: ['Retry-After', 'X-Correlation-ID'],
@@ -1918,6 +1921,9 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.giftCertificateCatalogRepository
       ? { repository: options.giftCertificateCatalogRepository }
       : {}),
+    ...(options.giftCertificateAnalyticsRepository
+      ? { analyticsRepository: options.giftCertificateAnalyticsRepository }
+      : {}),
     authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
     commandHandlers: [authenticateAdmin, resolveTenant, requireIdempotencyKey],
   });
@@ -1952,6 +1958,9 @@ export async function buildApp(options: BuildAppOptions) {
   registerGiftCertificateRoutes(app as unknown as FastifyInstance, {
     ...(options.giftCertificateCatalogRepository
       ? { repository: options.giftCertificateCatalogRepository }
+      : {}),
+    ...(options.giftCertificateAnalyticsRepository
+      ? { analyticsRepository: options.giftCertificateAnalyticsRepository }
       : {}),
     publicTenantHandlers: [resolvePublicTenant],
     authenticatedTenantHandlers: [authenticate, resolveTenant],
