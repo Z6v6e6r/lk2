@@ -79,7 +79,7 @@ async function token(
 
 function repository() {
   const saveDraft = vi
-    .fn()
+    .fn<GiftCertificateCatalogRepository['saveDraft']>()
     .mockResolvedValue({ outcome: 'applied', catalog: draft, replayed: false });
   return {
     value: {
@@ -223,9 +223,11 @@ describe('gift certificate catalog admin routes', () => {
         tenantId,
         actorUserId: userId,
         expectedRevision: null,
-        catalog: expect.objectContaining({ codeFormat: { prefix: 'PhuB' } }),
       }),
     );
+    expect(giftRepository.saveDraft.mock.calls[0]?.[0].catalog.codeFormat).toEqual({
+      prefix: 'PhuB',
+    });
   });
 
   it('does not let catalog managers publish without the publish permission', async () => {
