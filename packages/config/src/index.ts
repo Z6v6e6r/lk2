@@ -125,6 +125,8 @@ const environmentSchema = z.object({
    */
   CUP_ADMIN_DELEGATION_ENABLED: booleanFromEnvironment,
   CUP_ADMIN_DELEGATION_TOKEN: z.string().min(32).optional(),
+  // Separate credential for the four certificate-catalog routes. Unset keeps gift delegation off.
+  CUP_GIFT_CATALOG_DELEGATION_TOKEN: z.string().trim().min(32).optional(),
   CUP_ADMIN_DELEGATION_ACTOR_ID: z.string().uuid().optional(),
   CUP_ADMIN_DELEGATION_TENANT_KEYS: z.string().default(''),
   /**
@@ -989,6 +991,14 @@ export function loadConfig(
     // silently answers 401 to the only operator console, or accepts an unscoped credential.
     if (!parsed.data.CUP_ADMIN_DELEGATION_TOKEN?.trim()) {
       throw new Error('CUP_ADMIN_DELEGATION_ENABLED requires CUP_ADMIN_DELEGATION_TOKEN');
+    }
+    if (
+      parsed.data.CUP_GIFT_CATALOG_DELEGATION_TOKEN ===
+      parsed.data.CUP_ADMIN_DELEGATION_TOKEN?.trim()
+    ) {
+      throw new Error(
+        'CUP_GIFT_CATALOG_DELEGATION_TOKEN must differ from CUP_ADMIN_DELEGATION_TOKEN',
+      );
     }
     if (!parsed.data.CUP_ADMIN_DELEGATION_ACTOR_ID) {
       throw new Error('CUP_ADMIN_DELEGATION_ENABLED requires CUP_ADMIN_DELEGATION_ACTOR_ID');

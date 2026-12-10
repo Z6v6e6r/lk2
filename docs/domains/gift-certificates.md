@@ -44,6 +44,25 @@ Commands require the `cup-admin` platform, an admin role, the corresponding
 revision. They emit `gift.catalog.draft_saved.v1` or `gift.catalog.published.v1` through the
 transactional outbox and write an audit entry in the same transaction.
 
+The embedded ЦУП editor uses its existing console session. ЦУП checks tenant-wide
+`gift-certificates:read`, `gift-certificates:manage` or `gift-certificates:publish` before forwarding
+the corresponding catalog or media operation. The two write permissions also permit catalog reads.
+The browser sends only same-origin requests to ЦУП and receives no PadlHub admin credential.
+
+LK2 accepts a short-lived, request-bound assertion on the three catalog admin routes and the media
+upload route. It uses the configured single tenant and `CUP_ADMIN_DELEGATION_ACTOR_ID` integration
+actor. Write events in the ЦУП audit log identify the signed-in operator. Match their correlation IDs
+to the LK2 audit trail. Clients with existing PadlHub admin JWTs can still use the admin API.
+
+For rollout, deploy LK2 support first. For an already configured `CUP_ADMIN_DELEGATION_ENABLED`
+tenant, provision a separate `CUP_GIFT_CATALOG_DELEGATION_TOKEN` in LK2 and the same value as
+`PADLHUB_GIFT_CATALOG_DELEGATION_TOKEN` in ЦУП before switching the console. Verify that the
+configured integration actor exists in that tenant before testing writes. With the new credential
+absent, LK2 rejects gift delegation and continues accepting existing admin JWTs. To roll back the
+console, restore its previous artifact before disabling gift delegation in LK2.
+Timeweb activation requires a release environment contract that admits the new API variable. The
+pinned CUP Support contract is tied to its historical rollout.
+
 Sale-surface reads:
 
 - `GET /public/api/v1/{tenantKey}/gift-certificate-catalog`
