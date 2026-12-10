@@ -16,7 +16,7 @@ tags:
   - name: Locations
     description: Tenant-scoped editorial profiles for PadlHub public locations.
   - name: GiftCertificates
-    description: Versioned gift certificate catalog management for authorized CUP staff.
+    description: Gift certificate catalog management and issued certificate lookup for authorized CUP staff.
   - name: Communities
     description: Bounded CUP review of canonical community JOIN and REJOIN requests.
   - name: ChatModeration
@@ -1233,6 +1233,54 @@ paths:
         '401':
           $ref: '#/components/responses/ApiError'
         '403':
+          $ref: '#/components/responses/ApiError'
+        '503':
+          $ref: '#/components/responses/ApiError'
+  /admin/api/v1/{tenantKey}/gift-certificates/lookup:
+    post:
+      tags: [GiftCertificates]
+      operationId: lookupAdminIssuedGiftCertificates
+      summary: Find an issued certificate by its complete activation code
+      description: Requires the `gift_certificates.issued.read` permission and the CUP client.
+      parameters:
+        - $ref: '#/components/parameters/TenantKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  maxLength: 40
+      responses:
+        '200':
+          description: Matching certificates in the selected tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [certificates]
+                properties:
+                  certificates:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GiftCertificateAdminLookupItem'
+        '400':
+          $ref: '#/components/responses/ApiError'
+        '401':
+          $ref: '#/components/responses/ApiError'
+        '403':
+          $ref: '#/components/responses/ApiError'
+        '429':
           $ref: '#/components/responses/ApiError'
         '503':
           $ref: '#/components/responses/ApiError'
@@ -3021,6 +3069,46 @@ components:
         retentionUntil:
           type: [string, 'null']
           format: date-time
+    GiftCertificateAdminLookupItem:
+      type: object
+      required:
+        [
+          certificateNumber,
+          amountMinor,
+          buyerEmail,
+          recipientEmail,
+          validUntil,
+          activationDeadlineAt,
+          validityDays,
+          status,
+        ]
+      properties:
+        certificateNumber:
+          type: [string, 'null']
+        amountMinor:
+          type: integer
+          minimum: 1
+          description: Certificate denomination or legacy Bitrix deal amount in kopecks
+        buyerEmail:
+          type: [string, 'null']
+          format: email
+        buyerPhone:
+          type: [string, 'null']
+        recipientEmail:
+          type: [string, 'null']
+          format: email
+        validUntil:
+          type: [string, 'null']
+          format: date-time
+        activationDeadlineAt:
+          type: [string, 'null']
+          format: date-time
+        validityDays:
+          type: [integer, 'null']
+          minimum: 1
+        status:
+          type: string
+          enum: [NOT_ACTIVATED, EXPIRED, VOIDED, LEGACY_MARK_RECORDED, LEGACY_MARK_MISSING]
     GiftCertificateCatalogStatus:
       type: string
       enum: [DRAFT, PUBLISHED, ARCHIVED]

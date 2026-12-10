@@ -45,6 +45,7 @@ import {
   createGameTestCourtRepository,
   createGameResultRepository,
   createGiftCertificateCatalogRepository,
+  createGiftCertificateCheckRepository,
   createGiftCertificateIssuanceRepository,
   createGiftCertificateMediaRepository,
   createGiftCertificateSaleRepository,
@@ -143,6 +144,7 @@ import type { EventCatalogItem } from './bookings/booking-recommendation-routes.
 import { getViewerGameCardBatch, listViewerGameCards } from './games/game-card-queries.js';
 import { CupLegacyLkIdentityVerifier } from './games/legacy-lk-identity-verifier.js';
 import { S3GiftCertificateMediaStore } from './gift-certificates/gift-certificate-media-store.js';
+import { createLegacyGiftCertificateSource } from './admin/gift-certificate-legacy-source.js';
 import { S3GiftCertificateArtifactReadStore } from './gift-certificates/gift-certificate-artifact-store.js';
 import { S3LocationMediaStore } from './locations/location-media-store.js';
 import { S3ProfilePhotoMediaStore } from './profile/profile-photo-media-store.js';
@@ -1360,6 +1362,25 @@ const app = await buildApp({
   participationCommandRepository,
   locationMediaRepository: createLocationMediaRepository(pool),
   giftCertificateCatalogRepository: createGiftCertificateCatalogRepository(pool),
+  ...(config.GIFT_CERTIFICATE_LEGACY_TENANT_ID &&
+  config.GIFT_CERTIFICATE_LEGACY_SHEET_ID &&
+  config.GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE &&
+  config.GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE &&
+  config.GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS
+    ? {
+        legacyGiftCertificateSource: createLegacyGiftCertificateSource({
+          tenantId: config.GIFT_CERTIFICATE_LEGACY_TENANT_ID,
+          spreadsheetId: config.GIFT_CERTIFICATE_LEGACY_SHEET_ID,
+          serviceAccountFile: config.GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE,
+          bitrixWebhookBase: config.GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE,
+          bitrixCategoryIds: config.GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS.split(','),
+          onUnavailable: () => logger.warn('Legacy gift certificate registry unavailable'),
+        }),
+      }
+    : {}),
+  ...(config.GIFT_CERTIFICATE_ISSUANCE_ENABLED
+    ? { giftCertificateCheckRepository: createGiftCertificateCheckRepository(pool) }
+    : {}),
   giftCertificateMediaRepository: createGiftCertificateMediaRepository(pool),
   giftCertificateSaleRepository: createGiftCertificateSaleRepository(pool),
   giftCertificateAnalyticsRepository: createGiftCertificateAnalyticsRepository(pool),

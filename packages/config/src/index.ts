@@ -15,6 +15,10 @@ const booleanFromEnvironmentDefaultTrue = z
   .transform((value) => value === 'true');
 const pkcs8PrivateKeyHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 
+export const giftCertificateLegacyBitrixWebhookBaseSchema = z
+  .string()
+  .regex(/^https:\/\/[a-z\d][a-z\d-]*\.bitrix24\.ru\/rest\/\d+\/[A-Za-z0-9_-]+\/$/i);
+
 const environmentSchema = z.object({
   APP_ENV: z.enum(['local', 'ci', 'staging', 'production']).default('local'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -636,6 +640,18 @@ const environmentSchema = z.object({
     .literal('/run/padlhub-gift-preview-bank.sock')
     .optional(),
   GIFT_CERTIFICATE_ISSUANCE_ENABLED: booleanFromEnvironment,
+  GIFT_CERTIFICATE_LEGACY_TENANT_ID: z.string().uuid().optional(),
+  GIFT_CERTIFICATE_LEGACY_SHEET_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{30,70}$/)
+    .optional(),
+  GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE:
+    giftCertificateLegacyBitrixWebhookBaseSchema.optional(),
+  GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS: z
+    .string()
+    .regex(/^\d{1,8}(?:,\d{1,8}){0,7}$/)
+    .optional(),
   GIFT_CERTIFICATE_ACTIVATION_HMAC_SECRET: z.string().min(32).optional(),
   GIFT_CERTIFICATE_ARTIFACT_STORAGE_TIMEOUT_MS: z.coerce
     .number()
@@ -1642,6 +1658,16 @@ export function loadConfig(
     throw new Error('GIFT_CERTIFICATE_PAYMENT_MODE=sandbox is allowed only in local or ci');
   }
   const bankTest = parsed.data;
+  const legacyGiftConfig = [
+    parsed.data.GIFT_CERTIFICATE_LEGACY_TENANT_ID,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_SHEET_ID,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS,
+  ];
+  if (legacyGiftConfig.some(Boolean) && !legacyGiftConfig.every(Boolean)) {
+    throw new Error('Incomplete legacy gift certificate source configuration');
+  }
   if (
     Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL) !==
       Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_PASSWORD) ||

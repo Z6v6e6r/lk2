@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { GiftCertificateCatalogRepository } from '@phub/database';
 import type { GiftCertificateCatalogView } from '@phub/gift-certificates';
 import { loadConfig } from '@phub/config';
@@ -95,6 +97,60 @@ afterEach(async () => {
 });
 
 describe('gift certificate catalog admin routes', () => {
+  it('uses the digest of the complete activation code and requires access to issued certificates', async () => {
+    const code = 'PHGC-ABCD-EF01-2345-6789-ABCD-EF01';
+    const certificate = {
+      certificateNumber: 'PH-GC-AB0123456789ABCD',
+      amountMinor: 750_000,
+      buyerEmail: 'buyer@example.test',
+      recipientEmail: 'recipient@example.test',
+      validUntil: null,
+      activationDeadlineAt: '2027-01-09T12:00:00.000Z',
+      validityDays: 365,
+      status: 'NOT_ACTIVATED',
+    };
+    const findByCodeDigest = vi.fn().mockResolvedValue(certificate);
+    const app = await buildApp({
+      config,
+      logger: createLogger('gift-check-admin-test', 'silent'),
+      pool: fakePool(),
+      giftCertificateCheckRepository: { findByCodeDigest },
+    });
+    apps.push(app);
+
+    async function lookup(input: string, sender: string | null, platform = 'cup-admin') {
+      return app.inject({
+        method: 'POST',
+        url: '/admin/api/v1/local-padel/gift-certificates/lookup',
+        headers: {
+          ...(sender ? { authorization: `Bearer ${sender}` } : {}),
+          'x-app-platform': platform,
+        },
+        payload: { code: input },
+      });
+    }
+
+    const reader = await token(['gift_certificates.issued.read']);
+    expect((await lookup(code, null)).statusCode).toBe(401);
+    expect((await lookup(code, await token(['gift_certificates.catalog.read']))).statusCode).toBe(
+      403,
+    );
+    expect((await lookup(code, reader, 'web')).statusCode).toBe(403);
+    expect((await lookup('PHGC-ABCD', reader)).statusCode).toBe(400);
+    expect(findByCodeDigest).not.toHaveBeenCalled();
+
+    const response = await lookup(` ${code.replaceAll('-', '').toLowerCase()} `, reader);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.json()).toEqual({ certificates: [certificate] });
+    expect(findByCodeDigest).toHaveBeenCalledWith(
+      tenantId,
+      createHash('sha256').update(code).digest('hex'),
+    );
+    findByCodeDigest.mockResolvedValueOnce(null);
+    expect((await lookup(code, reader)).json()).toEqual({ certificates: [] });
+  });
+
   it('saves an audited draft with a CUP token and idempotency key', async () => {
     const giftRepository = repository();
     const app = await buildApp({

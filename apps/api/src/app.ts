@@ -68,6 +68,7 @@ import type {
   GameTestCourtRepository,
   GiftCertificateAnalyticsRepository,
   GiftCertificateCatalogRepository,
+  GiftCertificateCheckRepository,
   GiftCertificateIssuanceRepository,
   GiftCertificateMediaRepository,
   GiftCertificateSaleRepository,
@@ -129,6 +130,8 @@ import { registerLocationAdminRoutes } from './admin/location-admin-routes.js';
 import { registerLevelEligibilityAdminRoutes } from './admin/level-eligibility-admin-routes.js';
 import { registerRulesRegistryAdminRoutes } from './admin/rules-registry-admin-routes.js';
 import { registerGiftCertificateAdminRoutes } from './admin/gift-certificate-admin-routes.js';
+import { registerGiftCertificateCheckRoutes } from './admin/gift-certificate-check-routes.js';
+import type { LegacyGiftCertificateSource } from './admin/gift-certificate-legacy-source.js';
 import { registerGiftCertificatePurchaseJournalRoutes } from './admin/gift-certificate-purchase-journal-routes.js';
 import { registerCommunityMembershipAdminRoutes } from './admin/community-membership-admin-routes.js';
 import { registerCommunityDirectInviteAdminRoutes } from './admin/community-direct-invite-admin-routes.js';
@@ -405,6 +408,8 @@ export interface BuildAppOptions {
   readonly locationMediaRepository?: LocationMediaRepository;
   readonly giftCertificateAnalyticsRepository?: GiftCertificateAnalyticsRepository;
   readonly giftCertificateCatalogRepository?: GiftCertificateCatalogRepository;
+  readonly giftCertificateCheckRepository?: GiftCertificateCheckRepository;
+  readonly legacyGiftCertificateSource?: LegacyGiftCertificateSource;
   readonly giftCertificateMediaRepository?: GiftCertificateMediaRepository;
   readonly giftCertificateSaleRepository?: GiftCertificateSaleRepository;
   readonly giftCertificateIssuanceRepository?: GiftCertificateIssuanceRepository;
@@ -1927,6 +1932,13 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
     commandHandlers: [authenticateAdmin, resolveTenant, requireIdempotencyKey],
+  });
+  registerGiftCertificateCheckRoutes(app as unknown as FastifyInstance, {
+    ...(options.giftCertificateCheckRepository
+      ? { repository: options.giftCertificateCheckRepository }
+      : {}),
+    ...(options.legacyGiftCertificateSource ? { legacy: options.legacyGiftCertificateSource } : {}),
+    authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
   });
   registerLocationRoutes(app as unknown as FastifyInstance, {
     ...(options.locationRepository ? { repository: options.locationRepository } : {}),
