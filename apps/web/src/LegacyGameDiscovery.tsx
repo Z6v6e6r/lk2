@@ -6,35 +6,74 @@ import {
 } from '@phub/api-sdk';
 
 import { GameTypeBadge } from './GameTypeBadge.js';
-import { recommendationLocalDateKey } from './useHomeDateRecommendations.js';
+type DiscoveryCard = LegacyGameDiscoveryPage['items'][number];
 
 const refreshIntervalMs = 30_000;
-const dateFormat = new Intl.DateTimeFormat('ru-RU', {
+const refreshTimeFormat = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Moscow',
-  day: 'numeric',
-  month: 'long',
+  dateStyle: 'short',
+  timeStyle: 'short',
 });
-const timeFormat = new Intl.DateTimeFormat('ru-RU', {
-  timeZone: 'Europe/Moscow',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
+const priceFormat = new Intl.NumberFormat('ru-RU', {
+  style: 'currency',
+  currency: 'RUB',
+  minimumFractionDigits: 0,
 });
+function dateKey(instant: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(instant);
+}
+
+function localTime(instant: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(instant);
+}
+
+function gameTime(game: DiscoveryCard): string {
+  const startsAt = new Date(game.startsAt);
+  const endsAt = new Date(game.endsAt);
+  const date = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: game.timeZone,
+    day: 'numeric',
+    month: 'long',
+  });
+  const endsDate =
+    dateKey(startsAt, game.timeZone) === dateKey(endsAt, game.timeZone)
+      ? ''
+      : `${date.format(endsAt)}, `;
+  const zone = game.timeZone === 'Europe/Moscow' ? 'МСК' : game.timeZone;
+  return `${date.format(startsAt)}, ${localTime(startsAt, game.timeZone)}–${endsDate}${localTime(endsAt, game.timeZone)} ${zone}`;
+}
+
 const unavailable: LegacyGameDiscoveryPage = {
   state: 'UNAVAILABLE',
   observedAt: null,
+  lastSuccessfulAt: null,
+  errorCode: null,
+  canonicalProjectionGaps: 0,
   items: [],
 };
 
 const disabled: LegacyGameDiscoveryPage = {
   state: 'DISABLED',
   observedAt: null,
+  lastSuccessfulAt: null,
+  errorCode: null,
+  canonicalProjectionGaps: 0,
   items: [],
 };
 
 interface LegacyGameDiscoveryProps {
   readonly load?: (() => Promise<LegacyGameDiscoveryPage>) | undefined;
   readonly localDate?: string | null;
+  readonly stationIds?: readonly string[];
+  readonly onStations?: (
+    stations: readonly { readonly id: string; readonly name: string }[],
+  ) => void;
+  readonly detailId?: string;
   readonly startsAfter?: string | undefined;
   readonly includeFull?: boolean;
   readonly upcomingOnly?: boolean;
@@ -46,9 +85,31 @@ export function LegacyGameDiscovery(props: LegacyGameDiscoveryProps): ReactNode 
   return props.load ? <LegacyGameDiscoveryFeed {...props} load={props.load} /> : props.fallback;
 }
 
+export function LegacyGameDiscoveryDetail(
+  props: Pick<LegacyGameDiscoveryProps, 'load'> & {
+    readonly id: string;
+  },
+): ReactNode {
+  return (
+    <main className="games-page games-page--detail legacy-game-discovery-detail">
+      <a className="legacy-game-discovery-detail__back" href="/games">
+        К событиям
+      </a>
+      <LegacyGameDiscovery
+        load={props.load}
+        detailId={props.id}
+        fallback={<p role="status">Игра больше недоступна.</p>}
+      />
+    </main>
+  );
+}
+
 function LegacyGameDiscoveryFeed({
   load,
   localDate,
+  stationIds,
+  onStations,
+  detailId,
   startsAfter,
   includeFull = true,
   upcomingOnly = false,
@@ -68,9 +129,16 @@ function LegacyGameDiscoveryFeed({
     let active = true;
     let refreshTimer: number | undefined;
     let expiryTimer: number | undefined;
+    let lastSuccessfulAt: string | null = null;
 
     function expire() {
-      if (active) setSnapshot({ load, page: unavailable, readAt: Date.now() });
+      if (active) {
+        setSnapshot({
+          load,
+          page: { ...unavailable, lastSuccessfulAt, errorCode: 'STALE' },
+          readAt: Date.now(),
+        });
+      }
     }
 
     async function refresh() {
@@ -81,21 +149,21 @@ function LegacyGameDiscoveryFeed({
         response =
           error instanceof ApiClientError && [401, 403, 404].includes(error.status)
             ? disabled
-            : unavailable;
+            : { ...unavailable, lastSuccessfulAt, errorCode: 'SOURCE_UNAVAILABLE' };
       }
       if (!active) return;
 
       window.clearTimeout(expiryTimer);
+      lastSuccessfulAt = response.lastSuccessfulAt;
       const readAt = Date.now();
       const age = readAt - Date.parse(response.observedAt ?? '');
-      if (
-        response.state === 'READY' &&
-        (!Number.isFinite(age) || age >= LEGACY_GAME_DISCOVERY_MAX_AGE_MS)
-      ) {
+      const hasSnapshot = response.state === 'READY' || response.state === 'PARTIAL';
+      if (hasSnapshot && (!Number.isFinite(age) || age >= LEGACY_GAME_DISCOVERY_MAX_AGE_MS)) {
         expire();
       } else {
         setSnapshot({ load, page: response, readAt });
-        if (response.state === 'READY') {
+        if (hasSnapshot) {
+          onStations?.(response.items.map((game) => ({ id: game.stationId, name: game.station })));
           expiryTimer = window.setTimeout(
             expire,
             LEGACY_GAME_DISCOVERY_MAX_AGE_MS - Math.max(0, age),
@@ -116,49 +184,73 @@ function LegacyGameDiscoveryFeed({
       window.clearTimeout(refreshTimer);
       window.clearTimeout(expiryTimer);
     };
-  }, [load]);
+  }, [load, onStations]);
 
-  if (!snapshot || snapshot.load !== load || snapshot.page.state === 'DISABLED') return fallback;
+  if (!snapshot || snapshot.load !== load)
+    return detailId ? <p role="status">Загружаем игру…</p> : null;
+  if (snapshot.page.state === 'DISABLED') return fallback;
   const { page, readAt } = snapshot;
-  if (page.state !== 'READY') {
+  if (page.state !== 'READY' && page.state !== 'PARTIAL') {
+    const incomplete = [
+      'SOURCE_LIMIT',
+      'SOURCE_INVALID',
+      'STATION_UNMAPPED',
+      'CANONICAL_LOOKUP',
+    ].some((code) => code === page.errorCode);
+    const lastSuccess = Date.parse(page.lastSuccessfulAt ?? '');
     return (
       <p className="legacy-game-discovery__status" role="status">
-        {page.state === 'SYNCING' ? 'Загружаем игры из ЛК1…' : 'Игры из ЛК1 временно недоступны.'}
+        {page.state === 'SYNCING'
+          ? 'Загружаем игры из ЛК1…'
+          : incomplete
+            ? 'Не удалось получить полный список игр из ЛК1.'
+            : 'Игры из ЛК1 временно недоступны.'}
+        {Number.isFinite(lastSuccess)
+          ? ` Последнее обновление ${refreshTimeFormat.format(lastSuccess)} МСК.`
+          : ''}
       </p>
     );
   }
 
   const items = page.items
     .filter((game) => {
+      if (detailId) return game.id === detailId;
       const startsAt = new Date(game.startsAt);
       const endsAt = Date.parse(game.endsAt);
       if (!Number.isFinite(+startsAt) || !Number.isFinite(endsAt)) return false;
-      if (upcomingOnly && (game.status !== 'SCHEDULED' || endsAt <= readAt)) return false;
-      if (localDate && recommendationLocalDateKey(startsAt) !== localDate) return false;
-      if (startsAfter && timeFormat.format(startsAt) < startsAfter) return false;
-      return includeFull || game.status === 'FINISHED' || game.participants.length < game.capacity;
+      if (upcomingOnly && (game.status !== 'SCHEDULED' || +startsAt < readAt)) return false;
+      if (localDate && dateKey(startsAt, game.timeZone) !== localDate) return false;
+      if (stationIds?.length && !stationIds.includes(game.stationId)) return false;
+      if (startsAfter && localTime(startsAt, game.timeZone) < startsAfter) return false;
+      return includeFull || game.status === 'FINISHED' || game.freePlaces !== 0;
     })
     .slice(0, limit);
-  if (!items.length) return fallback;
+  const partial =
+    page.state === 'PARTIAL' ? (
+      <p className="legacy-game-discovery__status" role="status">
+        Часть игр ещё обновляется.
+      </p>
+    ) : null;
+  if (!items.length) return partial ?? fallback;
 
   return (
-    <section className="legacy-game-discovery" aria-labelledby={titleId}>
-      <h2 id={titleId}>Игры из ЛК1</h2>
+    <section
+      className="legacy-game-discovery"
+      aria-labelledby={detailId ? undefined : titleId}
+      aria-label={detailId ? 'Карточка игры' : undefined}
+    >
+      {detailId ? null : <h2 id={titleId}>Игры из ЛК1</h2>}
+      {partial}
       {items.map((game) => (
         <article className="game-card legacy-game-discovery__card" key={game.id}>
           <div className="game-card__heading">
             <GameTypeBadge type={game.kind === 'RATING' ? 'rating' : 'friendly'} />
-            <h3>{game.title}</h3>
+            {detailId ? <h1>{game.title}</h1> : <h3>{game.title}</h3>}
           </div>
           <div>
-            <time dateTime={game.startsAt}>
-              {dateFormat.format(new Date(game.startsAt))},{' '}
-              {timeFormat.format(new Date(game.startsAt))}–
-              {timeFormat.format(new Date(game.endsAt))} МСК
-            </time>
+            <time dateTime={game.startsAt}>{gameTime(game)}</time>
             <p>{game.court ? `${game.station} · ${game.court}` : game.station}</p>
           </div>
-          {game.participants.length > 0 ? <p>Состав · {game.participants.join(', ')}</p> : null}
           {game.status === 'FINISHED' ? (
             <p>
               {game.result
@@ -169,10 +261,28 @@ function LegacyGameDiscoveryFeed({
                 : ''}
             </p>
           ) : (
-            <p>
-              Игроков {game.participants.length} из {game.capacity}
-            </p>
+            <>
+              <p title={game.price ? 'Сохранённый тариф ЛК1' : undefined}>
+                {game.price
+                  ? `${priceFormat.format(game.price.amountMinor / 100)} за участника`
+                  : 'Цена не подтверждена'}
+              </p>
+              <p>
+                {game.freePlaces === null
+                  ? 'Свободные места не подтверждены'
+                  : `Свободных мест ${game.freePlaces} из ${game.capacity}`}
+              </p>
+            </>
           )}
+          {game.participants.length > 0 ? <p>Состав · {game.participants.join(', ')}</p> : null}
+          {!detailId ? (
+            <a
+              href={`/games/discovery/${encodeURIComponent(game.id)}`}
+              aria-label={`Подробнее об игре «${game.title}»`}
+            >
+              Подробнее
+            </a>
+          ) : null}
         </article>
       ))}
     </section>

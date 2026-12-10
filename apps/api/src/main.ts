@@ -1249,19 +1249,41 @@ const legacyDiscovery =
   config.LK1_DISCOVERY_ENABLED &&
   config.LK1_DISCOVERY_MONGO_URI &&
   config.LK1_DISCOVERY_SOURCE_TENANT &&
-  config.LK1_DISCOVERY_TARGET_TENANT
+  config.LK1_DISCOVERY_TARGET_TENANT &&
+  config.LK1_DISCOVERY_STATIONS
     ? createLegacyDiscoveryRuntime({
         targetTenantKey: config.LK1_DISCOVERY_TARGET_TENANT,
         source: createLegacyDiscoverySource(
           config.LK1_DISCOVERY_MONGO_URI,
           config.LK1_DISCOVERY_SOURCE_TENANT,
+          config.LK1_DISCOVERY_STATIONS,
         ),
         excludeCanonical: (tenantId, items) => excludeCanonicalLegacyGames(pool, tenantId, items),
-        onRefreshFailure: () =>
+        onRefreshFailure: (code) =>
           logger.warn(
-            { event: 'lk1_game_discovery_unavailable' },
+            { event: 'lk1_game_discovery_unavailable', code },
             'LK1 game discovery unavailable',
           ),
+        onRefreshSuccess: (items, completedAt) => {
+          const stationCounts: Record<string, number> = Object.fromEntries(
+            Object.values(config.LK1_DISCOVERY_STATIONS!).map(({ stationId }) => [stationId, 0]),
+          );
+          let publishedThrough: string | null = null;
+          for (const { card } of items) {
+            if (card.status !== 'SCHEDULED') continue;
+            stationCounts[card.stationId] = (stationCounts[card.stationId] ?? 0) + 1;
+            publishedThrough = card.startsAt;
+          }
+          logger.info(
+            {
+              event: 'lk1_game_discovery_ready',
+              lastSuccessfulAt: completedAt,
+              stationCounts,
+              publishedThrough,
+            },
+            'LK1 game discovery ready',
+          );
+        },
       })
     : undefined;
 const app = await buildApp({

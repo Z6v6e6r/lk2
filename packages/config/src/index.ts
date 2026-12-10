@@ -15,6 +15,33 @@ const booleanFromEnvironmentDefaultTrue = z
   .transform((value) => value === 'true');
 const pkcs8PrivateKeyHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 
+const discoveryStationMap = z
+  .record(
+    z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,199}$/iu),
+    z.strictObject({
+      stationId: z
+        .string()
+        .uuid()
+        .transform((value) => value.toLowerCase()),
+      timeZone: z.string().refine((value) => {
+        try {
+          new Intl.DateTimeFormat('ru-RU', { timeZone: value });
+          return /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(value);
+        } catch {
+          return false;
+        }
+      }),
+    }),
+  )
+  .refine((map) => {
+    const stations = Object.values(map);
+    return (
+      stations.length > 0 &&
+      stations.length <= 100 &&
+      new Set(stations.map(({ stationId }) => stationId.toLowerCase())).size === stations.length
+    );
+  });
+
 const environmentSchema = z.object({
   APP_ENV: z.enum(['local', 'ci', 'staging', 'production']).default('local'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -216,11 +243,27 @@ const environmentSchema = z.object({
     .optional(),
   LK1_DISCOVERY_SOURCE_TENANT: z
     .string()
-    .regex(/^[a-z0-9-]{1,60}$/u)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u)
     .optional(),
   LK1_DISCOVERY_TARGET_TENANT: z
     .string()
     .regex(/^[a-z0-9-]{1,60}$/u)
+    .optional(),
+  LK1_DISCOVERY_STATIONS: z
+    .string()
+    .transform((value, context) => {
+      try {
+        const result = discoveryStationMap.safeParse(JSON.parse(value));
+        if (result.success) return result.data;
+      } catch {
+        // Report only the setting name and shape.
+      }
+      context.addIssue({
+        code: 'custom',
+        message: 'Expected a station-to-LK2 UUID and IANA time zone map',
+      });
+      return z.NEVER;
+    })
     .optional(),
   GAMES_COMMANDS_ENABLED: booleanFromEnvironment,
   GAMES_TEST_COURTS_ENABLED: booleanFromEnvironment,
@@ -1275,13 +1318,14 @@ export function loadConfig(
     parsed.data.LK1_DISCOVERY_MONGO_URI,
     parsed.data.LK1_DISCOVERY_SOURCE_TENANT,
     parsed.data.LK1_DISCOVERY_TARGET_TENANT,
+    parsed.data.LK1_DISCOVERY_STATIONS,
   ];
   if (
     parsed.data.LK1_DISCOVERY_ENABLED &&
     (!discoveryInputs.every(Boolean) || !parsed.data.GAMES_READ_ENABLED)
   ) {
     throw new Error(
-      'LK1 discovery requires a dedicated Mongo URI, both tenant keys and GAMES_READ_ENABLED',
+      'LK1 discovery requires a dedicated Mongo URI, both tenant keys, a station map and GAMES_READ_ENABLED',
     );
   }
   if (

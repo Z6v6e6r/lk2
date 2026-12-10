@@ -6408,14 +6408,33 @@ components:
     LegacyGameDiscoveryPage:
       type: object
       additionalProperties: false
-      required: [state, observedAt, items]
+      required: [state, observedAt, lastSuccessfulAt, errorCode, canonicalProjectionGaps, items]
       properties:
         state:
           type: string
-          enum: [DISABLED, SYNCING, READY, UNAVAILABLE]
+          enum: [DISABLED, SYNCING, READY, PARTIAL, UNAVAILABLE]
         observedAt:
           type: [string, 'null']
           format: date-time
+        lastSuccessfulAt:
+          type: [string, 'null']
+          format: date-time
+        errorCode:
+          type: [string, 'null']
+          enum:
+            [
+              SOURCE_UNAVAILABLE,
+              SOURCE_LIMIT,
+              SOURCE_INVALID,
+              STATION_UNMAPPED,
+              CANONICAL_LOOKUP,
+              CANONICAL_PROJECTION_LAG,
+              STALE,
+              null,
+            ]
+        canonicalProjectionGaps:
+          type: integer
+          minimum: 0
         items:
           type: array
           maxItems: 500
@@ -6425,7 +6444,23 @@ components:
       type: object
       additionalProperties: false
       required:
-        [id, title, startsAt, endsAt, station, court, kind, status, capacity, participants, result]
+        [
+          id,
+          title,
+          startsAt,
+          endsAt,
+          station,
+          stationId,
+          timeZone,
+          court,
+          kind,
+          status,
+          capacity,
+          price,
+          freePlaces,
+          participants,
+          result,
+        ]
       properties:
         id:
           type: string
@@ -6440,6 +6475,30 @@ components:
           format: date-time
         station:
           type: string
+        stationId:
+          type: string
+          format: uuid
+        timeZone:
+          type: string
+          description: IANA time zone of the mapped station.
+        price:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [amountMinor, currency, unit]
+          properties:
+            amountMinor:
+              type: integer
+              minimum: 0
+            currency:
+              type: string
+              const: RUB
+            unit:
+              type: string
+              const: PER_PARTICIPANT
+        freePlaces:
+          type: [integer, 'null']
+          minimum: 0
+          description: Free seats after confirmed participants and live holds. Null when unverified or finished.
         court:
           type: [string, 'null']
         kind:
@@ -6450,10 +6509,11 @@ components:
           enum: [SCHEDULED, FINISHED]
         capacity:
           type: integer
-          enum: [2, 4]
+          minimum: 1
+          maximum: 32
         participants:
           type: array
-          maxItems: 4
+          maxItems: 32
           items:
             type: string
         result:

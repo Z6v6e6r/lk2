@@ -2,10 +2,41 @@ import { createHash } from 'node:crypto';
 
 import { MongoClient, type Document } from 'mongodb';
 
+import {
+  discoveryCapacity,
+  discoveryPrice,
+  discoveryRoster,
+  type DiscoveryPrice,
+} from './discovery-fields.js';
+
 export interface LegacyDiscoveryResult {
   readonly teamA: number;
   readonly teamB: number;
   readonly sets: readonly { readonly left: number; readonly right: number }[];
+}
+
+export interface LegacyDiscoveryStation {
+  readonly stationId: string;
+  readonly timeZone: string;
+}
+
+export type LegacyDiscoveryStations = Readonly<Record<string, LegacyDiscoveryStation>>;
+
+export const legacyDiscoveryErrors = [
+  'SOURCE_UNAVAILABLE',
+  'SOURCE_LIMIT',
+  'SOURCE_INVALID',
+  'STATION_UNMAPPED',
+  'CANONICAL_LOOKUP',
+  'STALE',
+] as const;
+
+export type LegacyDiscoveryErrorCode = (typeof legacyDiscoveryErrors)[number];
+
+export class LegacyDiscoveryReadError extends Error {
+  constructor(readonly code: LegacyDiscoveryErrorCode) {
+    super(code);
+  }
 }
 
 export interface LegacyDiscoveryCard {
@@ -14,10 +45,14 @@ export interface LegacyDiscoveryCard {
   readonly startsAt: string;
   readonly endsAt: string;
   readonly station: string;
+  readonly stationId: string;
+  readonly timeZone: string;
+  readonly price: DiscoveryPrice | null;
+  readonly freePlaces: number | null;
   readonly court: string | null;
   readonly kind: 'FRIENDLY' | 'RATING';
   readonly status: 'SCHEDULED' | 'FINISHED';
-  readonly capacity: 2 | 4;
+  readonly capacity: number;
   readonly participants: readonly string[];
   readonly result: LegacyDiscoveryResult | null;
 }
@@ -32,22 +67,25 @@ interface GameRow extends Document {
   readonly id?: unknown;
   readonly tenantKey?: unknown;
   readonly status?: unknown;
+  readonly dedupeKey?: unknown;
   readonly archived?: unknown;
-  readonly organizer?: { readonly id?: unknown; readonly name?: unknown };
-  readonly participants?: readonly {
-    readonly id?: unknown;
-    readonly name?: unknown;
-    readonly status?: unknown;
-  }[];
-  readonly settings?: { readonly ratingGame?: unknown; readonly isPrivate?: unknown };
-  readonly metadata?: {
-    readonly gameFormat?: unknown;
-    readonly gameTitle?: unknown;
-    readonly vivaExerciseId?: unknown;
-    readonly exerciseId?: unknown;
+  readonly organizer?: Readonly<Record<string, unknown>>;
+  readonly participants?: readonly Readonly<Record<string, unknown>>[];
+  readonly payment?: { readonly paid?: unknown; readonly paymentRef?: unknown };
+  readonly settings?: {
+    readonly ratingGame?: unknown;
+    readonly isPrivate?: unknown;
+    readonly payMode?: unknown;
+  };
+  readonly invite?: Readonly<Record<string, unknown>>;
+  readonly metadata?: Readonly<Record<string, unknown>> & {
+    readonly splitPayment?: Readonly<Record<string, unknown>>;
   };
   readonly booking?: {
+    readonly studioId?: unknown;
     readonly studioName?: unknown;
+    readonly startTs?: unknown;
+    readonly endTs?: unknown;
     readonly roomName?: unknown;
     readonly timeFromIso?: unknown;
     readonly timeToIso?: unknown;
@@ -78,18 +116,67 @@ const gameProjection = {
   tenantKey: 1,
   status: 1,
   archived: 1,
+  dedupeKey: 1,
   'organizer.id': 1,
   'organizer.name': 1,
+  'organizer.phone': 1,
+  'organizer.phoneNorm': 1,
+  'payment.paid': 1,
+  'payment.paymentRef': 1,
   'participants.id': 1,
   'participants.name': 1,
   'participants.status': 1,
+  'participants.phone': 1,
+  'participants.phoneNorm': 1,
   'settings.isPrivate': 1,
   'settings.ratingGame': 1,
+  'settings.payMode': 1,
+  'invite.maxPlayers': 1,
+  'invite.waitlistEnabled': 1,
   'metadata.gameFormat': 1,
+  'metadata.paymentRef': 1,
+  'metadata.format': 1,
+  'metadata.roomName': 1,
+  'metadata.courtName': 1,
+  'metadata.courtTitle': 1,
+  'metadata.maxPlayers': 1,
+  'metadata.playersLimit': 1,
+  'metadata.waitlistEnabled': 1,
+  'metadata.organizerInMatch': 1,
+  'metadata.splitPayment.shareCount': 1,
+  'metadata.splitPayment.paymentRef': 1,
+  'metadata.splitPayment.pricingPolicy.id': 1,
+  'metadata.splitPayment.pricingPolicy.pricingPolicyId': 1,
+  'metadata.splitPayment.pricingPolicy.pricingMode': 1,
+  'metadata.splitPayment.pricingPolicy.model': 1,
+  'metadata.splitPayment.pricingPolicy.currency': 1,
+  'metadata.splitPayment.pricingPolicy.twoTeamsHourlyAmount': 1,
+  'metadata.splitPayment.pricingPolicy.fourPlayersHourlyAmount': 1,
+  'metadata.splitPayment.participantDeadlineAt': 1,
+  'metadata.splitPayment.participantPaymentDeadlineAt': 1,
+  'metadata.splitPayment.payments.id': 1,
+  'metadata.splitPayment.payments.clientId': 1,
+  'metadata.splitPayment.payments.playerId': 1,
+  'metadata.splitPayment.payments.userId': 1,
+  'metadata.splitPayment.payments.phone': 1,
+  'metadata.splitPayment.payments.phoneNorm': 1,
+  'metadata.splitPayment.payments.clientPhone': 1,
+  'metadata.splitPayment.payments.clientPhoneNorm': 1,
+  'metadata.splitPayment.payments.paymentRef': 1,
+  'metadata.splitPayment.payments.bookingId': 1,
+  'metadata.splitPayment.payments.bookingIds': 1,
+  'metadata.splitPayment.payments.status': 1,
+  'metadata.splitPayment.payments.deadlineAt': 1,
+  'metadata.splitPayment.payments.expiresAt': 1,
+  'metadata.splitPayment.payments.createdAt': 1,
+  'metadata.splitPayment.payments.updatedAt': 1,
   'metadata.gameTitle': 1,
   'metadata.vivaExerciseId': 1,
   'metadata.exerciseId': 1,
+  'booking.studioId': 1,
   'booking.studioName': 1,
+  'booking.startTs': 1,
+  'booking.endTs': 1,
   'booking.roomName': 1,
   'booking.timeFromIso': 1,
   'booking.timeToIso': 1,
@@ -118,10 +205,20 @@ const resultProjection = {
 
 const maxGames = 500;
 const maxResults = 2_500;
+const batchSize = 100;
 const dayMs = 86_400_000;
 const providerId = /^[a-z0-9][a-z0-9._:-]{0,199}$/iu;
 const exerciseId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-const rosterStates = new Set(['PAID', 'CONFIRMED']);
+const unpublishedStatus = /CANCEL|PAYMENT_PENDING|DRAFT/u;
+const publishedStatus = new Set([
+  'PAID',
+  'ACTIVE',
+  'OPEN',
+  'CONFIRMED',
+  'SCHEDULED',
+  'FINISHED',
+  'COMPLETED',
+]);
 
 function key(value: unknown): string | undefined {
   return typeof value === 'string' && providerId.test(value) ? value : undefined;
@@ -138,9 +235,10 @@ function displayText(value: unknown): string | null {
 }
 
 function date(value: unknown): string | undefined {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value))
-    ? new Date(value).toISOString()
-    : undefined;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value))
+    return undefined;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
 }
 
 function hash(value: string): string {
@@ -216,10 +314,11 @@ export function projectLegacyDiscovery(
   results: readonly ResultRow[],
   tenantKey: string,
   now: Date,
+  stations: LegacyDiscoveryStations,
 ): readonly LegacyDiscoveryCandidate[] {
-  const window = discoveryWindow(now);
+  const from = discoveryHistoryStart(now);
   if (games.length > maxGames || results.length > maxResults)
-    throw new Error('LK1_DISCOVERY_LIMIT');
+    throw new LegacyDiscoveryReadError('SOURCE_LIMIT');
   const resultsByGame = new Map<string, ResultRow[]>();
   for (const row of results) {
     const gameId = key(row.gameId);
@@ -230,38 +329,78 @@ export function projectLegacyDiscovery(
   }
   const cards: LegacyDiscoveryCandidate[] = [];
   const seen = new Set<string>();
-  const exercises = new Set<string>();
+  const sourceAliases = new Set<string>();
   for (const game of games) {
     const id = key(game.id);
-    if (game.tenantKey !== tenantKey || !id) throw new Error('LK1_DISCOVERY_IDENTITY');
-    if (seen.has(id)) throw new Error('LK1_DISCOVERY_DUPLICATE');
+    if (game.tenantKey !== tenantKey || !id) throw new LegacyDiscoveryReadError('SOURCE_INVALID');
+    if (seen.has(id)) throw new LegacyDiscoveryReadError('SOURCE_INVALID');
     seen.add(id);
-    if (game.status !== 'PAID' || game.archived === true || game.settings?.isPrivate === true)
+    const status = typeof game.status === 'string' ? game.status.trim().toUpperCase() : '';
+    if (
+      unpublishedStatus.test(status) ||
+      game.archived === true ||
+      game.settings?.isPrivate === true ||
+      game.payment?.paid === false
+    )
       continue;
+    if (
+      !publishedStatus.has(status) ||
+      [game.archived, game.settings?.isPrivate, game.payment?.paid].some(
+        (flag) => flag !== undefined && flag !== null && typeof flag !== 'boolean',
+      )
+    )
+      throw new LegacyDiscoveryReadError('SOURCE_INVALID');
     const startsAt = date(game.booking?.timeFromIso);
     const endsAt = date(game.booking?.timeToIso);
     const station = displayText(game.booking?.studioName);
+    const studioKey = key(game.booking?.studioId);
+    const mapping =
+      studioKey && Object.hasOwn(stations, studioKey) ? stations[studioKey] : undefined;
+    if (!mapping) throw new LegacyDiscoveryReadError('STATION_UNMAPPED');
     if (
       !startsAt ||
       !endsAt ||
       startsAt >= endsAt ||
-      Date.parse(startsAt) < window.from.getTime() ||
-      Date.parse(startsAt) >= window.to.getTime() ||
+      Date.parse(endsAt) < from.getTime() ||
+      (typeof game.booking?.startTs === 'number' &&
+        game.booking.startTs !== Date.parse(startsAt)) ||
+      (typeof game.booking?.endTs === 'number' && game.booking.endTs !== Date.parse(endsAt)) ||
       !station
     )
-      throw new Error('LK1_DISCOVERY_GAME_INVALID');
+      throw new LegacyDiscoveryReadError('SOURCE_INVALID');
     const finished = Date.parse(endsAt) <= now.getTime();
-    const capacity = game.metadata?.gameFormat === 'singles' ? 2 : 4;
-    const participants = new Map<string, string>();
-    const organizer = key(game.organizer?.id);
-    const organizerName = displayText(game.organizer?.name);
-    if (organizer && organizerName) participants.set(organizer, organizerName);
-    for (const player of isSourceArray(game.participants) ? game.participants : []) {
-      const playerKey = key(player?.id);
-      const name = displayText(player?.name);
-      if (playerKey && name && typeof player.status === 'string' && rosterStates.has(player.status))
-        participants.set(playerKey, name);
-    }
+    const split = game.metadata?.splitPayment;
+    if (
+      split !== undefined &&
+      split !== null &&
+      (typeof split !== 'object' || Array.isArray(split))
+    )
+      throw new LegacyDiscoveryReadError('SOURCE_INVALID');
+    const capacity = discoveryCapacity(game.booking, game.invite, game.metadata, split);
+    const players = game.participants ?? [];
+    if (
+      !capacity ||
+      !isSourceArray(players) ||
+      players.some((player) => !player || typeof player !== 'object' || Array.isArray(player))
+    )
+      throw new LegacyDiscoveryReadError('SOURCE_INVALID');
+    const roster = discoveryRoster({
+      ...(game.organizer ? { organizer: game.organizer } : {}),
+      players,
+      organizerInMatch: game.metadata?.organizerInMatch,
+      ...(split ? { split } : game.settings?.payMode === 'split' ? { split: {} } : {}),
+      capacity,
+      now: now.getTime(),
+      displayName: displayText,
+    });
+    const organizerIdentity =
+      game.organizer?.id ??
+      game.organizer?.phoneNorm ??
+      game.organizer?.phone ??
+      game.organizer?.name;
+    if (roster.occupied === 0 && !organizerIdentity) continue;
+    const waitlistEnabled = game.invite?.waitlistEnabled ?? game.metadata?.waitlistEnabled ?? true;
+    if (roster.freePlaces === 0 && waitlistEnabled === false) continue;
     const exerciseKeys = [
       game.booking?.vivaExerciseId,
       game.metadata?.vivaExerciseId,
@@ -269,9 +408,20 @@ export function projectLegacyDiscovery(
     ].filter((value): value is string => typeof value === 'string' && exerciseId.test(value));
     const knownExercises = new Set(exerciseKeys.map((value) => value.toLowerCase()));
     const exercise = exerciseKeys[0];
-    if (knownExercises.size > 1 || (exercise && exercises.has(exercise.toLowerCase())))
-      throw new Error('LK1_DISCOVERY_DUPLICATE_EXERCISE');
-    if (exercise) exercises.add(exercise.toLowerCase());
+    if (knownExercises.size > 1) throw new LegacyDiscoveryReadError('SOURCE_INVALID');
+    const paymentRef = game.metadata?.paymentRef ?? split?.paymentRef ?? game.payment?.paymentRef;
+    const aliases = (
+      [
+        ['exercise', exercise?.toLowerCase()],
+        ['payment', paymentRef],
+        ['dedupe', game.dedupeKey],
+      ] as const
+    ).flatMap(([kind, value]) =>
+      typeof value === 'string' && value.trim() ? [`${kind}:${value.trim()}`] : [],
+    );
+    if (aliases.some((alias) => sourceAliases.has(alias)))
+      throw new LegacyDiscoveryReadError('SOURCE_INVALID');
+    for (const alias of aliases) sourceAliases.add(alias);
     const rating = game.settings?.ratingGame === true;
     cards.push({
       card: {
@@ -281,11 +431,15 @@ export function projectLegacyDiscovery(
         startsAt,
         endsAt,
         station,
+        stationId: mapping.stationId,
+        timeZone: mapping.timeZone,
+        price: discoveryPrice(split, capacity, Date.parse(endsAt) - Date.parse(startsAt)),
+        freePlaces: finished ? null : roster.freePlaces,
         court: displayText(game.booking?.roomName),
         kind: rating ? 'RATING' : 'FRIENDLY',
         status: finished ? 'FINISHED' : 'SCHEDULED',
         capacity,
-        participants: [...participants.values()].slice(0, capacity),
+        participants: roster.names,
         result: finished ? confirmedResult(game, resultsByGame.get(id) ?? []) : null,
       },
       gameKeys: [id, hash(`phub-local-public-clone-v1:game:${id}`)],
@@ -308,29 +462,28 @@ export function projectLegacyDiscovery(
   );
 }
 
-function discoveryWindow(now: Date) {
-  return {
-    from: new Date(now.getTime() - 3 * dayMs),
-    to: new Date(now.getTime() + 14 * dayMs),
-  };
+function discoveryHistoryStart(now: Date): Date {
+  return new Date(now.getTime() - 3 * dayMs);
 }
 
 /** Uses a dedicated find-only principal. Snapshot sessions fence the game/result join. */
 export function createLegacyDiscoverySource(
   uri: string,
   tenantKey: string,
+  stations: LegacyDiscoveryStations,
   client: Pick<MongoClient, 'db' | 'startSession' | 'close'> = new MongoClient(uri, {
     readPreference: 'primary',
     serverSelectionTimeoutMS: 5_000,
     connectTimeoutMS: 5_000,
     socketTimeoutMS: 5_000,
+    timeoutMS: 10_000,
     maxPoolSize: 1,
     retryReads: false,
   }),
 ) {
   return {
     async read(now: Date) {
-      const window = discoveryWindow(now);
+      const from = discoveryHistoryStart(now);
       const db = client.db('games');
       const session = client.startSession({ snapshot: true });
       try {
@@ -341,49 +494,45 @@ export function createLegacyDiscoverySource(
               tenantKey,
               'settings.isPrivate': { $ne: true },
               'payment.paid': { $ne: false },
-              $and: [
-                { $or: [{ status: 'PAID', archived: { $ne: true } }, { status: 'CANCELLED' }] },
+              archived: { $ne: true },
+              $or: [
+                { 'booking.endTs': { $gte: from.getTime() } },
                 {
-                  $or: [
-                    {
-                      'booking.startTs': { $gte: window.from.getTime(), $lt: window.to.getTime() },
-                    },
-                    {
-                      'booking.startTs': { $not: { $type: 'number' } },
-                      $expr: {
-                        $let: {
-                          vars: {
-                            start: {
-                              $convert: {
-                                input: '$booking.timeFromIso',
-                                to: 'date',
-                                onError: null,
-                                onNull: null,
-                              },
-                            },
-                          },
-                          in: {
-                            $and: [
-                              { $gte: ['$$start', window.from] },
-                              { $lt: ['$$start', window.to] },
-                            ],
+                  $expr: {
+                    $let: {
+                      vars: {
+                        end: {
+                          $convert: {
+                            input: '$booking.timeToIso',
+                            to: 'date',
+                            onError: null,
+                            onNull: null,
                           },
                         },
                       },
+                      in: {
+                        $or: [
+                          {
+                            $and: [
+                              { $eq: ['$$end', null] },
+                              { $not: [{ $isNumber: '$booking.endTs' }] },
+                            ],
+                          },
+                          { $gte: ['$$end', from] },
+                        ],
+                      },
                     },
-                  ],
+                  },
                 },
               ],
             },
-            { session, projection: gameProjection, maxTimeMS: 5_000 },
+            { session, projection: gameProjection, maxTimeMS: 5_000, batchSize },
           )
           .limit(maxGames + 1)
           .toArray();
-        if (games.length > maxGames) throw new Error('LK1_DISCOVERY_LIMIT');
+        if (games.length > maxGames) throw new LegacyDiscoveryReadError('SOURCE_LIMIT');
         const resultGameIds = games.flatMap((game) =>
-          game.status === 'PAID' && game.resultStatus === 'CONFIRMED' && key(game.id)
-            ? [game.id as string]
-            : [],
+          game.resultStatus === 'CONFIRMED' && key(game.id) ? [game.id as string] : [],
         );
         const results =
           resultGameIds.length > 0
@@ -395,12 +544,12 @@ export function createLegacyDiscoverySource(
                     gameId: { $in: resultGameIds },
                     deleted: { $ne: true },
                   },
-                  { session, projection: resultProjection, maxTimeMS: 5_000 },
+                  { session, projection: resultProjection, maxTimeMS: 5_000, batchSize },
                 )
                 .limit(maxResults + 1)
                 .toArray()
             : [];
-        return projectLegacyDiscovery(games, results, tenantKey, now);
+        return projectLegacyDiscovery(games, results, tenantKey, now, stations);
       } finally {
         await session.endSession();
       }

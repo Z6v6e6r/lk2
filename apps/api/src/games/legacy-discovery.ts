@@ -1,19 +1,30 @@
 import { withTenantTransaction } from '@phub/database';
-import type { LegacyDiscoveryCandidate, LegacyDiscoveryCard } from '@phub/legacy-games-adapter';
+import {
+  LegacyDiscoveryReadError,
+  type LegacyDiscoveryCandidate,
+  type LegacyDiscoveryCard,
+  type LegacyDiscoveryErrorCode,
+} from '@phub/legacy-games-adapter';
 import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import type { Pool } from 'pg';
 
-type DiscoveryPage =
-  | {
-      readonly state: 'DISABLED' | 'SYNCING' | 'UNAVAILABLE';
-      readonly observedAt: null;
-      readonly items: readonly [];
-    }
-  | {
-      readonly state: 'READY';
-      readonly observedAt: string;
-      readonly items: readonly LegacyDiscoveryCard[];
-    };
+type DiscoveryPage = {
+  readonly state: 'DISABLED' | 'SYNCING' | 'UNAVAILABLE' | 'PARTIAL' | 'READY';
+  readonly observedAt: string | null;
+  readonly lastSuccessfulAt: string | null;
+  readonly errorCode: LegacyDiscoveryErrorCode | 'CANONICAL_PROJECTION_LAG' | null;
+  readonly items: readonly LegacyDiscoveryCard[];
+  readonly canonicalProjectionGaps: number;
+};
+
+const disabledPage: DiscoveryPage = {
+  state: 'DISABLED',
+  observedAt: null,
+  lastSuccessfulAt: null,
+  errorCode: null,
+  items: [],
+  canonicalProjectionGaps: 0,
+};
 
 export interface LegacyDiscoveryRuntime {
   readonly targetTenantKey: string;
@@ -34,19 +45,28 @@ export function createLegacyDiscoveryRuntime(options: {
   readonly excludeCanonical: (
     tenantId: string,
     items: readonly LegacyDiscoveryCandidate[],
-  ) => Promise<readonly LegacyDiscoveryCandidate[]>;
-  readonly onRefreshFailure: () => void;
+  ) => Promise<{
+    readonly items: readonly LegacyDiscoveryCandidate[];
+    readonly canonicalProjectionGaps: number;
+  }>;
+  readonly onRefreshFailure: (code: LegacyDiscoveryErrorCode) => void;
+  readonly onRefreshSuccess?: (
+    items: readonly LegacyDiscoveryCandidate[],
+    completedAt: Date,
+  ) => void;
   readonly intervalMs?: number;
   readonly now?: () => Date;
 }): LegacyDiscoveryRuntime {
   let snapshot: {
     readonly observedAt: Date;
+    readonly completedAt: Date;
     readonly items: readonly LegacyDiscoveryCandidate[];
   } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
   let active = false;
-  let failed = false;
+  let failure: LegacyDiscoveryErrorCode | null = null;
+  let lastSuccessfulAt: string | null = null;
   const now = options.now ?? (() => new Date());
 
   async function refresh(): Promise<void> {
@@ -54,13 +74,18 @@ export function createLegacyDiscoveryRuntime(options: {
     try {
       const items = await options.source.read(readStartedAt);
       if (active) {
-        snapshot = { observedAt: readStartedAt, items };
-        failed = false;
+        const completedAt = now();
+        snapshot = { observedAt: readStartedAt, completedAt, items };
+        lastSuccessfulAt = completedAt.toISOString();
+        failure = null;
+        options.onRefreshSuccess?.(items, completedAt);
       }
-    } catch {
-      snapshot = null;
-      failed = true;
-      options.onRefreshFailure();
+    } catch (error) {
+      if (active) {
+        snapshot = null;
+        failure = error instanceof LegacyDiscoveryReadError ? error.code : 'SOURCE_UNAVAILABLE';
+        options.onRefreshFailure(failure);
+      }
     } finally {
       if (active) {
         timer = setTimeout(() => {
@@ -87,26 +112,41 @@ export function createLegacyDiscoveryRuntime(options: {
     },
     async read(tenantId) {
       const current = snapshot;
+      const unavailable = (errorCode: LegacyDiscoveryErrorCode): DiscoveryPage => ({
+        ...disabledPage,
+        state: 'UNAVAILABLE',
+        lastSuccessfulAt,
+        errorCode,
+      });
       if (!current)
-        return { state: failed ? 'UNAVAILABLE' : 'SYNCING', observedAt: null, items: [] };
+        return failure
+          ? unavailable(failure)
+          : { ...disabledPage, state: 'SYNCING', lastSuccessfulAt };
       const isCurrent = () => {
         const age = now().getTime() - current.observedAt.getTime();
         return snapshot === current && age >= 0 && age <= maxAgeMs;
       };
       if (isCurrent()) {
         try {
-          const items = await options.excludeCanonical(tenantId, current.items);
+          const { items, canonicalProjectionGaps } = await options.excludeCanonical(
+            tenantId,
+            current.items,
+          );
           if (isCurrent())
             return {
-              state: 'READY',
+              state: canonicalProjectionGaps > 0 ? 'PARTIAL' : 'READY',
               observedAt: current.observedAt.toISOString(),
+              lastSuccessfulAt: current.completedAt.toISOString(),
+              errorCode: canonicalProjectionGaps > 0 ? 'CANONICAL_PROJECTION_LAG' : null,
+              canonicalProjectionGaps,
               items: items.map(({ card }) => card),
             };
         } catch {
-          options.onRefreshFailure();
+          options.onRefreshFailure('CANONICAL_LOOKUP');
+          return unavailable('CANONICAL_LOOKUP');
         }
       }
-      return { state: 'UNAVAILABLE', observedAt: null, items: [] };
+      return unavailable(failure ?? 'STALE');
     },
   };
 }
@@ -116,16 +156,23 @@ export async function excludeCanonicalLegacyGames(
   pool: Pool,
   tenantId: string,
   candidates: readonly LegacyDiscoveryCandidate[],
-): Promise<readonly LegacyDiscoveryCandidate[]> {
-  if (candidates.length === 0) return candidates;
+) {
+  if (candidates.length === 0) return { items: candidates, canonicalProjectionGaps: 0 };
   return withTenantTransaction(pool, tenantId, async (client) => {
     const { rows } = await client.query<{
       readonly external_system: string;
       readonly external_id: string;
+      readonly game_id: string;
+      readonly projection_missing: boolean;
     }>(
-      `select mapping.external_system, mapping.external_id
+      `select mapping.external_system, mapping.external_id, game.id as game_id,
+              (game.visibility = 'PUBLIC' and game.lifecycle_state = 'SCHEDULED'
+                and (card.game_id is null or card.visibility <> 'PUBLIC'
+                  or card.lifecycle_state <> 'SCHEDULED' or card.aggregate_revision <> game.revision)
+              ) as projection_missing
          from integration.external_entity_map mapping
          join games.games game on game.tenant_id = mapping.tenant_id and game.id = mapping.internal_id
+         left join games.card_projections card on card.tenant_id = game.tenant_id and card.game_id = game.id
         where mapping.tenant_id = $1
           and ((mapping.external_system = 'LK_LEGACY_SNAPSHOT' and mapping.entity_type = 'game'
                 and mapping.external_id = any($2::text[]))
@@ -145,11 +192,16 @@ export async function excludeCanonicalLegacyGames(
     const exercises = new Set(
       rows.filter((row) => row.external_system === 'VIVA').map((row) => row.external_id),
     );
-    return candidates.filter(
-      (candidate) =>
-        !candidate.gameKeys.some((key) => legacy.has(key)) &&
-        !candidate.exerciseKeys.some((key) => exercises.has(key)),
-    );
+    return {
+      items: candidates.filter(
+        (candidate) =>
+          !candidate.gameKeys.some((key) => legacy.has(key)) &&
+          !candidate.exerciseKeys.some((key) => exercises.has(key)),
+      ),
+      canonicalProjectionGaps: new Set(
+        rows.filter((row) => row.projection_missing).map((row) => row.game_id),
+      ).size,
+    };
   });
 }
 
@@ -172,7 +224,7 @@ export function registerLegacyDiscoveryRoute(
       reply.header('Cache-Control', 'private, no-store');
       const tenantId = (request as FastifyRequest & { readonly tenantId?: string }).tenantId;
       if (!runtime || runtime.targetTenantKey !== request.params.tenantKey || !tenantId)
-        return { state: 'DISABLED', observedAt: null, items: [] };
+        return disabledPage;
       return runtime.read(tenantId);
     },
   );

@@ -825,6 +825,28 @@ describe('Timeweb deployment contract', () => {
     );
   });
 
+  it('admits optional discovery settings only in the API environment', () => {
+    const input = syntheticEnvironments();
+    const settings = {
+      LK1_DISCOVERY_ENABLED: 'false',
+      LK1_DISCOVERY_MONGO_URI: 'mongodb://127.0.0.1:1',
+      LK1_DISCOVERY_SOURCE_TENANT: 'Source_Fixture',
+      LK1_DISCOVERY_TARGET_TENANT: 'fixture-target',
+      LK1_DISCOVERY_STATIONS:
+        '{"fixture":{"stationId":"4b2fe49a-1503-4107-8bee-39420abc0001","timeZone":"Europe/Moscow"}}',
+    };
+    Object.assign(input.api!, settings);
+    expect(() => validateRuntimeEnvironments(input, runtime, target)).not.toThrow();
+    for (const service of ['worker', 'realtime', 'migrator']) {
+      for (const [name, value] of Object.entries(settings)) {
+        const misplaced = { ...input, [service]: { ...input[service], [name]: value } };
+        expect(() => validateRuntimeEnvironments(misplaced, runtime, target)).toThrow(
+          `env_${service}_unknown_key`,
+        );
+      }
+    }
+  });
+
   const cupSupportHandoffKey = Buffer.alloc(32, 133).toString('base64url');
 
   it('allows the CUP Support handoff settings only in the API runtime', () => {

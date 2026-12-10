@@ -13,6 +13,20 @@ const now = new Date('2026-12-06T12:00:00.000Z');
 const sourceTenant = 'lk1-fixture';
 const targetTenant = 'lk2-test';
 const sourceUri = 'mongodb://127.0.0.1:1';
+const station = { stationId: '4b2fe49a-1503-4107-8bee-39420abc0001', timeZone: 'Europe/Moscow' };
+const secondStation = {
+  stationId: '4b2fe49a-1503-4107-8bee-39420abc0002',
+  timeZone: 'Europe/Moscow',
+};
+const stations = { 'studio-fixture': station, 'other-studio-fixture': secondStation };
+const pricingPolicy = {
+  id: 'fixture-policy',
+  pricingMode: 'PER_PARTICIPANT_HOUR',
+  currency: 'RUB',
+  fourPlayersHourlyAmount: 1250,
+  twoTeamsHourlyAmount: 1850,
+};
+
 const past = { timeFromIso: '2026-12-05T12:00:00.000Z', timeToIso: '2026-12-05T13:00:00.000Z' };
 const future = { timeFromIso: '2026-12-07T12:00:00.000Z', timeToIso: '2026-12-07T13:00:00.000Z' };
 
@@ -27,9 +41,14 @@ const game = (id: string, time = future) => ({
     { id: 'inactive-fixture', name: 'Вышедший', status: 'CANCELLED' },
     { id: 'waitlist-fixture', name: 'Очередь', status: 'WAITLIST' },
   ],
-  metadata: { gameTitle: id },
+  metadata: { gameTitle: id, organizerInMatch: true },
   settings: { isPrivate: false },
-  booking: { ...time, studioName: 'Тестовая станция', roomName: 'Корт 1' },
+  booking: {
+    ...time,
+    studioId: 'studio-fixture',
+    studioName: 'Тестовая станция',
+    roomName: 'Корт 1',
+  },
 });
 const finished = {
   ...game('finished-fixture', past),
@@ -128,21 +147,22 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     });
     const db = vi.fn(() => ({ collection }));
     const client = { db, close, startSession } as unknown as NonNullable<
-      Parameters<typeof createLegacyDiscoverySource>[2]
+      Parameters<typeof createLegacyDiscoverySource>[3]
     >;
     const excluded = new Set<string>();
     const excludeCanonical = vi.fn<
       Parameters<typeof createLegacyDiscoveryRuntime>[0]['excludeCanonical']
     >((tenantId, items) => {
       expect(tenantId).toBe(targetId);
-      return Promise.resolve(
-        items.filter((item) => !item.gameKeys.some((key) => excluded.has(key))),
-      );
+      return Promise.resolve({
+        items: items.filter((item) => !item.gameKeys.some((key) => excluded.has(key))),
+        canonicalProjectionGaps: excluded.size,
+      });
     });
     const onRefreshFailure = vi.fn();
     const runtime = createLegacyDiscoveryRuntime({
       targetTenantKey: targetTenant,
-      source: createLegacyDiscoverySource(sourceUri, sourceTenant, client),
+      source: createLegacyDiscoverySource(sourceUri, sourceTenant, stations, client),
       excludeCanonical,
       onRefreshFailure,
       intervalMs: 25,
@@ -171,6 +191,7 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
       expect(response.headers.get('cache-control')).toBe('private, no-store');
       return (await response.json()) as {
         state: string;
+        lastSuccessfulAt: string | null;
         items: { id: string; title: string; result: unknown }[];
       };
     };
@@ -185,10 +206,15 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     expect(await (await fetch(path('different'), { headers })).json()).toEqual({
       state: 'DISABLED',
       observedAt: null,
+      lastSuccessfulAt: null,
+      errorCode: null,
+      canonicalProjectionGaps: 0,
       items: [],
     });
     const initial = await get();
     expect(initial.state).toBe('READY');
+    expect(initial.lastSuccessfulAt).toBe(now.toISOString());
+    expect((await get()).items).toEqual(initial.items);
     expect(initial.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -209,6 +235,16 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     const firstId = initial.items.find(({ title }) => title === 'first-fixture')?.id;
     const updated = {
       ...game('first-fixture'),
+      metadata: {
+        ...game('first-fixture').metadata,
+        splitPayment: { shareCount: 4, pricingPolicy, payments: [] },
+      },
+      booking: {
+        ...game('first-fixture').booking,
+        studioId: 'other-studio-fixture',
+        timeFromIso: '2027-01-21T19:00:00+03:00',
+        timeToIso: '2027-01-21T20:30:00+03:00',
+      },
       participants: [{ id: 'replacement', name: 'Новый игрок', status: 'PAID' }],
     };
     games = [updated, finished, game('new-fixture')];
@@ -228,42 +264,61 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
       expect(next.items.find(({ title }) => title === 'first-fixture')).toMatchObject({
         id: firstId,
         participants: ['Организатор', 'Новый игрок'],
+        startsAt: '2027-01-21T16:00:00.000Z',
+        stationId: secondStation.stationId,
+        price: { amountMinor: 187500, currency: 'RUB', unit: 'PER_PARTICIPANT' },
+        freePlaces: 2,
       });
       expect(next.items.find(({ title }) => title === 'finished-fixture')?.result).toBeNull();
     });
     excluded.add('new-fixture');
+    expect(await get()).toMatchObject({
+      state: 'PARTIAL',
+      errorCode: 'CANONICAL_PROJECTION_LAG',
+      canonicalProjectionGaps: 1,
+    });
     expect((await get()).items).toHaveLength(2);
     games = [{ ...updated, status: 'CANCELLED', archived: true }, finished, game('new-fixture')];
     await vi.waitFor(async () =>
       expect((await get()).items.map(({ title }) => title)).toEqual(['finished-fixture']),
     );
+    excluded.clear();
     sourceBroken = true;
     await vi.waitFor(async () =>
-      expect(await get()).toMatchObject({ state: 'UNAVAILABLE', items: [] }),
+      expect(await get()).toMatchObject({
+        state: 'UNAVAILABLE',
+        errorCode: 'SOURCE_UNAVAILABLE',
+        lastSuccessfulAt: initial.lastSuccessfulAt,
+        items: [],
+      }),
     );
     sourceBroken = false;
     await vi.waitFor(async () => expect((await get()).state).toBe('READY'));
+    const recovered = await get();
+    expect(recovered.items.map(({ title }) => title)).toEqual(['finished-fixture', 'new-fixture']);
+    games = Array.from({ length: 501 }, (_, index) => game(`overflow-${index}`));
+    await vi.waitFor(async () =>
+      expect(await get()).toMatchObject({
+        state: 'UNAVAILABLE',
+        errorCode: 'SOURCE_LIMIT',
+        lastSuccessfulAt: initial.lastSuccessfulAt,
+        items: [],
+      }),
+    );
 
     expect(startSession).toHaveBeenCalledWith({ snapshot: true });
     expect(findGames.mock.calls[0]?.[0]).toMatchObject({
       tenantKey: sourceTenant,
       'settings.isPrivate': { $ne: true },
       'payment.paid': { $ne: false },
-      $and: [
-        { $or: [{ status: 'PAID', archived: { $ne: true } }, { status: 'CANCELLED' }] },
-        {
-          $or: [
-            {
-              'booking.startTs': {
-                $gte: Date.parse('2026-12-03T12:00:00Z'),
-                $lt: Date.parse('2026-12-20T12:00:00Z'),
-              },
-            },
-            { 'booking.startTs': { $not: { $type: 'number' } } },
-          ],
-        },
+      archived: { $ne: true },
+      $or: [
+        { 'booking.endTs': { $gte: Date.parse('2026-12-03T12:00:00Z') } },
+        { $expr: { $let: { vars: { end: { $convert: { input: '$booking.timeToIso' } } } } } },
       ],
     });
+    expect(JSON.stringify(findGames.mock.calls[0]?.[0])).not.toContain('$lt');
+    expect(findGames.mock.calls[0]?.[1]).toHaveProperty('batchSize', 100);
     expect(findResults.mock.calls[0]?.[0]).toMatchObject({
       tenantKey: sourceTenant,
       gameId: { $in: [finished.id] },
@@ -271,7 +326,7 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     });
     expect(findGames.mock.calls[0]?.[1].session).toBe(findResults.mock.calls[0]?.[1].session);
     expect(JSON.stringify(findGames.mock.calls[0]?.[1].projection)).not.toMatch(
-      /phone|payment|photo/iu,
+      /paymentUrl|photo|transactionId|secret/iu,
     );
     expect(JSON.stringify(findResults.mock.calls[0]?.[1].projection)).not.toMatch(
       /phone|submittedBy|payment/iu,
@@ -296,9 +351,13 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
       timeToIso: '2026-12-20T16:00:00+03:00',
     });
     expect(
-      projectLegacyDiscovery([afterLowerBound, beforeUpperBound], [], sourceTenant, now).map(
-        ({ card }) => card.startsAt,
-      ),
+      projectLegacyDiscovery(
+        [afterLowerBound, beforeUpperBound],
+        [],
+        sourceTenant,
+        now,
+        stations,
+      ).map(({ card }) => card.startsAt),
     ).toEqual(['2026-12-03T12:00:00.000Z', '2026-12-20T11:59:59.000Z']);
   });
 
@@ -306,27 +365,177 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     const exercise = '70000000-0000-4000-8000-000000000001';
     const privateText = {
       ...game('label-fixture'),
-      metadata: { gameTitle: 'Игра +7 (999) 000-00-01', vivaExerciseId: exercise },
+      metadata: {
+        organizerInMatch: true,
+        gameTitle: 'Игра +7 (999) 000-00-01',
+        vivaExerciseId: exercise,
+      },
       participants: [{ id: 'pii', name: 'phone:contact-fixture', status: 'CONFIRMED' }],
     };
-    const [item] = projectLegacyDiscovery([privateText], [], sourceTenant, now);
+    const [item] = projectLegacyDiscovery([privateText], [], sourceTenant, now, stations);
     expect(item?.card.title).toBe('Игра …');
     expect(item?.card.participants).toEqual(['Организатор']);
+    const conflictingTimestamp = {
+      ...privateText,
+      booking: { ...privateText.booking, endTs: Date.parse('2026-11-15T12:00:00Z') },
+    };
+    expect(() =>
+      projectLegacyDiscovery([conflictingTimestamp], [], sourceTenant, now, stations),
+    ).toThrow('SOURCE_INVALID');
     expect(() =>
       projectLegacyDiscovery(
         [privateText, { ...privateText, id: 'duplicated' }],
         [],
         sourceTenant,
         now,
+        stations,
       ),
-    ).toThrow('LK1_DISCOVERY_DUPLICATE_EXERCISE');
+    ).toThrow('SOURCE_INVALID');
+  });
+
+  it('uses the owner reservation and cash fields without exposing hold identities', () => {
+    const row = game('price-and-holds');
+    const [item] = projectLegacyDiscovery(
+      [
+        {
+          ...row,
+          organizer: { ...row.organizer, phoneNorm: '79990000001' },
+          invite: { maxPlayers: 4 },
+          participants: [
+            {
+              id: 'player-fixture',
+              name: 'phone:private-player',
+              status: 'CONFIRMED',
+              phone: '79990000002',
+            },
+            { id: 'waitlist-fixture', name: 'Очередь', status: 'WAITLIST' },
+          ],
+          metadata: {
+            ...row.metadata,
+            splitPayment: {
+              shareCount: 4,
+              pricingPolicy: { ...pricingPolicy, fourPlayersHourlyAmount: 0 },
+              selectedPaymentMode: 'subscription',
+              payments: [
+                { phone: '+7 (999) 000-00-02', status: 'PAID' },
+                {
+                  clientId: 'held-private',
+                  status: 'PAYMENT_PENDING',
+                  createdAt: '2026-12-06T11:58:00Z',
+                  bookingId: 'duplicate',
+                },
+                {
+                  clientId: 'held-alias',
+                  status: 'PAYMENT_PENDING',
+                  createdAt: '2026-12-06T11:58:00Z',
+                  bookingId: 'duplicate',
+                },
+                {
+                  clientId: 'expired',
+                  status: 'PAYMENT_PENDING',
+                  createdAt: '2026-12-06T11:49:00Z',
+                },
+                { clientId: 'waitlist-hold', status: 'WAITLIST' },
+              ],
+            },
+          },
+        },
+      ],
+      [],
+      sourceTenant,
+      now,
+      stations,
+    );
+    expect(item?.card).toMatchObject({
+      price: { amountMinor: 0, currency: 'RUB', unit: 'PER_PARTICIPANT' },
+      participants: ['Организатор'],
+      freePlaces: 1,
+    });
+    expect(JSON.stringify(item)).not.toMatch(/7999000000|held-private|expired|bookingId/u);
+
+    const unrelated = {
+      ...row,
+      metadata: {
+        ...row.metadata,
+        organizerInMatch: false,
+        splitPayment: {
+          shareCount: 4,
+          selectedPaymentMode: 'subscription',
+          shareAmountMinor: 0,
+          payments: [],
+        },
+      },
+    };
+    const [noPrice] = projectLegacyDiscovery([unrelated], [], sourceTenant, now, stations);
+    expect(noPrice?.card).toMatchObject({ price: null, freePlaces: 3, participants: ['Игрок'] });
+    const unmatched = {
+      ...unrelated,
+      participants: [{ id: 'unmatched-hold', name: 'Ожидание', status: 'PAYMENT_PENDING' }],
+    };
+    expect(
+      projectLegacyDiscovery([unmatched], [], sourceTenant, now, stations)[0]?.card.freePlaces,
+    ).toBeNull();
+    const expired = {
+      ...unmatched,
+      metadata: {
+        ...unmatched.metadata,
+        splitPayment: {
+          ...unmatched.metadata.splitPayment,
+          payments: [
+            {
+              clientId: 'unmatched-hold',
+              status: 'PAYMENT_PENDING',
+              createdAt: '2026-12-06T11:49:00Z',
+            },
+          ],
+        },
+      },
+    };
+    expect(
+      projectLegacyDiscovery([expired], [], sourceTenant, now, stations)[0]?.card.freePlaces,
+    ).toBe(4);
+    expect(() =>
+      projectLegacyDiscovery(
+        [
+          { ...row, dedupeKey: 'same-booking' },
+          { ...row, id: 'different-id', dedupeKey: 'same-booking' },
+        ],
+        [],
+        sourceTenant,
+        now,
+        stations,
+      ),
+    ).toThrow('SOURCE_INVALID');
+
+    expect(() =>
+      projectLegacyDiscovery(
+        [{ ...row, booking: { ...row.booking, studioId: 'unmapped' } }],
+        [],
+        sourceTenant,
+        now,
+        stations,
+      ),
+    ).toThrow('STATION_UNMAPPED');
   });
 
   it('looks up only tenant-scoped canonical associations without mutating their rows', async () => {
     const query = vi.fn((sql: string) =>
       Promise.resolve({
         rows: sql.includes('external_entity_map')
-          ? [{ external_system: 'VIVA', external_id: 'canonical-exercise' }]
+          ? [
+              {
+                external_system: 'VIVA',
+                external_id: 'canonical-exercise',
+                game_id: 'active',
+                projection_missing: true,
+              },
+              {
+                external_system: 'LK_LEGACY_SNAPSHOT',
+                external_id: 'legacy-key',
+                game_id: 'active',
+                projection_missing: true,
+              },
+            ]
           : [],
       }),
     );
@@ -339,7 +548,10 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     const candidates = [first, second] as unknown as Parameters<
       typeof excludeCanonicalLegacyGames
     >[2];
-    expect(await excludeCanonicalLegacyGames(pool, 'target', candidates)).toEqual([second]);
+    expect(await excludeCanonicalLegacyGames(pool, 'target', candidates)).toEqual({
+      items: [second],
+      canonicalProjectionGaps: 1,
+    });
     expect(query).toHaveBeenCalledWith(expect.stringContaining('mapping.tenant_id = $1'), [
       'target',
       ['legacy-key', 'another-legacy-key'],

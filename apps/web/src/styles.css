@@ -15444,6 +15444,26 @@ button.participant-avatar-stack__open-slot:focus-visible {
   text-align: center;
 }
 
+.legacy-game-discovery-detail {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+
+.legacy-game-discovery-detail__back {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-self: start;
+}
+
+.legacy-game-discovery-detail h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.15;
+}
+
 .legacy-game-discovery {
   display: grid;
   min-width: 0;

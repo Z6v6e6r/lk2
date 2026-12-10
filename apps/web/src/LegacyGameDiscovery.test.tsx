@@ -9,16 +9,24 @@ import {
 } from '@phub/api-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LegacyGameDiscovery } from './LegacyGameDiscovery.js';
+import { LegacyGameDiscovery, LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
 
-const id = '1c5f5032-8528-4a80-9b96-9f38bcf6fe40';
+const id = '1'.repeat(64);
 const title = 'Тестовый матч';
 const station = 'Тестовая станция';
 const earlierMoscowDate = '2026-12-06';
 const matchMoscowDate = '2026-12-07';
 
 function snapshot(items: LegacyGameDiscoveryPage['items']): LegacyGameDiscoveryPage {
-  return { state: 'READY', observedAt: new Date().toISOString(), items };
+  const timestamp = new Date().toISOString();
+  return {
+    state: 'READY',
+    observedAt: timestamp,
+    lastSuccessfulAt: timestamp,
+    canonicalProjectionGaps: 0,
+    errorCode: null,
+    items,
+  };
 }
 
 function item(overrides: Partial<LegacyGameDiscoveryPage['items'][number]> = {}) {
@@ -26,6 +34,10 @@ function item(overrides: Partial<LegacyGameDiscoveryPage['items'][number]> = {})
     id,
     title,
     station,
+    stationId: '1c5f5032-8528-4a80-9b96-9f38bcf6fe40',
+    timeZone: 'Europe/Moscow',
+    price: { amountMinor: 125050, currency: 'RUB', unit: 'PER_PARTICIPANT' },
+    freePlaces: 1,
     court: null,
     startsAt: '2026-12-06T22:00:00.000Z',
     endsAt: '2026-12-06T23:00:00.000Z',
@@ -74,13 +86,21 @@ describe('LK1 read-only discovery', () => {
     const card = screen.getByRole('article');
     expect(within(card).getByText(title)).toBeInTheDocument();
     expect(within(card).getByText(/Игрок A, Игрок Б/)).toBeInTheDocument();
-    expect(within(card).queryByRole('link')).toBeNull();
+    expect(within(card).getByText(/Свободных мест 1 из 4/)).toBeInTheDocument();
+    expect(within(card).getByText(/1\s*250,5\s*₽ за участника/)).toBeInTheDocument();
+    expect(within(card).getByRole('link', { name: /Подробнее/ })).toHaveAttribute(
+      'href',
+      `/games/discovery/${id}`,
+    );
     expect(within(card).queryByRole('button')).toBeNull();
 
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
     expect(within(card).getByText(/Игрок A, Игрок В/)).toBeInTheDocument();
     expect(within(card).getByText(/Итоговый счёт 6:4/)).toBeInTheDocument();
-    expect(within(card).queryByRole('link')).toBeNull();
+    expect(within(card).getByRole('link', { name: /Подробнее/ })).toHaveAttribute(
+      'href',
+      `/games/discovery/${id}`,
+    );
     expect(within(card).queryByRole('button')).toBeNull();
 
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
@@ -104,6 +124,52 @@ describe('LK1 read-only discovery', () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('article')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent(/временно недоступны/);
+  });
+
+  it('opens the read-only detail and distinguishes an incomplete scan from removal', async () => {
+    const initial = snapshot([item({ freePlaces: null, price: null })]);
+    const load = vi
+      .fn<() => Promise<LegacyGameDiscoveryPage>>()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({
+        ...initial,
+        state: 'UNAVAILABLE',
+        observedAt: null,
+        errorCode: 'SOURCE_LIMIT',
+        items: [],
+      })
+      .mockImplementationOnce(() => Promise.resolve(snapshot([])));
+    await act(() => {
+      render(<LegacyGameDiscoveryDetail id={id} load={load} />);
+      return Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { level: 1, name: title })).toBeVisible();
+    expect(screen.getByText('Цена не подтверждена')).toBeVisible();
+    expect(screen.getByText('Свободные места не подтверждены')).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByRole('status')).toHaveTextContent(/полный список.*Последнее обновление/);
+    expect(screen.queryByText('Игра больше недоступна.')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByRole('status')).toHaveTextContent('Игра больше недоступна.');
+  });
+
+  it('keeps unverified availability visible when known full matches are filtered out', async () => {
+    const load = vi
+      .fn<() => Promise<LegacyGameDiscoveryPage>>()
+      .mockResolvedValue(
+        snapshot([
+          item({ freePlaces: null }),
+          item({ id: '2'.repeat(64), title: 'Полный матч', freePlaces: 0 }),
+        ]),
+      );
+    await act(() => {
+      render(<LegacyGameDiscovery load={load} includeFull={false} />);
+      return Promise.resolve();
+    });
+    expect(screen.getByText('Свободные места не подтверждены')).toBeVisible();
+    expect(screen.queryByText('Полный матч')).toBeNull();
   });
 
   it('keeps canonical empty content when discovery is forbidden', async () => {

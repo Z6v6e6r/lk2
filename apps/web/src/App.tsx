@@ -128,6 +128,11 @@ const CommunityInvitePage = lazy(() =>
 const GamesPage = lazy(() =>
   import('./GamesPage.js').then((module) => ({ default: module.GamesPage })),
 );
+const LegacyGameDiscoveryDetail = lazy(() =>
+  import('./LegacyGameDiscovery.js').then((module) => ({
+    default: module.LegacyGameDiscoveryDetail,
+  })),
+);
 const CreateGamePage = lazy(() =>
   import('./CreateGamePage.js').then((module) => ({ default: module.CreateGamePage })),
 );
@@ -202,6 +207,7 @@ type ProtectedRoute =
   | { readonly kind: 'location'; readonly locationId: string }
   | { readonly kind: 'games' }
   | { readonly kind: 'game-create' }
+  | { readonly kind: 'legacy-game'; readonly discoveryId: string }
   | { readonly kind: 'game'; readonly gameId: string }
   | { readonly kind: 'trainings' }
   | { readonly kind: 'tournaments' }
@@ -261,6 +267,8 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   );
   if (locationMatch?.[1]) return { kind: 'location', locationId: locationMatch[1] };
   if (normalizedPath === '/games') return { kind: 'games' };
+  const discoveryMatch = /^\/games\/discovery\/([0-9a-f]{64})$/u.exec(normalizedPath);
+  if (discoveryMatch?.[1]) return { kind: 'legacy-game', discoveryId: discoveryMatch[1] };
   if (normalizedPath === '/games/new') return { kind: 'game-create' };
   if (normalizedPath === '/trainings') return { kind: 'trainings' };
   if (normalizedPath === '/tournaments') return { kind: 'tournaments' };
@@ -1204,6 +1212,7 @@ export function App({
     'home-v3',
     'game-create',
     'game',
+    'legacy-game',
     'profile',
     'profile-level-history',
     'support',
@@ -3453,6 +3462,15 @@ export function App({
           joinPrincipal={{ tenantId: context.tenant.id, userId: context.user.id }}
           {...(protectedRoute.kind === 'game' ? { gameId: protectedRoute.gameId } : {})}
           {...(bookingEventId ? { eventId: bookingEventId } : {})}
+        />
+      );
+    }
+    if (protectedRoute.kind === 'legacy-game') {
+      return (
+        <LegacyGameDiscoveryDetail
+          key={`${context.tenant.id}:${context.user.id}:${protectedRoute.discoveryId}`}
+          id={protectedRoute.discoveryId}
+          load={realAccountPreview ? undefined : gateway.listLegacyGameDiscovery}
         />
       );
     }

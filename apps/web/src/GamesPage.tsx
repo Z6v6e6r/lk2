@@ -641,11 +641,15 @@ function GamesPageContent({
   const loadLegacyGameDiscovery =
     catalogEnabled &&
     (selectedKinds.length === 0 || selectedKinds.includes('GAME')) &&
-    selectedStationIds.length === 0 &&
     levelRange === 'ALL' &&
     ownLevelFilter === null
       ? gateway.listLegacyGameDiscovery
       : undefined;
+  const mergeLegacyStations = useCallback(
+    (incoming: readonly { readonly id: string; readonly name: string }[]) =>
+      setStations((current) => mergeStations(current, incoming)),
+    [],
+  );
   const catalogQuery = useMemo<GamesCatalogQuery>(() => {
     const selectedRange = ownLevelFilter
       ? { from: ownLevelFilter, to: ownLevelFilter }
@@ -2621,7 +2625,7 @@ function GamesPageContent({
                 }}
               >
                 <strong>Все</strong>
-                <span>15 дней</span>
+                <span>{loadLegacyGameDiscovery ? 'даты' : '15 дней'}</span>
               </button>
               {days.map((day) => (
                 <button
@@ -2913,7 +2917,7 @@ function GamesPageContent({
         <p className="games-message" role="status">
           Показано {catalogItems.length}
           {catalogMetadata.totalMatched !== null ? ` из ${catalogMetadata.totalMatched}` : ''}{' '}
-          событий.
+          {loadLegacyGameDiscovery ? 'событий каталога.' : 'событий.'}
         </p>
       ) : null}
       <section
@@ -2927,8 +2931,11 @@ function GamesPageContent({
           </div>
         ) : null}
         <LegacyGameDiscovery
+          key={navigationKey}
           load={loadLegacyGameDiscovery}
           localDate={selectedDate}
+          stationIds={selectedStationIds}
+          onStations={mergeLegacyStations}
           startsAfter={startsAfter === 'ALL' ? undefined : startsAfter}
           includeFull={includeFull}
           fallback={

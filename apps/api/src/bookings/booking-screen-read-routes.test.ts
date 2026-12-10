@@ -1035,7 +1035,23 @@ describe('client-assisted booking screen read routes', () => {
       const accepted = await app.inject({
         method: 'POST',
         url: `/user/api/v1/local-padel/booking-screen-read-jobs/${job.jobId}/results/${command.commandId}`,
-        payload: { payload: { content: [] } },
+        payload: {
+          payload:
+            command === job.commands[3]
+              ? [
+                  {
+                    id: 'fixture-training',
+                    type: { id: 605, name: 'Падел групповая тренировка' },
+                    direction: { id: 1, name: 'Тренировка при сбое турниров' },
+                    timeFrom: `${command.date}T12:00:00+03:00`,
+                    timeTo: `${command.date}T13:00:00+03:00`,
+                    studio: { id: 'fixture-station', name: 'Тестовая станция' },
+                    maxClientsCount: 6,
+                    freePlaces: 2,
+                  },
+                ]
+              : { content: [] },
+        },
       });
       expect(accepted.statusCode).toBe(202);
     }
@@ -1053,6 +1069,18 @@ describe('client-assisted booking screen read routes', () => {
     expect(readTournamentDate.mock.calls.slice(2).map(([date]) => date)).toEqual(
       job.commands.map((command) => command.date),
     );
+    readTournamentDate.mockRejectedValue(new Error('CUP fixture unavailable'));
+    const partialCompletion = await app.inject({
+      method: 'POST',
+      url: `/user/api/v1/local-padel/booking-screen-read-jobs/${job.jobId}/complete`,
+      payload: { limit: 6, phase: 'FULL' },
+    });
+    expect(partialCompletion.statusCode).toBe(200);
+    expect(partialCompletion.json()).toMatchObject({
+      state: 'PARTIAL',
+      completedCommands: 7,
+      page: { items: [{ kind: 'TRAINING', activity: { title: 'Тренировка при сбое турниров' } }] },
+    });
   });
 
   it('builds MY_BOOKINGS from a fixed list/details pair with canonical mappings', async () => {
