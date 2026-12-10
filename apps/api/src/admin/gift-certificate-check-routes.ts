@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { GiftCertificateCheckRepository } from '@phub/database';
+import { GIFT_CERTIFICATE_SHORT_CODE_PREFIX } from '@phub/gift-certificates';
 import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 
@@ -15,9 +16,17 @@ const lookupBody = z.strictObject({
     .transform((value) => value.toUpperCase()),
 });
 
+const shortCodePrefix = `${GIFT_CERTIFICATE_SHORT_CODE_PREFIX.toUpperCase()}-`;
+
 function canonicalCode(code: string): string | undefined {
   if (/^PHGC(?:-[A-F0-9]{4}){6}$/.test(code)) return code;
   if (/^PHGC[A-F0-9]{24}$/.test(code)) return code.replace(/(.{4})(?!$)/g, '$1-');
+  if (
+    code.startsWith(shortCodePrefix) &&
+    /^[A-Z0-9]{6}$/.test(code.slice(shortCodePrefix.length))
+  ) {
+    return code;
+  }
   return undefined;
 }
 
@@ -65,7 +74,12 @@ export function registerGiftCertificateCheckRoutes(
       const parsed = lookupBody.safeParse(request.body);
       const input = parsed.success ? parsed.data.code : '';
       const code = canonicalCode(input);
-      if (!code && (!/^[A-Z0-9][A-Z0-9*_.-]{4,39}$/.test(input) || input.startsWith('PHGC'))) {
+      if (
+        !code &&
+        (!/^[A-Z0-9][A-Z0-9*_.-]{4,39}$/.test(input) ||
+          input.startsWith('PHGC') ||
+          input.startsWith(shortCodePrefix))
+      ) {
         return sendApiError(
           request,
           reply,

@@ -1,7 +1,10 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import type { GiftCertificateIssuanceRepository } from '@phub/database';
-import { giftCertificatePaymentConfirmedEventSchema } from '@phub/gift-certificates';
+import {
+  GIFT_CERTIFICATE_SHORT_CODE_PREFIX,
+  giftCertificatePaymentConfirmedEventSchema,
+} from '@phub/gift-certificates';
 import type { Channel, ConsumeMessage } from 'amqplib';
 import type { Logger } from 'pino';
 import sharp from 'sharp';
@@ -11,21 +14,28 @@ import { renderGiftCertificatePdf } from './gift-certificate-pdf.js';
 
 export const GIFT_CERTIFICATE_ISSUER_QUEUE = 'phub.gift-certificate-issuer.v1';
 
-export function deriveGiftCertificateActivationCode(input: {
-  readonly secret: string;
-  readonly tenantId: string;
-  readonly certificateId: string;
-}): string {
-  const value = createHmac('sha256', input.secret)
-    .update(`${input.tenantId}:${input.certificateId}:activation:v1`)
-    .digest('hex')
-    .slice(0, 24)
-    .toUpperCase();
-  return `PHGC-${value.match(/.{1,4}/g)?.join('-') ?? value}`;
+export function deriveGiftCertificateActivationCode(
+  input: {
+    readonly secret: string;
+    readonly tenantId: string;
+    readonly certificateId: string;
+  },
+  version: 1 | 2 = 2,
+): string {
+  const mac = createHmac('sha256', input.secret)
+    .update(`${input.tenantId}:${input.certificateId}:activation:v${version}`)
+    .digest();
+  if (version === 1) {
+    const value = mac.toString('hex').slice(0, 24).toUpperCase();
+    return `PHGC-${value.match(/.{1,4}/g)?.join('-') ?? value}`;
+  }
+  const shortValue = mac.readUIntBE(0, 6) % 36 ** 6;
+  const suffix = shortValue.toString(36).toUpperCase().padStart(6, '0');
+  return `${GIFT_CERTIFICATE_SHORT_CODE_PREFIX}-${suffix}`;
 }
 
 function activationDigest(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+  return createHash('sha256').update(value.toUpperCase()).digest('hex');
 }
 
 function certificateNumber(certificateId: string): string {
@@ -114,11 +124,17 @@ async function handleMessage(options: {
       throw new Error('GIFT_CERTIFICATE_ISSUANCE_DEPENDENCY_MISSING');
     }
     const document = prepared.document;
-    const activationCode = deriveGiftCertificateActivationCode({
+    const codeInput = {
       secret: options.activationSecret,
       tenantId: document.tenantId,
       certificateId: document.certificateId,
-    });
+    };
+    const shortCode = deriveGiftCertificateActivationCode(codeInput);
+    // A redelivery can resume a certificate prepared by the previous worker.
+    const activationCode =
+      activationDigest(shortCode) === document.activationTokenDigest
+        ? shortCode
+        : deriveGiftCertificateActivationCode(codeInput, 1);
     if (activationDigest(activationCode) !== document.activationTokenDigest) {
       throw new Error('GIFT_CERTIFICATE_ACTIVATION_SECRET_MISMATCH');
     }

@@ -110,11 +110,13 @@ describe('gift certificate catalog admin routes', () => {
       status: 'NOT_ACTIVATED',
     };
     const findByCodeDigest = vi.fn().mockResolvedValue(certificate);
+    const lookupLegacy = vi.fn().mockResolvedValue([]);
     const app = await buildApp({
       config,
       logger: createLogger('gift-check-admin-test', 'silent'),
       pool: fakePool(),
       giftCertificateCheckRepository: { findByCodeDigest },
+      legacyGiftCertificateSource: { lookup: lookupLegacy },
     });
     apps.push(app);
 
@@ -149,6 +151,21 @@ describe('gift certificate catalog admin routes', () => {
     );
     findByCodeDigest.mockResolvedValueOnce(null);
     expect((await lookup(code, reader)).json()).toEqual({ certificates: [] });
+
+    expect((await lookup(' PhuL02-aBc123 ', reader)).json()).toEqual({
+      certificates: [certificate],
+    });
+    expect(findByCodeDigest).toHaveBeenLastCalledWith(
+      tenantId,
+      createHash('sha256').update('PHUL02-ABC123').digest('hex'),
+    );
+    expect((await lookup('PhuL02-aBc12', reader)).statusCode).toBe(400);
+    expect(lookupLegacy).not.toHaveBeenCalled();
+    expect((await lookup('PhuB10-tEsT01', reader)).json()).toEqual({ certificates: [] });
+    expect(lookupLegacy).toHaveBeenCalledOnce();
+    expect(lookupLegacy).toHaveBeenCalledWith(tenantId, 'PHUB10-TEST01');
+    expect((await lookup('PhuL020-test01', reader)).statusCode).toBe(200);
+    expect(lookupLegacy).toHaveBeenLastCalledWith(tenantId, 'PHUL020-TEST01');
   });
 
   it('saves an audited draft with a CUP token and idempotency key', async () => {

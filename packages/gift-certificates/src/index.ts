@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const GIFT_CERTIFICATE_SHORT_CODE_PREFIX = 'PhuL02';
+
 const uuid = z.string().uuid();
 
 export const giftCertificateOpeningSchema = z.strictObject({

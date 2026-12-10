@@ -117,6 +117,14 @@ certificate UUID. PostgreSQL stores only its SHA-256 digest. The plaintext code 
 the worker renders the PDF and inside the private PDF object; it is excluded from API JSON, audit,
 outbox and logs. Changing the HMAC secret while `PREPARING` certificates exist is a release blocker.
 
+New LK2 PDFs use `PhuL02-` followed by six letters or digits. CUP lookup accepts the short code
+regardless of case. The dedicated prefix routes new codes to LK2, while historical Bitrix codes
+still use the legacy registry. The original `PHGC` format remains searchable. A worker resuming
+a prepared issuance selects the format that matches the saved digest. Before enabling short-code
+issuance, confirm the prefix is absent from both sold and unassigned legacy stock and deploy the
+lookup support. Recovery workers must support both formats once short codes exist. Short codes
+are for assisted lookup and must not serve as sole authorization to credit funds.
+
 Internal PadlHub design media is read directly from private object storage and normalized to a
 1990×1280 PNG for the PDF. The uploaded artwork is the complete first page: the worker adds only the
 activation code and server-priced denomination at the percentage coordinates snapshotted with that
