@@ -224,7 +224,7 @@ function createAlfa(
   }
 
   function parseFormUrl(value: unknown, paymentId: string): string {
-    const url = formUrl(value, ['alfa.rbsuat.com']);
+    const url = formUrl(value, ['alfa.rbsuat.com', 'uatpayment2way.com']);
     if (
       !url.pathname.startsWith('/payment/merchants/') ||
       url.searchParams.getAll('mdOrder').length !== 1 ||
