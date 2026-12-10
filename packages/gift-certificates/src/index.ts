@@ -1,6 +1,24 @@
 import { z } from 'zod';
 
 const uuid = z.string().uuid();
+
+export const giftCertificateOpeningSchema = z.strictObject({
+  openingId: z.uuidv4(),
+  designId: uuid,
+});
+
+export const giftCertificateAnalyticsPeriodSchema = z
+  .strictObject({
+    from: z.iso.date(),
+    through: z.iso.date(),
+  })
+  .refine(
+    ({ from, through }) =>
+      from >= '0001-01-01' &&
+      from <= through &&
+      Date.parse(through) - Date.parse(from) < 366 * 86_400_000,
+  );
+
 const dateTime = z.string().datetime({ offset: true });
 const nullableDateTime = dateTime.nullable();
 const nullableText = (maxLength: number) => z.string().trim().min(1).max(maxLength).nullable();
@@ -376,11 +394,18 @@ export type GiftCertificateOrderView = z.infer<typeof giftCertificateOrderViewSc
 export const giftCertificatePaymentStatusSchema = z.enum(['PENDING', 'CONFIRMED', 'FAILED']);
 export type GiftCertificatePaymentStatus = z.infer<typeof giftCertificatePaymentStatusSchema>;
 
+export const giftCertificateBankTestProviderSchema = z.enum(['TBANK_TEST', 'ALFA_TEST']);
+export type GiftCertificateBankTestProvider = z.infer<typeof giftCertificateBankTestProviderSchema>;
+
+export const giftCertificatePaymentIntentRequestSchema = z
+  .object({ provider: giftCertificateBankTestProviderSchema.optional() })
+  .strict();
+
 export const giftCertificatePaymentViewSchema = z
   .object({
     id: uuid,
     orderId: uuid,
-    provider: z.literal('PADLHUB_SANDBOX'),
+    provider: z.enum(['PADLHUB_SANDBOX', ...giftCertificateBankTestProviderSchema.options]),
     status: giftCertificatePaymentStatusSchema,
     amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
     currency: z.literal('RUB'),

@@ -356,6 +356,8 @@ export type CreateGiftCertificateOrderRequest =
 export type GiftCertificateOrder = PublicApiComponents['schemas']['GiftCertificateOrder'];
 export type GiftCertificateOrderCommandResult =
   PublicApiComponents['schemas']['GiftCertificateOrderCommandResult'];
+export type GiftCertificateBankTestProvider =
+  PublicApiComponents['schemas']['GiftCertificateBankTestProvider'];
 export type GiftCertificatePaymentIntent =
   PublicApiComponents['schemas']['GiftCertificatePaymentIntent'];
 export type GiftCertificatePaymentConfirmation =
@@ -1674,8 +1676,19 @@ export class PadlHubApiClient {
     );
   }
 
+  public recordGiftCertificateOpening(designId: string, openingId: string): Promise<void> {
+    return this.requestFromRoot<void>(this.publicApiRoot, '/gift-certificate-openings', {
+      method: 'POST',
+      auth: 'none',
+      credentials: 'omit',
+      keepalive: true,
+      body: jsonRequestBody({ designId, openingId }),
+    });
+  }
+
   public createPublicGiftCertificateOrder(
     input: CreateGiftCertificateOrderRequest,
+    analyticsOpeningId?: string,
   ): Promise<GiftCertificateOrderCommandResult> {
     const idempotencyKey = createCorrelationId();
     return this.retryOnceOnNetworkFailure(() =>
@@ -1687,6 +1700,9 @@ export class PadlHubApiClient {
           auth: 'none',
           credentials: 'include',
           idempotencyKey,
+          ...(analyticsOpeningId
+            ? { headers: { 'X-Gift-Certificate-Opening': analyticsOpeningId } }
+            : {}),
           body: jsonRequestBody(input),
         },
       ),
@@ -1710,15 +1726,43 @@ export class PadlHubApiClient {
     );
   }
 
+  public getPublicGiftCertificateBankTestProviders(): Promise<{
+    readonly providers: readonly GiftCertificateBankTestProvider[];
+  }> {
+    return this.requestFromRoot(this.publicApiRoot, '/gift-certificate-bank-test', {
+      auth: 'none',
+    });
+  }
+
+  public reconcilePublicGiftCertificateBankTestPayment(orderId: string): Promise<void> {
+    return this.requestFromRoot(
+      this.publicApiRoot,
+      `/gift-certificate-orders/${encodeURIComponent(orderId)}/bank-test-reconcile`,
+      {
+        method: 'POST',
+        auth: 'none',
+        credentials: 'include',
+        idempotencyKey: createCorrelationId(),
+      },
+    );
+  }
+
   public createPublicGiftCertificatePaymentIntent(
     orderId: string,
+    provider?: GiftCertificateBankTestProvider,
   ): Promise<GiftCertificatePaymentIntent> {
     const idempotencyKey = createCorrelationId();
     return this.retryOnceOnNetworkFailure(() =>
       this.requestFromRoot<GiftCertificatePaymentIntent>(
         this.publicApiRoot,
         `/gift-certificate-orders/${encodeURIComponent(orderId)}/payment-intents`,
-        { method: 'POST', auth: 'none', credentials: 'include', idempotencyKey },
+        {
+          method: 'POST',
+          auth: 'none',
+          credentials: 'include',
+          idempotencyKey,
+          ...(provider ? { body: jsonRequestBody({ provider }) } : {}),
+        },
       ),
     );
   }
@@ -1738,12 +1782,16 @@ export class PadlHubApiClient {
 
   public createGiftCertificateOrder(
     input: CreateGiftCertificateOrderRequest,
+    analyticsOpeningId?: string,
   ): Promise<GiftCertificateOrderCommandResult> {
     const idempotencyKey = createCorrelationId();
     return this.retryOnceOnNetworkFailure(() =>
       this.request<GiftCertificateOrderCommandResult>('/gift-certificate-orders', {
         method: 'POST',
         idempotencyKey,
+        ...(analyticsOpeningId
+          ? { headers: { 'X-Gift-Certificate-Opening': analyticsOpeningId } }
+          : {}),
         body: jsonRequestBody(input),
       }),
     );

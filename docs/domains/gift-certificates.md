@@ -44,6 +44,25 @@ Commands require the `cup-admin` platform, an admin role, the corresponding
 revision. They emit `gift.catalog.draft_saved.v1` or `gift.catalog.published.v1` through the
 transactional outbox and write an audit entry in the same transaction.
 
+The embedded ЦУП editor uses its existing console session. ЦУП checks tenant-wide
+`gift-certificates:read`, `gift-certificates:manage` or `gift-certificates:publish` before forwarding
+the corresponding catalog or media operation. The two write permissions also permit catalog reads.
+The browser sends only same-origin requests to ЦУП and receives no PadlHub admin credential.
+
+LK2 accepts a short-lived, request-bound assertion on the three catalog admin routes and the media
+upload route. It uses the configured single tenant and `CUP_ADMIN_DELEGATION_ACTOR_ID` integration
+actor. Write events in the ЦУП audit log identify the signed-in operator. Match their correlation IDs
+to the LK2 audit trail. Clients with existing PadlHub admin JWTs can still use the admin API.
+
+For rollout, deploy LK2 support first. For an already configured `CUP_ADMIN_DELEGATION_ENABLED`
+tenant, provision a separate `CUP_GIFT_CATALOG_DELEGATION_TOKEN` in LK2 and the same value as
+`PADLHUB_GIFT_CATALOG_DELEGATION_TOKEN` in ЦУП before switching the console. Verify that the
+configured integration actor exists in that tenant before testing writes. With the new credential
+absent, LK2 rejects gift delegation and continues accepting existing admin JWTs. To roll back the
+console, restore its previous artifact before disabling gift delegation in LK2.
+Timeweb activation requires a release environment contract that admits the new API variable. The
+pinned CUP Support contract is tied to its historical rollout.
+
 Sale-surface reads:
 
 - `GET /public/api/v1/{tenantKey}/gift-certificate-catalog`
@@ -101,7 +120,8 @@ outbox and logs. Changing the HMAC secret while `PREPARING` certificates exist i
 Internal PadlHub design media is read directly from private object storage and normalized to a
 1990×1280 PNG for the PDF. The uploaded artwork is the complete first page: the worker adds only the
 activation code and server-priced denomination at the percentage coordinates snapshotted with that
-design. Legacy external HTTPS image URLs use the plain fallback instead of a worker-side remote
+design. Leave the denomination area clear in the artwork. The renderer and CUP preview draw the
+amount in a white frame, for example `1 000₽`. Legacy external HTTPS image URLs use the plain fallback instead of a worker-side remote
 fetch. The artifact key is content-addressed and private; buyer/session authorization is rechecked
 before the API streams the bounded PDF with private, no-store caching.
 
@@ -130,3 +150,24 @@ External provider payloads do not exist in this slice.
 
 Production sale remains blocked until provider webhook replay/reconciliation, real email delivery,
 activation abuse controls, expiry/refund runbooks and credit-ledger invariants are proven.
+
+## Analytics in CUP
+
+The report uses calendar dates in `Europe/Moscow`, including both selected days (at most
+366 days). It groups by the stable design key across catalog publications. Openings count
+once per displayed design per checkout page instance, including design changes. The random
+opening ID contains no account or contact data. A fresh page load can count as a new opening.
+
+An opening converts once when at least one linked order for that exact design is paid
+within the selected dates. An opening may be recorded after order creation, up to 30 seconds later and by the
+time of payment confirmation.
+Conversion is unavailable without openings. Purchases and gross sales use the order's
+confirmed `paid_at` and recorded `amount_minor`, including existing orders without an
+opening ID. The report covers orders from this service, so Bitrix sales and earlier
+unrecorded openings are outside its figures. On the isolated preview it reports test orders.
+
+Apply the expand-only migration before rolling API code forward. A code rollback may
+leave the nullable attribution column and opening rows in place. The anonymous event
+uses a bounded payload and rate limit. Financial aggregates require the dedicated
+`gift_certificates.analytics.read` admin permission. The CUP preview bridge delegates
+only this permission for the report and requires an active CUP SUPER_ADMIN session.

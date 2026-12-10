@@ -15,6 +15,10 @@ const booleanFromEnvironmentDefaultTrue = z
   .transform((value) => value === 'true');
 const pkcs8PrivateKeyHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 
+export const giftCertificateLegacyBitrixWebhookBaseSchema = z
+  .string()
+  .regex(/^https:\/\/[a-z\d][a-z\d-]*\.bitrix24\.ru\/rest\/\d+\/[A-Za-z0-9_-]+\/$/i);
+
 const environmentSchema = z.object({
   APP_ENV: z.enum(['local', 'ci', 'staging', 'production']).default('local'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -121,6 +125,8 @@ const environmentSchema = z.object({
    */
   CUP_ADMIN_DELEGATION_ENABLED: booleanFromEnvironment,
   CUP_ADMIN_DELEGATION_TOKEN: z.string().min(32).optional(),
+  // Separate credential for the four certificate-catalog routes. Unset keeps gift delegation off.
+  CUP_GIFT_CATALOG_DELEGATION_TOKEN: z.string().trim().min(32).optional(),
   CUP_ADMIN_DELEGATION_ACTOR_ID: z.string().uuid().optional(),
   CUP_ADMIN_DELEGATION_TENANT_KEYS: z.string().default(''),
   /**
@@ -623,7 +629,31 @@ const environmentSchema = z.object({
     .max(30_000)
     .default(5_000),
   GIFT_CERTIFICATE_PAYMENT_MODE: z.enum(['disabled', 'sandbox']).default('disabled'),
+  GIFT_CERTIFICATE_TBANK_TEST_TERMINAL: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .optional(),
+  GIFT_CERTIFICATE_TBANK_TEST_PASSWORD: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_USER: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_TBANK_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
+  GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: z
+    .literal('/run/padlhub-gift-preview-bank.sock')
+    .optional(),
   GIFT_CERTIFICATE_ISSUANCE_ENABLED: booleanFromEnvironment,
+  GIFT_CERTIFICATE_LEGACY_TENANT_ID: z.string().uuid().optional(),
+  GIFT_CERTIFICATE_LEGACY_SHEET_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{30,70}$/)
+    .optional(),
+  GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE:
+    giftCertificateLegacyBitrixWebhookBaseSchema.optional(),
+  GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS: z
+    .string()
+    .regex(/^\d{1,8}(?:,\d{1,8}){0,7}$/)
+    .optional(),
   GIFT_CERTIFICATE_ACTIVATION_HMAC_SECRET: z.string().min(32).optional(),
   GIFT_CERTIFICATE_ARTIFACT_STORAGE_TIMEOUT_MS: z.coerce
     .number()
@@ -961,6 +991,14 @@ export function loadConfig(
     // silently answers 401 to the only operator console, or accepts an unscoped credential.
     if (!parsed.data.CUP_ADMIN_DELEGATION_TOKEN?.trim()) {
       throw new Error('CUP_ADMIN_DELEGATION_ENABLED requires CUP_ADMIN_DELEGATION_TOKEN');
+    }
+    if (
+      parsed.data.CUP_GIFT_CATALOG_DELEGATION_TOKEN ===
+      parsed.data.CUP_ADMIN_DELEGATION_TOKEN?.trim()
+    ) {
+      throw new Error(
+        'CUP_GIFT_CATALOG_DELEGATION_TOKEN must differ from CUP_ADMIN_DELEGATION_TOKEN',
+      );
     }
     if (!parsed.data.CUP_ADMIN_DELEGATION_ACTOR_ID) {
       throw new Error('CUP_ADMIN_DELEGATION_ENABLED requires CUP_ADMIN_DELEGATION_ACTOR_ID');
@@ -1628,6 +1666,32 @@ export function loadConfig(
     parsed.data.APP_ENV !== 'ci'
   ) {
     throw new Error('GIFT_CERTIFICATE_PAYMENT_MODE=sandbox is allowed only in local or ci');
+  }
+  const bankTest = parsed.data;
+  const legacyGiftConfig = [
+    parsed.data.GIFT_CERTIFICATE_LEGACY_TENANT_ID,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_SHEET_ID,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_GOOGLE_ACCOUNT_FILE,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE,
+    parsed.data.GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS,
+  ];
+  if (legacyGiftConfig.some(Boolean) && !legacyGiftConfig.every(Boolean)) {
+    throw new Error('Incomplete legacy gift certificate source configuration');
+  }
+  if (
+    Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL) !==
+      Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_PASSWORD) ||
+    Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) !==
+      Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_PASSWORD) ||
+    (bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL &&
+      !bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL.endsWith('DEMO')) ||
+    ((bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL || bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) &&
+      (!bankTest.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET ||
+        bankTest.GIFT_CERTIFICATE_PAYMENT_MODE !== 'sandbox' ||
+        !bankTest.GIFT_CERTIFICATE_ISSUANCE_ENABLED ||
+        !bankTest.AUTH_COOKIE_SECURE))
+  ) {
+    throw new Error('Invalid gift certificate bank test configuration');
   }
   if (parsed.data.GIFT_CERTIFICATE_MEDIA_ENABLED) {
     const missingStorage = [

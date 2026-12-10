@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import { renderGiftCertificatePdf } from './gift-certificate-pdf.js';
+import {
+  formatGiftCertificateArtworkAmount,
+  renderGiftCertificatePdf,
+} from './gift-certificate-pdf.js';
 
 describe('gift certificate PDF', () => {
+  it.each([
+    [100_000, '1\u00a0000₽'],
+    [5_000_000, '50\u00a0000₽'],
+    [100_000_000, '1\u00a0000\u00a0000₽'],
+    [100_050, '1\u00a0000,50₽'],
+  ])('prints %i kopecks in the artwork amount format', (amount, expected) => {
+    expect(formatGiftCertificateArtworkAmount(amount)).toBe(expected);
+  });
   it('renders a bounded single-page artwork with an activation code and denomination', async () => {
     const input = {
       certificateNumber: 'PH-GC-0123456789ABCDEF',

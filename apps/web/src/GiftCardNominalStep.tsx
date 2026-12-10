@@ -1,3 +1,5 @@
+import { useId, useState } from 'react';
+
 import styles from './GiftCardNominalStep.module.css';
 
 export interface GiftCardNominalOption {
@@ -10,6 +12,82 @@ export interface GiftCardNominalStepProps {
   readonly denominations: readonly GiftCardNominalOption[];
   readonly value: string | null;
   readonly onChange: (denominationId: string) => void;
+}
+
+export function GiftPopupNominalStep(
+  props: GiftCardNominalStepProps & { readonly disabled: boolean },
+): React.JSX.Element {
+  const selectorId = useId();
+  const [custom, setCustom] = useState(false);
+  const [enteredAmount, setEnteredAmount] = useState('');
+  const invalid = custom && enteredAmount !== '' && !props.value;
+
+  function applyEnteredAmount(value: string): void {
+    setEnteredAmount(value);
+    const minor = /^\d+(?:[.,]\d{1,2})?$/.test(value)
+      ? Math.round(Number(value.replace(',', '.')) * 100)
+      : NaN;
+    props.onChange(props.denominations.find(({ amountMinor }) => amountMinor === minor)?.id ?? '');
+  }
+
+  return (
+    <section className={styles.popupRoot} aria-labelledby={`${selectorId}-title`}>
+      <header className={styles.popupHeader}>
+        <span className={styles.popupStep}>03 | Номинал</span>
+        <h2 id={`${selectorId}-title`}>Выберите сумму</h2>
+      </header>
+      <fieldset className={styles.popupChooser} disabled={props.disabled}>
+        <legend className="sr-only">Номинал сертификата</legend>
+        <div className={styles.popupOptions}>
+          {props.denominations.map((denomination) => (
+            <label key={denomination.id} className={styles.popupOption}>
+              <input
+                type="radio"
+                name={selectorId}
+                checked={!custom && denomination.id === props.value}
+                onChange={() => {
+                  setCustom(false);
+                  props.onChange(denomination.id);
+                }}
+              />
+              <span>{formatRubles(denomination.amountMinor)}</span>
+            </label>
+          ))}
+          <label className={`${styles.popupOption} ${styles.popupCustomOption}`}>
+            <input
+              type="radio"
+              name={selectorId}
+              checked={custom}
+              onChange={() => {
+                setCustom(true);
+                applyEnteredAmount(enteredAmount);
+              }}
+            />
+            <span>Свой</span>
+          </label>
+        </div>
+        {custom ? (
+          <div className={styles.popupCustom}>
+            <label htmlFor={`${selectorId}-amount`}>Свой номинал, ₽</label>
+            <input
+              id={`${selectorId}-amount`}
+              inputMode="decimal"
+              placeholder="Введите сумму"
+              value={enteredAmount}
+              aria-invalid={invalid}
+              aria-describedby={`${selectorId}-amount-help`}
+              onChange={(event) => applyEnteredAmount(event.currentTarget.value)}
+            />
+            <p id={`${selectorId}-amount-help`} aria-live="polite">
+              {invalid
+                ? 'Такой суммы нет в каталоге.'
+                : 'Можно ввести сумму из опубликованного каталога.'}
+            </p>
+          </div>
+        ) : null}
+      </fieldset>
+    </section>
+  );
 }
 
 function formatRubles(amountMinor: number): string {

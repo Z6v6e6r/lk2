@@ -72,7 +72,7 @@ describe('GiftCertificateWorkspace', () => {
     const publish = await screen.findByRole('button', { name: 'Опубликовать' });
     expect(publish).toBeEnabled();
     expect(screen.getByDisplayValue('Подарочные сертификаты')).toBeInTheDocument();
-    expect(screen.getByText(/5.000 ₽/)).toBeInTheDocument();
+    expect(screen.getByText('5 000₽').textContent).toBe('5\u00a0000₽');
 
     fireEvent.change(screen.getByDisplayValue('Подарочные сертификаты'), {
       target: { value: 'Новая витрина' },
