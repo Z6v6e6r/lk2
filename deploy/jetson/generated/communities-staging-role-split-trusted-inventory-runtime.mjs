@@ -29326,6 +29326,9 @@ init_esm_shims();
 // ../../packages/gift-certificates/src/index.ts
 init_esm_shims();
 init_zod();
+var giftCertificateCodeFormatSchema = external_exports.strictObject({
+  prefix: external_exports.string().regex(/^[A-Za-z]{2,8}$/)
+});
 var uuid20 = external_exports.string().uuid();
 var giftCertificateOpeningSchema = external_exports.strictObject({
   openingId: external_exports.uuidv4(),
@@ -29465,6 +29468,7 @@ function validateCatalogCollections(value, context) {
 }
 var giftCertificateCatalogInputSchema = external_exports.object({
   ...catalogFields,
+  codeFormat: giftCertificateCodeFormatSchema.nullable().optional(),
   designs: external_exports.array(giftCertificateDesignInputSchema).max(20),
   denominations: external_exports.array(giftCertificateDenominationInputSchema).max(20)
 }).strict().superRefine(validateCatalogCollections);
@@ -29474,6 +29478,7 @@ var giftCertificateCatalogViewSchema = external_exports.object({
   status: giftCertificateCatalogStatusSchema,
   revision: external_exports.number().int().positive(),
   ...catalogFields,
+  codeFormat: giftCertificateCodeFormatSchema.nullable().optional(),
   designs: external_exports.array(giftCertificateDesignViewSchema).max(20),
   denominations: external_exports.array(giftCertificateDenominationViewSchema).max(20),
   createdAt: dateTime12,
