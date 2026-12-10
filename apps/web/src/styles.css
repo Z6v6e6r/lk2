@@ -15443,3 +15443,262 @@ button.participant-avatar-stack__open-slot:focus-visible {
   line-height: 1.45;
   text-align: center;
 }
+
+.gift-sale-shell[data-popup='true'] {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+}
+
+.gift-sale-dialog {
+  box-sizing: border-box;
+  width: min(46rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  border: 0;
+  border-radius: 20px;
+  padding: clamp(1rem, 3vw, 2rem);
+  background: #fff;
+  color: #141414;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.gift-sale-dialog::backdrop {
+  background: rgb(14 18 15 / 68%);
+}
+
+.gift-sale-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.gift-sale-dialog-header h1 {
+  margin: 0;
+  font-size: clamp(1.35rem, 4vw, 2rem);
+}
+
+.gift-sale-dialog-header button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 1px solid #dfe3dd;
+  border-radius: 50%;
+  background: #fff;
+  color: #141414;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+.gift-sale-open-checkout {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.9rem 1.4rem;
+  background: #151915;
+  color: #fff;
+  cursor: pointer;
+}
+
+.gift-sale-dialog
+  .gift-sale-builder[data-design-preselected='true']
+  :is(.gift-sale-builder-header, .gift-sale-audience-row, .gift-sale-design-picker) {
+  display: none;
+}
+
+.gift-sale-dialog .gift-sale-builder[data-design-preselected='true'] .gift-sale-builder-footer {
+  display: block;
+}
+
+.gift-sale-dialog:has(.gift-sale-form[data-v4='true']) {
+  width: min(800px, calc(100% - 40px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 22px;
+  box-shadow: 0 20px 70px #0003;
+}
+
+.gift-sale-dialog[open]:has(.gift-sale-form[data-v4='true']) {
+  display: flex;
+  flex-direction: column;
+}
+
+.gift-sale-dialog:has(.gift-sale-form[data-v4='true']) .gift-sale-dialog-header {
+  flex: none;
+  margin: 0;
+  padding: 20px 28px;
+  border-bottom: 1px solid #eeedf0;
+}
+
+.gift-sale-form[data-v4='true'] {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+}
+
+.gift-sale-popup-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.gift-sale-popup-preview {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px 28px;
+  background: radial-gradient(#dcdde0 0.8px, transparent 0.8px) 0 0 / 12px 12px #f8f8f8;
+}
+
+.gift-sale-popup-card {
+  position: relative;
+  width: min(100%, 440px);
+  overflow: hidden;
+  border-radius: 16px;
+  aspect-ratio: 1990 / 1280;
+  box-shadow: 0 8px 26px #162b3b13;
+  container-type: inline-size;
+}
+
+.gift-sale-popup-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gift-sale-popup-card-amount {
+  position: absolute;
+  display: grid;
+  width: 15.5%;
+  height: 7.5%;
+  place-items: center;
+  box-sizing: border-box;
+  border: max(1px, 0.2cqw) solid #fff;
+  color: #fff;
+  font-family: 'Inter Display', sans-serif;
+  font-style: oblique 12deg;
+  font-weight: 500;
+  font-variant-numeric: slashed-zero;
+  letter-spacing: 0.025em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.gift-sale-popup-design {
+  display: grid;
+  width: min(100%, 440px);
+  gap: 6px;
+  font-size: 13px;
+}
+
+.gift-sale-popup-design select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #c9c5d3;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+}
+
+.gift-sale-form[data-v4='true'] .gift-sale-checkout {
+  margin: 0;
+  padding: 24px 28px;
+  border: 0;
+  border-top: 1px solid #e6e1f3;
+  border-radius: 0;
+  background: #f1eefb;
+}
+
+.gift-sale-popup-scroll > :is(.gift-sale-fields, .gift-sale-terms, .gift-sale-error) {
+  margin: 12px 28px;
+}
+
+.gift-sale-popup-scroll > .gift-sale-sandbox-note {
+  margin: 12px 28px 16px;
+  text-align: left;
+}
+
+.gift-sale-popup-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 28px max(14px, env(safe-area-inset-bottom));
+  border-top: 1px solid #dedce4;
+  background: #fff;
+}
+
+.gift-sale-popup-total {
+  display: grid;
+  min-width: 100px;
+  gap: 3px;
+  color: #1d1d1f;
+}
+
+.gift-sale-popup-total small {
+  color: #6d6a75;
+  font-size: 12px;
+}
+
+.gift-sale-popup-total strong {
+  font-size: clamp(18px, 4vw, 25px);
+  letter-spacing: -0.5px;
+  white-space: nowrap;
+}
+
+.gift-sale-popup-footer > button {
+  min-height: 50px;
+  flex: 1;
+  border: 0;
+  border-radius: 9px;
+  background: #1d1d1f;
+  color: #fff;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.gift-sale-popup-footer > button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gift-sale-popup-footer > .gift-sale-ready {
+  flex: 1;
+}
+
+@media (max-width: 700px) {
+  .gift-sale-dialog:has(.gift-sale-form[data-v4='true']) {
+    width: 100%;
+    max-height: 100dvh;
+    margin: auto 0 0;
+    border-radius: 20px 20px 0 0;
+  }
+
+  .gift-sale-dialog:has(.gift-sale-form[data-v4='true']) .gift-sale-dialog-header,
+  .gift-sale-popup-preview,
+  .gift-sale-form[data-v4='true'] .gift-sale-checkout {
+    padding: 16px;
+  }
+
+  .gift-sale-popup-scroll
+    > :is(.gift-sale-fields, .gift-sale-terms, .gift-sale-error, .gift-sale-sandbox-note) {
+    margin-right: 16px;
+    margin-left: 16px;
+  }
+
+  .gift-sale-popup-footer {
+    gap: 12px;
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .gift-sale-popup-footer > .gift-sale-ready {
+    min-width: 0;
+  }
+}

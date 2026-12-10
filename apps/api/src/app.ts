@@ -128,6 +128,7 @@ import { registerLocationAdminRoutes } from './admin/location-admin-routes.js';
 import { registerLevelEligibilityAdminRoutes } from './admin/level-eligibility-admin-routes.js';
 import { registerRulesRegistryAdminRoutes } from './admin/rules-registry-admin-routes.js';
 import { registerGiftCertificateAdminRoutes } from './admin/gift-certificate-admin-routes.js';
+import { registerGiftCertificatePurchaseJournalRoutes } from './admin/gift-certificate-purchase-journal-routes.js';
 import { registerCommunityMembershipAdminRoutes } from './admin/community-membership-admin-routes.js';
 import { registerCommunityDirectInviteAdminRoutes } from './admin/community-direct-invite-admin-routes.js';
 import { registerCommunityCreateQuotaAdminRoutes } from './admin/community-create-quota-admin-routes.js';
@@ -179,6 +180,7 @@ import { registerGiftCertificateRoutes } from './gift-certificates/gift-certific
 import type { GiftCertificateArtifactReadStore } from './gift-certificates/gift-certificate-artifact-store.js';
 import { registerGiftCertificateMediaRoutes } from './gift-certificates/gift-certificate-media-routes.js';
 import type { GiftCertificateMediaStore } from './gift-certificates/gift-certificate-media-store.js';
+import { giftCertificateBankTests } from './gift-certificates/gift-certificate-bank-test.js';
 import { registerGiftCertificateSaleRoutes } from './gift-certificates/gift-certificate-sale-routes.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
 import {
@@ -2015,11 +2017,22 @@ export async function buildApp(options: BuildAppOptions) {
     commandHandlers: [authenticateAdmin, resolveTenant, requireIdempotencyKey],
     publicTenantHandlers: [resolvePublicTenant],
   });
+  registerGiftCertificatePurchaseJournalRoutes(app as unknown as FastifyInstance, {
+    ...(options.giftCertificateIssuanceRepository
+      ? { repository: options.giftCertificateIssuanceRepository }
+      : {}),
+    ...(options.giftCertificateArtifactStore
+      ? { artifactStore: options.giftCertificateArtifactStore }
+      : {}),
+    artifactsEnabled: options.config.GIFT_CERTIFICATE_ISSUANCE_ENABLED,
+    authenticatedTenantHandlers: [authenticateAdmin, resolveTenant],
+  });
   registerGiftCertificateSaleRoutes(app as unknown as FastifyInstance, {
     ...(options.giftCertificateSaleRepository
       ? { repository: options.giftCertificateSaleRepository }
       : {}),
-    ...(options.giftCertificateIssuanceRepository
+    ...(options.config.GIFT_CERTIFICATE_ISSUANCE_ENABLED &&
+    options.giftCertificateIssuanceRepository
       ? { issuanceRepository: options.giftCertificateIssuanceRepository }
       : {}),
     ...(options.giftCertificateArtifactStore
@@ -2027,6 +2040,11 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     artifactsEnabled: options.config.GIFT_CERTIFICATE_ISSUANCE_ENABLED,
     sandboxEnabled: options.config.GIFT_CERTIFICATE_PAYMENT_MODE === 'sandbox',
+    banks: giftCertificateBankTests(options.config),
+    sellers: {
+      TBANK_TEST: options.config.GIFT_CERTIFICATE_TBANK_TEST_SELLER,
+      ALFA_TEST: options.config.GIFT_CERTIFICATE_ALFA_TEST_SELLER,
+    },
     purchaseSecret: options.config.JWT_REFRESH_SECRET,
     secureCookies: options.config.AUTH_COOKIE_SECURE,
     publicTenantHandlers: [resolvePublicTenant],

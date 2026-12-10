@@ -136,7 +136,7 @@ describe('GiftCertificatesPage', () => {
       termsAccepted: true,
     });
     expect(createOrder.mock.calls[0]?.[0]).not.toHaveProperty('amountMinor');
-    expect(createPayment).toHaveBeenCalledWith(order.id);
+    expect(createPayment).toHaveBeenCalledWith(order.id, undefined);
     expect(await screen.findByRole('link', { name: 'Перейти к тестовой оплате' })).toHaveAttribute(
       'href',
       '/public/api/v1/local-padel/gift-certificate-payment-sandbox/payment-id',
@@ -213,6 +213,48 @@ describe('GiftCertificatesPage', () => {
     ).toHaveAttribute('src', catalog.designs[0]!.imageUrl);
   });
 
+  it('opens the popup for the linked design without showing the storefront intro', async () => {
+    window.history.replaceState({}, '', '/giftcard?popup=1&design=classic');
+    const gateway = {
+      getCatalog: vi.fn().mockResolvedValue(catalog),
+      createOrder: vi.fn(),
+      createPayment: vi.fn(),
+      getOrder: vi.fn(),
+      downloadCertificate: vi.fn(),
+    } satisfies GiftCertificateSaleGateway;
+    const showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      value: showModal,
+      configurable: true,
+    });
+    try {
+      render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+      expect(await screen.findByRole('dialog', { name: 'Подарочный сертификат' })).toBeVisible();
+      expect(screen.queryByText('Идеальный подарок')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Ваша почта')).toBeVisible();
+      expect(showModal).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    }
+  });
+
+  it('does not silently replace a linked design that has been removed', async () => {
+    window.history.replaceState({}, '', '/giftcard?popup=1&design=retired');
+    const gateway = {
+      getCatalog: vi.fn().mockResolvedValue(catalog),
+      createOrder: vi.fn(),
+      createPayment: vi.fn(),
+      getOrder: vi.fn(),
+      downloadCertificate: vi.fn(),
+    } satisfies GiftCertificateSaleGateway;
+
+    render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Этот дизайн больше недоступен');
+    expect(screen.queryByLabelText('Ваша почта')).not.toBeInTheDocument();
+  });
+
   it('recovers a paid order and exposes its private PDF when issuance is ready', async () => {
     window.history.replaceState({}, '', `/?orderId=${order.id}`);
     const getOrder = vi.fn().mockResolvedValue({
@@ -240,7 +282,7 @@ describe('GiftCertificatesPage', () => {
       },
     });
     const gateway = {
-      getCatalog: vi.fn().mockResolvedValue(catalog),
+      getCatalog: vi.fn(),
       createOrder: vi.fn(),
       createPayment: vi.fn(),
       getOrder,
@@ -253,5 +295,7 @@ describe('GiftCertificatesPage', () => {
     expect(screen.getByRole('button', { name: 'Скачать PDF' })).toBeEnabled();
     expect(screen.getByText(/письмо наружу не отправлялось/)).toBeInTheDocument();
     expect(getOrder).toHaveBeenCalledWith(order.id);
+    expect(gateway.getCatalog).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Ваша почта')).not.toBeInTheDocument();
   });
 });

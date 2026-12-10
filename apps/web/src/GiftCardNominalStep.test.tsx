@@ -6,7 +6,11 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 
-import { GiftCardNominalStep, type GiftCardNominalOption } from './GiftCardNominalStep.js';
+import {
+  GiftCardNominalStep,
+  GiftPopupNominalStep,
+  type GiftCardNominalOption,
+} from './GiftCardNominalStep.js';
 
 const denominations: readonly GiftCardNominalOption[] = [
   { id: 'denomination-6000', amountMinor: 600_000, currency: 'RUB' },
@@ -62,5 +66,34 @@ describe('GiftCardNominalStep', () => {
     expect(onChange).toHaveBeenCalledWith('denomination-100000');
     expect(initial).toHaveAttribute('aria-pressed', 'false');
     expect(next).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('only accepts popup custom amounts backed by a published denomination id', () => {
+    const changed = vi.fn();
+    function Popup() {
+      const [value, setValue] = useState('denomination-6000');
+      return (
+        <GiftPopupNominalStep
+          denominations={denominations}
+          value={value}
+          disabled={false}
+          onChange={(id) => {
+            setValue(id);
+            changed(id);
+          }}
+        />
+      );
+    }
+    render(<Popup />);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Свой' }));
+    const amount = screen.getByRole('textbox', { name: 'Свой номинал, ₽' });
+    fireEvent.change(amount, { target: { value: '6031' } });
+    expect(amount).toHaveAttribute('aria-invalid', 'true');
+    expect(changed).toHaveBeenLastCalledWith('');
+
+    fireEvent.change(amount, { target: { value: '10000' } });
+    expect(amount).toHaveAttribute('aria-invalid', 'false');
+    expect(changed).toHaveBeenLastCalledWith('denomination-10000');
   });
 });
