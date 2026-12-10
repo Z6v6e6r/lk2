@@ -558,25 +558,18 @@ export function classifyGameScenario(scenarioId: string): Classification {
 }
 
 describe('Game Lifecycle Atlas critical classification', () => {
-  it('keeps paid join fail-closed until the expiry and payment recovery contour exists', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'packages/database/src/game-roster-repository.ts'),
-      'utf8',
-    );
-    const joinStart = source.indexOf('    join(input) {');
-    // Bound the slice to the join method itself: the separate paid-join writer that follows it is a
-    // different command and must not be mistaken for the legacy join body.
-    const joinEnd = source.indexOf('\n    },\n\n', joinStart);
-    expect(joinStart).toBeGreaterThan(-1);
-    expect(joinEnd).toBeGreaterThan(joinStart);
-    const joinSource = source.slice(joinStart, joinEnd);
-    expect(joinSource).toContain("prepared.game.payment_mode === 'SPLIT'");
-    expect(joinSource).toContain("prepared.game.payment_mode === 'SUBSCRIPTION'");
-    expect(joinSource).toContain("'GAME_PAYMENT_REQUIRED'");
-    expect(joinSource).not.toContain('insert into games.seat_reservations');
-    expect(joinSource).not.toContain('insert into eligibility.payment_snapshots');
-    expect(joinSource).not.toContain('game.reservation.expire.v1');
-    expect(joinSource).not.toContain('game.participation.reserved.v1');
+  it('retains executable coverage of public paid JOIN refusing without reservation writes', () => {
+    for (const [file, testName] of [
+      [http, 'fails closed concurrent %s joins before every paid reservation side effect'],
+      [
+        rosterRepository,
+        'fails closed a %s join before eligibility, payment, reservation or event writes',
+      ],
+    ] as const) {
+      const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+      expect(source).toContain("it.each(['SPLIT', 'SUBSCRIPTION'] as const)");
+      expect(source).toContain(testName);
+    }
   });
 
   it('classifies every one of the 344 canonical scenarios exactly once', () => {
