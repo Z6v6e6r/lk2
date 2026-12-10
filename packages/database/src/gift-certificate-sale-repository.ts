@@ -169,6 +169,7 @@ interface PaymentRow extends QueryResultRow {
 
 interface CatalogSaleRow extends QueryResultRow {
   readonly catalog_number: number;
+  readonly code_prefix: string | null;
   readonly scheduled_delivery_enabled: boolean;
   readonly scheduled_delivery_valid: boolean;
   readonly policy_snapshot: unknown;
@@ -549,7 +550,7 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
 
         const catalog = await queryOne<CatalogSaleRow>(
           client,
-          `select catalog_number, scheduled_delivery_enabled,
+          `select catalog_number, scheduled_delivery_enabled, code_prefix,
                   ($3::timestamptz is null or $3::timestamptz > now() + interval '5 minutes')
                     as scheduled_delivery_valid,
                   jsonb_build_object(
@@ -630,10 +631,10 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
              buyer_email, recipient_name, recipient_email, recipient_message,
              delivery_mode, scheduled_for, catalog_id, catalog_number,
              design_id, denomination_id, design_snapshot, policy_snapshot,
-             amount_minor, currency, analytics_opening_id
+             amount_minor, currency, analytics_opening_id, code_prefix_snapshot
            ) values (
              $1, $2, $3, $4, $5, $6, $7, $8, $9,
-             $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18, $19, $20
+             $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18, $19, $20, $21
            ) returning ${ORDER_COLUMNS}`,
           [
             input.tenantId,
@@ -656,6 +657,7 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             Number(denomination.amount_minor),
             denomination.currency,
             input.analyticsOpeningId ?? null,
+            catalog.code_prefix ?? null,
           ],
         );
         if (!inserted) throw new Error('GIFT_CERTIFICATE_ORDER_WRITE_LOST');

@@ -116,7 +116,7 @@ describe('gift certificate catalog admin routes', () => {
       logger: createLogger('gift-check-admin-test', 'silent'),
       pool: fakePool(),
       giftCertificateCheckRepository: { findByCodeDigest },
-      legacyGiftCertificateSource: { lookup: lookupLegacy },
+      legacyGiftCertificateSource: { tenantId, lookup: lookupLegacy },
     });
     apps.push(app);
 
@@ -166,6 +166,22 @@ describe('gift certificate catalog admin routes', () => {
     expect(lookupLegacy).toHaveBeenCalledWith(tenantId, 'PHUB10-TEST01');
     expect((await lookup('PhuL020-test01', reader)).statusCode).toBe(200);
     expect(lookupLegacy).toHaveBeenLastCalledWith(tenantId, 'PHUL020-TEST01');
+
+    const formatted = 'PhuB-5000.50-A1-_.*9Z';
+    const formattedCodeDigest = createHash('sha256').update(formatted.toUpperCase()).digest('hex');
+    expect((await lookup(formatted.toLowerCase(), reader)).json()).toEqual({
+      certificates: [certificate],
+    });
+    expect(findByCodeDigest).toHaveBeenLastCalledWith(tenantId, formattedCodeDigest);
+    expect(lookupLegacy).toHaveBeenLastCalledWith(tenantId, formatted.toUpperCase());
+    const legacy = { ...certificate, certificateNumber: null, status: 'LEGACY_MARK_MISSING' };
+    lookupLegacy.mockResolvedValueOnce([legacy]);
+    expect((await lookup(formatted, reader)).statusCode).toBe(409);
+    lookupLegacy.mockResolvedValueOnce([legacy]);
+    findByCodeDigest.mockResolvedValueOnce(null);
+    expect((await lookup(formatted, reader)).json()).toEqual({ certificates: [legacy] });
+    lookupLegacy.mockResolvedValueOnce(null);
+    expect((await lookup(formatted, reader)).statusCode).toBe(503);
   });
 
   it('saves an audited draft with a CUP token and idempotency key', async () => {
@@ -194,6 +210,7 @@ describe('gift certificate catalog admin routes', () => {
           availableTo: null,
           flowSteps: draft.flowSteps,
           policy: draft.policy,
+          codeFormat: { prefix: 'PhuB' },
           designs: [],
           denominations: [],
         },
@@ -202,7 +219,12 @@ describe('gift certificate catalog admin routes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ id: draft.id, replayed: false });
     expect(giftRepository.saveDraft).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId, actorUserId: userId, expectedRevision: null }),
+      expect.objectContaining({
+        tenantId,
+        actorUserId: userId,
+        expectedRevision: null,
+        catalog: expect.objectContaining({ codeFormat: { prefix: 'PhuB' } }),
+      }),
     );
   });
 

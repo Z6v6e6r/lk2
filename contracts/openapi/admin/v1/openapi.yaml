@@ -1280,6 +1280,8 @@ paths:
           $ref: '#/components/responses/ApiError'
         '403':
           $ref: '#/components/responses/ApiError'
+        '409':
+          $ref: '#/components/responses/ApiError'
         '429':
           $ref: '#/components/responses/ApiError'
         '503':
@@ -3273,6 +3275,16 @@ components:
             $ref: '#/components/schemas/GiftCertificateFlowStep'
         policy:
           $ref: '#/components/schemas/GiftCertificatePolicy'
+        codeFormat:
+          type: [object, 'null']
+          description: A null value selects the default format. An omitted setting preserves the current format.
+          additionalProperties: false
+          required: [prefix]
+          properties:
+            prefix:
+              type: string
+              pattern: '^[A-Za-z]{2,8}$'
+              example: PhuB
         designs:
           type: array
           maxItems: 20
@@ -3327,6 +3339,8 @@ components:
           $ref: '#/components/schemas/GiftCertificateCatalogInput/properties/flowSteps'
         policy:
           $ref: '#/components/schemas/GiftCertificatePolicy'
+        codeFormat:
+          $ref: '#/components/schemas/GiftCertificateCatalogInput/properties/codeFormat'
         designs:
           type: array
           maxItems: 20

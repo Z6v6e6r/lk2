@@ -5,6 +5,7 @@ import type { ConsumeMessage } from 'amqplib';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  deriveFormattedGiftCertificateCode,
   deriveGiftCertificateActivationCode,
   GIFT_CERTIFICATE_ISSUER_QUEUE,
   registerGiftCertificateIssuerConsumer,
@@ -26,9 +27,13 @@ describe('gift certificate issuer consumer', () => {
     expect(
       deriveGiftCertificateActivationCode({ ...input, tenantId: input.certificateId }),
     ).not.toBe(first);
+    expect(deriveFormattedGiftCertificateCode(input, 'PhuB', 500_000)).toBe('PhuB-5000-2YYRMJFH');
+    expect(deriveFormattedGiftCertificateCode(input, 'PhuB', 500_050)).toBe(
+      'PhuB-5000.50-2YYRMJFH',
+    );
   });
 
-  it.each(['previous', 'short', 'unknown'] as const)(
+  it.each(['previous', 'short', 'formatted', 'unknown'] as const)(
     'matches a %s saved digest before resuming the PDF',
     async (format) => {
       const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -45,6 +50,7 @@ describe('gift certificate issuer consumer', () => {
           tenantId,
           certificateId,
         }),
+        formatted: 'PhuB-5000.50-2YYRMJFH',
         unknown: 'unexpected-code',
       }[format];
       const document = {
@@ -54,6 +60,7 @@ describe('gift certificate issuer consumer', () => {
         certificateId,
         certificateNumber: 'PH-GC-2222222222224222',
         activationTokenDigest: createHash('sha256').update(code.toUpperCase()).digest('hex'),
+        codePrefix: format === 'formatted' ? 'PhuB' : null,
         orderId,
         orderNumber: 'GC-TEST-ORDER',
         recipientName: 'Test',
@@ -65,7 +72,7 @@ describe('gift certificate issuer consumer', () => {
         codeYPercent: 88,
         amountXPercent: 78.3,
         amountYPercent: 88,
-        amountMinor: 500_000,
+        amountMinor: format === 'formatted' ? 500_050 : 500_000,
         currency: 'RUB',
         policy: {
           validityStart: 'ISSUE',

@@ -59,6 +59,7 @@ function catalogRow(status: 'DRAFT' | 'PUBLISHED' = 'DRAFT') {
     activation_deadline_days: null,
     scheduled_delivery_enabled: true,
     email_attachment_enabled: false,
+    code_prefix: 'PhuB',
     revision: status === 'PUBLISHED' ? 2 : 1,
     created_at: now,
     updated_at: now,
@@ -121,12 +122,15 @@ function publicPool(): Pool {
 describe('gift certificate catalog repository', () => {
   it('returns a bounded public projection from one published version', async () => {
     const repository = createGiftCertificateCatalogRepository(publicPool());
-    await expect(repository.getPublic(tenantId, now)).resolves.toMatchObject({
+    const result = await repository.getPublic(tenantId, now);
+    expect(result).toMatchObject({
       id: catalogId,
       catalogNumber: 1,
       designs: [{ id: designId, key: 'green-court' }],
       denominations: [{ id: denominationId, amountMinor: 500_000, currency: 'RUB' }],
     });
+    expect(result).not.toHaveProperty('codeFormat');
+    expect(result?.policy).not.toHaveProperty('codeFormat');
   });
 
   it('parses the command input before opening a write transaction', () => {

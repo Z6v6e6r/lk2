@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
 export const GIFT_CERTIFICATE_SHORT_CODE_PREFIX = 'PhuL02';
+export const GIFT_CERTIFICATE_FORMATTED_CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.*';
+export const GIFT_CERTIFICATE_FORMATTED_CODE_LENGTH = 8;
+export const giftCertificateCodeFormatSchema = z.strictObject({
+  prefix: z.string().regex(/^[A-Za-z]{2,8}$/),
+});
 
 const uuid = z.string().uuid();
 
@@ -201,6 +206,7 @@ function validateCatalogCollections(
 export const giftCertificateCatalogInputSchema = z
   .object({
     ...catalogFields,
+    codeFormat: giftCertificateCodeFormatSchema.nullable().optional(),
     designs: z.array(giftCertificateDesignInputSchema).max(20),
     denominations: z.array(giftCertificateDenominationInputSchema).max(20),
   })
@@ -215,6 +221,7 @@ export const giftCertificateCatalogViewSchema = z
     status: giftCertificateCatalogStatusSchema,
     revision: z.number().int().positive(),
     ...catalogFields,
+    codeFormat: giftCertificateCodeFormatSchema.nullable().optional(),
     designs: z.array(giftCertificateDesignViewSchema).max(20),
     denominations: z.array(giftCertificateDenominationViewSchema).max(20),
     createdAt: dateTime,

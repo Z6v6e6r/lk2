@@ -14,7 +14,7 @@ describe('gift certificate PDF', () => {
   ])('prints %i kopecks in the artwork amount format', (amount, expected) => {
     expect(formatGiftCertificateArtworkAmount(amount)).toBe(expected);
   });
-  it.each(['PHGC-1234-5678-90AB-CDEF-1234-5678', 'PhuL02-ABC123'])(
+  it.each(['PHGC-1234-5678-90AB-CDEF-1234-5678', 'PhuL02-ABC123', 'PhuB-5000-A1-_.*9Z'])(
     'renders a bounded, reproducible single-page artwork for code %s',
     async (activationCode) => {
       const input = {
