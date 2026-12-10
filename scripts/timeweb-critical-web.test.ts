@@ -539,3 +539,186 @@ describe('closed Web over installed API8158', () => {
   `,
     ));
 });
+
+const web721Fixture =
+  fixture +
+  `
+  const {WEB721_SCHEMA,WEB721_COMPATIBILITY:current,criticalWebDirectories,
+    validateCriticalWebPlanBinding,validateWeb721RestoreBinding,web721Backup}=await import('./scripts/timeweb-critical-web.js');
+  const {createHash}=await import('node:crypto');
+  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+  op.schema=WEB721_SCHEMA;
+  op.expectedApi={...op.expectedApi,releaseId:current.apiReleaseId,image:current.apiImage};
+  op.expectedWeb={...op.expectedWeb,releaseId:current.webReleaseId,image:current.webImage};
+  op.confirmation='UPGRADE_WEB_721_AAAAAAAAAAAA_FROM_'+current.webImage.slice(-12).toUpperCase()+'_KEEP_API_C9F1892B56EE';
+  const postgres={id:'6'.repeat(64),image:'postgres@sha256:'+'7'.repeat(64)};
+  const ledger='af52b6141e571b017cbae1b049897bbdaf8b1d41747539bf19b74466790a4872';
+  const backup={schema:'PHUB_TIMEWEB_APP_ONLY_RESTORE_CHECKPOINT_V1',profile:'production',
+    target:op.target,expectedApi:op.expectedApi,expectedWeb:op.expectedWeb,expectedPostgres:postgres,
+    controllerSha:sha,controllerTree:op.candidateTree,toolCommit:sha,candidateSha:sha,
+    publicationRunId:op.publicationRunId,releaseId:sha+'-22-1',expectedLedgerSha256:ledger};
+  const operationBytes=Buffer.from(JSON.stringify(backup));
+  op.backupOperationSha256=digest(operationBytes);
+  const {transaction,backupDirectory}=criticalWebDirectories(op);
+  const receipt={schema:'PHUB_TIMEWEB_APP_ONLY_RESTORE_CHECKPOINT_RECEIPT_V1',
+    operationSha256:op.backupOperationSha256,baselineReleaseId:current.apiReleaseId,
+    restoreVerified:true,sourceLedgerSha256:ledger,restoredLedgerSha256:ledger,
+    backupFile:backupDirectory+'/database.pgcustom',backupSha256:'b'.repeat(64),dumpBytes:345,
+    completedAt:new Date(now-1000).toISOString()};
+  const context={op,operationBytes,receipt,api:op.expectedApi,postgres,now};
+`;
+
+describe('closed Web rollout of #721', () => {
+  it('keeps the #721 Web application and compatibility inputs at the reviewed source', () => {
+    scenario(
+      web721Fixture +
+        `
+    const {execFileSync}=await import('node:child_process');
+    const product='9f0221c9f4ef81acd619c25c4b268708f461c063';
+    execFileSync('git',['merge-base','--is-ancestor',product,current.runtimeSource]);
+    const paths=['apps/web','packages/api-sdk','packages/api-contracts','packages/ui',
+      'packages/auth','packages/viva-client-adapter','contracts/openapi','package.json','package-lock.json'];
+    assert.equal(execFileSync('git',['diff','--name-only',product,current.runtimeSource,'--',...paths],{encoding:'utf8'}),'');
+  `,
+    );
+  });
+
+  it('accepts the deployed API response shape without the four optional station fields', () => {
+    scenario(
+      web721Fixture +
+        `
+    const {execFileSync}=await import('node:child_process');
+    const {parse}=await import('yaml');
+    const readContract=sha=>parse(execFileSync('git',['show',sha+':contracts/openapi/user/v1/openapi.yaml'],{encoding:'utf8'}));
+    const baseline=readContract(current.baselineSource);
+    const candidate=readContract(current.runtimeSource);
+    const oldSchemas=baseline.components.schemas;
+    const newSchemas=candidate.components.schemas;
+    const changed=Object.keys(newSchemas).filter(key=>JSON.stringify(newSchemas[key])!==JSON.stringify(oldSchemas[key]));
+    assert.equal(changed.length,1);
+    const [schema]=changed;
+    const additional=['address','outdoorCourtsCount','panoramicCourtsCount','singleCourtsCount'];
+    assert.deepEqual(Object.keys(newSchemas[schema].properties).filter(key=>!Object.hasOwn(oldSchemas[schema].properties,key)).sort(),additional);
+    assert.deepEqual(newSchemas[schema].required,oldSchemas[schema].required);
+    for (const key of additional) delete newSchemas[schema].properties[key];
+    assert.deepEqual(candidate,baseline);
+  `,
+    );
+  });
+
+  it('pins the active API, previous Web, original application range and controller-only tail', () => {
+    scenario(
+      web721Fixture +
+        `
+    validateCriticalWebOperation(op,now);
+    for (const changes of [
+      {component:'api'}, {migration:'0121'}, {backupOperationSha256:undefined},
+      {expectedApi:{...op.expectedApi,image:'ghcr.io/z6v6e6r/phub-api@sha256:'+'0'.repeat(64)}},
+      {expectedWeb:{...op.expectedWeb,releaseId:current.baselineSource+'-99-1'}},
+    ]) assert.throws(()=>validateCriticalWebOperation({...op,...changes},now));
+    const {execFileSync}=await import('node:child_process');
+    const real=args=>execFileSync('git',args,{encoding:'utf8'}).trim();
+    const raw=real(['diff','--raw','--no-abbrev','--no-renames','-z',current.baselineSource,current.runtimeSource]);
+    assert.equal(digest(raw),current.runtimeDeltaSha256);
+    const paths=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts','docs/runbooks/timeweb-standard-delivery.md'];
+    const tail=paths.map(path=>({status:'M',path}));
+    const git=(args,entries=tail)=>{
+      if (args[0]==='rev-parse' && args[1]===sha+'^{tree}') return op.candidateTree;
+      if (args[0]==='merge-base' && args.at(-1)===sha) return '';
+      if (args[0]==='diff' && args.includes('--name-status')) return entries.flatMap(v=>[v.status,v.path]).join('\\0')+'\\0';
+      if (args[0]==='ls-tree') return '100644 blob '+'e'.repeat(40)+'\\t'+args.at(-1);
+      return real(args);
+    };
+    validateCriticalWebSource(op,git);
+    for (const unrelated of [
+      'apps/web/src/HomePushPrompt.tsx', 'apps/api/src/app.ts',
+      'packages/database/migrations/0121_location_court_counts.sql',
+      'scripts/control-timeweb-database-backup.py', 'deploy/timeweb/compose.beta.yaml',
+    ]) assert.throws(()=>validateCriticalWebSource(op,args=>git(args,[...tail,{status:'M',path:unrelated}])),/SOURCE_DELTA/);
+    for (const bad of [tail.slice(1),[{...tail[0],status:'A'},...tail.slice(1)],[...tail.slice(0,2),tail[0]]])
+      assert.throws(()=>validateWebControllerDelta(bad,op),/SOURCE_DELTA/);
+    const {standardWebComposeArgs}=await import('./scripts/timeweb-standard-policy.js');
+    assert.deepEqual(standardWebComposeArgs('compose','baseline','overlay','pull').slice(-2),['pull','web']);
+    assert.deepEqual(standardWebComposeArgs('compose','baseline','overlay','up').slice(-4),['up','-d','--no-deps','web']);
+    assert.throws(()=>standardWebComposeArgs('compose','baseline','overlay','migrate'));
+  `,
+    );
+  });
+
+  it('requires the fresh verified restore and binds it to the pre-0121 ledger and exact package', () => {
+    scenario(
+      web721Fixture +
+        `
+    assert(transaction.endsWith('-web'));
+    assert(backupDirectory.endsWith('-app-restore'));
+    assert.deepEqual(validateWeb721RestoreBinding(context),backup);
+    for (const bad of [
+      {restoreVerified:false}, {sourceLedgerSha256:'f'.repeat(64)}, {restoredLedgerSha256:'f'.repeat(64)},
+      {operationSha256:'0'.repeat(64)}, {backupFile:transaction+'/database.pgcustom'},
+      {completedAt:new Date(now-3_600_000).toISOString()}, {completedAt:new Date(now+1).toISOString()},
+      {dumpBytes:0}, {schema:'PHUB_TIMEWEB_CUP_REPLIES_FRESH_DUMP_V1'},
+    ]) assert.throws(()=>validateWeb721RestoreBinding({...context,receipt:{...receipt,...bad}}),/BACKUP_RESTORE/);
+    for (const bad of [{postgres:{...postgres,id:'a'.repeat(64)}},{api:{...op.expectedApi,id:'a'.repeat(64)}}])
+      assert.throws(()=>validateWeb721RestoreBinding({...context,...bad}),/BACKUP_RESTORE/);
+    for (const bad of [
+      {expectedLedgerSha256:'0'.repeat(64)}, {publicationRunId:'23'},
+      {expectedWeb:{...op.expectedWeb,id:'0'.repeat(64)}}, {profile:'beta'},
+    ]) {
+      const substituted=Buffer.from(JSON.stringify({...backup,...bad})); const sha=digest(substituted);
+      assert.throws(()=>validateWeb721RestoreBinding({...context,operationBytes:substituted,
+        op:{...op,backupOperationSha256:sha},receipt:{...receipt,operationSha256:sha}}),/BACKUP_RESTORE/);
+    }
+    const h='c'.repeat(64);
+    const proof={path:backupDirectory+'/database-backup-receipt.json',
+      operationPath:backupDirectory+'/backup-operation.json',operationSha256:op.backupOperationSha256,
+      terminalPath:backupDirectory+'/SUCCESS_CLEANUP_VERIFIED.json',terminalSha256:h,dumpSha256:h,
+      evidence:{'snapshot-witness.json':h}};
+    const plan={operationSha256:h,compatibility:current,backup:proof};
+    validateCriticalWebPlanBinding(plan,op,h);
+    for (const bad of [{evidence:{}},{terminalPath:backupDirectory+'/FRESH_DUMP_INTEGRITY_VERIFIED.json'},{operationSha256:h}])
+      assert.throws(()=>validateCriticalWebPlanBinding({...plan,backup:{...proof,...bad}},op,h),/PLAN_BINDING/);
+  `,
+    );
+  });
+
+  it('rejects changed sealed evidence and requires the canonical live snapshot on recheck', () => {
+    scenario(
+      web721Fixture +
+        `
+    const files={
+      'backup-operation.json':operationBytes,
+      'database-backup-receipt.json':Buffer.from(JSON.stringify(receipt)),
+      'SUCCESS_CLEANUP_VERIFIED.json':Buffer.from('terminal evidence'),
+      'snapshot-witness.json':Buffer.from('snapshot evidence'),
+    };
+    const dumpIdentity={dev:1,ino:2,size:receipt.dumpBytes,mtimeMs:4,ctimeMs:5};
+    const checks=[];
+    const runPython=(binary,args,options)=>{
+      assert.equal(binary,'/usr/bin/python3');
+      assert.equal(options.input,operationBytes);
+      const program=args[4].split(String.fromCharCode(10));
+      assert(program.includes(' m.validate_cutover_disk_terminal(op,raw)'));
+      assert(program.includes('m.attest_app_only_database(op)'));
+      checks.push(args.at(-1));
+      return 'WEB721_DATABASE_VERIFIED';
+    };
+    const deps={now:()=>now,readPostgres:()=>postgres,readDumpIdentity:()=>dumpIdentity,runPython,
+      read:path=>{const name=path.replace(backupDirectory+'/','');assert(Object.hasOwn(files,name));return files[name];}};
+    const proof=web721Backup(backupDirectory,op.expectedApi,op,deps);
+    assert.deepEqual(web721Backup(backupDirectory,op.expectedApi,op,{...deps,heldProof:proof}),proof);
+    assert.deepEqual(checks,['terminal','snapshot']);
+    for (const name of ['SUCCESS_CLEANUP_VERIFIED.json','snapshot-witness.json']) {
+      const original=files[name];files[name]=Buffer.from('changed');
+      assert.throws(()=>web721Backup(backupDirectory,op.expectedApi,op,{...deps,heldProof:proof}),/BACKUP_DRIFT/);
+      files[name]=original;
+    }
+    assert.throws(()=>web721Backup(backupDirectory,op.expectedApi,op,{...deps,heldProof:proof,
+      readDumpIdentity:()=>({...dumpIdentity,ino:7})}),/BACKUP_DRIFT/);
+    assert.throws(()=>web721Backup(backupDirectory,op.expectedApi,op,{...deps,heldProof:proof,runPython:()=>{
+      throw Error('APP_ONLY_SNAPSHOT_CATALOG_DRIFT');
+    }}),/BACKUP_RESTORE_OR_DATABASE_DRIFT/);
+    assert.throws(()=>web721Backup(backupDirectory,op.expectedApi,op,{...deps,runPython:()=>''}),/BACKUP_RESTORE_OR_DATABASE_DRIFT/);
+  `,
+    );
+  });
+});
