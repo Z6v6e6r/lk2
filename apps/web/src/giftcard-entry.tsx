@@ -29,7 +29,9 @@ const gateway: GiftCertificateSaleGateway = {
       })),
     };
   },
-  createOrder: (input) => client.createPublicGiftCertificateOrder(input),
+  recordOpening: (designId, openingId) => client.recordGiftCertificateOpening(designId, openingId),
+  createOrder: (input, analyticsOpeningId) =>
+    client.createPublicGiftCertificateOrder(input, analyticsOpeningId),
   async createPayment(orderId, provider) {
     const intent = await client.createPublicGiftCertificatePaymentIntent(orderId, provider);
     return {

@@ -236,3 +236,51 @@ describe('gift certificate purchase journal', () => {
     );
   });
 });
+
+it('returns only tenant-scoped aggregates with the dedicated CUP analytics permission', async () => {
+  const rows = [
+    {
+      designKey: 'green-court',
+      title: 'Зелёный корт',
+      openings: 3,
+      convertedOpenings: 1,
+      purchases: 2,
+      revenueMinor: 750000,
+    },
+  ];
+  const readPeriod = vi.fn().mockResolvedValue(rows);
+  const app = await buildApp({
+    config,
+    logger: createLogger('gift-analytics-admin-test', 'silent'),
+    pool: fakePool(),
+    giftCertificateAnalyticsRepository: { readPeriod, recordOpening: vi.fn() },
+  });
+  apps.push(app);
+
+  const route = '/admin/api/v1/local-padel/gift-certificate-analytics';
+  const query = '?from=2026-12-01&through=2026-12-09';
+  expect((await app.inject({ url: route + query })).statusCode).toBe(401);
+  const request = async (permission: string, search = query, platform = 'cup-admin') =>
+    app.inject({
+      url: route + search,
+      headers: { authorization: `Bearer ${await token([permission])}`, 'x-app-platform': platform },
+    });
+  expect((await request('gift_certificates.catalog.read')).statusCode).toBe(403);
+  const permission = 'gift_certificates.analytics.read';
+  expect((await request(permission, query, 'web')).statusCode).toBe(403);
+  for (const invalid of [
+    '?from=2026-12-10&through=2026-12-09',
+    '?from=2026-12-01&through=2027-12-02',
+    '?from=0000-01-01&through=0000-01-01',
+    '?from=2026-12-01&through=2026-12-09&tenantId=unexpected',
+  ]) {
+    expect((await request(permission, invalid)).statusCode).toBe(400);
+  }
+  expect(readPeriod).not.toHaveBeenCalled();
+
+  const response = await request(permission);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('private, no-store');
+  expect(response.json()).toEqual({ rows });
+  expect(readPeriod).toHaveBeenCalledExactlyOnceWith(tenantId, '2026-12-01', '2026-12-09');
+});

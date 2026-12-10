@@ -10,6 +10,7 @@ import type {
 import {
   createGiftCertificateOrderRequestSchema,
   giftCertificateBankTestProviderSchema,
+  giftCertificateOpeningSchema,
   giftCertificateOrderDetailSchema,
   giftCertificateOrderViewSchema,
   giftCertificatePaymentConfirmationSchema,
@@ -302,6 +303,9 @@ export function registerGiftCertificateSaleRoutes(
           requestHash: requestHash(access.purchaseSessionHash, parsed.data),
           correlationId: request.id,
           order: parsed.data,
+          analyticsOpeningId: giftCertificateOpeningSchema.shape.openingId.safeParse(
+            request.headers['x-gift-certificate-opening'],
+          ).data,
         }),
       );
     },
@@ -345,6 +349,9 @@ export function registerGiftCertificateSaleRoutes(
           requestHash: requestHash(access.buyerUserId, parsed.data),
           correlationId: request.id,
           order: parsed.data,
+          analyticsOpeningId: giftCertificateOpeningSchema.shape.openingId.safeParse(
+            request.headers['x-gift-certificate-opening'],
+          ).data,
         }),
       );
     },

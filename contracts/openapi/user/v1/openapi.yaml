@@ -675,6 +675,12 @@ paths:
       summary: Create an authenticated server-priced gift certificate order
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - name: X-Gift-Certificate-Opening
+          in: header
+          description: Optional anonymous opening UUID for analytics attribution.
+          schema:
+            type: string
+            format: uuid
       requestBody:
         required: true
         content:

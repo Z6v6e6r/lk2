@@ -2,6 +2,8 @@
 
 import '@testing-library/jest-dom/vitest';
 
+import { StrictMode } from 'react';
+
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,6 +83,7 @@ afterEach(() => {
 describe('GiftCertificatesPage', () => {
   it('submits only catalog selectors and recipient input, then exposes the hosted sandbox action', async () => {
     const createOrder = vi.fn().mockResolvedValue(order);
+    const recordOpening = vi.fn().mockRejectedValue(new Error('Analytics unavailable'));
     const createPayment = vi.fn().mockResolvedValue({
       payment: {
         id: '55555555-5555-4555-8555-555555555555',
@@ -100,12 +103,17 @@ describe('GiftCertificatesPage', () => {
     });
     const gateway = {
       getCatalog: vi.fn().mockResolvedValue(catalog),
+      recordOpening,
       createOrder,
       createPayment,
       getOrder: vi.fn(),
       downloadCertificate: vi.fn(),
     } satisfies GiftCertificateSaleGateway;
-    render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+    render(
+      <StrictMode>
+        <GiftCertificatesPage gateway={gateway} surface="public" />
+      </StrictMode>,
+    );
 
     const title = await screen.findByRole('heading', { name: 'Идеальный подарок без хлопот' });
     expect(screen.queryByText('Главная')).not.toBeInTheDocument();
@@ -136,6 +144,11 @@ describe('GiftCertificatesPage', () => {
       termsAccepted: true,
     });
     expect(createOrder.mock.calls[0]?.[0]).not.toHaveProperty('amountMinor');
+    expect(recordOpening).toHaveBeenCalledExactlyOnceWith(
+      catalog.designs[0]!.id,
+      expect.any(String),
+    );
+    expect(createOrder.mock.calls[0]?.[1]).toBe(recordOpening.mock.calls[0]?.[1]);
     expect(createPayment).toHaveBeenCalledWith(order.id, undefined);
     expect(await screen.findByRole('link', { name: 'Перейти к тестовой оплате' })).toHaveAttribute(
       'href',
