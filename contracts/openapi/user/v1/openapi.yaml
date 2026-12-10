@@ -4433,6 +4433,26 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/games:
     $ref: ./games.yaml#/paths/~1{tenantKey}~1games
+  /{tenantKey}/games/legacy-discovery:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [games]
+      operationId: listLegacyGameDiscovery
+      summary: Read the tenant-scoped LK1 discovery snapshot
+      description: Requires an active tenant session and games.play. Card identifiers are opaque display keys with no command semantics.
+      responses:
+        '200':
+          description: Snapshot state and public discovery cards.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyGameDiscoveryPage'
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
   /{tenantKey}/games/test-courts:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -6385,6 +6405,141 @@ paths:
 
 components:
   schemas:
+    LegacyGameDiscoveryPage:
+      type: object
+      additionalProperties: false
+      required: [state, observedAt, lastSuccessfulAt, errorCode, canonicalProjectionGaps, items]
+      properties:
+        state:
+          type: string
+          enum: [DISABLED, SYNCING, READY, PARTIAL, UNAVAILABLE]
+        observedAt:
+          type: [string, 'null']
+          format: date-time
+        lastSuccessfulAt:
+          type: [string, 'null']
+          format: date-time
+        errorCode:
+          type: [string, 'null']
+          enum:
+            [
+              SOURCE_UNAVAILABLE,
+              SOURCE_LIMIT,
+              SOURCE_INVALID,
+              STATION_UNMAPPED,
+              CANONICAL_LOOKUP,
+              CANONICAL_PROJECTION_LAG,
+              STALE,
+              null,
+            ]
+        canonicalProjectionGaps:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/LegacyGameDiscoveryCard'
+    LegacyGameDiscoveryCard:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          title,
+          startsAt,
+          endsAt,
+          station,
+          stationId,
+          timeZone,
+          court,
+          kind,
+          status,
+          capacity,
+          price,
+          freePlaces,
+          participants,
+          result,
+        ]
+      properties:
+        id:
+          type: string
+          description: Opaque display key without canonical or command semantics.
+        title:
+          type: string
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        station:
+          type: string
+        stationId:
+          type: string
+          format: uuid
+        timeZone:
+          type: string
+          description: IANA time zone of the mapped station.
+        price:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [amountMinor, currency, unit]
+          properties:
+            amountMinor:
+              type: integer
+              minimum: 0
+            currency:
+              type: string
+              const: RUB
+            unit:
+              type: string
+              const: PER_PARTICIPANT
+        freePlaces:
+          type: [integer, 'null']
+          minimum: 0
+          description: Free seats after confirmed participants and live holds. Null when unverified or finished.
+        court:
+          type: [string, 'null']
+        kind:
+          type: string
+          enum: [FRIENDLY, RATING]
+        status:
+          type: string
+          enum: [SCHEDULED, FINISHED]
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 32
+        participants:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+        result:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [teamA, teamB, sets]
+          properties:
+            teamA:
+              type: integer
+              minimum: 0
+            teamB:
+              type: integer
+              minimum: 0
+            sets:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [left, right]
+                properties:
+                  left:
+                    type: integer
+                    minimum: 0
+                  right:
+                    type: integer
+                    minimum: 0
     QuarterCreateInput:
       type: object
       additionalProperties: false

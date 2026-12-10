@@ -327,6 +327,8 @@ export interface AndroidPushEndpointRegistration {
 export type AndroidPushEndpointCommandResult = WebPushEndpointCommandResult;
 export type GameCard = components['schemas']['GameCardView'];
 export type GameCardPage = components['schemas']['GameCardPage'];
+export type LegacyGameDiscoveryPage = components['schemas']['LegacyGameDiscoveryPage'];
+export const LEGACY_GAME_DISCOVERY_MAX_AGE_MS = 120_000;
 export type GameCommandResult = components['schemas']['GameCommandResult'];
 export type WholeCourtCheckoutOffer = components['schemas']['WholeCourtCheckoutOffer'];
 export type CreateGameRequest = components['schemas']['CreateGameRequest'];
@@ -1487,6 +1489,10 @@ export class PadlHubApiClient {
         imageUrl: location.imageUrl ? this.resolveApiMediaUrl(location.imageUrl) : null,
       })),
     };
+  }
+
+  public listLegacyGameDiscovery(): Promise<LegacyGameDiscoveryPage> {
+    return this.request('/games/legacy-discovery');
   }
 
   public listPublicGames(input: PublicGameFilters = {}): Promise<PublicGameCardPage> {

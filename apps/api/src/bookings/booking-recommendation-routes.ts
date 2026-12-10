@@ -1166,7 +1166,8 @@ export function registerBookingRecommendationRoutes(
         return {
           screen: job.screen,
           state:
-            results.length === job.commands.length && (!job.localDate || tournaments.complete)
+            results.length === job.commands.length &&
+            (tournamentDates.length === 0 || tournaments.complete)
               ? 'READY'
               : 'PARTIAL',
           completedCommands: results.length,

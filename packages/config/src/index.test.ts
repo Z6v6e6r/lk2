@@ -24,6 +24,42 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('pins the optional discovery reader to the producer tenant and a unique station map', () => {
+    const stationId = '4b2fe49a-1503-4107-8bee-39420abc0001';
+    const station = { stationId, timeZone: 'Europe/Moscow' };
+    const settings = {
+      ...validEnvironment,
+      GAMES_READ_ENABLED: 'true',
+      LK1_DISCOVERY_ENABLED: 'true',
+      LK1_DISCOVERY_MONGO_URI: 'mongodb://127.0.0.1:1',
+      LK1_DISCOVERY_SOURCE_TENANT: 'Source_Fixture',
+      LK1_DISCOVERY_TARGET_TENANT: 'fixture-target',
+      LK1_DISCOVERY_STATIONS: JSON.stringify({ fixture: station }),
+    };
+    expect(loadConfig(validEnvironment).LK1_DISCOVERY_ENABLED).toBe(false);
+    expect(loadConfig(settings)).toMatchObject({
+      LK1_DISCOVERY_SOURCE_TENANT: 'Source_Fixture',
+      LK1_DISCOVERY_STATIONS: { fixture: station },
+    });
+    expect(() => loadConfig({ ...settings, LK1_DISCOVERY_STATIONS: undefined })).toThrow(
+      /station map/,
+    );
+    expect(() =>
+      loadConfig({
+        ...settings,
+        LK1_DISCOVERY_STATIONS: JSON.stringify({ fixture: station, duplicate: station }),
+      }),
+    ).toThrow(/LK1_DISCOVERY_STATIONS/);
+    expect(() =>
+      loadConfig({
+        ...settings,
+        LK1_DISCOVERY_STATIONS: JSON.stringify({
+          fixture: { ...station, timeZone: 'Unknown/Zone' },
+        }),
+      }),
+    ).toThrow(/LK1_DISCOVERY_STATIONS/);
+  });
+
   it('refuses an auto-confirm duration that diverges from the shared 12-hour deadline', () => {
     expect(loadConfig(validEnvironment).GAME_RESULT_AUTO_CONFIRM_WINDOW_HOURS).toBe(12);
     expect(() =>

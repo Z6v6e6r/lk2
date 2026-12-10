@@ -1972,6 +1972,52 @@ describe('PadlHub web authentication', () => {
     expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
   });
 
+  it('opens the read-only LK1 detail without using the canonical commands or catalogue', async () => {
+    const id = 'a'.repeat(64);
+    window.history.replaceState({}, '', `/games/discovery/${id}`);
+    const observedAt = new Date().toISOString();
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listLegacyGameDiscovery: vi.fn().mockResolvedValue({
+        state: 'READY',
+        observedAt,
+        lastSuccessfulAt: observedAt,
+        errorCode: null,
+        canonicalProjectionGaps: 0,
+        items: [
+          {
+            id,
+            title: 'Игра из расписания ЛК1',
+            station: 'Тестовая станция',
+            stationId: '4b2fe49a-1503-4107-8bee-39420abc0001',
+            timeZone: 'Europe/Moscow',
+            startsAt: '2027-01-21T16:00:00Z',
+            endsAt: '2027-01-21T17:00:00Z',
+            court: 'Корт 1',
+            kind: 'FRIENDLY',
+            status: 'SCHEDULED',
+            capacity: 4,
+            participants: [],
+            result: null,
+            price: { amountMinor: 125000, currency: 'RUB', unit: 'PER_PARTICIPANT' },
+            freePlaces: 1,
+          },
+        ],
+      }),
+    });
+
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Игра из расписания ЛК1', level: 1 }),
+    ).toBeVisible();
+    expect(screen.getByText('Свободных мест 1 из 4')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'К событиям' })).toHaveAttribute('href', '/games');
+    expect(gateway.listLegacyGameDiscovery).toHaveBeenCalledOnce();
+    expect(gateway.listEventCatalog).not.toHaveBeenCalled();
+    expect(gateway.getGame).not.toHaveBeenCalled();
+  });
+
   it('opens a game booking deep-link as a game card instead of the discovery catalog', async () => {
     const eventId = '8a830ad0-a8c7-479b-a239-5b434c42148f';
     window.history.replaceState({}, '', `/games?event=${eventId}`);

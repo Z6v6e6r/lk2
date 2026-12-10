@@ -1,3 +1,7 @@
+import {
+  registerLegacyDiscoveryRoute,
+  type LegacyDiscoveryRuntime,
+} from './games/legacy-discovery.js';
 import { PlayerLevelProjectionConflictError } from '@phub/database';
 import {
   registerJoinableSubscriptionsRoutes,
@@ -358,6 +362,7 @@ export interface BuildAppOptions {
     'create' | 'cancel' | 'getManagementOperation'
   >;
   readonly gameTestCourtRepository?: GameTestCourtRepository;
+  readonly legacyDiscovery?: LegacyDiscoveryRuntime;
   readonly gameReadRepository?: Pick<
     GameRepository,
     'getCardProjection' | 'listPublicCardProjections' | 'listViewerCardProjections'
@@ -1676,6 +1681,11 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.gameResultRepository ? { repository: options.gameResultRepository } : {}),
     commandHandlers: [authenticate, authorizeGamesPlayer, resolveTenant, requireIdempotencyKey],
   });
+  registerLegacyDiscoveryRoute(app as unknown as FastifyInstance, options.legacyDiscovery, [
+    authenticate,
+    authorizeGamesPlayer,
+    resolveTenant,
+  ]);
   registerGameReadRoutes(app as unknown as FastifyInstance, {
     ...(options.gameTestCourtRepository
       ? { testCourtRepository: options.gameTestCourtRepository }
