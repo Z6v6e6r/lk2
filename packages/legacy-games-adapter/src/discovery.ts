@@ -6,6 +6,7 @@ import {
   discoveryCapacity,
   discoveryPrice,
   discoveryRoster,
+  discoveryTimestamp,
   type DiscoveryPrice,
 } from './discovery-fields.js';
 
@@ -235,10 +236,8 @@ function displayText(value: unknown): string | null {
 }
 
 function date(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value))
-    return undefined;
-  const time = Date.parse(value);
-  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+  const instant = discoveryTimestamp(value);
+  return instant === undefined ? undefined : new Date(instant).toISOString();
 }
 
 function hash(value: string): string {
@@ -400,7 +399,8 @@ export function projectLegacyDiscovery(
       game.organizer?.name;
     if (roster.occupied === 0 && !organizerIdentity) continue;
     const waitlistEnabled = game.invite?.waitlistEnabled ?? game.metadata?.waitlistEnabled ?? true;
-    if (roster.freePlaces === 0 && waitlistEnabled === false) continue;
+    if (roster.freePlaces === 0 && roster.occupied >= capacity && waitlistEnabled === false)
+      continue;
     const exerciseKeys = [
       game.booking?.vivaExerciseId,
       game.metadata?.vivaExerciseId,
@@ -476,7 +476,6 @@ export function createLegacyDiscoverySource(
     serverSelectionTimeoutMS: 5_000,
     connectTimeoutMS: 5_000,
     socketTimeoutMS: 5_000,
-    timeoutMS: 10_000,
     maxPoolSize: 1,
     retryReads: false,
   }),
@@ -484,6 +483,7 @@ export function createLegacyDiscoverySource(
   return {
     async read(now: Date) {
       const from = discoveryHistoryStart(now);
+      const signal = AbortSignal.timeout(10_000);
       const db = client.db('games');
       const session = client.startSession({ snapshot: true });
       try {
@@ -526,7 +526,7 @@ export function createLegacyDiscoverySource(
                 },
               ],
             },
-            { session, projection: gameProjection, maxTimeMS: 5_000, batchSize },
+            { session, projection: gameProjection, maxTimeMS: 5_000, batchSize, signal },
           )
           .limit(maxGames + 1)
           .toArray();
@@ -544,7 +544,7 @@ export function createLegacyDiscoverySource(
                     gameId: { $in: resultGameIds },
                     deleted: { $ne: true },
                   },
-                  { session, projection: resultProjection, maxTimeMS: 5_000, batchSize },
+                  { session, projection: resultProjection, maxTimeMS: 5_000, batchSize, signal },
                 )
                 .limit(maxResults + 1)
                 .toArray()

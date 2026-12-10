@@ -72,7 +72,7 @@ const score = {
 };
 
 type Query = Record<string, unknown> & { tenantKey: string; gameId?: { $in: string[] } };
-type ReadOptions = { session: unknown; projection: Record<string, unknown> };
+type ReadOptions = { session: unknown; projection: Record<string, unknown>; signal: AbortSignal };
 
 const targetId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const otherId = '86afbe01-0318-4dd2-bc25-303b7bf0d431';
@@ -325,6 +325,8 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
       deleted: { $ne: true },
     });
     expect(findGames.mock.calls[0]?.[1].session).toBe(findResults.mock.calls[0]?.[1].session);
+    expect(findGames.mock.calls[0]?.[1].signal).toBeInstanceOf(AbortSignal);
+    expect(findGames.mock.calls[0]?.[1].signal).toBe(findResults.mock.calls[0]?.[1].signal);
     expect(JSON.stringify(findGames.mock.calls[0]?.[1].projection)).not.toMatch(
       /paymentUrl|photo|transactionId|secret/iu,
     );
@@ -517,6 +519,44 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
       ),
     ).toThrow('STATION_UNMAPPED');
   });
+
+  it.each([
+    [{}, null],
+    [{ deadlineAt: 'unparseable', createdAt: 'unparseable' }, null],
+    [{ deadlineAt: '2026-12-10', createdAt: '2026-12-06T11:58:00' }, null],
+    [{ deadlineAt: '2026-02-31T12:00:00Z' }, null],
+    [{ createdAt: '2026-12-06T11:49:00Z' }, 1],
+    [{ createdAt: '2026-12-06T11:58:00Z' }, 0],
+  ] as const)(
+    'preserves a published game and reports only verified hold occupancy %j',
+    (timestamps, freePlaces) => {
+      const row = game('hold-freshness');
+      const [item] = projectLegacyDiscovery(
+        [
+          {
+            ...row,
+            invite: { maxPlayers: 4, waitlistEnabled: false },
+            participants: [
+              { id: 'a', name: 'Участник 1', status: 'CONFIRMED' },
+              { id: 'b', name: 'Участник 2', status: 'CONFIRMED' },
+            ],
+            metadata: {
+              ...row.metadata,
+              splitPayment: {
+                shareCount: 4,
+                payments: [{ clientId: 'pending', status: 'PAYMENT_PENDING', ...timestamps }],
+              },
+            },
+          },
+        ],
+        [],
+        sourceTenant,
+        now,
+        stations,
+      );
+      expect(item?.card).toMatchObject({ title: 'hold-freshness', freePlaces });
+    },
+  );
 
   it('looks up only tenant-scoped canonical associations without mutating their rows', async () => {
     const query = vi.fn((sql: string) =>

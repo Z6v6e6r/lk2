@@ -51,27 +51,40 @@ function bookingKeys(row: SourceRecord): string[] {
   });
 }
 
-function timestamp(value: unknown): number | undefined {
-  const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+const offsetInstant =
+  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
+
+export function discoveryTimestamp(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !offsetInstant.test(value)) return undefined;
+  const day = value.slice(0, 10);
+  const calendarDate = Date.parse(day);
+  if (!Number.isFinite(calendarDate) || new Date(calendarDate).toISOString().slice(0, 10) !== day)
+    return undefined;
+  const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function holdingReservation(row: SourceRecord, split: SourceRecord, now: number): boolean {
+function reservationState(
+  row: SourceRecord,
+  split: SourceRecord,
+  now: number,
+): 'ACTIVE' | 'INACTIVE' | 'UNKNOWN' {
   const state = status(row);
-  if (inactive.test(state)) return false;
-  if (state !== 'PAYMENT_PENDING') return true;
+  if (inactive.test(state)) return 'INACTIVE';
+  if (state === 'CONFIRMED' || state === 'PAID') return 'ACTIVE';
+  if (state !== 'PAYMENT_PENDING') return 'UNKNOWN';
   const explicit =
-    timestamp(row.deadlineAt) ??
-    timestamp(row.expiresAt) ??
-    timestamp(split.participantDeadlineAt) ??
-    timestamp(split.participantPaymentDeadlineAt);
-  const created = timestamp(row.createdAt) ?? timestamp(row.updatedAt);
-  return (
-    Math.min(
-      explicit ?? Infinity,
-      created === undefined ? Infinity : created + participantDeadlineMs,
-    ) > now
+    discoveryTimestamp(row.deadlineAt) ??
+    discoveryTimestamp(row.expiresAt) ??
+    discoveryTimestamp(split.participantDeadlineAt) ??
+    discoveryTimestamp(split.participantPaymentDeadlineAt);
+  const created = discoveryTimestamp(row.createdAt) ?? discoveryTimestamp(row.updatedAt);
+  if (explicit === undefined && created === undefined) return 'UNKNOWN';
+  const deadline = Math.min(
+    explicit ?? Infinity,
+    created === undefined ? Infinity : created + participantDeadlineMs,
   );
+  return deadline > now ? 'ACTIVE' : 'INACTIVE';
 }
 
 interface Occupant {
@@ -155,6 +168,7 @@ export function discoveryRoster(input: {
       state === 'PAID' || state === 'CONFIRMED' ? displayName(player.name) : null,
     );
   }
+  const occupied = occupants.length;
   const names = occupants.flatMap(({ name }) => (name ? [name] : []));
   const paymentIdentityKeys = new Set<string>();
   if (split) {
@@ -167,7 +181,9 @@ export function discoveryRoster(input: {
       const row = payment as SourceRecord;
       const identities = identityKeys(row);
       for (const key of identities) paymentIdentityKeys.add(key);
-      if (!holdingReservation(row, split, now)) continue;
+      const reservation = reservationState(row, split, now);
+      if (reservation === 'UNKNOWN') incomplete = true;
+      if (reservation !== 'ACTIVE') continue;
       const paymentRef = identifier(row.paymentRef);
       const keys = [
         ...identities,
@@ -184,7 +200,7 @@ export function discoveryRoster(input: {
       incomplete || pendingPlayers.some((keys) => !keys.some((key) => paymentIdentityKeys.has(key)))
         ? null
         : Math.max(0, capacity - occupants.length),
-    occupied: occupants.length,
+    occupied,
   };
 }
 
