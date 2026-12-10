@@ -55,6 +55,7 @@ export interface LegacyGiftCertificate {
 }
 
 export interface LegacyGiftCertificateSource {
+  readonly tenantId: string;
   lookup(tenantId: string, code: string): Promise<readonly LegacyGiftCertificate[] | null>;
 }
 
@@ -161,6 +162,7 @@ export function createLegacyGiftCertificateSource(options: {
   }
 
   return {
+    tenantId: options.tenantId,
     async lookup(tenantId, code) {
       if (tenantId !== options.tenantId || Date.now() < retryAfter) return null;
       try {

@@ -35,11 +35,11 @@ try {
          tenant_id, id, catalog_number, status, title, public_enabled,
          flow_steps, validity_start, validity_days, activation_deadline_days,
          scheduled_delivery_enabled, email_attachment_enabled,
-         created_by, updated_by, published_at
+         created_by, updated_by, published_at, code_prefix
        ) values (
          $1, $2, 1, 'PUBLISHED', 'Verification catalog', true,
          '["DESIGN","DENOMINATION","REVIEW"]'::jsonb,
-         'ISSUE', 365, null, true, true, $3, $3, now()
+         'ISSUE', 365, null, true, true, $3, $3, now(), 'PhuB'
        )`,
       [tenantId, catalogId, userId],
     );
@@ -149,7 +149,8 @@ try {
   if (!paymentEvent) throw new Error('PAYMENT_EVENT_MISSING');
   const issuanceRepository = createGiftCertificateIssuanceRepository(pool);
   const certificateId = '66666666-6666-4666-8666-666666666666';
-  const activationCode = 'PHGC-1234-5678-90AB-CDEF-1234-5678';
+  const activationCode = 'PhuB-5000-A1-_.*9Z';
+  const digest = createHash('sha256').update(activationCode.toUpperCase()).digest('hex');
   const prepared = await issuanceRepository.prepareIssuance({
     tenantId,
     eventId: paymentEvent,
@@ -158,9 +159,20 @@ try {
     correlationId: 'verify-gift-issuance-0001',
     proposedCertificateId: certificateId,
     proposedCertificateNumber: 'PH-GC-0123456789ABCDEF',
-    proposedActivationTokenDigest: createHash('sha256').update(activationCode).digest('hex'),
+    deriveProposedActivationDigest: ({ codePrefix, amountMinor }) => {
+      if (codePrefix !== 'PhuB' || amountMinor !== 500_000) {
+        throw new Error('CODE_FORMAT_ORDER_SNAPSHOT_MISMATCH');
+      }
+      return digest;
+    },
   });
-  if (prepared.outcome !== 'prepared') throw new Error('ISSUANCE_PREPARATION_FAILED');
+  if (
+    prepared.outcome !== 'prepared' ||
+    prepared.document.codePrefix !== 'PhuB' ||
+    prepared.document.activationTokenDigest !== digest
+  ) {
+    throw new Error('ISSUANCE_PREPARATION_FAILED');
+  }
   const completion = await issuanceRepository.completeIssuance({
     tenantId,
     eventId: paymentEvent,
@@ -179,7 +191,7 @@ try {
     correlationId: 'verify-gift-issuance-0002',
     proposedCertificateId: '77777777-7777-4777-8777-777777777777',
     proposedCertificateNumber: 'PH-GC-FEDCBA9876543210',
-    proposedActivationTokenDigest: 'b'.repeat(64),
+    deriveProposedActivationDigest: () => 'b'.repeat(64),
   });
   if (duplicate.outcome !== 'duplicate') throw new Error('ISSUANCE_REPLAY_FAILED');
   const fulfillment = await issuanceRepository.getFulfillment(tenantId, created.order.id, access);

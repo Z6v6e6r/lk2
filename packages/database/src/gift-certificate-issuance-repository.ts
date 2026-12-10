@@ -19,6 +19,7 @@ export interface GiftCertificateIssuanceDocument {
   readonly certificateId: string;
   readonly certificateNumber: string;
   readonly activationTokenDigest: string;
+  readonly codePrefix: string | null;
   readonly orderId: string;
   readonly orderNumber: string;
   readonly recipientName: string;
@@ -95,7 +96,10 @@ export interface GiftCertificateIssuanceRepository {
     readonly correlationId: string;
     readonly proposedCertificateId: string;
     readonly proposedCertificateNumber: string;
-    readonly proposedActivationTokenDigest: string;
+    readonly deriveProposedActivationDigest: (order: {
+      readonly amountMinor: number;
+      readonly codePrefix: string | null;
+    }) => string;
   }): Promise<PrepareGiftCertificateIssuanceResult>;
   completeIssuance(input: {
     readonly tenantId: string;
@@ -159,6 +163,7 @@ interface IssuanceRow extends QueryResultRow {
   readonly certificate_id: string;
   readonly certificate_number: string;
   readonly activation_token_digest: string;
+  readonly code_prefix_snapshot: string | null;
   readonly certificate_status: 'PREPARING' | 'ISSUED' | 'VOIDED';
   readonly order_id: string;
   readonly order_number: string;
@@ -292,6 +297,7 @@ export function createGiftCertificateIssuanceRepository(
             readonly recipient_message: string | null;
             readonly design_snapshot: unknown;
             readonly amount_minor: string | number;
+            readonly code_prefix_snapshot: string | null;
             readonly currency: 'RUB';
             readonly policy_snapshot: unknown;
             readonly delivery_available_at: Date | string;
@@ -299,7 +305,7 @@ export function createGiftCertificateIssuanceRepository(
         >(
           client,
           `select o.id as order_id, o.order_number, o.recipient_name, o.recipient_email,
-                  o.recipient_message, o.design_snapshot, o.amount_minor, o.currency,
+                  o.recipient_message, o.design_snapshot, o.amount_minor, o.currency, o.code_prefix_snapshot,
                   o.policy_snapshot, coalesce(o.scheduled_for, now()) as delivery_available_at
              from gift_certificates.orders o
              join commerce.payment_operations p
@@ -323,7 +329,10 @@ export function createGiftCertificateIssuanceRepository(
             input.proposedCertificateId,
             order.order_id,
             input.proposedCertificateNumber,
-            input.proposedActivationTokenDigest,
+            input.deriveProposedActivationDigest({
+              amountMinor: Number(order.amount_minor),
+              codePrefix: order.code_prefix_snapshot ?? null,
+            }),
             Number(order.amount_minor),
             order.currency,
             policy.validityStart,
@@ -336,7 +345,7 @@ export function createGiftCertificateIssuanceRepository(
           `select c.id as certificate_id, c.certificate_number, c.activation_token_digest,
                   c.status as certificate_status, o.id as order_id, o.order_number,
                   o.recipient_name, o.recipient_email, o.recipient_message,
-                  o.design_snapshot, o.amount_minor, o.currency, o.policy_snapshot,
+                  o.design_snapshot, o.amount_minor, o.currency, o.policy_snapshot, o.code_prefix_snapshot,
                   coalesce(o.scheduled_for, now()) as delivery_available_at
              from gift_certificates.certificates c
              join gift_certificates.orders o
@@ -370,6 +379,7 @@ export function createGiftCertificateIssuanceRepository(
             certificateId: certificate.certificate_id,
             certificateNumber: certificate.certificate_number,
             activationTokenDigest: certificate.activation_token_digest,
+            codePrefix: certificate.code_prefix_snapshot ?? null,
             orderId: certificate.order_id,
             orderNumber: certificate.order_number,
             recipientName: certificate.recipient_name,

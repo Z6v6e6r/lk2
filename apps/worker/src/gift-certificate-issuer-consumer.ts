@@ -1,7 +1,12 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import type { GiftCertificateIssuanceRepository } from '@phub/database';
-import { giftCertificatePaymentConfirmedEventSchema } from '@phub/gift-certificates';
+import {
+  GIFT_CERTIFICATE_FORMATTED_CODE_ALPHABET,
+  GIFT_CERTIFICATE_FORMATTED_CODE_LENGTH,
+  GIFT_CERTIFICATE_SHORT_CODE_PREFIX,
+  giftCertificatePaymentConfirmedEventSchema,
+} from '@phub/gift-certificates';
 import type { Channel, ConsumeMessage } from 'amqplib';
 import type { Logger } from 'pino';
 import sharp from 'sharp';
@@ -11,21 +16,52 @@ import { renderGiftCertificatePdf } from './gift-certificate-pdf.js';
 
 export const GIFT_CERTIFICATE_ISSUER_QUEUE = 'phub.gift-certificate-issuer.v1';
 
-export function deriveGiftCertificateActivationCode(input: {
+interface ActivationCodeInput {
   readonly secret: string;
   readonly tenantId: string;
   readonly certificateId: string;
-}): string {
-  const value = createHmac('sha256', input.secret)
-    .update(`${input.tenantId}:${input.certificateId}:activation:v1`)
-    .digest('hex')
-    .slice(0, 24)
-    .toUpperCase();
-  return `PHGC-${value.match(/.{1,4}/g)?.join('-') ?? value}`;
+}
+
+export function deriveGiftCertificateActivationCode(
+  input: ActivationCodeInput,
+  version: 1 | 2 = 2,
+): string {
+  const mac = createHmac('sha256', input.secret)
+    .update(`${input.tenantId}:${input.certificateId}:activation:v${version}`)
+    .digest();
+  if (version === 1) {
+    const value = mac.toString('hex').slice(0, 24).toUpperCase();
+    return `PHGC-${value.match(/.{1,4}/g)?.join('-') ?? value}`;
+  }
+  const shortValue = mac.readUIntBE(0, 6) % 36 ** 6;
+  const suffix = shortValue.toString(36).toUpperCase().padStart(6, '0');
+  return `${GIFT_CERTIFICATE_SHORT_CODE_PREFIX}-${suffix}`;
+}
+
+export function deriveFormattedGiftCertificateCode(
+  input: ActivationCodeInput,
+  prefix: string,
+  amountMinor: number,
+): string {
+  const rubles = Math.floor(amountMinor / 100);
+  const kopecks = amountMinor % 100;
+  const amount = kopecks === 0 ? String(rubles) : `${rubles}.${String(kopecks).padStart(2, '0')}`;
+  const alphabet = GIFT_CERTIFICATE_FORMATTED_CODE_ALPHABET;
+  const base = BigInt(alphabet.length);
+  const mac = createHmac('sha256', input.secret)
+    .update(`${input.tenantId}:${input.certificateId}:activation:v3`)
+    .digest('hex');
+  let value = BigInt(`0x${mac}`);
+  let suffix = '';
+  for (let index = 0; index < GIFT_CERTIFICATE_FORMATTED_CODE_LENGTH; index += 1) {
+    suffix = alphabet[Number(value % base)] + suffix;
+    value /= base;
+  }
+  return `${prefix}-${amount}-${suffix}`;
 }
 
 function activationDigest(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+  return createHash('sha256').update(value.toUpperCase()).digest('hex');
 }
 
 function certificateNumber(certificateId: string): string {
@@ -90,11 +126,11 @@ async function handleMessage(options: {
   }
   const event = parsed.data;
   const proposedCertificateId = randomUUID();
-  const proposedCode = deriveGiftCertificateActivationCode({
+  const proposedCodeInput = {
     secret: options.activationSecret,
     tenantId: event.tenantId,
     certificateId: proposedCertificateId,
-  });
+  };
   try {
     const prepared = await options.repository.prepareIssuance({
       tenantId: event.tenantId,
@@ -104,7 +140,12 @@ async function handleMessage(options: {
       correlationId: event.correlationId,
       proposedCertificateId,
       proposedCertificateNumber: certificateNumber(proposedCertificateId),
-      proposedActivationTokenDigest: activationDigest(proposedCode),
+      deriveProposedActivationDigest: ({ codePrefix, amountMinor }) =>
+        activationDigest(
+          codePrefix
+            ? deriveFormattedGiftCertificateCode(proposedCodeInput, codePrefix, amountMinor)
+            : deriveGiftCertificateActivationCode(proposedCodeInput),
+        ),
     });
     if (prepared.outcome === 'duplicate') {
       options.channel.ack(options.message);
@@ -114,12 +155,25 @@ async function handleMessage(options: {
       throw new Error('GIFT_CERTIFICATE_ISSUANCE_DEPENDENCY_MISSING');
     }
     const document = prepared.document;
-    const activationCode = deriveGiftCertificateActivationCode({
+    const codeInput = {
       secret: options.activationSecret,
       tenantId: document.tenantId,
       certificateId: document.certificateId,
-    });
-    if (activationDigest(activationCode) !== document.activationTokenDigest) {
+    };
+    // A redelivery can resume a certificate prepared by an earlier worker.
+    const candidates = [
+      deriveGiftCertificateActivationCode(codeInput),
+      deriveGiftCertificateActivationCode(codeInput, 1),
+    ];
+    if (document.codePrefix) {
+      candidates.unshift(
+        deriveFormattedGiftCertificateCode(codeInput, document.codePrefix, document.amountMinor),
+      );
+    }
+    const activationCode = candidates.find(
+      (candidate) => activationDigest(candidate) === document.activationTokenDigest,
+    );
+    if (!activationCode) {
       throw new Error('GIFT_CERTIFICATE_ACTIVATION_SECRET_MISMATCH');
     }
     const designImagePng = await designImage({
