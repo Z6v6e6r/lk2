@@ -802,6 +802,35 @@ describe('loadConfig', () => {
     ).toMatchObject({ LOCATION_MEDIA_ENABLED: true });
   });
 
+  it('keeps CloudKassir basket transmission opt-in and bound to Alfa UAT', () => {
+    expect(loadConfig(validEnvironment).GIFT_CERTIFICATE_ALFA_TEST_RECEIPT).toBeUndefined();
+    const receipt = { GIFT_CERTIFICATE_ALFA_TEST_RECEIPT: 'cloudkassir-via-bank' };
+    expect(() => loadConfig({ ...validEnvironment, ...receipt })).toThrow(
+      'Invalid gift certificate bank test configuration',
+    );
+    const preview = {
+      ...validEnvironment,
+      ...receipt,
+      AUTH_COOKIE_SECURE: 'true',
+      GIFT_CERTIFICATE_ALFA_TEST_USER: 'fixture-api',
+      GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: 'unit-test',
+      GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: '/run/padlhub-gift-preview-bank.sock',
+      GIFT_CERTIFICATE_PAYMENT_MODE: 'sandbox',
+      GIFT_CERTIFICATE_ISSUANCE_ENABLED: 'true',
+      GIFT_CERTIFICATE_ACTIVATION_HMAC_SECRET: 'x'.repeat(32),
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_PUBLIC_ENDPOINT: 'http://localhost:9000',
+      S3_BUCKET: 'padlhub-media',
+      S3_ACCESS_KEY: 'padlhub',
+      S3_SECRET_KEY: 'test-secret',
+    };
+    expect(loadConfig(preview)).toMatchObject(receipt);
+    expect(() => loadConfig({ ...preview, APP_ENV: 'staging' })).toThrow();
+    expect(() =>
+      loadConfig({ ...preview, GIFT_CERTIFICATE_ALFA_TEST_RECEIPT: 'direct' }),
+    ).toThrow();
+  });
+
   it('requires a private artifact store and secret for certificate issuance', () => {
     expect(() =>
       loadConfig({ ...validEnvironment, GIFT_CERTIFICATE_ISSUANCE_ENABLED: 'true' }),

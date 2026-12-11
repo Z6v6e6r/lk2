@@ -206,8 +206,38 @@ function createTBank(
   };
 }
 
+// Synthetic UAT only. The merchant account selects CloudKassir and the tax system.
+function alfaTestBasket(amountMinor: number) {
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    throw new Error('Invalid Alfa test receipt amount');
+  }
+  return JSON.stringify({
+    customerDetails: { email: 'receipt@example.test' },
+    cartItems: {
+      items: [
+        {
+          positionId: 1,
+          itemCode: 'GIFT-TEST',
+          name: 'Тестовый подарочный сертификат PadlHub',
+          quantity: { value: '1', measure: 'шт' },
+          itemPrice: amountMinor,
+          itemAmount: amountMinor,
+          tax: { taxType: 0 },
+          itemAttributes: {
+            attributes: [
+              { name: 'paymentMethod', value: '3' }, // Advance
+              { name: 'paymentObject', value: '10' }, // Payment
+            ],
+          },
+        },
+      ],
+    },
+  });
+}
+
 function createAlfa(
   username: string,
+  useBankReceipt: boolean,
   password: string,
   fetcher: typeof fetch,
 ): GiftCertificateBankTest {
@@ -244,6 +274,7 @@ function createAlfa(
         failUrl: returnUrl(payment.orderId),
         description: 'PadlHub — тестовый сертификат',
         language: 'ru',
+        ...(useBankReceipt ? { orderBundle: alfaTestBasket(payment.amountMinor) } : {}),
       });
       const paymentId = result.orderId;
       if (
@@ -327,6 +358,7 @@ export function giftCertificateBankTests(
     AppConfig,
     | 'GIFT_CERTIFICATE_TBANK_TEST_TERMINAL'
     | 'GIFT_CERTIFICATE_TBANK_TEST_PASSWORD'
+    | 'GIFT_CERTIFICATE_ALFA_TEST_RECEIPT'
     | 'GIFT_CERTIFICATE_ALFA_TEST_USER'
     | 'GIFT_CERTIFICATE_ALFA_TEST_PASSWORD'
     | 'GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET'
@@ -343,6 +375,15 @@ export function giftCertificateBankTests(
     ...(terminal && terminalPassword
       ? { TBANK_TEST: createTBank(terminal, terminalPassword, fetcher) }
       : {}),
-    ...(user && alfaPassword ? { ALFA_TEST: createAlfa(user, alfaPassword, fetcher) } : {}),
+    ...(user && alfaPassword
+      ? {
+          ALFA_TEST: createAlfa(
+            user,
+            config.GIFT_CERTIFICATE_ALFA_TEST_RECEIPT === 'cloudkassir-via-bank',
+            alfaPassword,
+            fetcher,
+          ),
+        }
+      : {}),
   };
 }

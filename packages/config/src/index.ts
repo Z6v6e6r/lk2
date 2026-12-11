@@ -634,6 +634,7 @@ const environmentSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .optional(),
   GIFT_CERTIFICATE_TBANK_TEST_PASSWORD: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_RECEIPT: z.literal('cloudkassir-via-bank').optional(),
   GIFT_CERTIFICATE_ALFA_TEST_USER: z.string().min(1).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: z.string().min(1).optional(),
   GIFT_CERTIFICATE_TBANK_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
@@ -1681,6 +1682,7 @@ export function loadConfig(
   if (
     Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL) !==
       Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_PASSWORD) ||
+    (bankTest.GIFT_CERTIFICATE_ALFA_TEST_RECEIPT && !bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) ||
     Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) !==
       Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_PASSWORD) ||
     (bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL &&
