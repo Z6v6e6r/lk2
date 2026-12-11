@@ -6,11 +6,38 @@ not authorize a new release, deployment, VPS provisioning, database access or da
 
 ## Current exact-source publication contract
 
-The publication workflow has no static source commit or tree. A separately approved future
+The default profile has no static source commit or tree. A separately approved normal
 publication must run from the exact current `main` commit and use that same commit for
 `github.sha`, `github.workflow_sha`, `expected_source_sha` and `expected_workflow_sha`. Its
 confirmation is `PUBLISH_TIMEWEB_AMD64_<FIRST_12_SHA_UPPERCASE>`. A Draft PR head, an earlier main
-commit, or a reverted publication source is not eligible.
+commit, or a reverted publication source is not eligible under that profile.
+
+### LK2 content recovery on ledger 125
+
+The release owner may select one reviewed source with `content_main_ci_run_id`. Remove this
+exception after the recovery decision. It does not authorize dispatch, installation or activation.
+Use only the existing manual publisher at the exact reviewed current `main` SHA W, after the
+publisher change itself is merged and passes full first-attempt push CI. Supply that push run ID
+in `content_main_ci_run_id`, W in `expected_workflow_sha`, and exactly
+`06e61cec4a9ae9805a90b8e5937899c4bf05c8ec` in `expected_source_sha`. Keep `source_ci_run_id`
+empty. First use `source_check_only` with empty confirmation when authorized. For a separately
+authorized `publish`, confirmation is `PUBLISH_TIMEWEB_CONTENT_125_06E61CEC4A9A_<W>` with
+the complete lowercase W. Check for any existing or partial publication first. Stop on drift,
+missing objects, unverified CI, changed inputs or any partial result. Do not retry a partial push.
+
+The trusted main checkout verifies both CI histories independently, including PR #738 run
+`48575526732`, its base #735, application tree `3c937a46a380db4f466a7d4b733fb8abdea90ae1`,
+common predecessor `7976243a38c21951af6ae465aae58b14298063b2`, identical 125-file migration
+tree, lock and Dockerfiles. The application still passes the clean source-quality job. The
+five Git build contexts, labels, tags, SBOM and provenance refer to the application. The run,
+artifact head and manifest publication refer to W. Verify the canonical pair on the reviewed
+W checkout with the exact workflow, run, attempt and base lock. The ordinary main CI verifier,
+standard delivery, reconciliation and installation controllers do not acquire this exception.
+
+Do not publish to solve a data problem. Before production use, establish source tenant ownership,
+all station mappings, price evidence, the API-only configuration contract, independent restore,
+callback continuity and an approved controller accepting this exact package. A missing tenant key
+must never be treated as a wildcard. Keep the roster writer off and preserve Worker and Realtime.
 
 The publication workflow reads the live default-branch ref, resolves the application tree from the
 exact checked-out source with Git and rejects a publication artifact, image record, source tree,

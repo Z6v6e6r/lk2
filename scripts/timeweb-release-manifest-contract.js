@@ -135,6 +135,17 @@ function validateBaseEvidence(baseLock, baseImages, expected) {
   if (expected.baseImages.some((image) => !seen.has(image.id))) reject('base_image_set');
 }
 
+// Only the checked-out publisher may bind the reviewed recovery tree to a distinct workflow.
+// Downstream consumers must supply an independent exact publication identity for this case.
+function publicationMatchesSource(source, tree, workflow) {
+  if (source === workflow) return true;
+  return (
+    source === '06e61cec4a9ae9805a90b8e5937899c4bf05c8ec' &&
+    tree === '3c937a46a380db4f466a7d4b733fb8abdea90ae1' &&
+    workflow === runTimewebSourceGit(['rev-parse', '--verify', 'HEAD'])
+  );
+}
+
 export function buildCurrentManifest(evidence, { expectedBaseLockPath } = {}) {
   if (!isRecord(evidence)) reject('publication_shape');
   const requiredEvidenceKeys = [
@@ -160,7 +171,7 @@ export function buildCurrentManifest(evidence, { expectedBaseLockPath } = {}) {
   if (
     evidence.schemaVersion !== 1 ||
     evidence.kind !== 'phub-timeweb-amd64-publication' ||
-    evidence.sourceSha !== evidence.workflowSha ||
+    !publicationMatchesSource(evidence.sourceSha, resolvedTree, evidence.workflowSha) ||
     evidence.sourceTree !== resolvedTree ||
     evidence.repository !== currentSchema.properties.repository.const ||
     evidence.platform !== currentSchema.properties.platform.const ||
@@ -259,7 +270,8 @@ function validateCurrent(manifest, expectedPublication, expectedBaseLockPath) {
     publication.workflow !== publicationSchema.properties.workflow.const ||
     typeof publication.workflowSha !== 'string' ||
     !SHA_PATTERN.test(publication.workflowSha) ||
-    publication.workflowSha !== manifest.gitCommit ||
+    !publicationMatchesSource(manifest.gitCommit, resolvedTree, publication.workflowSha) ||
+    (manifest.gitCommit !== publication.workflowSha && !expectedPublication) ||
     typeof publication.runId !== 'string' ||
     !RUN_ID_PATTERN.test(publication.runId) ||
     publication.runAttempt !== publicationSchema.properties.runAttempt.const

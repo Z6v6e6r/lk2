@@ -269,7 +269,8 @@ describe('Timeweb amd64 publication workflow', () => {
     expect(cleanSourceIndex).toBeGreaterThan(-1);
     expect(evidenceDownloadIndex).toBeGreaterThan(cleanSourceIndex);
     expect(cleanSourceStep?.env).toEqual({
-      EXPECTED_SOURCE_SHA: '${{ inputs.expected_source_sha }}',
+      REQUEST_SHA: '${{ github.workflow_sha }}',
+      GH_TOKEN: '${{ github.token }}',
     });
     expect(cleanSourceStep?.run).toContain('test -z "$(git status --porcelain)"');
     expect(evidenceDownload?.with).toEqual({
@@ -481,6 +482,42 @@ describe('Timeweb amd64 publication workflow', () => {
       });
     expect(validateRequest(currentSourceSha).status).toBe(0);
     expect(validateRequest(supersededSourceSha).status).not.toBe(0);
+    const fixed = '06e61cec4a9ae9805a90b8e5937899c4bf05c8ec';
+    const fixedRequest = (changes: Record<string, string>) =>
+      spawnSync('bash', ['-c', validationScript], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ...requestEnvironment,
+          EXPECTED_SOURCE_SHA: fixed,
+          CONTENT_MAIN_CI: '12345',
+          SOURCE_CI: '',
+          ...changes,
+        },
+      }).status;
+    expect(fixedRequest({})).toBe(0);
+    const confirmation = 'PUBLISH_TIMEWEB_CONTENT_125_06E61CEC4A9A_' + currentSourceSha;
+    expect(fixedRequest({ OPERATION: 'publish', CONFIRMATION: confirmation })).toBe(0);
+    for (const changes of [
+      { CONTENT_MAIN_CI: '' },
+      { CONTENT_MAIN_CI: '12x' },
+      { SOURCE_CI: '48575526732' },
+      { EXPECTED_SOURCE_SHA: supersededSourceSha },
+      { EXPECTED_WORKFLOW_SHA: fixed },
+      { REQUEST_REF: 'refs/heads/codex/test' },
+      { REQUEST_SHA: fixed },
+      { RUN_ATTEMPT: '2' },
+      { CONFIRMATION: confirmation },
+      { OPERATION: 'publish', CONFIRMATION: 'PUBLISH_TIMEWEB_AMD64_06E61CEC4A9A' },
+      { OPERATION: 'publish', CONFIRMATION: confirmation + '0' },
+    ] as Record<string, string>[])
+      expect(fixedRequest(changes)).not.toBe(0);
+    expect(
+      publicationWorkflow.match(
+        /gh api repos\/Z6v6e6r\/lk2\/git\/ref\/heads\/main --jq .object.sha/gu,
+      ),
+    ).toHaveLength(5);
+    expect(publicationWorkflow).toContain('node scripts/verify-timeweb-content-publication.js');
 
     const extractProgram = (workflow: string, prefix: string, suffix: string): string => {
       const start = workflow.indexOf(prefix);

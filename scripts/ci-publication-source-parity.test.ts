@@ -51,7 +51,7 @@ const publicationIdentityCommand = [
   'set -euo pipefail',
   'test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"',
   'test -z "$(git status --porcelain)"',
-  'test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SOURCE_SHA"',
+  'test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"',
 ].join('\n');
 
 function commandSteps(job: WorkflowJob | undefined): readonly string[] {
