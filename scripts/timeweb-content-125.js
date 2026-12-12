@@ -11,7 +11,7 @@ import { parseStrictJson } from './strict-json.js';
 import { validateCanonicalManifest } from './timeweb-release-manifest-contract.js';
 
 const previous = '7976243a38c21951af6ae465aae58b14298063b2';
-const source = '9c2ef2f2010a69663c8f41d3866f440349ce1854';
+const source = '777b70896450be9ac6c78ae5b042c6578d149b76';
 
 const ledger = '7b9817b01946dc34f2cd842219242c019de05ace707ddc69bccf1f792566274c';
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -75,10 +75,10 @@ export function contentCandidate(archive, receipt, lock) {
   requireProof(
     receipt.workflowSha === publisher &&
       receipt.mainCi !== '48959451318' &&
-      receipt.sourceCi === '48960065265' &&
+      receipt.sourceCi === '48961685814' &&
       receipt.runAttempt === '1' &&
       receipt.source === source &&
-      receipt.tree === '6cbac8f93a98d6612a8638c34864cab1e8c0e7e6',
+      receipt.tree === '9ff0b6f482f24de0defe85a8ca4af4dffb862673',
     'SOURCE',
   );
   checkLocalContentTrees(source, publisher);
