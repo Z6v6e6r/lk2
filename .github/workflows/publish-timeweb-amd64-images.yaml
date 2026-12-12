@@ -23,6 +23,10 @@ on:
         description: Optional successful first-attempt main push CI for this exact source (reuse)
         required: false
         type: string
+      content_main_ci_run_id:
+        description: Only for LK2-61 ledger 125. First-attempt full push CI of the reviewed current main publisher
+        required: false
+        type: string
       confirmation:
         description: Leave empty for validation or type PUBLISH_TIMEWEB_AMD64_<FIRST_12_SHA_UPPERCASE>
         required: false
@@ -43,6 +47,8 @@ jobs:
     steps:
       - name: Validate exact-current-main first-attempt request
         env:
+          CONTENT_MAIN_CI: ${{ inputs.content_main_ci_run_id }}
+          SOURCE_CI: ${{ inputs.source_ci_run_id }}
           ACTOR: ${{ github.actor }}
           CONFIRMATION: ${{ inputs.confirmation }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
@@ -67,17 +73,21 @@ jobs:
           test "$REPOSITORY" = Z6v6e6r/lk2
           test "$RUN_ATTEMPT" = 1
           test "$ACTOR" = "$TRIGGERING_ACTOR"
-          printf '%s' "$EXPECTED_SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$'
-          printf '%s' "$EXPECTED_WORKFLOW_SHA" | grep -Eq '^[0-9a-f]{40}$'
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 64
+          [[ "$EXPECTED_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 64
           test "$WORKFLOW_SHA" = "$EXPECTED_WORKFLOW_SHA" || {
             echo '::error::The separately reviewed workflow SHA is required.'
             exit 1
           }
-          test "$EXPECTED_SOURCE_SHA" = "$REQUEST_SHA"
-          test "$EXPECTED_SOURCE_SHA" = "$EXPECTED_WORKFLOW_SHA" || {
-            echo '::error::Publication source and reviewed workflow must be the exact current main commit.'
-            exit 1
-          }
+          if test -n "${CONTENT_MAIN_CI:-}"; then
+            [[ "$CONTENT_MAIN_CI" =~ ^[1-9][0-9]*$ ]] || exit 64
+            test -z "${SOURCE_CI:-}"
+            test "$EXPECTED_SOURCE_SHA" = 06e61cec4a9ae9805a90b8e5937899c4bf05c8ec
+            test "$EXPECTED_SOURCE_SHA" != "$REQUEST_SHA"
+          else
+            test "$EXPECTED_SOURCE_SHA" = "$REQUEST_SHA"
+            test "$EXPECTED_SOURCE_SHA" = "$EXPECTED_WORKFLOW_SHA"
+          fi
           case "$OPERATION" in
             source_check_only)
               test -z "$CONFIRMATION" || {
@@ -87,7 +97,11 @@ jobs:
               ;;
             publish)
               confirmation_sha="$(printf '%s' "$EXPECTED_SOURCE_SHA" | cut -c1-12 | tr '[:lower:]' '[:upper:]')"
-              test "$CONFIRMATION" = "PUBLISH_TIMEWEB_AMD64_$confirmation_sha" || {
+              expected="PUBLISH_TIMEWEB_AMD64_$confirmation_sha"
+              if test -n "${CONTENT_MAIN_CI:-}"; then
+                expected="PUBLISH_TIMEWEB_CONTENT_125_${confirmation_sha}_${WORKFLOW_SHA}"
+              fi
+              test "$CONFIRMATION" = "$expected" || {
                 echo '::error::The exact publication confirmation is required.'
                 exit 1
               }
@@ -100,13 +114,19 @@ jobs:
           persist-credentials: false
       - name: Verify source ancestry from the reviewed main workflow
         env:
+          GH_TOKEN: ${{ github.token }}
+          CONTENT_MAIN_CI: ${{ inputs.content_main_ci_run_id }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
           REQUEST_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REQUEST_SHA"
-          test "$(git rev-parse "$EXPECTED_SOURCE_SHA^{tree}")" = "$(git rev-parse 'HEAD^{tree}')"
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SOURCE_SHA"
+          if test -n "$CONTENT_MAIN_CI"; then
+            node scripts/verify-timeweb-content-publication.js
+          else
+            test "$(git rev-parse "$EXPECTED_SOURCE_SHA^{tree}")" = "$(git rev-parse 'HEAD^{tree}')"
+          fi
+          test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"
 
   verify-source:
     needs: validate-request
@@ -120,12 +140,14 @@ jobs:
           ref: ${{ inputs.expected_source_sha }}
       - name: Verify exact clean source checkout
         env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_SHA: ${{ github.workflow_sha }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
           test -z "$(git status --porcelain)"
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SOURCE_SHA"
+          test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -164,12 +186,14 @@ jobs:
           ref: ${{ inputs.expected_source_sha }}
       - name: Verify exact clean source checkout
         env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_SHA: ${{ github.workflow_sha }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
           test -z "$(git status --porcelain)"
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SOURCE_SHA"
+          test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"
       - name: Prepare non-authorizing provenance diagnostics
         env:
           SERVICE: ${{ matrix.service }}
@@ -253,6 +277,13 @@ jobs:
           node scripts/assert-timeweb-publication-tag-absent.js \
             --service "$SERVICE" \
             --tag "$PUBLICATION_TAG"
+      - name: Recheck reviewed main immediately before push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"
       - id: image
         name: Build and publish immutable linux/amd64 image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -763,10 +794,12 @@ jobs:
           ref: ${{ github.workflow_sha }}
       - name: Verify exact clean manifest source checkout
         env:
-          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+          REQUEST_SHA: ${{ github.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$REQUEST_SHA"
+          test "$(gh api repos/Z6v6e6r/lk2/git/ref/heads/main --jq .object.sha)" = "$REQUEST_SHA"
           test -z "$(git status --porcelain)"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -789,7 +822,7 @@ jobs:
             publication-evidence/inventory/timeweb-amd64-registry-inventory.json \
             publication-evidence/images \
             "$SOURCE_SHA" "$WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$WORKFLOW_SHA"
           test -z "$(git status --porcelain --untracked-files=no)"
           source_tree="$(git rev-parse --verify "$SOURCE_SHA^{tree}")"
           node scripts/verify-timeweb-base-images.js static \
