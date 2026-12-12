@@ -92,7 +92,7 @@ export function registerTournamentSummaryRoutes(
         !dates ||
         (query.cursor !== undefined &&
           (typeof query.cursor !== 'string' ||
-            !/^[a-f0-9]{64}:[1-9][0-9]{0,8}$/.test(query.cursor))) ||
+            !/^[a-f0-9]{64}-[1-9][0-9]{0,8}$/.test(query.cursor))) ||
         !['JOINABLE', 'INCLUDE_FULL'].includes(availability) ||
         !Number.isInteger(limit) ||
         limit < 1 ||
@@ -153,10 +153,10 @@ export function registerTournamentSummaryRoutes(
             ]),
           )
           .digest('hex');
-        const offset = typeof query.cursor === 'string' ? Number(query.cursor.split(':')[1]) : 0;
+        const offset = typeof query.cursor === 'string' ? Number(query.cursor.split('-')[1]) : 0;
         if (
           query.cursor &&
-          (query.cursor !== fingerprint + ':' + offset || offset >= ordered.length)
+          (query.cursor !== fingerprint + '-' + offset || offset >= ordered.length)
         ) {
           return sendApiError(
             request,
@@ -175,7 +175,7 @@ export function registerTournamentSummaryRoutes(
         return {
           items,
           ...(offset + limit < ordered.length
-            ? { nextCursor: fingerprint + ':' + (offset + limit) }
+            ? { nextCursor: fingerprint + '-' + (offset + limit) }
             : {}),
         };
       } catch {
