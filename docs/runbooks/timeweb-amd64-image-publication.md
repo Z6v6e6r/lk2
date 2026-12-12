@@ -19,14 +19,14 @@ exception after the recovery decision. It does not authorize dispatch, installat
 Use only the existing manual publisher at the exact reviewed current `main` SHA W, after the
 publisher change itself is merged and passes full first-attempt push CI. Supply that push run ID
 in `content_main_ci_run_id`, W in `expected_workflow_sha`, and exactly
-`777b70896450be9ac6c78ae5b042c6578d149b76` in `expected_source_sha`. Keep `source_ci_run_id`
+`23e4d545302c6c70f2ccca12579c2e60516957d7` in `expected_source_sha`. Keep `source_ci_run_id`
 empty. First use `source_check_only` with empty confirmation when authorized. For a separately
-authorized `publish`, confirmation is `PUBLISH_TIMEWEB_CONTENT_125_777B70896450_<W>` with
+authorized `publish`, confirmation is `PUBLISH_TIMEWEB_CONTENT_125_23E4D545302C_<W>` with
 the complete lowercase W. Check for any existing or partial publication first. Stop on drift,
 missing objects, unverified CI, changed inputs or any partial result. Do not retry a partial push.
 
 The trusted main checkout verifies both CI histories independently, including PR #751 run
-`48961685814`, its base #738, application tree `9ff0b6f482f24de0defe85a8ca4af4dffb862673`,
+`48962812254`, its base #738, application tree `46fd7cc1baaec4f9cc2c43918da09b57635dde1d`,
 common predecessor `7976243a38c21951af6ae465aae58b14298063b2`, identical 125-file migration
 tree, lock and Dockerfiles. The application still passes the clean source-quality job. The
 five Git build contexts, labels, tags, SBOM and provenance refer to the application. The run,

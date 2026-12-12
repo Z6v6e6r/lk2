@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { checkContentCi, checkContentTrees } from './verify-timeweb-content-publication.js';
 
-const source = '777b70896450be9ac6c78ae5b042c6578d149b76';
+const source = '23e4d545302c6c70f2ccca12579c2e60516957d7';
 const main = 'a'.repeat(40);
 const base = '06e61cec4a9ae9805a90b8e5937899c4bf05c8ec';
 const installed = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
-const tree = '9ff0b6f482f24de0defe85a8ca4af4dffb862673';
+const tree = '46fd7cc1baaec4f9cc2c43918da09b57635dde1d';
 const repository = { full_name: 'Z6v6e6r/lk2' };
 const success = { status: 'completed', conclusion: 'success', run_attempt: 1 };
 
 function ci(controller: boolean) {
   const run = {
-    id: controller ? 100 : 48961685814,
+    id: controller ? 100 : 48962812254,
     head_sha: controller ? main : source,
     repository,
     head_repository: repository,
