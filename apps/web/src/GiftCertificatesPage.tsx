@@ -214,7 +214,7 @@ export function GiftCertificatesPage(props: {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
-    let reconcile = bankReturn;
+    const reconcile = bankReturn;
     const poll = async (): Promise<void> => {
       attempts += 1;
       try {
@@ -222,12 +222,18 @@ export function GiftCertificatesPage(props: {
           await reconcileBankTest?.(orderId).catch(() => undefined);
         }
         const current = await getOrder(orderId);
-        if (current.status !== 'PAYMENT_PENDING') reconcile = false;
         if (!active) return;
         setRecoveredOrder(current);
         setError(null);
         if (current.status === 'PAYMENT_FAILED' || current.status === 'CANCELLED') return;
-        if (!current.fulfillment?.certificate.downloadReady) {
+        if (
+          reconcile &&
+          current.status === 'PAID' &&
+          current.fulfillment?.certificate.downloadReady
+        ) {
+          // A test cash register normally acknowledges before it returns the fiscal stamp.
+          if (attempts < 60) timer = setTimeout(() => void poll(), 2_000);
+        } else if (!current.fulfillment?.certificate.downloadReady) {
           if (attempts < 60) {
             timer = setTimeout(() => void poll(), 1_000);
           } else {

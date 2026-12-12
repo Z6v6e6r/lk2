@@ -5,6 +5,12 @@ import { Readable } from 'node:stream';
 import type { AppConfig } from '@phub/config';
 import type { GiftCertificateBankTestProvider } from '@phub/gift-certificates';
 
+import { giftCertificateDirectTestFiscal } from './gift-certificate-fiscal-test.js';
+import {
+  giftTestProfileReference,
+  readGiftTestProfiles,
+} from './gift-certificate-test-profiles.js';
+
 const TBANK_DEMO_ENDPOINT = 'https://securepay.tinkoff.ru/v2';
 const ALFA_UAT_ENDPOINT = 'https://alfa.rbsuat.com/payment/rest';
 const PREVIEW_URL = 'https://padlhub.su/giftcard-preview/';
@@ -14,6 +20,8 @@ export type GiftBankStatus = 'CONFIRMED' | 'FAILED' | 'CANCELLED' | 'PENDING';
 type Payment = { readonly orderId: string; readonly amountMinor: number };
 export type BankRegistration = { readonly paymentId: string; readonly formUrl: string };
 export interface GiftCertificateBankTest {
+  readonly profile?: { id: string; route: 'bank' | 'direct'; seller: string };
+  readonly fiscal?: ReturnType<typeof giftCertificateDirectTestFiscal>;
   register(payment: Payment): Promise<BankRegistration>;
   getStatus(payment: Payment & { readonly paymentId: string }): Promise<GiftBankStatus>;
   parseFormUrl(value: unknown, paymentId: string): string;
@@ -113,6 +121,7 @@ function createTBank(
   terminal: string,
   password: string,
   fetcher: typeof fetch,
+  useBankReceipt = true,
 ): GiftCertificateBankTest {
   if (!/^[A-Za-z0-9_-]{1,60}DEMO$/.test(terminal)) throw new Error('T-Bank DEMO terminal required');
 
@@ -174,7 +183,7 @@ function createTBank(
           FailURL: redirect,
           NotificationURL: `${PREVIEW_URL}tbank-demo-notification`,
         },
-        demoReceipt(payment.amountMinor),
+        useBankReceipt ? demoReceipt(payment.amountMinor) : undefined,
       );
       const id: unknown = result.PaymentId;
       const paymentId = typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : id;
@@ -207,7 +216,7 @@ function createTBank(
 }
 
 // Synthetic UAT only. The merchant account selects CloudKassir and the tax system.
-function alfaTestBasket(amountMinor: number) {
+function alfaTestBasket(amountMinor: number, useFfd12: boolean) {
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
     throw new Error('Invalid Alfa test receipt amount');
   }
@@ -219,7 +228,7 @@ function alfaTestBasket(amountMinor: number) {
           positionId: 1,
           itemCode: 'GIFT-TEST',
           name: 'Тестовый подарочный сертификат PadlHub',
-          quantity: { value: '1', measure: 'шт' },
+          quantity: { value: '1', measure: useFfd12 ? '0' : 'шт' },
           itemPrice: amountMinor,
           itemAmount: amountMinor,
           tax: { taxType: 0 },
@@ -240,6 +249,7 @@ function createAlfa(
   useBankReceipt: boolean,
   password: string,
   fetcher: typeof fetch,
+  useFfd12 = false,
 ): GiftCertificateBankTest {
   function request(
     method: 'register.do' | 'getOrderStatusExtended.do',
@@ -254,7 +264,7 @@ function createAlfa(
   }
 
   function parseFormUrl(value: unknown, paymentId: string): string {
-    const url = formUrl(value, ['alfa.rbsuat.com']);
+    const url = formUrl(value, ['alfa.rbsuat.com', 'uatpayment2way.com']);
     if (
       !url.pathname.startsWith('/payment/merchants/') ||
       url.searchParams.getAll('mdOrder').length !== 1 ||
@@ -274,7 +284,7 @@ function createAlfa(
         failUrl: returnUrl(payment.orderId),
         description: 'PadlHub — тестовый сертификат',
         language: 'ru',
-        ...(useBankReceipt ? { orderBundle: alfaTestBasket(payment.amountMinor) } : {}),
+        ...(useBankReceipt ? { orderBundle: alfaTestBasket(payment.amountMinor, useFfd12) } : {}),
       });
       const paymentId = result.orderId;
       if (
@@ -362,11 +372,40 @@ export function giftCertificateBankTests(
     | 'GIFT_CERTIFICATE_ALFA_TEST_USER'
     | 'GIFT_CERTIFICATE_ALFA_TEST_PASSWORD'
     | 'GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET'
+    | 'GIFT_CERTIFICATE_TEST_PROFILE_FILE'
   >,
   fetcher: typeof fetch = config.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET
     ? socketTransport(config.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET)
     : fetch,
 ): Partial<Record<GiftCertificateBankTestProvider, GiftCertificateBankTest>> {
+  if (config.GIFT_CERTIFICATE_TEST_PROFILE_FILE) {
+    const socket = config.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET;
+    if (!socket) throw new Error('Expected private gift preview socket');
+    const profiles = readGiftTestProfiles(config.GIFT_CERTIFICATE_TEST_PROFILE_FILE);
+    return Object.fromEntries(
+      profiles.map((profile) => {
+        const viaBank = profile.route === 'bank';
+        const adapter =
+          profile.bank === 'tbank'
+            ? createTBank(profile.account, profile.bankPassword, fetcher, viaBank)
+            : createAlfa(profile.account, viaBank, profile.bankPassword, fetcher, true);
+        return [
+          profile.bank === 'tbank' ? 'TBANK_TEST' : 'ALFA_TEST',
+          {
+            ...adapter,
+            profile: {
+              id: giftTestProfileReference(profile),
+              route: profile.route,
+              seller: profile.seller,
+            },
+            ...(profile.route === 'direct'
+              ? { fiscal: giftCertificateDirectTestFiscal(profile, socket) }
+              : {}),
+          },
+        ];
+      }),
+    );
+  }
   const terminal = config.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL;
   const terminalPassword = config.GIFT_CERTIFICATE_TBANK_TEST_PASSWORD;
   const user = config.GIFT_CERTIFICATE_ALFA_TEST_USER;

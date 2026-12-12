@@ -639,6 +639,10 @@ const environmentSchema = z.object({
   GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: z.string().min(1).optional(),
   GIFT_CERTIFICATE_TBANK_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
+  GIFT_CERTIFICATE_TEST_PROFILE_FILE: z
+    .string()
+    .regex(/^\/(?!\/)[^\x00-\x1f]+$/)
+    .optional(),
   GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: z
     .literal('/run/padlhub-gift-preview-bank.sock')
     .optional(),
@@ -1687,7 +1691,13 @@ export function loadConfig(
       Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_PASSWORD) ||
     (bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL &&
       !bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL.endsWith('DEMO')) ||
-    ((bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL || bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) &&
+    (bankTest.GIFT_CERTIFICATE_TEST_PROFILE_FILE &&
+      (bankTest.APP_ENV !== 'local' ||
+        bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER ||
+        bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL)) ||
+    ((bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL ||
+      bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER ||
+      bankTest.GIFT_CERTIFICATE_TEST_PROFILE_FILE) &&
       (!bankTest.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET ||
         bankTest.GIFT_CERTIFICATE_PAYMENT_MODE !== 'sandbox' ||
         !bankTest.GIFT_CERTIFICATE_ISSUANCE_ENABLED ||

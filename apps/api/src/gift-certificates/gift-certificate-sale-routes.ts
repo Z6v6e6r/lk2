@@ -227,6 +227,45 @@ result.textContent='Оплата подтверждена. Выпускаем с
 </script></body></html>`;
 }
 
+function matchesBankTestProfile(
+  bank: GiftCertificateBankTest | undefined,
+  pinned: { id: string; route: 'bank' | 'direct' } | undefined,
+): bank is GiftCertificateBankTest {
+  return Boolean(bank && bank.profile?.id === pinned?.id && bank.profile?.route === pinned?.route);
+}
+
+async function reconcileDirectTestReceipt(
+  storage: NonNullable<GiftCertificateSaleRepository['bankTest']>,
+  bank: GiftCertificateBankTest,
+  tenantId: string,
+  payment: { id: string; amountMinor: number },
+): Promise<void> {
+  if (
+    !bank.fiscal ||
+    !bank.profile ||
+    bank.profile.route !== 'direct' ||
+    !storage.claimReceipt ||
+    !storage.saveReceipt
+  )
+    return;
+  await bank.fiscal.checkAvailability();
+  const identity = { tenantId, paymentId: payment.id, profileId: bank.profile.id };
+  const claim = await storage.claimReceipt({
+    ...identity,
+    canPollUnknown: bank.fiscal.canPollUnknown,
+  });
+  if (!claim) return;
+  const result = await bank.fiscal.execute({
+    action: claim.action,
+    paymentId: payment.id,
+    amountMinor: payment.amountMinor,
+    ...(claim.action === 'poll' && claim.providerReceiptId
+      ? { providerReceiptId: claim.providerReceiptId }
+      : {}),
+  });
+  if (result) await storage.saveReceipt({ ...identity, ...result });
+}
+
 export function registerGiftCertificateSaleRoutes(
   app: FastifyInstance,
   options: {
@@ -248,6 +287,14 @@ export function registerGiftCertificateSaleRoutes(
     readonly authenticatedCommandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  const expectedProfiles = () =>
+    Object.fromEntries(
+      Object.entries(options.banks ?? {}).map(([provider, bank]) => [
+        provider,
+        bank.profile?.id ?? null,
+      ]),
+    );
+
   app.post(
     '/public/api/v1/:tenantKey/gift-certificate-orders',
     { preHandler: [...options.publicCommandHandlers] },
@@ -401,7 +448,11 @@ export function registerGiftCertificateSaleRoutes(
       });
       const provider = giftCertificateBankTestProviderSchema.safeParse(state?.payment.provider);
       const bank = provider.success ? options.banks?.[provider.data] : undefined;
-      if (!state?.registration || !bank || state.payment.status !== 'PENDING') {
+      if (
+        !state?.registration ||
+        !matchesBankTestProfile(bank, state.profile) ||
+        state.payment.status !== 'PENDING'
+      ) {
         return sendApiError(request, reply, 404, 'GIFT_PAYMENT_NOT_FOUND', 'Платёж не найден.');
       }
       const url = bank.parseFormUrl(state.registration.formUrl, state.registration.paymentId);
@@ -432,13 +483,42 @@ export function registerGiftCertificateSaleRoutes(
       ) {
         return sendApiError(request, reply, 404, 'GIFT_PAYMENT_NOT_FOUND', 'Платёж не найден.');
       }
-      const state = await storage.findPayment({ tenantId, access, orderId, action: 'verify' });
+      const state = await storage.findPayment({
+        tenantId,
+        access,
+        orderId,
+        action: 'verify',
+        expectedProfiles: expectedProfiles(),
+      });
       const provider = giftCertificateBankTestProviderSchema.safeParse(state?.payment.provider);
       if (!state || !provider.success) {
         return sendApiError(request, reply, 404, 'GIFT_PAYMENT_NOT_FOUND', 'Платёж не найден.');
       }
       const bank = options.banks?.[provider.data];
-      if (!state.claimed || !state.registration || !bank) return reply.status(204).send();
+      if (!matchesBankTestProfile(bank, state.profile)) {
+        return sendApiError(
+          request,
+          reply,
+          503,
+          'GIFT_BANK_TEST_PROFILE_UNAVAILABLE',
+          'Нужен исходный тестовый профиль платежа.',
+        );
+      }
+      const reconcileReceipt = async () => {
+        try {
+          await reconcileDirectTestReceipt(storage, bank, tenantId, state.payment);
+        } catch {
+          request.log.warn(
+            { orderId, provider: provider.data },
+            'Gift certificate test receipt outcome unverified',
+          );
+        }
+      };
+      if (state.payment.status === 'CONFIRMED') {
+        await reconcileReceipt();
+        return reply.status(204).send();
+      }
+      if (!state.claimed || !state.registration) return reply.status(204).send();
       const { amountMinor } = state.payment;
       const bankPaymentId = state.registration.paymentId;
       let status: GiftBankStatus;
@@ -485,9 +565,11 @@ export function registerGiftCertificateSaleRoutes(
         },
         bankIdentity,
       );
-      return result.outcome === 'applied'
-        ? reply.status(204).send()
-        : confirmationResponse(request, reply, result);
+      if (result.outcome === 'applied') {
+        await reconcileReceipt();
+        return reply.status(204).send();
+      }
+      return confirmationResponse(request, reply, result);
     },
   );
 
@@ -638,7 +720,8 @@ export function registerGiftCertificateSaleRoutes(
         }
         const provider = parsed.data.provider;
         const bank = provider ? options.banks?.[provider] : undefined;
-        const sellerLegalEntity = provider ? options.sellers?.[provider] : undefined;
+        const sellerLegalEntity =
+          bank?.profile?.seller ?? (provider ? options.sellers?.[provider] : undefined);
         const storage = options.repository.bankTest;
         if (provider && (tenantKey !== bankTestTenantKey || !bank || !storage)) {
           return sendApiError(
@@ -649,16 +732,43 @@ export function registerGiftCertificateSaleRoutes(
             'Тестовый эквайринг недоступен.',
           );
         }
+        if (bank?.fiscal) {
+          try {
+            await bank.fiscal.checkAvailability();
+          } catch {
+            return sendApiError(
+              request,
+              reply,
+              503,
+              'GIFT_BANK_TEST_PROFILE_UNAVAILABLE',
+              'Тестовая касса этого профиля пока недоступна.',
+            );
+          }
+        }
         const principal = access.buyerUserId ?? access.purchaseSessionHash;
         const result = await options.repository.createPayment({
           tenantId,
           orderId,
           access,
           idempotencyKey: operationKey,
-          requestHash: requestHash(principal, provider ? { orderId, provider } : { orderId }),
+          requestHash: requestHash(
+            principal,
+            provider
+              ? {
+                  orderId,
+                  provider,
+                  ...(bank?.profile
+                    ? { profileId: bank.profile.id, route: bank.profile.route }
+                    : {}),
+                }
+              : { orderId },
+          ),
           correlationId: request.id,
           ...(provider ? { provider } : {}),
           ...(sellerLegalEntity ? { sellerLegalEntity } : {}),
+          ...(bank?.profile
+            ? { bankTestProfile: { id: bank.profile.id, route: bank.profile.route } }
+            : {}),
           nextActionUrl: (paymentId) =>
             provider
               ? `/public/api/v1/${tenantKey}/gift-certificate-orders/${orderId}/bank-test-payment`
@@ -670,9 +780,19 @@ export function registerGiftCertificateSaleRoutes(
             access,
             orderId,
             action: 'register',
+            expectedProfiles: expectedProfiles(),
           });
           if (state?.payment.provider !== provider) {
             return sendApiError(request, reply, 404, 'GIFT_PAYMENT_NOT_FOUND', 'Платёж не найден.');
+          }
+          if (!matchesBankTestProfile(bank, state.profile)) {
+            return sendApiError(
+              request,
+              reply,
+              503,
+              'GIFT_BANK_TEST_PROFILE_UNAVAILABLE',
+              'Нужен исходный тестовый профиль платежа.',
+            );
           }
           if (!state.registration) {
             if (!state.claimed) {

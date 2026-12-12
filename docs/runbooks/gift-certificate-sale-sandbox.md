@@ -117,3 +117,39 @@ an uncertain fiscal request to another issuer. Direct transports are absent from
 - A receipt link is shown only when the payment has a verified HTTPS fiscal receipt URL stored.
   The current preview bank adapters do not populate that field. The status check runs on the buyer's
   return and continues to treat an Alfa UAT decline as an observation eligible for later confirmation.
+
+## CUP legal entity profiles on the isolated preview
+
+The [CUP export](https://github.com/Z6v6e6r/ph-admin/pull/252) produces a private test snapshot.
+Configure its path as `GIFT_CERTIFICATE_TEST_PROFILE_FILE` for the preview API. Do not mix it
+with the old bank credential pairs. For direct fiscalization, also install an identical private
+copy as `GIFT_CERTIFICATE_FISCAL_TEST_PROFILE_FILE` for the socket service. Each service needs a
+copy readable only by its own runtime user. The socket service accepts an exact snapshot reference
+and checks its own file before sending a receipt. Without the matching snapshot, direct receipt
+sending is disabled.
+
+Use an isolated, access-controlled preview. Verify each associated bank store, terminal and
+cash register in the provider cabinets before exporting the test profiles. Use dedicated test
+merchants for each route. For a route through the bank, verify automatic fiscalization uses the
+test register. For a direct route, verify automatic fiscalization is off for that test merchant.
+CloudKassir uses the same API host for both modes, so its demonstration register and test seller
+INN require separate verification. The direct Orange Data endpoint on port 2443 uses its emulator.
+
+Apply migration `0125_gift_certificate_test_fiscal_profiles.sql` only during an approved update
+of the isolated database. A payment stores the exact profile reference and receipt route before
+bank registration. Keep the original snapshot to reconcile existing test payments. A fresh export
+is a new version. Finish or explicitly reconcile in-flight payments and checks before switching
+the two services to another snapshot. Existing unbound payments require the legacy preview
+configuration. Never start a second payment for a pending first registration.
+
+Check the sale and the receipt separately. A verified bank capture inserts the initial receipt
+state atomically with confirmation. For a route through the bank, `WAITING_BANK` must be checked
+against the transaction history and the register. For a direct route, `QUEUED` is acceptance by
+the provider and `PROCESSED` requires matching fiscal identifiers. The preview polls while the
+buyer remains on the return page, and can resume reconciliation for the same order. It has no
+background sweep if the buyer closes the tab. After an ambiguous CloudKassir response without a
+receipt ID, reconcile in the provider cabinet. Orange Data can be queried by the original payment
+UUID. Neither case authorizes resubmission.
+
+The four-way local rehearsal uses synthetic CUP profiles, a disposable PGlite database, and
+provider transport doubles. It cannot certify an actual bank terminal or cash register.

@@ -113,24 +113,39 @@ describe('gift certificate test acquirers', () => {
     ).toThrow();
   });
 
-  it('registers an Alfa UAT single-stage order, verifies a full deposit, and binds mdOrder', async () => {
-    const formUrl = `https://alfa.rbsuat.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }))
-      .mockResolvedValueOnce(Response.json(alfaResult));
-    const adapter = giftCertificateBankTests(alfa, fetcher).ALFA_TEST;
-    await expect(adapter?.register(payment)).resolves.toEqual({ paymentId: alfaId, formUrl });
-    await expect(adapter?.getStatus({ ...payment, paymentId: alfaId })).resolves.toBe('CONFIRMED');
-    expect(fetcher.mock.calls[0]?.[0]).toBe('https://alfa.rbsuat.com/payment/rest/register.do');
-    const registration = fetcher.mock.calls[0]?.[1]?.body;
-    const status = fetcher.mock.calls[1]?.[1]?.body;
-    if (!(registration instanceof URLSearchParams) || !(status instanceof URLSearchParams)) {
-      throw new Error('Expected form requests');
-    }
-    expect(registration.get('orderNumber')).toBe(orderId.replaceAll('-', ''));
-    expect(status.get('orderId')).toBe(alfaId);
-    expect(() => adapter?.parseFormUrl(`${formUrl}&mdOrder=wrong`, alfaId)).toThrow();
+  it.each(['alfa.rbsuat.com', 'uatpayment2way.com'])(
+    'registers an Alfa UAT order on %s and verifies a full deposit',
+    async (host) => {
+      const formUrl = `https://${host}/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }))
+        .mockResolvedValueOnce(Response.json(alfaResult));
+      const adapter = giftCertificateBankTests(alfa, fetcher).ALFA_TEST;
+      await expect(adapter?.register(payment)).resolves.toEqual({ paymentId: alfaId, formUrl });
+      await expect(adapter?.getStatus({ ...payment, paymentId: alfaId })).resolves.toBe(
+        'CONFIRMED',
+      );
+      expect(fetcher.mock.calls[0]?.[0]).toBe('https://alfa.rbsuat.com/payment/rest/register.do');
+      const registration = fetcher.mock.calls[0]?.[1]?.body;
+      const status = fetcher.mock.calls[1]?.[1]?.body;
+      if (!(registration instanceof URLSearchParams) || !(status instanceof URLSearchParams)) {
+        throw new Error('Expected form requests');
+      }
+      expect(registration.get('orderNumber')).toBe(orderId.replaceAll('-', ''));
+      expect(status.get('orderId')).toBe(alfaId);
+      expect(() => adapter?.parseFormUrl(`${formUrl}&mdOrder=wrong`, alfaId)).toThrow();
+    },
+  );
+
+  it.each([
+    `https://uatpayment2way.com.example.test/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`,
+    `http://uatpayment2way.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`,
+    `https://uatpayment2way.com/sandbox/?mdOrder=${alfaId}`,
+    'https://uatpayment2way.com/payment/merchants/ecom2/payment_ru.html?mdOrder=wrong',
+  ])('rejects an invalid Alfa UAT form URL: %s', (url) => {
+    const adapter = giftCertificateBankTests(alfa).ALFA_TEST;
+    expect(() => adapter?.parseFormUrl(url, alfaId)).toThrow();
   });
 
   it.each([
