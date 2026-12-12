@@ -10,3 +10,4 @@ export function checkContentCi(
   sha: string,
   isMain: boolean,
 ): void;
+export function checkLocalContentTrees(source: string, workflow: string): void;
