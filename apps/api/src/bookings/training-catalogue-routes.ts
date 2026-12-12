@@ -146,6 +146,7 @@ export function registerTrainingCatalogueRoutes(
         const catalogue = buildTrainingEventCatalog({
           query: normalized,
           activities: read.activities,
+          fromCompleteTrainingDates: true,
           completedDates: read.completedDates,
           timezone: 'Europe/Moscow',
         });
