@@ -86,7 +86,7 @@ audited support command once that operational slice exists.
 Use one issuer per sale. The merchant account controls automatic fiscalization. Omitting a basket
 alone cannot turn it off. A successful capture, PDF, or accepted request does not prove a receipt.
 
-| Acquirer and register  | Bank integration                                                                                                                                                                                                                                            | Direct integration (design only)                                                                                                                                                                                                                                                      |
+| Acquirer and register  | Bank integration                                                                                                                                                                                                                                            | Direct integration from a CUP test profile                                                                                                                                                                                                                                            |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Alfa and CloudKassir   | Select the CloudKassir test profile in [Alfa](https://alfabank.ru/sme/payservice/internet-acquiring/docs/fiscalization/). Send the advance in `register.do` and inspect the transaction history and register.                                               | With bank issuance disabled, reconcile `DEPOSITED` and submit one [CloudKassir](https://developers.cloudkassir.ru/) income receipt. Persist the request key and returned ID. The key is cached for one hour. Reconcile unknown results before retrying.                               |
 | T-Bank and Orange Data | Connect the test group to the terminal and pass `Receipt` in `Init`. Check [fiscal notifications](https://developer.tbank.ru/eacq/intro/developer/notification/) and the register. The preview currently acknowledges notifications without recording them. | With bank issuance disabled, omit `Receipt`. After verified `CONFIRMED`, use the [Orange Data API](https://orangedata.ru/support/integratsiya/pryamoe-podklyuchenie) with a client certificate, signed body and stable document ID. Poll the same document until processing finishes. |
@@ -99,10 +99,9 @@ against the configured fiscal format. Compare the order, seller, amount and fisc
 in both systems. Remove the option after the experiment and reconcile existing payments under
 their original issuer. Disabling the option does not change bank settings or reverse receipts.
 
-Before a live route, persist the issuer at payment creation, reconcile payments independently
-of browser return, and track receipt status separately from issuance. Verify duplicate and lost
-notifications, a refund, and application of the advance at service delivery. Never fail over
-an uncertain fiscal request to another issuer. Direct transports are absent from this preview.
+Production use requires payment and receipt reconciliation that can continue after the buyer
+closes the page. Verify duplicate and lost notifications, a refund, and application of the advance
+at service delivery. Never fail over an uncertain fiscal request to another issuer.
 
 ## Purchase attempts in CUP
 
