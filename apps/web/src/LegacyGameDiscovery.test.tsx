@@ -186,3 +186,17 @@ describe('LK1 read-only discovery', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 });
+it('shows a station photo on the new card and retains the game when the photo fails', async () => {
+  const cardImageUrl =
+    '/public/api/v1/local-padel/location-media/11111111-1111-4111-8111-111111111111';
+  const load = () => Promise.resolve(snapshot([item({ cardImageUrl })]));
+  const { container } = render(<LegacyGameDiscovery load={load} />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const image = container.querySelector('img.legacy-game-discovery__photo')!;
+  expect(image).toHaveAttribute('src', cardImageUrl);
+  image.dispatchEvent(new Event('error'));
+  expect(image).not.toBeVisible();
+  expect(screen.getByText(title)).toBeVisible();
+});

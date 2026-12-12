@@ -243,6 +243,19 @@ function LegacyGameDiscoveryFeed({
       {partial}
       {items.map((game) => (
         <article className="game-card legacy-game-discovery__card" key={game.id}>
+          {game.cardImageUrl ? (
+            <img
+              key={game.cardImageUrl}
+              className="legacy-game-discovery__photo"
+              src={game.cardImageUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={(event) => {
+                event.currentTarget.hidden = true;
+              }}
+            />
+          ) : null}
           <div className="game-card__heading">
             <GameTypeBadge type={game.kind === 'RATING' ? 'rating' : 'friendly'} />
             {detailId ? <h1>{game.title}</h1> : <h3>{game.title}</h3>}

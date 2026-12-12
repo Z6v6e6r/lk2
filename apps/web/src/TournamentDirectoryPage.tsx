@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { PublicTournamentSummary } from '@phub/api-sdk';
 import type { AuthGateway } from './auth-gateway.js';
 import { TournamentSummaryCard } from './TournamentSummaryCard.js';
-import { tournamentDetailRange } from './tournament-detail-range.js';
+import { tournamentDetailRange, readTournamentDirectory } from './tournament-detail-range.js';
 /** Concrete dated tournament discovery; does not open the mixed Event Catalog. */
 export function TournamentDirectoryPage({
   gateway,
@@ -21,22 +21,25 @@ export function TournamentDirectoryPage({
         current = false;
       };
     }
-    void list({ ...range, limit: 50, availability: 'INCLUDE_FULL' }).then(
+    const controller = new AbortController();
+    void readTournamentDirectory(list, range, controller.signal).then(
       (page) => {
         if (current) {
-          setItems(page.items);
+          setItems(page);
           setError(false);
         }
       },
       () => {
         if (current) {
           setItems(null);
+          controller.abort();
           setError(true);
         }
       },
     );
     return () => {
       current = false;
+      controller.abort();
     };
   }, [gateway, range, attempt]);
   return (
@@ -44,12 +47,19 @@ export function TournamentDirectoryPage({
       <header>
         <a href="/">На главную</a>
         <h1>Турниры</h1>
-        <p>Ближайшие 15 дней. Возможность записи проверяется в карточке.</p>
+        <p>Сегодня и следующие 15 дней. Возможность записи проверяется в карточке.</p>
       </header>
       {error || !gateway.listPublicTournamentSummaries ? (
         <p role="alert">
           Не удалось загрузить турниры.{' '}
-          <button type="button" onClick={() => setAttempt((x) => x + 1)}>
+          <button
+            type="button"
+            onClick={() => {
+              setItems(null);
+              setError(false);
+              setAttempt((x) => x + 1);
+            }}
+          >
             Повторить
           </button>
         </p>

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   PublicTournamentSummary,
   TournamentParticipantRoster,
@@ -7,7 +8,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandl
 import type { EventAvatarMedia } from '../event-avatar-media.js';
 import { sendApiError } from '../http-errors.js';
 
-const QUERY_KEYS = new Set(['dateFrom', 'dateTo', 'availability', 'limit']);
+const QUERY_KEYS = new Set(['dateFrom', 'dateTo', 'availability', 'limit', 'cursor']);
 const DETAIL_QUERY_KEYS = new Set(['dateFrom', 'dateTo']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -41,10 +42,10 @@ function nextDate(value: string): string {
 
 function datesBetween(from: string, to: string): readonly string[] | undefined {
   const dates: string[] = [];
-  for (let current = from; current < to && dates.length <= 15; current = nextDate(current)) {
+  for (let current = from; current < to && dates.length <= 16; current = nextDate(current)) {
     dates.push(current);
   }
-  return dates.length >= 1 && dates.length <= 15 ? dates : undefined;
+  return dates.length >= 1 && dates.length <= 16 ? dates : undefined;
 }
 
 function withOrganizerAvatar(
@@ -89,6 +90,9 @@ export function registerTournamentSummaryRoutes(
       if (
         Object.keys(query).some((key) => !QUERY_KEYS.has(key)) ||
         !dates ||
+        (query.cursor !== undefined &&
+          (typeof query.cursor !== 'string' ||
+            !/^[a-f0-9]{64}:[1-9][0-9]{0,8}$/.test(query.cursor))) ||
         !['JOINABLE', 'INCLUDE_FULL'].includes(availability) ||
         !Number.isInteger(limit) ||
         limit < 1 ||
@@ -117,24 +121,63 @@ export function registerTournamentSummaryRoutes(
         for (let index = 0; index < dates.length; index += 2) {
           const batch = dates.slice(index, index + 2);
           pages.push(
-            ...(await Promise.all(batch.map((date) => source.readDate(date)))).map((items) => [
-              ...items,
-            ]),
+            ...(
+              await Promise.all(
+                batch.map(async (date) => {
+                  try {
+                    return await source.readDate(date);
+                  } catch {
+                    await new Promise((resolve) => setTimeout(resolve, 200));
+                    return source.readDate(date);
+                  }
+                }),
+              )
+            ).map((items) => [...items]),
           );
         }
-        const items = pages
-          .flat()
+        const ordered = [...new Map(pages.flat().map((item) => [item.id, item])).values()]
           .filter((item) => availability === 'INCLUDE_FULL' || item.capacity.open > 0)
           .sort(
             (left, right) =>
               left.startsAt.localeCompare(right.startsAt) || left.id.localeCompare(right.id),
+          );
+        // A changed ordered set invalidates continuation instead of silently shifting offsets.
+        const fingerprint = createHash('sha256')
+          .update(
+            JSON.stringify([
+              (request.params as { tenantKey: string }).tenantKey,
+              dateFrom,
+              dateTo,
+              availability,
+              ordered.map((item) => item.id),
+            ]),
           )
-          .slice(0, limit)
+          .digest('hex');
+        const offset = typeof query.cursor === 'string' ? Number(query.cursor.split(':')[1]) : 0;
+        if (
+          query.cursor &&
+          (query.cursor !== fingerprint + ':' + offset || offset >= ordered.length)
+        ) {
+          return sendApiError(
+            request,
+            reply,
+            400,
+            'INVALID_REQUEST',
+            'Расписание изменилось. Обновите список.',
+          );
+        }
+        const items = ordered
+          .slice(offset, offset + limit)
           .map((item) =>
             withOrganizerAvatar(item, (request.params as { tenantKey: string }).tenantKey, source),
           );
         reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
-        return { items };
+        return {
+          items,
+          ...(offset + limit < ordered.length
+            ? { nextCursor: fingerprint + ':' + (offset + limit) }
+            : {}),
+        };
       } catch {
         return sendApiError(
           request,

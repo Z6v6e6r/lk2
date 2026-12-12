@@ -330,3 +330,15 @@ it('anchors the seven-day TRAININGS window to Moscow at the UTC day boundary', a
     vi.useRealTimers();
   }
 });
+it('navigates past the first week even when the current week is empty', async () => {
+  const api = gateway(catalogPage([]));
+  const user = userEvent.setup();
+  render(<TrainingsPage gateway={api} />);
+  const next = screen.getByRole('button', { name: 'Вперёд' });
+  await waitFor(() => expect(next).toBeEnabled());
+  await user.click(next);
+  await waitFor(() => expect(api.listEventCatalog).toHaveBeenCalledTimes(2));
+  const dates = vi.mocked(api.listEventCatalog).mock.calls.map(([q]) => q.localDates);
+  expect(dates[1]).toHaveLength(7);
+  expect(Date.parse(dates[1]![0]!) - Date.parse(dates[0]![0]!)).toBe(7 * 86400000);
+});

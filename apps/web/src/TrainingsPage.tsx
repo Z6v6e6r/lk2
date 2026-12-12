@@ -188,18 +188,21 @@ export function TrainingsPage({
   const [categoryLabels, setCategoryLabels] = useState<Readonly<Record<string, string>>>({});
   const [stationLabels, setStationLabels] = useState<Readonly<Record<string, string>>>({});
 
+  const [week, setWeek] = useState(0);
   const days = useMemo(
     () =>
       Array.from({ length: 7 }, (_, index) => {
         const today = dateKey(new Date());
-        const date = new Date(Date.parse(`${today}T00:00:00+03:00`) + index * 86_400_000);
+        const date = new Date(
+          Date.parse(`${today}T00:00:00+03:00`) + (week * 7 + index) * 86_400_000,
+        );
         return {
           key: dateKey(date),
           day: dayFormatter.format(date),
           weekday: weekdayFormatter.format(date).replace('.', ''),
         };
       }),
-    [],
+    [week],
   );
 
   const catalogQuery = useMemo<EventCatalogQuery>(() => {
@@ -344,6 +347,32 @@ export function TrainingsPage({
       </a>
 
       <section className="games-filters" aria-label="Фильтры групповых тренировок">
+        <nav className="training-weeks" aria-label="Неделя тренировок">
+          <button
+            type="button"
+            disabled={loading || week === 0}
+            onClick={() => {
+              setSelectedDate(null);
+              setWeek(week - 1);
+            }}
+          >
+            Назад
+          </button>
+          <span aria-live="polite">
+            {days[0]?.key.split('-').reverse().join('.')} –{' '}
+            {days[6]?.key.split('-').reverse().join('.')}
+          </span>
+          <button
+            type="button"
+            disabled={loading || week === 51}
+            onClick={() => {
+              setSelectedDate(null);
+              setWeek(week + 1);
+            }}
+          >
+            Вперёд
+          </button>
+        </nav>
         <div className="games-date-rail" aria-label="Выбор даты">
           <button
             className={selectedDate === null ? 'is-active' : undefined}

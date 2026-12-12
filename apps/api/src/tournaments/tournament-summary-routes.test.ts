@@ -206,3 +206,43 @@ describe('public tournament summary routes', () => {
     await app.close();
   });
 });
+it('pages dense days without duplicates and rejects a shifted continuation', async () => {
+  const app = Fastify({ logger: false });
+  const events = Array.from({ length: 109 }, (_, index) => ({
+    id: String(index).padStart(3, '0'),
+    startsAt: '2026-12-27T13:00:00Z',
+    capacity: { open: 0 },
+  }));
+  const readDate = vi.fn().mockImplementation(() => Promise.resolve([...events, events[0]]));
+  registerTournamentSummaryRoutes(app, { source: { readDate }, publicTenantHandlers: [] });
+  const url =
+    '/public/api/v1/local-padel/tournaments?dateFrom=2026-12-27&dateTo=2026-12-28&limit=50';
+  const get = (cursor?: string) =>
+    app.inject({
+      method: 'GET',
+      url: url + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
+    });
+  type Page = { items: { id: string }[]; nextCursor?: string };
+  const first = (await get()).json<Page>();
+  const second = (await get(first.nextCursor)).json<Page>();
+  const last = (await get(second.nextCursor)).json<Page>();
+  expect([...first.items, ...second.items, ...last.items].map((i) => i.id)).toEqual(
+    events.map((i) => i.id),
+  );
+  expect(last.nextCursor).toBeUndefined();
+  events.shift();
+  expect((await get(first.nextCursor)).statusCode).toBe(400);
+  await app.close();
+});
+it('retries the failed date only and keeps persistent failures explicit', async () => {
+  const app = Fastify({ logger: false });
+  const readDate = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue([]);
+  registerTournamentSummaryRoutes(app, { source: { readDate }, publicTenantHandlers: [] });
+  const url =
+    '/public/api/v1/local-padel/tournaments?dateFrom=2026-12-12&dateTo=2026-12-28&limit=50';
+  expect((await app.inject({ url })).statusCode).toBe(200);
+  expect(readDate).toHaveBeenCalledTimes(17);
+  readDate.mockRejectedValue(new Error('offline'));
+  expect((await app.inject({ url })).statusCode).toBe(503);
+  await app.close();
+});

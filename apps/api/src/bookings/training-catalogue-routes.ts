@@ -131,12 +131,9 @@ export function registerTrainingCatalogueRoutes(
         const normalized = normalizeTrainingEventCatalogQuery(parsed);
         if (!normalized || normalized.localDates.length > 7) return bad();
         const today = new Date(now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const allowed = new Set(
-          Array.from({ length: 7 }, (_, day) =>
-            new Date(Date.parse(today) + day * 86_400_000).toISOString().slice(0, 10),
-          ),
-        );
-        if (normalized.localDates.some((date) => !allowed.has(date))) return bad();
+        // Bound each provider fan-out independently of the week selected in the catalogue.
+        const last = new Date(Date.parse(today) + 363 * 86_400_000).toISOString().slice(0, 10);
+        if (normalized.localDates.some((date) => date < today || date > last)) return bad();
         const generatedAt = new Date(now()).toISOString();
         const read = await options.source.read({
           tenantKey: (request.params as { tenantKey: string }).tenantKey,
