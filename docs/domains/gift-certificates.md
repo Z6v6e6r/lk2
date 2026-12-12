@@ -117,6 +117,26 @@ certificate UUID. PostgreSQL stores only its SHA-256 digest. The plaintext code 
 the worker renders the PDF and inside the private PDF object; it is excluded from API JSON, audit,
 outbox and logs. Changing the HMAC secret while `PREPARING` certificates exist is a release blocker.
 
+New LK2 PDFs use `PhuL02-` followed by six letters or digits. CUP lookup accepts the short code
+regardless of case. The dedicated prefix routes new codes to LK2, while historical Bitrix codes
+still use the legacy registry. The original `PHGC` format remains searchable. A worker resuming
+a prepared issuance selects the format that matches the saved digest. Before enabling short-code
+issuance, confirm the prefix is absent from both sold and unassigned legacy stock and deploy the
+lookup support. Recovery workers must support both formats once short codes exist. Short codes
+are for assisted lookup and must not serve as sole authorization to credit funds.
+
+CUP can publish a format with a 2–8-letter ASCII prefix, the server-priced amount in RUB and
+eight random-looking characters, for example `PhuB-5000-A1-_.*9Z`. The amount includes two decimal
+digits when kopecks are present. The alphabet contains 40 case-insensitive symbols (`A–Z`,
+`0–9`, `-`, `_`, `.`, `*`), giving 40⁸ combinations per prefix and denomination. The order
+snapshots the prefix from the published catalog. Saving a later catalog has no effect on that order.
+The catalog option is admin-only. When the legacy registry applies to the tenant, CUP checks both
+registries for this format and reports a conflict on a dual match.
+
+Apply the additive catalog and order migration before starting the updated API and worker. Publish
+the new format from CUP only after both support this format and legacy stock has been checked.
+Keep the format-aware worker and lookup available when recovering orders that have captured a prefix.
+
 Internal PadlHub design media is read directly from private object storage and normalized to a
 1990×1280 PNG for the PDF. The uploaded artwork is the complete first page: the worker adds only the
 activation code and server-priced denomination at the percentage coordinates snapshotted with that

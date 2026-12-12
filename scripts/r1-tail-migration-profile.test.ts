@@ -45,6 +45,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0122_gift_certificate_bank_test_payments.sql',
       '0123_gift_certificate_analytics.sql',
       '0124_gift_certificate_purchase_journal.sql',
+      '0125_gift_certificate_code_format.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(

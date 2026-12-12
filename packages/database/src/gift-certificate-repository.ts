@@ -63,6 +63,7 @@ interface CatalogRow extends QueryResultRow {
   readonly activation_deadline_days: number | null;
   readonly scheduled_delivery_enabled: boolean;
   readonly email_attachment_enabled: boolean;
+  readonly code_prefix: string | null;
   readonly revision: number;
   readonly created_at: Date | string;
   readonly updated_at: Date | string;
@@ -108,7 +109,7 @@ const CATALOG_COLUMNS = `
   id, catalog_number, status, title, public_enabled,
   available_from, available_to, flow_steps,
   validity_start, validity_days, activation_deadline_days,
-  scheduled_delivery_enabled, email_attachment_enabled,
+  scheduled_delivery_enabled, email_attachment_enabled, code_prefix,
   revision, created_at, updated_at, published_at, archived_at
 `;
 
@@ -151,6 +152,7 @@ async function loadCatalog(
     availableFrom: nullableTimestamp(row.available_from),
     availableTo: nullableTimestamp(row.available_to),
     flowSteps: row.flow_steps,
+    codeFormat: row.code_prefix ? { prefix: row.code_prefix } : null,
     policy: {
       validityStart: row.validity_start,
       validityDays: row.validity_days,
@@ -260,6 +262,7 @@ function safeAuditValue(catalog: GiftCertificateCatalogView): Record<string, unk
     denominationCount: catalog.denominations.length,
     validityStart: catalog.policy.validityStart,
     validityDays: catalog.policy.validityDays,
+    codePrefix: catalog.codeFormat?.prefix ?? null,
   };
 }
 
@@ -456,6 +459,19 @@ export function createGiftCertificateCatalogRepository(
         if (!previous && input.expectedRevision !== null) return { outcome: 'draft_missing' };
 
         const parameters = catalogParameters(catalogInput);
+        const publishedPrefix =
+          !previous && catalogInput.codeFormat === undefined
+            ? await queryOne<{ readonly code_prefix: string | null }>(
+                client,
+                `select code_prefix from gift_certificates.catalog_versions
+                  where tenant_id = $1 and status = 'PUBLISHED'`,
+                [input.tenantId],
+              )
+            : undefined;
+        const codePrefix =
+          catalogInput.codeFormat === undefined
+            ? (previous?.codeFormat?.prefix ?? publishedPrefix?.code_prefix ?? null)
+            : (catalogInput.codeFormat?.prefix ?? null);
         let storedRow: CatalogRow | undefined;
         if (existingRow) {
           storedRow = await queryOne<CatalogRow>(
@@ -471,12 +487,13 @@ export function createGiftCertificateCatalogRepository(
                activation_deadline_days = $10,
                scheduled_delivery_enabled = $11,
                email_attachment_enabled = $12,
+               code_prefix = $13,
                revision = revision + 1,
-               updated_by = $13,
+               updated_by = $14,
                updated_at = now()
              where tenant_id = $1 and id = $2 and status = 'DRAFT'
              returning ${CATALOG_COLUMNS}`,
-            [input.tenantId, existingRow.id, ...parameters, input.actorUserId],
+            [input.tenantId, existingRow.id, ...parameters, codePrefix, input.actorUserId],
           );
         } else {
           const numberRow = await queryOne<CatalogNumberRow>(
@@ -492,13 +509,19 @@ export function createGiftCertificateCatalogRepository(
                tenant_id, catalog_number, status, title, public_enabled,
                available_from, available_to, flow_steps,
                validity_start, validity_days, activation_deadline_days,
-               scheduled_delivery_enabled, email_attachment_enabled,
+               scheduled_delivery_enabled, email_attachment_enabled, code_prefix,
                created_by, updated_by
              ) values (
                $1, $2, 'DRAFT', $3, $4, $5, $6, $7::jsonb,
-               $8, $9, $10, $11, $12, $13, $13
+               $8, $9, $10, $11, $12, $13, $14, $14
              ) returning ${CATALOG_COLUMNS}`,
-            [input.tenantId, numberRow?.catalog_number ?? 1, ...parameters, input.actorUserId],
+            [
+              input.tenantId,
+              numberRow?.catalog_number ?? 1,
+              ...parameters,
+              codePrefix,
+              input.actorUserId,
+            ],
           );
         }
         if (!storedRow) throw new Error('GIFT_CERTIFICATE_CATALOG_WRITE_LOST');
