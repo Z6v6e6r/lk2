@@ -82,7 +82,7 @@ jobs:
           if test -n "${CONTENT_MAIN_CI:-}"; then
             [[ "$CONTENT_MAIN_CI" =~ ^[1-9][0-9]*$ ]] || exit 64
             test -z "${SOURCE_CI:-}"
-            test "$EXPECTED_SOURCE_SHA" = 06e61cec4a9ae9805a90b8e5937899c4bf05c8ec
+            test "$EXPECTED_SOURCE_SHA" = 9c2ef2f2010a69663c8f41d3866f440349ce1854
             test "$EXPECTED_SOURCE_SHA" != "$REQUEST_SHA"
           else
             test "$EXPECTED_SOURCE_SHA" = "$REQUEST_SHA"

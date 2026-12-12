@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const application = '06e61cec4a9ae9805a90b8e5937899c4bf05c8ec';
-const tree = '3c937a46a380db4f466a7d4b733fb8abdea90ae1';
+const application = '9c2ef2f2010a69663c8f41d3866f440349ce1854';
+const tree = '6cbac8f93a98d6612a8638c34864cab1e8c0e7e6';
 const predecessor = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
-const base = '82cf1550b091f6a305ee62ac0ba270965eec6cf9';
+const base = '06e61cec4a9ae9805a90b8e5937899c4bf05c8ec';
 const repository = 'Z6v6e6r/lk2';
 const services = ['api', 'web', 'worker', 'realtime', 'migrator'];
 
@@ -59,11 +59,11 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   } else {
     const pr = run.pull_requests?.[0];
     requireMatch(
-      id === '48575526732' &&
+      id === '48960065265' &&
         sha === application &&
         run.event === 'pull_request' &&
         run.pull_requests?.length === 1 &&
-        pr.number === 738 &&
+        pr.number === 751 &&
         pr.head?.sha === application &&
         pr.base?.sha === base,
       'PR CI',
@@ -100,19 +100,27 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   }
 }
 
+export function checkLocalContentTrees(source, workflow) {
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      ['--no-replace-objects', '-C', fileURLToPath(new URL('..', import.meta.url)), ...args],
+      { encoding: 'utf8' },
+    ).trim();
+  checkContentTrees(source, workflow, git);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const {
     EXPECTED_SOURCE_SHA: source,
     REQUEST_SHA: workflow,
     CONTENT_MAIN_CI: mainRun,
   } = process.env;
-  const git = (...args) =>
-    execFileSync('git', ['--no-replace-objects', ...args], { encoding: 'utf8' }).trim();
-  checkContentTrees(source, workflow, git);
+  checkLocalContentTrees(source, workflow);
   requireMatch(/^[1-9][0-9]*$/u.test(mainRun ?? ''), 'main run ID');
   for (const [id, sha, isMain] of [
     [mainRun, workflow, true],
-    ['48575526732', application, false],
+    ['48960065265', application, false],
   ]) {
     const get = (suffix) =>
       JSON.parse(

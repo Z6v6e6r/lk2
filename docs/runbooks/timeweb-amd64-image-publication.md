@@ -19,14 +19,14 @@ exception after the recovery decision. It does not authorize dispatch, installat
 Use only the existing manual publisher at the exact reviewed current `main` SHA W, after the
 publisher change itself is merged and passes full first-attempt push CI. Supply that push run ID
 in `content_main_ci_run_id`, W in `expected_workflow_sha`, and exactly
-`06e61cec4a9ae9805a90b8e5937899c4bf05c8ec` in `expected_source_sha`. Keep `source_ci_run_id`
+`9c2ef2f2010a69663c8f41d3866f440349ce1854` in `expected_source_sha`. Keep `source_ci_run_id`
 empty. First use `source_check_only` with empty confirmation when authorized. For a separately
-authorized `publish`, confirmation is `PUBLISH_TIMEWEB_CONTENT_125_06E61CEC4A9A_<W>` with
+authorized `publish`, confirmation is `PUBLISH_TIMEWEB_CONTENT_125_9C2EF2F2010A_<W>` with
 the complete lowercase W. Check for any existing or partial publication first. Stop on drift,
 missing objects, unverified CI, changed inputs or any partial result. Do not retry a partial push.
 
-The trusted main checkout verifies both CI histories independently, including PR #738 run
-`48575526732`, its base #735, application tree `3c937a46a380db4f466a7d4b733fb8abdea90ae1`,
+The trusted main checkout verifies both CI histories independently, including PR #751 run
+`48960065265`, its base #738, application tree `6cbac8f93a98d6612a8638c34864cab1e8c0e7e6`,
 common predecessor `7976243a38c21951af6ae465aae58b14298063b2`, identical 125-file migration
 tree, lock and Dockerfiles. The application still passes the clean source-quality job. The
 five Git build contexts, labels, tags, SBOM and provenance refer to the application. The run,
@@ -243,3 +243,35 @@ closed at approximately 741 seconds; the process was terminated after the 30-sec
 The owning CI step now allows 800 seconds inside a 15-minute Actions limit, retaining 70 seconds
 for bounded finalization. Test selection, coverage thresholds and the 30-second kill grace remain
 unchanged. A new exact-head CI run must produce its own complete final result.
+
+### Manual predecessor on production ledger 125
+
+The offline profile in `scripts/timeweb-content-125.js` prepares API and Web only for
+262717 / 8886471. It never connects to Docker or authorizes execution. Use the reviewed publisher
+checkout for both archive validators. The earlier #750 main CI and #738 app CI cannot authorize #751.
+Retain rollback artifact 15308650138 from run 46256408921/1 and all five digest pairs.
+For each installed service verify the child OCI manifest bytes and its config digest against
+the running image ID. Keep Worker and Realtime unchanged and the migrator absent.
+
+An authorized operator must independently sign the exact JSON tuple of LK2_CONTENT_125_V1,
+application SHA, target, rollback images and candidate images (Ed25519, native Buffer JSON encoding)
+within 120 seconds of preflight. Load the enrolled public key from independent root-owned custody,
+never from the packet. Acquire CI runs and inventories directly from authenticated GitHub and
+verify the independent restore receipt, run ID, validity and artifact hash before signing.
+Protect the full inspect snapshots and all referenced files, env, secret versions, mount sources,
+network aliases and port bindings in operator custody. Supply independent restore proof tied to
+the backup digest and ledger. Keep secrets and raw inspect objects outside logs and Git.
+The renderer supports explicit fixed ports and bind mounts on phub-timeweb-beta. Any unsupported
+mount, dynamic binding or drift stops the transition. Do not invent Compose labels or a baseline.
+
+Before each intent verify durable callback intake throughout downtime, reconciliation of started
+operations, queue consumers, oldest pending age against the approved budget, probe health and
+the database ledger. Zero queues alone cannot establish continuity. With separate authority and a
+trusted host executor, retain each stopped original by ID, rename it, and create its replacement
+with the protected request. Verify private API readiness and image ID before Web, then HTTPS,
+discovery DISABLED and unchanged services. Observe the production monitoring policy for 900 seconds.
+On failure reconcile actual IDs first. Reverse Web then API using retained originals, their original
+names, config, network and mounts. Verify callbacks, queue delivery, digests and ledger again.
+Unknown identity or failed recovery requires manual reconciliation. Never repeat an ambiguous action.
+The rehearsal calls the shared transition state machine with synthetic observations. It provides
+no host executor, production receipt, image publication, migration or activation permission.
