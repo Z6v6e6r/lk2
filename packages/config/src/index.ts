@@ -641,7 +641,14 @@ const environmentSchema = z.object({
   GIFT_CERTIFICATE_ALFA_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
   GIFT_CERTIFICATE_TEST_PROFILE_FILE: z
     .string()
-    .regex(/^\/(?!\/)[^\x00-\x1f]+$/)
+    .refine(
+      (path) =>
+        path.startsWith('/') &&
+        !path.startsWith('//') &&
+        path.length > 1 &&
+        !Array.from(path).some((character) => character.charCodeAt(0) < 32),
+      'Expected absolute profile path',
+    )
     .optional(),
   GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: z
     .literal('/run/padlhub-gift-preview-bank.sock')

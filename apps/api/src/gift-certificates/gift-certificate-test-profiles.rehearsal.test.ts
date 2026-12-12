@@ -47,10 +47,16 @@ function scratchPool(db: ScratchDb) {
 async function newScratchDb(directory: string): Promise<ScratchDb> {
   const dist = join(directory, 'node_modules', '@electric-sql', 'pglite', 'dist');
   const moduleUrl = (file: string) => pathToFileURL(join(dist, file)).href;
-  const { PGlite } = await import(/* @vite-ignore */ moduleUrl('index.js'));
-  const { pgcrypto } = await import(/* @vite-ignore */ moduleUrl('contrib/pgcrypto.js'));
-  const { pg_trgm } = await import(/* @vite-ignore */ moduleUrl('contrib/pg_trgm.js'));
-  return new PGlite({ extensions: { pgcrypto, pg_trgm } }) as ScratchDb;
+  const { PGlite } = (await import(/* @vite-ignore */ moduleUrl('index.js'))) as {
+    PGlite: new (settings: { extensions: Record<string, unknown> }) => ScratchDb;
+  };
+  const { pgcrypto } = (await import(/* @vite-ignore */ moduleUrl('contrib/pgcrypto.js'))) as {
+    pgcrypto: unknown;
+  };
+  const { pg_trgm } = (await import(/* @vite-ignore */ moduleUrl('contrib/pg_trgm.js'))) as {
+    pg_trgm: unknown;
+  };
+  return new PGlite({ extensions: { pgcrypto, pg_trgm } });
 }
 
 async function seed(db: ScratchDb) {
@@ -117,20 +123,23 @@ it.skipIf(!root)(
           let orderId = '';
           let paymentOperationId = '';
           let checkBank = false;
-          const fetcher = vi.fn<typeof fetch>(async (url, options) => {
+          const fetcher = vi.fn<typeof fetch>((url, options) => {
+            if (typeof url !== 'string') throw new Error('Expected provider URL string');
+            const respond = (packet: unknown) => Promise.resolve(Response.json(packet));
             expect(options?.method).toBe('POST');
             if (profile.bank === 'alfa') {
-              expect(String(url)).toMatch(/^https:\/\/alfa\.rbsuat\.com\/payment\/rest\//);
+              expect(url).toMatch(/^https:\/\/alfa\.rbsuat\.com\/payment\/rest\//);
               const fields = options?.body as URLSearchParams;
               expect(fields.get('userName')).toBe(profile.account);
-              if (String(url).endsWith('/register.do')) {
+              if (url.endsWith('/register.do')) {
                 expect(fields.get('amount')).toBe('500000');
                 expect(fields.has('orderBundle')).toBe(route === 'bank');
                 if (route === 'bank') {
-                  const basket = JSON.parse(fields.get('orderBundle')!);
-                  expect(basket.cartItems.items[0].quantity.measure).toBe('0');
+                  expect(JSON.parse(fields.get('orderBundle')!) as unknown).toMatchObject({
+                    cartItems: { items: [{ quantity: { measure: '0' } }] },
+                  });
                 }
-                return Response.json({
+                return respond({
                   orderId: providerPaymentId,
                   formUrl:
                     'https://uatpayment2way.com/payment/merchants/demo/pay.html?mdOrder=' +
@@ -138,7 +147,7 @@ it.skipIf(!root)(
                 });
               }
               expect(fields.get('orderId')).toBe(providerPaymentId);
-              return Response.json({
+              return respond({
                 orderNumber: orderId.replaceAll('-', ''),
                 errorCode: '0',
                 orderStatus: checkBank ? '2' : '1',
@@ -152,8 +161,9 @@ it.skipIf(!root)(
                 },
               });
             }
-            expect(String(url)).toMatch(/^https:\/\/securepay\.tinkoff\.ru\/v2\//);
-            const fields = JSON.parse(String(options?.body));
+            expect(url).toMatch(/^https:\/\/securepay\.tinkoff\.ru\/v2\//);
+            if (typeof options?.body !== 'string') throw new Error('Expected T-Bank JSON body');
+            const fields = JSON.parse(options.body) as Record<string, unknown>;
             expect(fields.TerminalKey).toBe(profile.account);
             const common = {
               Success: true,
@@ -163,19 +173,18 @@ it.skipIf(!root)(
               PaymentId: providerPaymentId,
               TerminalKey: profile.account,
             };
-            if (String(url).endsWith('/Init')) {
+            if (url.endsWith('/Init')) {
               expect(fields.Receipt !== undefined).toBe(route === 'bank');
               if (route === 'bank')
-                expect(fields.Receipt.Items[0]).toMatchObject({
-                  Amount: 500000,
-                  PaymentMethod: 'advance',
+                expect(fields.Receipt).toMatchObject({
+                  Items: [{ Amount: 500000, PaymentMethod: 'advance' }],
                 });
-              return Response.json({
+              return respond({
                 ...common,
                 PaymentURL: 'https://pay.tbank.ru/new/testPayment',
               });
             }
-            return Response.json({ ...common, Status: checkBank ? 'CONFIRMED' : 'AUTHORIZED' });
+            return respond({ ...common, Status: checkBank ? 'CONFIRMED' : 'AUTHORIZED' });
           });
           const banks = giftCertificateBankTests(
             {
@@ -187,7 +196,8 @@ it.skipIf(!root)(
           const bank = banks[provider]!;
           let directSubmissions = 0;
           const receiptId = 'synthetic-receipt';
-          const wire: FiscalWire = async (options, body) => {
+          const wire: FiscalWire = (options, body) => {
+            const respond = (packet: unknown) => Promise.resolve({ status: 200, body: packet });
             if (profile.bank === 'alfa') {
               expect(options.hostname).toBe('api.cloudpayments.ru');
               if (options.path === '/kkt/receipt') {
@@ -197,29 +207,26 @@ it.skipIf(!root)(
                   CustomerReceipt: { Amounts: { Electronic: 5000 } },
                 });
                 expect(options.headers).toMatchObject({ 'X-Request-ID': paymentOperationId });
-                return { status: 200, body: { Success: true, Model: { Id: receiptId } } };
+                return respond({ Success: true, Model: { Id: receiptId } });
               }
               expect(JSON.parse(body!)).toEqual({ Id: receiptId });
               if (options.path === '/kkt/receipt/status/get')
-                return { status: 200, body: { Success: true, Model: 'Processed' } };
-              return {
-                status: 200,
-                body: {
-                  Success: true,
-                  Model: {
-                    AdditionalData: {
-                      Type: 'Income',
-                      OrganizationInn: profile.inn,
-                      Id: receiptId,
-                      InvoiceId: paymentOperationId,
-                      Amount: 5000,
-                      FiscalNumber: '9999000000000001',
-                      DocumentNumber: '11',
-                      FiscalSign: '22',
-                    },
+                return respond({ Success: true, Model: 'Processed' });
+              return respond({
+                Success: true,
+                Model: {
+                  AdditionalData: {
+                    Type: 'Income',
+                    OrganizationInn: profile.inn,
+                    Id: receiptId,
+                    InvoiceId: paymentOperationId,
+                    Amount: 5000,
+                    FiscalNumber: '9999000000000001',
+                    DocumentNumber: '11',
+                    FiscalSign: '22',
                   },
                 },
-              };
+              });
             }
             expect(options.hostname).toBe('apip.orangedata.ru');
             expect(options.port).toBe(2443);
@@ -239,17 +246,14 @@ it.skipIf(!root)(
             expect(options.path).toBe(
               `/api/v2/documents/${profile.inn}/status/${paymentOperationId}`,
             );
-            return {
-              status: 200,
-              body: {
-                id: paymentOperationId,
-                companyINN: profile.inn,
-                fsNumber: '9999000000000001',
-                documentNumber: 11,
-                fp: '22',
-                content: { type: 1, checkClose: { payments: [{ type: 2, amount: 5000 }] } },
-              },
-            };
+            return respond({
+              id: paymentOperationId,
+              companyINN: profile.inn,
+              fsNumber: '9999000000000001',
+              documentNumber: 11,
+              fp: '22',
+              content: { type: 1, checkClose: { payments: [{ type: 2, amount: 5000 }] } },
+            });
           };
           const pinned = bank.profile!;
           let fiscalAvailable = false;
@@ -259,9 +263,10 @@ it.skipIf(!root)(
               ? {
                   fiscal: {
                     ...bank.fiscal,
-                    checkAvailability: async () => {
-                      if (!fiscalAvailable) throw new Error('test profile not yet enabled');
-                    },
+                    checkAvailability: () =>
+                      fiscalAvailable
+                        ? Promise.resolve()
+                        : Promise.reject(new Error('test profile not yet enabled')),
                     execute: (command: Parameters<NonNullable<typeof bank.fiscal>['execute']>[0]) =>
                       dispatchGiftFiscalProfile(
                         { reference: pinned.id, ...command },
@@ -274,8 +279,9 @@ it.skipIf(!root)(
           };
           const app = Fastify({ logger: false });
           await app.register(cookie);
-          const attachTenant = async (request: FastifyRequest) => {
+          const attachTenant = (request: FastifyRequest, _reply: unknown, done: () => void) => {
             request.tenantId = tenantId;
+            done();
           };
           registerGiftCertificateSaleRoutes(app, {
             repository,
@@ -308,7 +314,7 @@ it.skipIf(!root)(
               },
             });
             expect(create.statusCode, create.body).toBe(201);
-            orderId = create.json().id;
+            orderId = create.json<{ id: string }>().id;
             const header = (create.headers['set-cookie'] as string).split(';')[0]!;
             const createPayment = () =>
               app.inject({
@@ -330,7 +336,7 @@ it.skipIf(!root)(
             }
             const submit = await createPayment();
             expect(submit.statusCode, submit.body).toBe(201);
-            paymentOperationId = submit.json().payment.id;
+            paymentOperationId = submit.json<{ payment: { id: string } }>().payment.id;
             const reconcile = () =>
               app.inject({
                 method: 'POST',
