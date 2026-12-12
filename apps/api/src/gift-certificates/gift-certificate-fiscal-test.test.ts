@@ -39,12 +39,10 @@ describe('isolated gift certificate fiscal socket', () => {
   });
 
   it('treats a queued CloudKassir response as acceptance without a fiscal stamp', async () => {
-    const wire = vi
-      .fn<FiscalWire>()
-      .mockResolvedValueOnce({
-        status: 200,
-        body: { Success: true, Model: { Id: 'fixture-receipt' } },
-      });
+    const wire = vi.fn<FiscalWire>().mockResolvedValueOnce({
+      status: 200,
+      body: { Success: true, Model: { Id: 'fixture-receipt' } },
+    });
     await expect(dispatchGiftFiscalProfile(submit, [profile], wire)).resolves.toEqual({
       status: 'QUEUED',
       providerReceiptId: 'fixture-receipt',
