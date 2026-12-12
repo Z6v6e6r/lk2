@@ -6462,6 +6462,9 @@ components:
           result,
         ]
       properties:
+        cardImageUrl:
+          type: string
+          description: Optional public PadlHub image for this published station.
         id:
           type: string
           description: Opaque display key without canonical or command semantics.

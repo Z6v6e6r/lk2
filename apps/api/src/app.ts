@@ -1681,11 +1681,16 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.gameResultRepository ? { repository: options.gameResultRepository } : {}),
     commandHandlers: [authenticate, authorizeGamesPlayer, resolveTenant, requireIdempotencyKey],
   });
-  registerLegacyDiscoveryRoute(app as unknown as FastifyInstance, options.legacyDiscovery, [
-    authenticate,
-    authorizeGamesPlayer,
-    resolveTenant,
-  ]);
+  registerLegacyDiscoveryRoute(
+    app as unknown as FastifyInstance,
+    options.legacyDiscovery,
+    [authenticate, authorizeGamesPlayer, resolveTenant],
+    options.config.LOCATION_MEDIA_ENABLED &&
+      options.locationMediaStore &&
+      options.locationMediaRepository
+      ? options.locationRepository
+      : undefined,
+  );
   registerGameReadRoutes(app as unknown as FastifyInstance, {
     ...(options.gameTestCourtRepository
       ? { testCourtRepository: options.gameTestCourtRepository }

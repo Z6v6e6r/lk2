@@ -24,6 +24,11 @@ describe('concrete Android tournament bridge', () => {
   it('only fixed dated public discovery forwards no credentials', async () => {
     const f = fixture();
     await f.fetch(publicRoot + range);
+    const page = '?dateFrom=2026-11-01&dateTo=2026-11-17&cursor=' + 'a'.repeat(64) + '-50';
+    await f.fetch(publicRoot + page);
+    expect(f.plugin.request.mock.calls[1]![0].path).toBe(
+      '/public/api/v1/local-padel/tournaments' + page,
+    );
     const request = f.plugin.request.mock.calls[0]![0];
     expect(request.path).toBe('/public/api/v1/local-padel/tournaments' + range);
     expect(request.headers).not.toHaveProperty('authorization');
@@ -33,7 +38,9 @@ describe('concrete Android tournament bridge', () => {
   it.each([
     publicRoot + range + '&dateFrom=2026-11-02',
     publicRoot + '?dateFrom=2026-02-30&dateTo=2026-03-02',
-    publicRoot + '?dateFrom=2026-11-01&dateTo=2026-11-17',
+    publicRoot + '?dateFrom=2026-11-01&dateTo=2026-11-18',
+    publicRoot + range + '&cursor=invalid',
+    publicRoot + '/' + id + range + '&cursor=' + 'a'.repeat(64) + '-50',
     publicRoot + range + '&limit=51',
     publicRoot + range + '&source=viva',
     publicRoot.replace('local-padel', 'foreign') + range,

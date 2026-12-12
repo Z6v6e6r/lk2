@@ -313,6 +313,32 @@ describe('server complete training day', () => {
   ])('does not certify malformed, incomplete or ambiguous payload %j', async (payload) => {
     await expect(setup(payload).adapter.readCompleteTrainingDate(input())).rejects.toThrow();
   });
+  it('admits published padel directions only in the complete reader, regardless of punctuation', async () => {
+    const coach = {
+      ...exercise,
+      id: 'coach',
+      type: { id: 847, name: 'Игра+Тренер' },
+      direction: { name: 'Игра+Тренер уровень D+' },
+    };
+    const trial = { ...exercise, id: 'trial', direction: { name: 'Первая пробная тренировка' } };
+    const { adapter } = setup([
+      coach,
+      trial,
+      { ...trial, id: 'other', type: { id: 999, name: 'Тренировка' } },
+      { ...coach, id: 'hidden', isPublic: false },
+      { ...trial, id: 'draft', isPublished: false },
+      { ...coach, id: 'cancel', status: 'CANCELED' },
+      { ...trial, id: 'event', type: { id: 839, name: 'Мини-турнир' } },
+    ]);
+    const rows = await adapter.readCompleteTrainingDate(input());
+    expect(rows.map((r) => r.title).sort()).toEqual(
+      [coach.direction.name, trial.direction.name].sort(),
+    );
+    expect(JSON.stringify(rows)).not.toMatch(/private-studio|private-exercise|providerTenantKey/);
+    await expect(
+      setup([{ ...coach, isPublished: 'true' }]).adapter.readCompleteTrainingDate(input()),
+    ).rejects.toThrow();
+  });
   it('rejects redirects, wrong response path and non-200 success', async () => {
     await expect(
       setup([], 200, 'https://other.example.test/exercises').adapter.readCompleteTrainingDate(

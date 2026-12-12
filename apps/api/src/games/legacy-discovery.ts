@@ -1,3 +1,5 @@
+import { selectActivePhoto } from '../bookings/recommendation-card-photos.js';
+import type { LocationRepository } from '@phub/database';
 import { withTenantTransaction } from '@phub/database';
 import {
   LegacyDiscoveryReadError,
@@ -209,6 +211,7 @@ export function registerLegacyDiscoveryRoute(
   app: FastifyInstance,
   runtime: LegacyDiscoveryRuntime | undefined,
   handlers: readonly preHandlerHookHandler[],
+  locations?: Pick<LocationRepository, 'readRecommendationPhotos'>,
 ): void {
   if (runtime) {
     app.addHook('onReady', (done) => {
@@ -225,7 +228,31 @@ export function registerLegacyDiscoveryRoute(
       const tenantId = (request as FastifyRequest & { readonly tenantId?: string }).tenantId;
       if (!runtime || runtime.targetTenantKey !== request.params.tenantKey || !tenantId)
         return disabledPage;
-      return runtime.read(tenantId);
+      const page = await runtime.read(tenantId);
+      if (!locations?.readRecommendationPhotos || !page.items.length) return page;
+      try {
+        const photos = await locations.readRecommendationPhotos(tenantId, [
+          ...new Set(page.items.map((item) => item.stationId)),
+        ]);
+        return {
+          ...page,
+          items: page.items.map((item) => {
+            const photo = selectActivePhoto(
+              (photos.get(item.stationId) ?? []).filter((photo) => photo.eventType === 'GAME'),
+              item.id,
+            );
+            return photo
+              ? {
+                  ...item,
+                  cardImageUrl: `/public/api/v1/${encodeURIComponent(request.params.tenantKey)}/location-media/${photo.assetId}`,
+                }
+              : item;
+          }),
+        };
+      } catch {
+        request.log.warn({ event: 'legacy_game_photo_read_failed' });
+        return page;
+      }
     },
   );
 }

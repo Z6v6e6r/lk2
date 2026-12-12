@@ -26,6 +26,10 @@ final class TournamentRequestTests: XCTestCase {
     XCTAssertEqual(read.httpMethod,"GET")
     XCTAssertEqual(read.url?.path,"/public/api/v1/synthetic/tournaments")
     XCTAssertNil(read.value(forHTTPHeaderField:"Authorization"));XCTAssertNil(read.value(forHTTPHeaderField:"Cookie"));XCTAssertNil(read.httpBody)
+    let page = ["dateFrom":"2026-11-01","dateTo":"2026-11-17","cursor":String(repeating:"a",count:64)+"-50"]
+    let continuation = try SessionRequest(operation:.tournament,tournament:TournamentRequest(resource:"list",query:page)).urlRequest(configuration:config())
+    XCTAssertTrue(continuation.url?.query?.contains("cursor=" + page["cursor"]!) == true)
+    XCTAssertThrowsError(try SessionRequest(operation:.tournament,tournament:TournamentRequest(resource:"summary",id:id,query:page)).urlRequest(configuration:config()))
     let join=try command().urlRequest(configuration:config())
     XCTAssertEqual(join.httpMethod,"POST");XCTAssertEqual(join.value(forHTTPHeaderField:"Idempotency-Key"),key)
     XCTAssertEqual(String(data:join.httpBody!,encoding:.utf8),"{\"action\":\"JOIN\"}")
@@ -35,7 +39,7 @@ final class TournamentRequestTests: XCTestCase {
     XCTAssertEqual(status.httpMethod,"GET");XCTAssertEqual(status.url?.query,"operationId=\(key)")
   }
   func testStrictDatesResourcesAndNoCredentialPublicReads() throws {
-    for query in [["dateFrom":"2026-02-30","dateTo":"2026-03-02"],["dateFrom":"2026-11-01","dateTo":"2026-11-17"],["dateFrom":"2026-11-02","dateTo":"2026-11-01"],["dateFrom":"0000-01-01","dateTo":"0000-01-02"],["dateFrom":"2026-11-01","dateTo":"2026-11-02","clientId":"7"]] {
+    for query in [["dateFrom":"2026-02-30","dateTo":"2026-03-02"],["dateFrom":"2026-11-01","dateTo":"2026-11-18"],["dateFrom":"2026-11-01","dateTo":"2026-11-17","cursor":"invalid"],["dateFrom":"2026-11-02","dateTo":"2026-11-01"],["dateFrom":"0000-01-01","dateTo":"0000-01-02"],["dateFrom":"2026-11-01","dateTo":"2026-11-02","clientId":"7"]] {
       XCTAssertThrowsError(try SessionRequest(operation:.tournament,tournament:TournamentRequest(resource:"list",query:query)).urlRequest(configuration:config()))
     }
     for resource in ["https://evil.invalid","games","waitlist"] {

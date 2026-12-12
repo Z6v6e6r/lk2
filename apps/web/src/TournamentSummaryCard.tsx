@@ -38,6 +38,7 @@ export function TournamentSummaryCard({
   readonly tournament: PublicTournamentSummary;
 }): React.JSX.Element {
   const eventSchedule = schedule(tournament);
+  const full = tournament.capacity.open === 0 || tournament.status === 'FULL';
   const organizerAvatarFallback = tournament.organizer
     ? avatarBackgroundUrl(`${tournament.id}:${tournament.organizer.displayName}`)
     : '';
@@ -103,12 +104,18 @@ export function TournamentSummaryCard({
         <SummaryParticipants
           occupied={tournament.capacity.registered}
           total={tournament.capacity.total}
+          closed={full}
           action={
             <a className="game-card__button" href={tournament.route}>
-              {tournament.capacity.open > 0 ? 'Записаться' : 'Подробнее'}
+              Записаться
             </a>
           }
         />
+        {full ? (
+          <a className="game-card__button" href={tournament.route}>
+            Подробнее
+          </a>
+        ) : null}
       </div>
     </article>
   );

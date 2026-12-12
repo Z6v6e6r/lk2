@@ -165,7 +165,7 @@ export function trainingEventCatalogQueryHash(query: TrainingEventCatalogQuery):
 export function trainingCatalogKind(activity: VivaExerciseRecommendation): TrainingCatalogKind {
   const name = `${activity.category?.name ?? ''} ${activity.title}`.toLocaleLowerCase('ru-RU');
   if (/игра\s*\+\s*тренер/u.test(name)) return 'COACH_GAME';
-  if (/\bсплит\b/u.test(name)) return 'SPLIT';
+  if (/(?:^|[^\p{L}])сплит(?:$|[^\p{L}])/u.test(name)) return 'SPLIT';
   return 'GROUP_TRAINING';
 }
 
@@ -213,6 +213,8 @@ function matchesLevel(
 
 export function buildTrainingEventCatalog(input: {
   readonly activities: readonly VivaExerciseRecommendation[];
+  /** Set only by the dedicated route after the adapter selects published training dates. */
+  readonly fromCompleteTrainingDates?: boolean;
   readonly query: TrainingEventCatalogQuery;
   readonly completedDates: readonly string[];
   readonly timezone: string;
@@ -232,7 +234,11 @@ export function buildTrainingEventCatalog(input: {
     : undefined;
   const byId = new Map(
     input.activities
-      .filter(isGroupTrainingCatalogActivity)
+      .filter((activity) =>
+        input.fromCompleteTrainingDates
+          ? activity.kind === 'TRAINING'
+          : isGroupTrainingCatalogActivity(activity),
+      )
       .map((activity) => [activity.id, activity] as const),
   );
   const baseItems = [...byId.values()].filter((activity) => {

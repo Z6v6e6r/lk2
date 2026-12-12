@@ -1,6 +1,7 @@
 interface SummaryParticipantsProps {
   readonly occupied: number;
   readonly total: number;
+  readonly closed?: boolean;
   readonly action?: React.ReactNode;
 }
 
@@ -42,6 +43,7 @@ function OpenPlaceIcon(): React.JSX.Element {
 }
 
 export function SummaryParticipants({
+  closed = false,
   occupied,
   total,
   action,
@@ -51,7 +53,7 @@ export function SummaryParticipants({
   const open = Math.max(0, safeTotal - safeOccupied);
   const visibleOpen = Math.min(3, open);
   const hiddenOpen = Math.max(0, open - visibleOpen);
-  const isFull = open === 0;
+  const isFull = closed || open === 0;
 
   return (
     <div className="summary-participants">

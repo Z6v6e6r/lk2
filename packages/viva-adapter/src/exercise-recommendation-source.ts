@@ -445,6 +445,10 @@ function completeTrainingDay(payload: unknown, date: string): readonly unknown[]
     if (!type.id && !type.name && !direction.id && !direction.name)
       throw new VivaExerciseSourceError(false);
     if (classifyExercise(item) !== 'TRAINING') return false;
+    for (const name of ['isPublic', 'isPublished']) {
+      if (item[name] === false) return false;
+      if (item[name] !== undefined && item[name] !== true) throw new VivaExerciseSourceError(false);
+    }
     for (const name of ['isCancelled', 'cancelled', 'canceled', 'archived', 'isArchived']) {
       if (item[name] !== undefined && typeof item[name] !== 'boolean')
         throw new VivaExerciseSourceError(false);
@@ -472,11 +476,13 @@ function completeTrainingDay(payload: unknown, date: string): readonly unknown[]
       !instant(starts) ||
       !instant(ends) ||
       Date.parse(ends) <= Date.parse(starts) ||
-      new Date(Date.parse(starts) + 3 * 60 * 60 * 1000).toISOString().slice(0, 10) !== date ||
-      !normalizeExercise(item)
+      new Date(Date.parse(starts) + 3 * 60 * 60 * 1000).toISOString().slice(0, 10) !== date
     )
       throw new VivaExerciseSourceError(false);
-    return true;
+    const activity = normalizeExercise(item);
+    if (!activity) throw new VivaExerciseSourceError(false);
+    // The viewer's published timetable includes directions beyond the recommendation shortlist.
+    return type.id === '605' || type.id === '847' || isGroupTrainingCatalogActivity(activity);
   });
 }
 

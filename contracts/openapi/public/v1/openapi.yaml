@@ -420,7 +420,7 @@ paths:
       operationId: listPublicTournamentSummaries
       summary: Discover public tournament summaries
       description: |
-        Returns at most fifty summary cards for a bounded fifteen-day range. The operation never
+        Returns at most fifty summary cards per page for a bounded sixteen-day range. The operation never
         returns participant arrays, names, phones, provider identifiers, payment data or mechanics.
         Upstream schedule reads are fresh/stale cached and single-flight per date.
       parameters:
@@ -433,7 +433,7 @@ paths:
         - name: dateTo
           in: query
           required: true
-          description: Exclusive upper date bound; the range may contain at most fifteen days.
+          description: Exclusive upper date bound; the range may contain at most sixteen days.
           schema:
             type: string
             format: date
@@ -452,6 +452,12 @@ paths:
             minimum: 1
             maximum: 50
             default: 20
+        - name: cursor
+          in: query
+          description: Continue the same range and availability. Restart on a changed schedule (400).
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}-[1-9][0-9]{0,8}$'
       responses:
         '200':
           description: Bounded summary cards without tournament rosters.
@@ -486,7 +492,7 @@ paths:
       operationId: getPublicTournamentSummary
       summary: Load one public tournament summary
       description: |
-        Resolves one PadlHub tournament UUID within a bounded fifteen-day range. The server stops
+        Resolves one PadlHub tournament UUID within a bounded sixteen-day range. The server stops
         reading schedule dates as soon as the requested summary is found and never returns provider
         identifiers, participant contact data, payment data or tournament mechanics.
       parameters:
@@ -499,7 +505,7 @@ paths:
         - name: dateTo
           in: query
           required: true
-          description: Exclusive upper date bound; the range may contain at most fifteen days.
+          description: Exclusive upper date bound; the range may contain at most sixteen days.
           schema:
             type: string
             format: date
@@ -1228,6 +1234,9 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        nextCursor:
+          type: string
+          description: Omitted after the last page.
         items:
           type: array
           maxItems: 50

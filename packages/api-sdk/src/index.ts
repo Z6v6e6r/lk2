@@ -376,6 +376,8 @@ export interface PublicGameFilters {
 }
 
 export interface PublicTournamentFilters {
+  readonly cursor?: string;
+  readonly signal?: AbortSignal;
   readonly dateFrom: string;
   readonly dateTo: string;
   readonly availability?: 'JOINABLE' | 'INCLUDE_FULL';
@@ -1521,10 +1523,11 @@ export class PadlHubApiClient {
     });
     if (input.availability) query.set('availability', input.availability);
     if (input.limit !== undefined) query.set('limit', String(input.limit));
+    if (input.cursor) query.set('cursor', input.cursor);
     return this.requestFromRoot<PublicTournamentSummaryPage>(
       this.publicApiRoot,
       `/tournaments?${query.toString()}`,
-      { auth: 'none' },
+      { auth: 'none', ...(input.signal ? { signal: input.signal } : {}) },
     );
   }
 

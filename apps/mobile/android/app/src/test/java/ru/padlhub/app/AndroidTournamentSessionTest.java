@@ -14,6 +14,9 @@ public class AndroidTournamentSessionTest {
  static void denied(Attempt f)throws Exception{try{f.run();fail("expected denied");}catch(Failure e){assertEquals("NATIVE_REQUEST_REJECTED",e.code);}}
  @Test public void fixedDiscoveryHasNoCredentialAndUserCommandsKeepExactKeyAndGeneration()throws Exception{
   AndroidSessionPolicy p=policy();Request publicRead=p.request(PUBLIC+DATES,"GET",Collections.emptyMap(),null);assertEquals(Operation.PUBLIC,publicRead.operation);assertFalse(publicRead.headers.containsKey("authorization"));assertFalse(publicRead.headers.containsKey("cookie"));
+  String page="?dateFrom=2026-11-01&dateTo=2026-11-17&cursor="+String.join("", Collections.nCopies(64,"a"))+"-50";
+  p.request(PUBLIC+page,"GET",Collections.emptyMap(),null);
+  denied(()->p.request(PUBLIC+"/"+ID+page,"GET",Collections.emptyMap(),null));
   p.request(PUBLIC+"/"+ID+DATES,"GET",Collections.emptyMap(),null);
   String join="{\"action\":\"JOIN\"}",leave="{\"originalJoinOperationId\":\""+KEY+"\",\"action\":\"LEAVE\"}";
   assertEquals(join,new String(p.request(ROOT+"/registrations","POST",headers(),join).body,StandardCharsets.UTF_8));assertEquals(leave,new String(p.request(ROOT+"/registrations","POST",headers(),leave).body,StandardCharsets.UTF_8));
@@ -22,7 +25,7 @@ public class AndroidTournamentSessionTest {
  }
  @Test public void refusesCredentialsAndBroadenedDiscovery()throws Exception{
   AndroidSessionPolicy p=policy();denied(()->p.request(PUBLIC+DATES,"GET",headers(),null));
-  for(String path:Arrays.asList(PUBLIC+DATES+"&dateFrom=2026-11-02",PUBLIC+"?dateFrom=2026-02-30&dateTo=2026-03-02",PUBLIC+"?dateFrom=2026-11-01&dateTo=2026-11-17",PUBLIC+DATES+"&source=viva",PUBLIC+DATES+"&limit=51",PUBLIC+DATES+"&availability=WAITLIST",PUBLIC+"?dateFrom=2026-11-01%26dateTo=2026-11-02",PUBLIC+"/"+ID+DATES+"&limit=1","/public/api/v1/other/tournaments"+DATES,"/public/api/v1/local-padel/games"+DATES))denied(()->p.request(path,"GET",Collections.emptyMap(),null));
+  for(String path:Arrays.asList(PUBLIC+DATES+"&dateFrom=2026-11-02",PUBLIC+"?dateFrom=2026-02-30&dateTo=2026-03-02",PUBLIC+"?dateFrom=2026-11-01&dateTo=2026-11-18",PUBLIC+DATES+"&cursor=invalid",PUBLIC+DATES+"&source=viva",PUBLIC+DATES+"&limit=51",PUBLIC+DATES+"&availability=WAITLIST",PUBLIC+"?dateFrom=2026-11-01%26dateTo=2026-11-02",PUBLIC+"/"+ID+DATES+"&limit=1","/public/api/v1/other/tournaments"+DATES,"/public/api/v1/local-padel/games"+DATES))denied(()->p.request(path,"GET",Collections.emptyMap(),null));
   denied(()->p.request(PUBLIC+DATES,"POST",Collections.emptyMap(),"{}"));denied(()->p.request(PUBLIC+DATES,"GET",Collections.emptyMap(),"{}"));
  }
  @Test public void refusesForgedBodiesSelectorsAndSiblingMutations()throws Exception{

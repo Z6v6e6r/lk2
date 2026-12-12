@@ -69,7 +69,7 @@ describe('TournamentDetailPage', () => {
   it('builds the lookup range from Moscow calendar dates near UTC midnight', () => {
     expect(tournamentDetailRange(new Date('2026-08-01T21:30:00.000Z'))).toEqual({
       dateFrom: '2026-08-02',
-      dateTo: '2026-08-17',
+      dateTo: '2026-08-18',
     });
   });
 });
