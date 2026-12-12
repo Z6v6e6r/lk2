@@ -65,18 +65,42 @@ interface BankPaymentIdentity {
   readonly amountMinor: number;
 }
 
+type BankTestProfile = {
+  readonly id: string;
+  readonly route: 'bank' | 'direct';
+};
+
+type BankTestReceiptClaim =
+  { readonly action: 'submit' } | { readonly action: 'poll'; readonly providerReceiptId?: string };
+
 interface BankPaymentState {
   readonly payment: GiftCertificatePaymentView;
   readonly registration: { readonly paymentId: string; readonly formUrl: string } | null;
   readonly claimed: boolean;
+  readonly profile?: BankTestProfile;
 }
 
 interface GiftCertificateBankTestRepository {
+  claimReceipt?(input: {
+    readonly tenantId: string;
+    readonly paymentId: string;
+    readonly profileId: string;
+    readonly canPollUnknown: boolean;
+  }): Promise<BankTestReceiptClaim | undefined>;
+  saveReceipt?(input: {
+    readonly tenantId: string;
+    readonly paymentId: string;
+    readonly profileId: string;
+    readonly providerReceiptId: string;
+    readonly status: 'QUEUED' | 'PROCESSED';
+    readonly proof?: { fiscalNumber: string; documentNumber: string; fiscalSign: string };
+  }): Promise<void>;
   findPayment(input: {
     readonly tenantId: string;
     readonly access: GiftCertificateSaleAccess;
     readonly orderId: string;
     readonly action: 'read' | 'register' | 'verify';
+    readonly expectedProfiles?: Partial<Record<GiftCertificateBankTestProvider, string | null>>;
   }): Promise<BankPaymentState | undefined>;
   saveRegistration(input: {
     readonly tenantId: string;
@@ -126,6 +150,7 @@ export interface GiftCertificateSaleRepository {
     readonly correlationId: string;
     readonly provider?: GiftCertificateBankTestProvider;
     readonly sellerLegalEntity?: string;
+    readonly bankTestProfile?: BankTestProfile;
     readonly nextActionUrl: (paymentId: string) => string;
   }): Promise<GiftCertificatePaymentCommandResult>;
   confirmSandboxPayment(
@@ -165,6 +190,8 @@ interface PaymentRow extends QueryResultRow {
   readonly currency: 'RUB';
   readonly created_at: Date | string;
   readonly confirmed_at: Date | string | null;
+  readonly bank_test_profile_id?: string | null;
+  readonly bank_test_fiscal_route?: BankTestProfile['route'] | null;
 }
 
 interface CatalogSaleRow extends QueryResultRow {
@@ -210,7 +237,8 @@ const ORDER_COLUMNS = `
 `;
 
 const PAYMENT_COLUMNS = `
-  id, order_id, provider, status, amount_minor, currency, created_at, confirmed_at
+  id, order_id, provider, status, amount_minor, currency, created_at, confirmed_at,
+  bank_test_profile_id, bank_test_fiscal_route
 `;
 
 function timestamp(value: Date | string): string {
@@ -480,7 +508,9 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
         const confirmedPayment = await queryOne<PaymentRow>(
           client,
           `update commerce.payment_operations
-            set status = 'CONFIRMED', confirmed_at = now()
+            set status = 'CONFIRMED', confirmed_at = now(),
+                bank_test_receipt_state = case bank_test_fiscal_route
+                  when 'bank' then 'WAITING_BANK' when 'direct' then 'READY' else null end
           where tenant_id = $1 and id = $2 and status = 'PENDING'
           returning ${PAYMENT_COLUMNS}`,
           [input.tenantId, input.paymentId],
@@ -716,8 +746,9 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
         const paymentRow = await queryOne<PaymentRow>(
           client,
           `insert into commerce.payment_operations (
-             tenant_id, order_id, provider, amount_minor, currency, seller_legal_entity
-           ) values ($1, $2, $3, $4, $5, $6)
+             tenant_id, order_id, provider, amount_minor, currency, seller_legal_entity,
+             bank_test_profile_id, bank_test_fiscal_route
+           ) values ($1, $2, $3, $4, $5, $6, $7, $8)
            on conflict (tenant_id, order_id) do update set order_id = excluded.order_id
            returning ${PAYMENT_COLUMNS}`,
           [
@@ -727,10 +758,16 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
             orderRow.amount_minor,
             orderRow.currency,
             input.sellerLegalEntity ?? null,
+            input.bankTestProfile?.id ?? null,
+            input.bankTestProfile?.route ?? null,
           ],
         );
         if (!paymentRow) throw new Error('GIFT_CERTIFICATE_PAYMENT_WRITE_LOST');
-        if (paymentRow.provider !== (input.provider ?? 'PADLHUB_SANDBOX')) {
+        if (
+          paymentRow.provider !== (input.provider ?? 'PADLHUB_SANDBOX') ||
+          (paymentRow.bank_test_profile_id ?? undefined) !== input.bankTestProfile?.id ||
+          (paymentRow.bank_test_fiscal_route ?? undefined) !== input.bankTestProfile?.route
+        ) {
           return { outcome: 'order_not_payable' };
         }
         const intent = giftCertificatePaymentIntentSchema.parse({
@@ -755,6 +792,63 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
       return confirmPayment(input);
     },
     bankTest: {
+      claimReceipt(input) {
+        return withTenantTransaction(pool, input.tenantId, async (client) => {
+          const state = await queryOne<
+            QueryResultRow & {
+              bank_test_receipt_state: 'READY' | 'UNKNOWN' | 'QUEUED';
+              bank_test_receipt_id: string | null;
+            }
+          >(
+            client,
+            `select bank_test_receipt_state, bank_test_receipt_id
+            from commerce.payment_operations
+            where tenant_id = $1 and id = $2 and bank_test_profile_id = $3
+              and status = 'CONFIRMED' and bank_test_fiscal_route = 'direct'
+              and (bank_test_receipt_state = 'READY'
+                or ((bank_test_receipt_state = 'QUEUED' or ($4 and bank_test_receipt_state = 'UNKNOWN'))
+                  and bank_test_receipt_checked_at < now() - interval '8 seconds'))
+            for update`,
+            [input.tenantId, input.paymentId, input.profileId, input.canPollUnknown],
+          );
+          if (!state) return undefined;
+          await client.query(
+            `update commerce.payment_operations
+            set bank_test_receipt_state = case bank_test_receipt_state when 'READY' then 'UNKNOWN'
+              else bank_test_receipt_state end, bank_test_receipt_checked_at = now()
+            where tenant_id = $1 and id = $2`,
+            [input.tenantId, input.paymentId],
+          );
+          return state.bank_test_receipt_state === 'READY'
+            ? { action: 'submit' }
+            : {
+                action: 'poll',
+                ...(state.bank_test_receipt_id
+                  ? { providerReceiptId: state.bank_test_receipt_id }
+                  : {}),
+              };
+        });
+      },
+      saveReceipt(input) {
+        return withTenantTransaction(pool, input.tenantId, async (client) => {
+          await client.query(
+            `update commerce.payment_operations
+             set bank_test_receipt_state = $4, bank_test_receipt_id = $5, bank_test_receipt_proof = $6
+           where tenant_id = $1 and id = $2 and bank_test_profile_id = $3
+             and status = 'CONFIRMED' and bank_test_fiscal_route = 'direct'
+             and bank_test_receipt_state in ('UNKNOWN', 'QUEUED')
+             and (bank_test_receipt_id is null or bank_test_receipt_id = $5)`,
+            [
+              input.tenantId,
+              input.paymentId,
+              input.profileId,
+              input.status,
+              input.providerReceiptId,
+              input.proof ? JSON.stringify(input.proof) : null,
+            ],
+          );
+        });
+      },
       findPayment(input) {
         return withTenantTransaction(pool, input.tenantId, async (client) => {
           const order = await loadOwnedOrder(
@@ -779,7 +873,12 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
           );
           if (!row) return undefined;
           let claimed = false;
-          const eligible = order.status === 'PAYMENT_PENDING' && row.status === 'PENDING';
+          const matchingProfile =
+            input.expectedProfiles === undefined ||
+            (row.provider !== 'PADLHUB_SANDBOX' &&
+              input.expectedProfiles[row.provider] === (row.bank_test_profile_id ?? null));
+          const eligible =
+            matchingProfile && order.status === 'PAYMENT_PENDING' && row.status === 'PENDING';
           if (eligible && input.action === 'register') {
             const claim = await client.query(
               `update commerce.payment_operations
@@ -806,6 +905,9 @@ export function createGiftCertificateSaleRepository(pool: Pool): GiftCertificate
                 ? { paymentId: row.bank_payment_id, formUrl: row.bank_form_url }
                 : null,
             claimed,
+            ...(row.bank_test_profile_id && row.bank_test_fiscal_route
+              ? { profile: { id: row.bank_test_profile_id, route: row.bank_test_fiscal_route } }
+              : {}),
           };
         });
       },

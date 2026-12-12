@@ -81,6 +81,28 @@ audited support command once that operational slice exists.
   payment rows. Authorized reconciliation of previously accepted bank orders may require the
   original credentials and verified status before issuing their certificates.
 
+## Comparing receipt routes on the certificate preview
+
+Use one issuer per sale. The merchant account controls automatic fiscalization. Omitting a basket
+alone cannot turn it off. A successful capture, PDF, or accepted request does not prove a receipt.
+
+| Acquirer and register  | Bank integration                                                                                                                                                                                                                                            | Direct integration from a CUP test profile                                                                                                                                                                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Alfa and CloudKassir   | Select the CloudKassir test profile in [Alfa](https://alfabank.ru/sme/payservice/internet-acquiring/docs/fiscalization/). Send the advance in `register.do` and inspect the transaction history and register.                                               | With bank issuance disabled, reconcile `DEPOSITED` and submit one [CloudKassir](https://developers.cloudkassir.ru/) income receipt. Persist the request key and returned ID. The key is cached for one hour. Reconcile unknown results before retrying.                               |
+| T-Bank and Orange Data | Connect the test group to the terminal and pass `Receipt` in `Init`. Check [fiscal notifications](https://developer.tbank.ru/eacq/intro/developer/notification/) and the register. The preview currently acknowledges notifications without recording them. | With bank issuance disabled, omit `Receipt`. After verified `CONFIRMED`, use the [Orange Data API](https://orangedata.ru/support/integratsiya/pryamoe-podklyuchenie) with a client certificate, signed body and stable document ID. Poll the same document until processing finishes. |
+
+For the Alfa UAT test only, the preview operator can set
+`GIFT_CERTIFICATE_ALFA_TEST_RECEIPT=cloudkassir-via-bank` after confirming an isolated test
+merchant, test register, tax settings and a single issuer. The option is absent by default.
+It sends one fictitious advance with no VAT and a reserved test email. Check the [REST basket](https://alfabank.ru/sme/payservice/internet-acquiring/docs/connection-options/api/rest/)
+against the configured fiscal format. Compare the order, seller, amount and fiscal identifiers
+in both systems. Remove the option after the experiment and reconcile existing payments under
+their original issuer. Disabling the option does not change bank settings or reverse receipts.
+
+Production use requires payment and receipt reconciliation that can continue after the buyer
+closes the page. Verify duplicate and lost notifications, a refund, and application of the advance
+at service delivery. Never fail over an uncertain fiscal request to another issuer.
+
 ## Purchase attempts in CUP
 
 - Apply migration `0124_gift_certificate_purchase_journal.sql` before starting the new API on
@@ -94,3 +116,39 @@ audited support command once that operational slice exists.
 - A receipt link is shown only when the payment has a verified HTTPS fiscal receipt URL stored.
   The current preview bank adapters do not populate that field. The status check runs on the buyer's
   return and continues to treat an Alfa UAT decline as an observation eligible for later confirmation.
+
+## CUP legal entity profiles on the isolated preview
+
+The [CUP export](https://github.com/Z6v6e6r/ph-admin/pull/252) produces a private test snapshot.
+Configure its path as `GIFT_CERTIFICATE_TEST_PROFILE_FILE` for the preview API. Do not mix it
+with the old bank credential pairs. For direct fiscalization, also install an identical private
+copy as `GIFT_CERTIFICATE_FISCAL_TEST_PROFILE_FILE` for the socket service. Each service needs a
+copy readable only by its own runtime user. The socket service accepts an exact snapshot reference
+and checks its own file before sending a receipt. Without the matching snapshot, direct receipt
+sending is disabled.
+
+Use an isolated, access-controlled preview. Verify each associated bank store, terminal and
+cash register in the provider cabinets before exporting the test profiles. Use dedicated test
+merchants for each route. For a route through the bank, verify automatic fiscalization uses the
+test register. For a direct route, verify automatic fiscalization is off for that test merchant.
+CloudKassir uses the same API host for both modes, so its demonstration register and test seller
+INN require separate verification. The direct Orange Data endpoint on port 2443 uses its emulator.
+
+Apply migration `0125_gift_certificate_test_fiscal_profiles.sql` only during an approved update
+of the isolated database. A payment stores the exact profile reference and receipt route before
+bank registration. Keep the original snapshot to reconcile existing test payments. A fresh export
+is a new version. Finish or explicitly reconcile in-flight payments and checks before switching
+the two services to another snapshot. Existing unbound payments require the legacy preview
+configuration. Never start a second payment for a pending first registration.
+
+Check the sale and the receipt separately. A verified bank capture inserts the initial receipt
+state atomically with confirmation. For a route through the bank, `WAITING_BANK` must be checked
+against the transaction history and the register. For a direct route, `QUEUED` is acceptance by
+the provider and `PROCESSED` requires matching fiscal identifiers. The preview polls while the
+buyer remains on the return page, and can resume reconciliation for the same order. It has no
+background sweep if the buyer closes the tab. After an ambiguous CloudKassir response without a
+receipt ID, reconcile in the provider cabinet. Orange Data can be queried by the original payment
+UUID. Neither case authorizes resubmission.
+
+The four-way local rehearsal uses synthetic CUP profiles, a disposable PGlite database, and
+provider transport doubles. It cannot certify an actual bank terminal or cash register.

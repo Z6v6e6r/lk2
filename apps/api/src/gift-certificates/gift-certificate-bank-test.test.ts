@@ -113,24 +113,39 @@ describe('gift certificate test acquirers', () => {
     ).toThrow();
   });
 
-  it('registers an Alfa UAT single-stage order, verifies a full deposit, and binds mdOrder', async () => {
-    const formUrl = `https://alfa.rbsuat.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }))
-      .mockResolvedValueOnce(Response.json(alfaResult));
-    const adapter = giftCertificateBankTests(alfa, fetcher).ALFA_TEST;
-    await expect(adapter?.register(payment)).resolves.toEqual({ paymentId: alfaId, formUrl });
-    await expect(adapter?.getStatus({ ...payment, paymentId: alfaId })).resolves.toBe('CONFIRMED');
-    expect(fetcher.mock.calls[0]?.[0]).toBe('https://alfa.rbsuat.com/payment/rest/register.do');
-    const registration = fetcher.mock.calls[0]?.[1]?.body;
-    const status = fetcher.mock.calls[1]?.[1]?.body;
-    if (!(registration instanceof URLSearchParams) || !(status instanceof URLSearchParams)) {
-      throw new Error('Expected form requests');
-    }
-    expect(registration.get('orderNumber')).toBe(orderId.replaceAll('-', ''));
-    expect(status.get('orderId')).toBe(alfaId);
-    expect(() => adapter?.parseFormUrl(`${formUrl}&mdOrder=wrong`, alfaId)).toThrow();
+  it.each(['alfa.rbsuat.com', 'uatpayment2way.com'])(
+    'registers an Alfa UAT order on %s and verifies a full deposit',
+    async (host) => {
+      const formUrl = `https://${host}/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }))
+        .mockResolvedValueOnce(Response.json(alfaResult));
+      const adapter = giftCertificateBankTests(alfa, fetcher).ALFA_TEST;
+      await expect(adapter?.register(payment)).resolves.toEqual({ paymentId: alfaId, formUrl });
+      await expect(adapter?.getStatus({ ...payment, paymentId: alfaId })).resolves.toBe(
+        'CONFIRMED',
+      );
+      expect(fetcher.mock.calls[0]?.[0]).toBe('https://alfa.rbsuat.com/payment/rest/register.do');
+      const registration = fetcher.mock.calls[0]?.[1]?.body;
+      const status = fetcher.mock.calls[1]?.[1]?.body;
+      if (!(registration instanceof URLSearchParams) || !(status instanceof URLSearchParams)) {
+        throw new Error('Expected form requests');
+      }
+      expect(registration.get('orderNumber')).toBe(orderId.replaceAll('-', ''));
+      expect(status.get('orderId')).toBe(alfaId);
+      expect(() => adapter?.parseFormUrl(`${formUrl}&mdOrder=wrong`, alfaId)).toThrow();
+    },
+  );
+
+  it.each([
+    `https://uatpayment2way.com.example.test/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`,
+    `http://uatpayment2way.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`,
+    `https://uatpayment2way.com/sandbox/?mdOrder=${alfaId}`,
+    'https://uatpayment2way.com/payment/merchants/ecom2/payment_ru.html?mdOrder=wrong',
+  ])('rejects an invalid Alfa UAT form URL: %s', (url) => {
+    const adapter = giftCertificateBankTests(alfa).ALFA_TEST;
+    expect(() => adapter?.parseFormUrl(url, alfaId)).toThrow();
   });
 
   it.each([
@@ -188,5 +203,88 @@ describe('terminal gift checkout outcomes', () => {
         paymentId: alfaId,
       }),
     ).resolves.toBe(expected);
+  });
+});
+
+describe('Alfa UAT gift certificate fiscal basket', () => {
+  it('omits the basket by default', async () => {
+    const formUrl = `https://alfa.rbsuat.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }));
+    await giftCertificateBankTests(alfa, fetcher).ALFA_TEST?.register(payment);
+    const registration = fetcher.mock.calls[0]?.[1]?.body;
+    if (!(registration instanceof URLSearchParams)) throw new Error('Expected form request');
+    expect(registration.has('orderBundle')).toBe(false);
+  });
+
+  const alfaWithReceipt = {
+    ...alfa,
+    GIFT_CERTIFICATE_ALFA_TEST_RECEIPT: 'cloudkassir-via-bank',
+  } as const;
+
+  it('sends one synthetic advance in kopecks only on the opted-in Alfa registration', async () => {
+    const formUrl = `https://alfa.rbsuat.com/payment/merchants/ecom2/payment_ru.html?mdOrder=${alfaId}`;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ orderId: alfaId, formUrl }))
+      .mockResolvedValueOnce(Response.json(alfaResult));
+    const adapter = giftCertificateBankTests(alfaWithReceipt, fetcher).ALFA_TEST;
+    await adapter?.register(payment);
+    await adapter?.getStatus({ ...payment, paymentId: alfaId });
+    const registration = fetcher.mock.calls[0]?.[1]?.body;
+    const status = fetcher.mock.calls[1]?.[1]?.body;
+    if (!(registration instanceof URLSearchParams) || !(status instanceof URLSearchParams)) {
+      throw new Error('Expected form requests');
+    }
+    expect(registration.get('amount')).toBe(String(amountMinor));
+    expect(registration.getAll('orderBundle')).toHaveLength(1);
+    expect(Buffer.byteLength(registration.toString())).toBeLessThan(4096);
+    expect(JSON.parse(registration.get('orderBundle') ?? 'null')).toEqual({
+      customerDetails: { email: 'receipt@example.test' },
+      cartItems: {
+        items: [
+          {
+            positionId: 1,
+            itemCode: 'GIFT-TEST',
+            name: 'Тестовый подарочный сертификат PadlHub',
+            quantity: { value: '1', measure: 'шт' },
+            itemPrice: amountMinor,
+            itemAmount: amountMinor,
+            tax: { taxType: 0 },
+            itemAttributes: {
+              attributes: [
+                { name: 'paymentMethod', value: '3' },
+                { name: 'paymentObject', value: '10' },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(status.has('orderBundle')).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid receipt amount %s before registration',
+    async (amountMinor) => {
+      const fetcher = vi.fn<typeof fetch>();
+      await expect(
+        giftCertificateBankTests(alfaWithReceipt, fetcher).ALFA_TEST?.register({
+          orderId,
+          amountMinor,
+        }),
+      ).rejects.toThrow('Invalid Alfa test receipt amount');
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not retry a rejected fiscal basket without receipt data', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ errorCode: '8' }));
+    await expect(
+      giftCertificateBankTests(alfaWithReceipt, fetcher).ALFA_TEST?.register(payment),
+    ).rejects.toThrow('Alfa registration not confirmed');
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

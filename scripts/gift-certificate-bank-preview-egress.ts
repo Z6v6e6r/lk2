@@ -2,6 +2,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { request } from 'node:https';
 import { readFileSync } from 'node:fs';
 
+import {
+  dispatchGiftFiscalProfile,
+  findGiftFiscalProfile,
+  type FiscalWire,
+} from '../apps/api/src/gift-certificates/gift-certificate-fiscal-test.js';
+
+import { readGiftTestProfiles } from '../apps/api/src/gift-certificates/gift-certificate-test-profiles.js';
+
 type Route = readonly [hostname: string, path: string, contentType: string];
 const routes = new Map<string, Route>([
   ['/tbank-init', ['securepay.tinkoff.ru', '/v2/Init', 'application/json']],
@@ -24,6 +32,8 @@ if (process.env.LISTEN_PID !== String(process.pid) || process.env.LISTEN_FDS !==
   throw new Error('Expected the gift preview systemd socket');
 }
 const ca = readFileSync('/etc/padlhub-giftcard-preview/bank-tls-root.pem');
+const fiscalFile = process.env.GIFT_CERTIFICATE_FISCAL_TEST_PROFILE_FILE;
+const fiscalProfiles = fiscalFile ? readGiftTestProfiles(fiscalFile) : [];
 const maxBytes = 32768;
 let active = 0;
 
@@ -142,16 +152,68 @@ async function forward(
   });
 }
 
+const testFiscalWire: FiscalWire = (options, body) =>
+  new Promise((resolve, reject) => {
+    const upstream = request(
+      {
+        ...options,
+        // These routes still verify peer TLS. Non-200 provider statuses are evidence for reconciliation.
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.2',
+        signal: AbortSignal.timeout(5500),
+        headers: {
+          Accept: 'application/json',
+          ...(body === undefined
+            ? {}
+            : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }),
+          ...options.headers,
+        },
+      },
+      (response) => {
+        void collect(response, maxBytes)
+          .then((data) => {
+            const status = response.statusCode ?? 502;
+            resolve({
+              status,
+              body: status === 200 && data.length ? JSON.parse(data.toString('utf8')) : null,
+            });
+          })
+          .catch(reject);
+      },
+    );
+    upstream.on('error', reject);
+    upstream.end(body);
+  });
+
+async function forwardTestFiscal(input: IncomingMessage, output: ServerResponse) {
+  const body = await collect(input, 1024);
+  const command: unknown = JSON.parse(body.toString('utf8'));
+  if (input.url === '/test-fiscal-ready') {
+    output.writeHead(findGiftFiscalProfile(fiscalProfiles, command) ? 204 : 503).end();
+    return;
+  }
+  const result = await dispatchGiftFiscalProfile(command, fiscalProfiles, testFiscalWire);
+  if (!result) {
+    output.writeHead(204).end();
+    return;
+  }
+  output.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+}
+
 createServer(
   { requestTimeout: 8000, headersTimeout: 4000, maxHeaderSize: 4096 },
   (input, output) => {
     const route = input.method === 'POST' && routes.get(input.url ?? '');
-    if (!route || active >= 8) {
-      output.writeHead(route ? 429 : 404).end();
+    const fiscal =
+      input.method === 'POST' &&
+      (input.url === '/test-fiscal' || input.url === '/test-fiscal-ready');
+    if ((!route && !fiscal) || active >= 8) {
+      output.writeHead(route || fiscal ? 429 : 404).end();
       return;
     }
     active += 1;
-    void forward(input, output, route)
+    const result = route ? forward(input, output, route) : forwardTestFiscal(input, output);
+    void result
       .catch(() => {
         if (!output.headersSent) output.writeHead(502).end();
       })

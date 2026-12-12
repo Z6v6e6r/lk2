@@ -634,10 +634,22 @@ const environmentSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .optional(),
   GIFT_CERTIFICATE_TBANK_TEST_PASSWORD: z.string().min(1).optional(),
+  GIFT_CERTIFICATE_ALFA_TEST_RECEIPT: z.literal('cloudkassir-via-bank').optional(),
   GIFT_CERTIFICATE_ALFA_TEST_USER: z.string().min(1).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_PASSWORD: z.string().min(1).optional(),
   GIFT_CERTIFICATE_TBANK_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
   GIFT_CERTIFICATE_ALFA_TEST_SELLER: z.string().trim().min(1).max(200).optional(),
+  GIFT_CERTIFICATE_TEST_PROFILE_FILE: z
+    .string()
+    .refine(
+      (path) =>
+        path.startsWith('/') &&
+        !path.startsWith('//') &&
+        path.length > 1 &&
+        !Array.from(path).some((character) => character.charCodeAt(0) < 32),
+      'Expected absolute profile path',
+    )
+    .optional(),
   GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET: z
     .literal('/run/padlhub-gift-preview-bank.sock')
     .optional(),
@@ -1681,11 +1693,18 @@ export function loadConfig(
   if (
     Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL) !==
       Boolean(bankTest.GIFT_CERTIFICATE_TBANK_TEST_PASSWORD) ||
+    (bankTest.GIFT_CERTIFICATE_ALFA_TEST_RECEIPT && !bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) ||
     Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) !==
       Boolean(bankTest.GIFT_CERTIFICATE_ALFA_TEST_PASSWORD) ||
     (bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL &&
       !bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL.endsWith('DEMO')) ||
-    ((bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL || bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER) &&
+    (bankTest.GIFT_CERTIFICATE_TEST_PROFILE_FILE &&
+      (bankTest.APP_ENV !== 'local' ||
+        bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER ||
+        bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL)) ||
+    ((bankTest.GIFT_CERTIFICATE_TBANK_TEST_TERMINAL ||
+      bankTest.GIFT_CERTIFICATE_ALFA_TEST_USER ||
+      bankTest.GIFT_CERTIFICATE_TEST_PROFILE_FILE) &&
       (!bankTest.GIFT_CERTIFICATE_BANK_TEST_EGRESS_SOCKET ||
         bankTest.GIFT_CERTIFICATE_PAYMENT_MODE !== 'sandbox' ||
         !bankTest.GIFT_CERTIFICATE_ISSUANCE_ENABLED ||
