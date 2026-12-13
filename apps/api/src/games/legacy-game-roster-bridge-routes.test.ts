@@ -46,7 +46,7 @@ function contextRepository(
 }
 
 function rosterRepository(
-  joinResult: Awaited<ReturnType<GameRosterRepository['join']>> = {
+  joinResult: Awaited<ReturnType<GameRosterRepository['joinFromLegacyBridge']>> = {
     outcome: 'applied',
     commandId,
     gameId,
@@ -56,9 +56,9 @@ function rosterRepository(
     committedAt: '2026-08-16T18:00:00.000Z',
     replayed: false,
   },
-): Pick<GameRosterRepository, 'join' | 'joinWaitlist' | 'confirmPayment'> {
+): Pick<GameRosterRepository, 'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'> {
   return {
-    join: vi.fn().mockResolvedValue(joinResult),
+    joinFromLegacyBridge: vi.fn().mockResolvedValue(joinResult),
     joinWaitlist: vi.fn().mockResolvedValue(joinResult),
     confirmPayment: vi.fn().mockResolvedValue(joinResult),
   };
@@ -66,7 +66,10 @@ function rosterRepository(
 
 async function appWith(input: {
   readonly context?: LegacyGameRosterBridgeRepository;
-  readonly roster?: Pick<GameRosterRepository, 'join' | 'joinWaitlist' | 'confirmPayment'>;
+  readonly roster?: Pick<
+    GameRosterRepository,
+    'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
+  >;
 }) {
   const app = Fastify();
   registerLegacyGameRosterBridgeRoutes(app, {
@@ -96,13 +99,13 @@ describe('legacy game roster bridge routes', () => {
     const context = contextRepository();
     const roster = rosterRepository();
     const resolveContext = vi.fn(context.resolve.bind(context));
-    const joinRoster = vi.fn(roster.join.bind(roster));
+    const joinRoster = vi.fn(roster.joinFromLegacyBridge.bind(roster));
     const instrumentedContext: LegacyGameRosterBridgeRepository = { resolve: resolveContext };
     const instrumentedRoster: Pick<
       GameRosterRepository,
-      'join' | 'joinWaitlist' | 'confirmPayment'
+      'joinFromLegacyBridge' | 'joinWaitlist' | 'confirmPayment'
     > = {
-      join: joinRoster,
+      joinFromLegacyBridge: joinRoster,
       joinWaitlist: roster.joinWaitlist.bind(roster),
       confirmPayment: roster.confirmPayment.bind(roster),
     };
@@ -132,6 +135,7 @@ describe('legacy game roster bridge routes', () => {
         actorUserId: userId,
         gameId,
         expectedRevision: 4,
+        externalGameId: 'pay_legacy-game',
         idempotencyKey: 'legacy-join-command-1',
       }),
     );
@@ -152,6 +156,37 @@ describe('legacy game roster bridge routes', () => {
         },
       },
     });
+  });
+
+  it('returns the reserved seat from the guarded JOIN_GAME route', async () => {
+    const reservationId = '238df6f5-fec4-44dd-ad8c-39e98ade8366';
+    const roster = rosterRepository({
+      outcome: 'applied',
+      commandId,
+      gameId,
+      revision: 5,
+      viewerRelation: 'SEAT_RESERVED',
+      reservationId,
+      committedAt: '2026-08-16T18:00:00.000Z',
+      replayed: false,
+    });
+    const app = await appWith({ roster });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+      headers: {
+        authorization: 'Bearer signed-legacy-jwt',
+        'idempotency-key': 'legacy-paid-seat-command',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+      payload: { command: 'JOIN_GAME' },
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      projection: { relation: 'SEAT_RESERVED', reservationId },
+    });
+    expect(roster.confirmPayment).not.toHaveBeenCalled();
   });
 
   it('rejects client-owned identity, level and roster fields', async () => {
@@ -275,6 +310,49 @@ describe('legacy game roster bridge routes', () => {
       },
     });
     expect(confirmation?.evidence.evidenceHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('keeps a payment proof stable across rereads and distinguishes a changed amount', async () => {
+    const roster = rosterRepository();
+    const confirmPayment = vi.fn(roster.confirmPayment.bind(roster));
+    const app = await appWith({ roster: { ...roster, confirmPayment } });
+    const confirm = (verifiedAt: string, amountMinor: number) =>
+      app.inject({
+        method: 'POST',
+        url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+        headers: {
+          authorization: 'Bearer signed-legacy-jwt',
+          'idempotency-key': 'legacy-payment-reread',
+          'x-phub-legacy-roster-token': bridgeToken,
+        },
+        payload: {
+          command: 'CONFIRM_PAYMENT',
+          reservationId: '238df6f5-fec4-44dd-ad8c-39e98ade8366',
+          evidence: {
+            provider: 'VIVA',
+            operationType: 'TRANSACTION',
+            operationId: 'viva-transaction-101',
+            bookingId: 'viva-booking-101',
+            exerciseId: 'viva-exercise-101',
+            clientPhoneE164: '+79000000001',
+            status: 'CONFIRMED',
+            verifiedAt,
+            amountMinor,
+            currency: 'RUB',
+          },
+        },
+      });
+    expect((await confirm('2026-08-16T17:59:59.000Z', 250000)).statusCode).toBe(200);
+    expect((await confirm('2026-08-16T18:00:10.000Z', 250000)).statusCode).toBe(200);
+    expect((await confirm('2026-08-16T18:00:10.000Z', 250100)).statusCode).toBe(200);
+
+    const [first, reread, changed] = confirmPayment.mock.calls.map(([input]) => input);
+    expect(first?.requestHash).toBe(reread?.requestHash);
+    expect(first?.evidence.evidenceHash).toBe(reread?.evidence.evidenceHash);
+    expect(first?.legacyBridge?.previousRequestHash).not.toBe(
+      reread?.legacyBridge?.previousRequestHash,
+    );
+    expect(first?.requestHash).not.toBe(changed?.requestHash);
   });
 
   it('rejects browser-owned paid flags without trusted provider evidence', async () => {
