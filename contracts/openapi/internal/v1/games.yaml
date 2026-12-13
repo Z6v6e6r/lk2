@@ -15,6 +15,8 @@ paths:
         canonical eligibility policy, and returns only trusted facts for the legacy projection.
         Payment confirmation is accepted only after Node-RED has verified the provider operation;
         it consumes the eligibility snapshot captured by the original seat reservation.
+        READ_PAID_JOIN_SETTLEMENT compares an existing Viva transaction with canonical evidence,
+        reservation and current participation. It performs no game command or provider operation.
       security:
         - LegacyLkBearer: []
           LegacyRosterIntegrationToken: []
@@ -33,7 +35,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/LegacyGameRosterCommandResult'
+                oneOf:
+                  - $ref: '#/components/schemas/LegacyGameRosterCommandResult'
+                  - $ref: '#/components/schemas/LegacyPaidJoinSettlementResult'
         '202':
           description: Canonical seat reservation committed and awaiting payment confirmation.
           headers:
@@ -181,6 +185,7 @@ components:
       oneOf:
         - $ref: '#/components/schemas/LegacyGameJoinCommand'
         - $ref: '#/components/schemas/LegacyGamePaymentConfirmationCommand'
+        - $ref: '#/components/schemas/LegacyPaidJoinSettlementReadCommand'
     LegacyGameJoinCommand:
       type: object
       additionalProperties: false
@@ -205,6 +210,57 @@ components:
           format: uuid
         evidence:
           $ref: '#/components/schemas/LegacyGamePaymentEvidence'
+    LegacyPaidJoinSettlementReadCommand:
+      type: object
+      additionalProperties: false
+      required: [command, clientId, exerciseId, bookingId, transactionId, amountMinor]
+      properties:
+        command:
+          type: string
+          const: READ_PAID_JOIN_SETTLEMENT
+        clientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        exerciseId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        bookingId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        transactionId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+    LegacyPaidJoinProviderIdentifier:
+      type: string
+      minLength: 1
+      maxLength: 200
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+    LegacyPaidJoinSettlementResult:
+      type: object
+      additionalProperties: false
+      required: [state, legacyGameId, clientId, exerciseId, bookingId, transactionId, amountMinor]
+      properties:
+        state:
+          type: string
+          enum: [PENDING, CONFIRMED]
+        legacyGameId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        clientId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        exerciseId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        bookingId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        transactionId:
+          $ref: '#/components/schemas/LegacyPaidJoinProviderIdentifier'
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        reservationId:
+          description: Present only for a confirmed settlement.
+          type: string
+          format: uuid
     LegacyGamePaymentEvidence:
       type: object
       additionalProperties: false

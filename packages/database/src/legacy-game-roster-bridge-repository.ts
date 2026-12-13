@@ -18,12 +18,14 @@ export interface LegacyGameRosterBridgeContext {
 
 export type ResolveLegacyGameRosterBridgeResult =
   | { readonly outcome: 'resolved'; readonly context: LegacyGameRosterBridgeContext }
+  | { readonly outcome: 'provider_tenant_mismatch' }
   | { readonly outcome: 'actor_not_linked' }
   | { readonly outcome: 'game_not_mapped' };
 
 export interface LegacyGameRosterBridgeRepository {
   resolve(input: {
     readonly tenantId: string;
+    readonly providerTenantKey: string;
     readonly issuer: string;
     readonly subject: string;
     readonly externalGameId: string;
@@ -63,6 +65,13 @@ export function createLegacyGameRosterBridgeRepository(
   return {
     resolve(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const provider = await queryOne<{ tenant_id: string }>(
+          client,
+          `select tenant_id from integration.identity_provider_bindings
+            where tenant_id=$1 and provider='VIVA' and provider_tenant_key=$2`,
+          [input.tenantId, input.providerTenantKey],
+        );
+        if (!provider) return { outcome: 'provider_tenant_mismatch' };
         const row = await queryOne<BridgeRow>(
           client,
           `select identity_map.user_id,

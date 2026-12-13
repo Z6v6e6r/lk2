@@ -122,6 +122,7 @@ describe('legacy game roster bridge routes', () => {
     expect(verifyIdentity).toHaveBeenCalledWith('Bearer signed-legacy-jwt');
     expect(resolveContext).toHaveBeenCalledWith({
       tenantId,
+      providerTenantKey: 'local-padel',
       issuer: 'https://kc.vivacrm.ru/realms/clients',
       subject: 'signed-subject',
       externalGameId: 'pay_legacy-game',
