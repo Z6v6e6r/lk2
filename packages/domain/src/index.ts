@@ -66,6 +66,7 @@ export interface ClientRoutingPlan {
     readonly allowedMediaHosts?: readonly string[];
     /** Server-owned capability: the client hands the provider profile phone back only when asked. */
     readonly providerPhoneSync?: boolean;
+    readonly providerPhotoSync?: boolean;
   };
 }
 

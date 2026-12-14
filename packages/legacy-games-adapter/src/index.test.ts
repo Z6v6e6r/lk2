@@ -983,3 +983,36 @@ describe('legacy games adapter', () => {
     expect(fetchImplementation).toHaveBeenCalledTimes(4);
   });
 });
+
+it('drops stale tournament station bindings and verifies the actual studio name', async () => {
+  const base = {
+    id: 'fixture',
+    name: 'Test',
+    locationName: 'Station',
+    maxPlayers: 8,
+    participantsCount: 2,
+    rawStatus: 'REGISTRATION',
+    startsAt: '2035-04-02T10:00:00Z',
+    endsAt: '2035-04-02T12:00:00Z',
+  };
+  const fetchImplementation = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json([{ ...base, studioId: 'studio', studioName: 'Station' }]))
+    .mockResolvedValueOnce(Response.json([{ ...base, studioId: 'studio' }]))
+    .mockResolvedValueOnce(Response.json([base]));
+  let now = Date.now();
+  const adapter = new LegacyTournamentSummaryAdapter({
+    fetchImplementation,
+    now: () => now,
+    freshTtlMs: 1000,
+  });
+  const [first] = await adapter.readDate('2035-04-02');
+  expect(adapter.readStationExternalId(first!.id, 'Station')).toBeTruthy();
+  now += 2000;
+  await adapter.readDate('2035-04-02');
+  expect(adapter.readStationExternalId(first!.id, 'Station')).toBeUndefined();
+  expect(adapter.readStationExternalId(first!.id)).toBeTruthy();
+  now += 2000;
+  await adapter.readDate('2035-04-02');
+  expect(adapter.readStationExternalId(first!.id)).toBeUndefined();
+});

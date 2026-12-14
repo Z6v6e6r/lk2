@@ -432,7 +432,7 @@ function normalizeExercise(value: unknown): VivaExerciseRecommendation | undefin
 }
 
 /** Strict server catalogue input: no implicit empty page, pagination or duration fallback. */
-function completeTrainingDay(
+export function completeTrainingDay(
   payload: unknown,
   date: string,
   padelDirectory: boolean,
@@ -712,7 +712,7 @@ export class VivaExerciseRecommendationSourceAdapter {
           complete &&
           (response.status !== 200 || response.redirected || response.url !== url.toString())
         )
-          throw new VivaExerciseSourceError(false);
+          throw new VivaExerciseSourceError(false, response.status);
         if (!response.ok) {
           throw new VivaExerciseSourceError(
             response.status === 408 || response.status === 429 || response.status >= 500,

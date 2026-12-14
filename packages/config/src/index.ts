@@ -829,6 +829,7 @@ const environmentSchema = z.object({
   VIVA_API_KEY: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
+  VIVA_DIRECT_READ_SCOPE: z.enum(['STANDARD', 'LOCAL_PADEL_WEB']).default('STANDARD'),
   VIVA_AUTH_BASE_URL: z.string().url().default('https://kc.vivacrm.ru'),
   VIVA_END_USER_API_URL: z.string().url().default('https://api.vivacrm.ru/end-user/api'),
   VIVA_AUTH_REALM: z.string().min(1).default('clients'),
@@ -1611,6 +1612,13 @@ export function loadConfig(
   }
   if (parsed.data.APP_ENV === 'production' && !parsed.data.TRUSTED_PROXY_CIDRS.trim()) {
     throw new Error('TRUSTED_PROXY_CIDRS is required in production');
+  }
+  if (
+    parsed.data.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB' &&
+    (parsed.data.CUP_IDENTITY_PROFILE_LINK_ENABLED ||
+      parsed.data.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED)
+  ) {
+    throw new Error('LOCAL_PADEL_WEB requires both CUP phone link and sync to remain disabled');
   }
   if (
     parsed.data.CUP_IDENTITY_PROFILE_LINK_ENABLED &&

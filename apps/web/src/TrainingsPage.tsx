@@ -56,7 +56,7 @@ function isExpiredCatalogCursor(error: Error | null): boolean {
   return (
     error !== null &&
     'code' in error &&
-    (error as Error & { readonly code?: string }).code === 'CATALOG_CURSOR_EXPIRED'
+    (error.code === 'CATALOG_CURSOR_EXPIRED' || error.code === 'CATALOG_CURSOR_INVALID')
   );
 }
 
@@ -233,7 +233,7 @@ export function TrainingsPage({
       refreshDepth.current = 0;
       let page = request.cursor
         ? await gateway.continueEventCatalog(request.cursor, query.limit, query.surface)
-        : await gateway.listEventCatalog(query);
+        : await gateway.listEventCatalog(query, request.signal);
       // Re-read already visible pages using only the new snapshot's cursors.
       const rows = [...page.items];
       for (let index = 1; index < depth && page.nextCursor; index++) {
@@ -673,7 +673,7 @@ export function TrainingsPage({
             ) : null}
           </div>
         ))}
-        {nextCursor ? (
+        {nextCursor && !cursorExpired ? (
           <button
             className="games-load-more"
             type="button"

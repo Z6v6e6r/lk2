@@ -311,6 +311,7 @@ export function registerAuthRoutes(
     tenantId: string,
     userId: string,
     platform: ClientPlatform,
+    tenantKey: string,
   ) => Promise<boolean>,
   runtimeCapabilities:
     | Partial<UserRuntimeCapabilities>
@@ -529,7 +530,12 @@ export function registerAuthRoutes(
       const target = new URL(redirectUrl);
       const directVivaAllowed =
         directVivaAccessAllowed &&
-        (await directVivaAccessAllowed(completion.user.tenantId, completion.user.id, 'web'));
+        (await directVivaAccessAllowed(
+          completion.user.tenantId,
+          completion.user.id,
+          'web',
+          tenantKey,
+        ));
       if (directVivaAllowed) {
         const fragment = new URLSearchParams(target.hash.replace(/^#/, ''));
         fragment.set('viva_handoff', completion.vivaHandoffCode);
@@ -568,7 +574,7 @@ export function registerAuthRoutes(
             : 'internal';
         if (
           !directVivaAccessAllowed ||
-          !(await directVivaAccessAllowed(tenantId, userId, platform))
+          !(await directVivaAccessAllowed(tenantId, userId, platform, tenantKey))
         ) {
           return sendApiError(
             request,

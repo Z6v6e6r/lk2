@@ -83,6 +83,35 @@ afterEach(async () => {
 });
 
 describe('profile photo media route', () => {
+  it.each(['POST', 'DELETE'] as const)(
+    'rejects stale clients attempting photo sync via %s in the scoped rollout',
+    async (method) => {
+      const app = await buildApp({
+        config: {
+          ...config,
+          VIVA_DIRECT_READ_ENABLED: true,
+          VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB',
+        },
+        pool: fakePool(),
+        logger: createLogger('profile-photo-media-route-test', 'silent'),
+      });
+      apps.push(app);
+      const response = await app.inject({
+        method,
+        url: '/user/api/v1/local-padel/profile/photo',
+        headers: {
+          authorization: `Bearer ${await token()}`,
+          'idempotency-key': 'profile-photo-client-sync-0001',
+          'x-profile-photo-grant': await profilePhotoGrant(),
+          ...(method === 'POST' ? { 'content-type': 'image/png' } : {}),
+        },
+        ...(method === 'POST' ? { payload: Buffer.from('unused') } : {}),
+      });
+      expect(response.statusCode).toBe(503);
+      expect(response.body).toContain('PROFILE_PHOTO_SYNC_DISABLED');
+    },
+  );
+
   it('normalizes an authenticated client-assisted upload to WebP and returns its stable URL', async () => {
     const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/${deliveryId}`;
     const reserveClientAssistedPhoto = vi
