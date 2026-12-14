@@ -308,6 +308,27 @@ function confirmedResult(
   return { teamA, teamB, sets };
 }
 
+export function discoveryAliases(id: string, exerciseKeys: readonly string[]) {
+  const exercise = exerciseKeys[0];
+  return {
+    gameKeys: [id, hash(`phub-local-public-clone-v1:game:${id}`)],
+    exerciseKeys: exercise
+      ? [
+          ...new Set(
+            [exercise, exercise.toLowerCase(), ...exerciseKeys].flatMap((value) => [
+              value,
+              hash(`phub-local-public-clone-v1:viva-exercise:${value}`),
+            ]),
+          ),
+        ]
+      : [],
+  };
+}
+
+export function discoveryCardId(tenantKey: string, id: string) {
+  return hash(`lk2:legacy-discovery:${tenantKey}:${id}`);
+}
+
 export function projectLegacyDiscovery(
   games: readonly GameRow[],
   results: readonly ResultRow[],
@@ -425,7 +446,7 @@ export function projectLegacyDiscovery(
     const rating = game.settings?.ratingGame === true;
     cards.push({
       card: {
-        id: hash(`lk2:legacy-discovery:${tenantKey}:${id}`),
+        id: discoveryCardId(tenantKey, id),
         title:
           displayText(game.metadata?.gameTitle) ?? (rating ? 'Рейтинговая игра' : 'Открытая игра'),
         startsAt,
@@ -442,17 +463,7 @@ export function projectLegacyDiscovery(
         participants: roster.names,
         result: finished ? confirmedResult(game, resultsByGame.get(id) ?? []) : null,
       },
-      gameKeys: [id, hash(`phub-local-public-clone-v1:game:${id}`)],
-      exerciseKeys: exercise
-        ? [
-            ...new Set(
-              [exercise, exercise.toLowerCase(), ...exerciseKeys].flatMap((value) => [
-                value,
-                hash(`phub-local-public-clone-v1:viva-exercise:${value}`),
-              ]),
-            ),
-          ]
-        : [],
+      ...discoveryAliases(id, exerciseKeys),
     });
   }
   return cards.sort(

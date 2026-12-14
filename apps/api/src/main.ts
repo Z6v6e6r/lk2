@@ -1,4 +1,7 @@
-import { createLegacyDiscoverySource } from '@phub/legacy-games-adapter';
+import {
+  createLegacyDiscoverySource,
+  createNodeRedDiscoverySource,
+} from '@phub/legacy-games-adapter';
 import {
   createLegacyDiscoveryRuntime,
   excludeCanonicalLegacyGames,
@@ -1247,17 +1250,20 @@ const monthlyPurchase = (() => {
 const organizerProfileLookup = createOrganizerProfileLookup(config, pool, redis);
 const legacyDiscovery =
   config.LK1_DISCOVERY_ENABLED &&
-  config.LK1_DISCOVERY_MONGO_URI &&
-  config.LK1_DISCOVERY_SOURCE_TENANT &&
   config.LK1_DISCOVERY_TARGET_TENANT &&
   config.LK1_DISCOVERY_STATIONS
     ? createLegacyDiscoveryRuntime({
         targetTenantKey: config.LK1_DISCOVERY_TARGET_TENANT,
-        source: createLegacyDiscoverySource(
-          config.LK1_DISCOVERY_MONGO_URI,
-          config.LK1_DISCOVERY_SOURCE_TENANT,
-          config.LK1_DISCOVERY_STATIONS,
-        ),
+        source: config.LK1_DISCOVERY_NODE_RED_APPROVALS
+          ? createNodeRedDiscoverySource(
+              config.LK1_DISCOVERY_NODE_RED_APPROVALS,
+              config.LK1_DISCOVERY_STATIONS,
+            )
+          : createLegacyDiscoverySource(
+              config.LK1_DISCOVERY_MONGO_URI!,
+              config.LK1_DISCOVERY_SOURCE_TENANT!,
+              config.LK1_DISCOVERY_STATIONS,
+            ),
         excludeCanonical: (tenantId, items) => excludeCanonicalLegacyGames(pool, tenantId, items),
         onRefreshFailure: (code) =>
           logger.warn(
