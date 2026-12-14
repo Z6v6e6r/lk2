@@ -230,6 +230,8 @@ describe('TrainingsPage', () => {
   });
 
   it('loads a 20 plus 1 catalog through the opaque continuation cursor', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2035-04-02T10:00:00Z'));
     const activities = Array.from({ length: 21 }, (_, index) =>
       training({
         id: `22222222-2222-4222-8222-${String(index + 1).padStart(12, '0')}`,
@@ -258,9 +260,26 @@ describe('TrainingsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать ещё' }));
 
-    await waitFor(() => expect(api.continueEventCatalog).toHaveBeenCalledWith('opaque-page-2', 20));
+    await waitFor(() =>
+      expect(api.continueEventCatalog).toHaveBeenCalledWith('opaque-page-2', 20, 'TRAININGS'),
+    );
     expect(await screen.findByText('Тренировка 21')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Показать ещё' })).not.toBeInTheDocument();
+
+    vi.mocked(api.listEventCatalog).mockResolvedValueOnce({
+      ...firstPage,
+      nextCursor: 'fresh-page-2',
+    });
+    vi.mocked(api.continueEventCatalog).mockResolvedValueOnce(
+      catalogPage([catalogItem(training({ id: 'replaced', title: 'Новая вторая страница' }))]),
+    );
+    vi.setSystemTime(new Date('2035-04-02T10:05:01Z'));
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(await screen.findByText('Новая вторая страница')).toBeVisible();
+    expect(screen.queryByText('Тренировка 21')).toBeNull();
+    expect(api.continueEventCatalog).toHaveBeenLastCalledWith('fresh-page-2', 20, 'TRAININGS');
   });
 
   it.each([
@@ -341,4 +360,48 @@ it('navigates past the first week even when the current week is empty', async ()
   const dates = vi.mocked(api.listEventCatalog).mock.calls.map(([q]) => q.localDates);
   expect(dates[1]).toHaveLength(7);
   expect(Date.parse(dates[1]![0]!) - Date.parse(dates[0]![0]!)).toBe(7 * 86400000);
+});
+
+it('refreshes an open directory across Moscow midnight, removing cancelled and started classes and showing added and moved classes', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2035-04-01T20:58:00Z'));
+  const api = gateway(
+    catalogPage([
+      catalogItem(training({ title: 'Отменяемая' })),
+      catalogItem(
+        training({
+          title: 'Уже началась',
+          id: 'old',
+          startsAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      ),
+      catalogItem(training({ id: 'moved', title: 'Прежнее время' })),
+    ]),
+  );
+  await act(() => {
+    render(<TrainingsPage gateway={api} />);
+  });
+  expect(screen.getByText('Отменяемая')).toBeVisible();
+  expect(screen.queryByText('Уже началась')).toBeNull();
+  vi.mocked(api.listEventCatalog).mockResolvedValue(
+    catalogPage([
+      catalogItem(training({ id: 'new', title: 'Новая группа' })),
+      catalogItem(
+        training({
+          id: 'moved',
+          title: 'Новое время',
+          startsAt: '2035-04-01T23:00:00Z',
+          endsAt: '2035-04-02T00:00:00Z',
+        }),
+      ),
+    ]),
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+  });
+  expect(screen.queryByText('Отменяемая')).toBeNull();
+  expect(screen.queryByText('Прежнее время')).toBeNull();
+  expect(screen.getByText('Новая группа')).toBeVisible();
+  expect(screen.getByText('Новое время')).toBeVisible();
+  expect(vi.mocked(api.listEventCatalog).mock.lastCall?.[0].localDates[0]).toBe('2035-04-02');
 });

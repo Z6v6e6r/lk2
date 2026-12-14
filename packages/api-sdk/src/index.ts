@@ -2088,7 +2088,7 @@ export class PadlHubApiClient {
     }
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 
@@ -2096,7 +2096,7 @@ export class PadlHubApiClient {
     const params = new URLSearchParams({ cursor, limit: String(limit) });
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 

@@ -569,7 +569,11 @@ export interface AuthGateway {
   ) => Promise<{ readonly accepted: boolean }>;
   readonly listTrainingSchedule: () => Promise<TrainingSchedulePage>;
   readonly listEventCatalog: (query: EventCatalogQuery) => Promise<EventCatalogPage>;
-  readonly continueEventCatalog: (cursor: string, limit?: number) => Promise<EventCatalogPage>;
+  readonly continueEventCatalog: (
+    cursor: string,
+    limit?: number,
+    surface?: EventCatalogQuery['surface'],
+  ) => Promise<EventCatalogPage>;
   readonly getHomeBase: () => Promise<HomeBase>;
   readonly getHomeDashboard: () => Promise<HomeDashboard>;
   readonly getPublicGiftCertificateCatalog: () => Promise<PublicGiftCertificateCatalog>;
@@ -2719,15 +2723,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listEventCatalog(query) {
-      if (nativeClient)
-        return query.surface === 'TRAININGS'
-          ? client.listTrainingCatalogue(query)
-          : nativeUnavailable();
-      return loadClientAssistedEventCatalog(query);
+      if (query.surface === 'TRAININGS') return client.listTrainingCatalogue(query);
+      return nativeClient ? nativeUnavailable() : loadClientAssistedEventCatalog(query);
     },
 
-    continueEventCatalog(cursor, limit) {
-      return nativeClient
+    continueEventCatalog(cursor, limit, surface) {
+      return nativeClient || surface === 'TRAININGS'
         ? client.continueTrainingCatalogue(cursor, limit)
         : client.continueEventCatalog(cursor, limit);
     },

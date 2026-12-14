@@ -339,6 +339,39 @@ describe('server complete training day', () => {
       setup([{ ...coach, isPublished: 'true' }]).adapter.readCompleteTrainingDate(input()),
     ).rejects.toThrow();
   });
+  it('uses the server city filter and includes only the verified trial direction in the directory', async () => {
+    const trial = {
+      ...exercise,
+      type: { id: 1755, name: 'Пробная групповая' },
+      direction: { id: 4971, name: 'Пробная групповая тренировка' },
+    };
+    const { adapter, fetchImplementation } = setup([
+      trial,
+      { ...trial, id: 'other', direction: { id: 999, name: 'Пробная групповая тренировка' } },
+      { ...trial, id: 'canceled', canceled: true },
+    ]);
+    expect(await adapter.readCompleteTrainingDate(input())).toHaveLength(0);
+    expect(
+      await adapter.readCompleteTrainingDate({ ...input(), directoryRegion: 'spb' }),
+    ).toHaveLength(1);
+    expect((fetchImplementation.mock.calls[1]?.[0] as URL).searchParams.get('city')).toBe(
+      'Санкт-Петербург',
+    );
+  });
+  it('isolates unavailable city reads from the other city and the original LEVEL reader', async () => {
+    const { adapter, fetchImplementation } = setup([exercise]);
+    const read = () => adapter.readCompleteTrainingDate({ ...input(), directoryRegion: 'spb' });
+    for (let i = 0; i < 3; i++) {
+      fetchImplementation.mockRejectedValueOnce(new Error('offline'));
+      await expect(read()).rejects.toThrow();
+    }
+    await expect(
+      adapter.readCompleteTrainingDate({ ...input(), directoryRegion: 'default' }),
+    ).resolves.toHaveLength(1);
+    await expect(adapter.readCompleteTrainingDate(input())).resolves.toHaveLength(1);
+    await expect(read()).rejects.toThrow('CIRCUIT_OPEN');
+    expect(fetchImplementation).toHaveBeenCalledTimes(5);
+  });
   it('rejects redirects, wrong response path and non-200 success', async () => {
     await expect(
       setup([], 200, 'https://other.example.test/exercises').adapter.readCompleteTrainingDate(

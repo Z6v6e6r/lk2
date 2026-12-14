@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { TournamentDirectoryPage } from './TournamentDirectoryPage.js';
 import { tournamentDetailRange, readTournamentDirectory } from './tournament-detail-range.js';
@@ -61,4 +61,49 @@ it('reads 268 events across 16 days with a dense day, overlap and a transient fa
   expect(items).toHaveLength(268);
   expect(items.at(-1)?.startsAt).toBe('2026-12-27');
   expect(list).toHaveBeenCalledTimes(7);
+});
+
+it('keeps full tournaments, expires started cards and removes withdrawn events on refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    const item = {
+      id: 'sample',
+      title: 'Тестовый турнир',
+      format: 'Мексикано',
+      startsAt: new Date(Date.now() + 60_000).toISOString(),
+      endsAt: new Date(Date.now() + 600_000).toISOString(),
+      venue: 'Станция',
+      trainerName: null,
+      organizer: null,
+      levelRange: null,
+      status: 'FULL' as const,
+      capacity: { total: 4, registered: 4, open: 0, waitlist: 0 },
+      route: '/tournaments',
+    };
+    const list = vi
+      .fn<NonNullable<AuthGateway['listPublicTournamentSummaries']>>()
+      .mockResolvedValueOnce({
+        items: [item, { ...item, id: 'withdrawn', title: 'Отозванный', startsAt: item.endsAt }],
+      })
+      .mockResolvedValue({
+        items: [{ ...item, id: 'new', title: 'Новый турнир', startsAt: item.endsAt }],
+      });
+    await act(() => {
+      render(<TournamentDirectoryPage gateway={{ listPublicTournamentSummaries: list }} />);
+    });
+    expect(screen.getByText('Тестовый турнир')).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.queryByText('Тестовый турнир')).toBeNull();
+    expect(screen.getByText('Отозванный')).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(240_000);
+    });
+    expect(screen.queryByText('Отозванный')).toBeNull();
+    expect(screen.getByText('Новый турнир')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

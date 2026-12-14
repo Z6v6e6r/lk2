@@ -432,7 +432,11 @@ function normalizeExercise(value: unknown): VivaExerciseRecommendation | undefin
 }
 
 /** Strict server catalogue input: no implicit empty page, pagination or duration fallback. */
-function completeTrainingDay(payload: unknown, date: string): readonly unknown[] {
+function completeTrainingDay(
+  payload: unknown,
+  date: string,
+  padelDirectory: boolean,
+): readonly unknown[] {
   if (!Array.isArray(payload) || payload.length > 500) throw new VivaExerciseSourceError(false);
   const seen = new Set<string>();
   return payload.filter((value: unknown) => {
@@ -482,7 +486,12 @@ function completeTrainingDay(payload: unknown, date: string): readonly unknown[]
     const activity = normalizeExercise(item);
     if (!activity) throw new VivaExerciseSourceError(false);
     // The viewer's published timetable includes directions beyond the recommendation shortlist.
-    return type.id === '605' || type.id === '847' || isGroupTrainingCatalogActivity(activity);
+    return (
+      type.id === '605' ||
+      type.id === '847' ||
+      (padelDirectory && type.id === '1755' && direction.id === '4971') ||
+      isGroupTrainingCatalogActivity(activity)
+    );
   });
 }
 
@@ -562,8 +571,11 @@ export class VivaExerciseRecommendationSourceAdapter {
     string,
     { readonly source: VivaTrainerAvatarSource; readonly fetchedAt: number }
   >();
-  private consecutiveFailures = 0;
-  private circuitOpenedAt: number | undefined;
+  private readonly circuits = {
+    legacy: { failures: 0, openedAt: undefined as number | undefined },
+    default: { failures: 0, openedAt: undefined as number | undefined },
+    spb: { failures: 0, openedAt: undefined as number | undefined },
+  };
 
   public constructor(private readonly options: VivaExerciseRecommendationSourceOptions) {
     this.fetchImplementation = options.fetchImplementation ?? fetch;
@@ -635,6 +647,7 @@ export class VivaExerciseRecommendationSourceAdapter {
   /** Server-only complete TRAININGS read; legacy recommendation normalization stays unchanged. */
   public readCompleteTrainingDate(input: {
     readonly date: string;
+    readonly directoryRegion?: 'default' | 'spb';
     readonly accessToken: string;
     readonly correlationId: string;
     readonly signal: AbortSignal;
@@ -645,6 +658,7 @@ export class VivaExerciseRecommendationSourceAdapter {
   private async readDateInternal(
     input: {
       readonly date: string;
+      readonly directoryRegion?: 'default' | 'spb';
       readonly accessToken: string;
       readonly correlationId: string;
       readonly signal?: AbortSignal;
@@ -661,9 +675,10 @@ export class VivaExerciseRecommendationSourceAdapter {
       return [];
     }
     const now = this.now();
+    const circuit = this.circuits[input.directoryRegion ?? 'legacy'];
     if (
-      this.circuitOpenedAt !== undefined &&
-      now - this.circuitOpenedAt < (this.options.circuitResetMs ?? 30_000)
+      circuit.openedAt !== undefined &&
+      now - circuit.openedAt < (this.options.circuitResetMs ?? 30_000)
     ) {
       this.emit({ outcome: 'circuit_open', attempt: 0, durationMs: 0 });
       throw new Error('VIVA_EXERCISE_RECOMMENDATION_CIRCUIT_OPEN');
@@ -674,6 +689,8 @@ export class VivaExerciseRecommendationSourceAdapter {
       baseUrl.toString().endsWith('/') ? baseUrl : new URL(`${baseUrl.toString()}/`),
     );
     url.searchParams.set('date', input.date);
+    if (complete && input.directoryRegion === 'spb')
+      url.searchParams.set('city', 'Санкт-Петербург');
     const attempts = Math.max(1, Math.min(3, this.options.maxAttempts ?? 2));
     const startedAt = this.now();
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -706,7 +723,9 @@ export class VivaExerciseRecommendationSourceAdapter {
         if (bytes.byteLength > 5 * 1_024 * 1_024) throw new VivaExerciseSourceError(false);
         const payload = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
         const items = normalizeVivaExerciseRecommendationPayload(
-          complete ? completeTrainingDay(payload, input.date) : payload,
+          complete
+            ? completeTrainingDay(payload, input.date, input.directoryRegion !== undefined)
+            : payload,
           {
             onStationExternalId: (activityId, externalId) => {
               this.stationSources.delete(activityId);
@@ -722,17 +741,17 @@ export class VivaExerciseRecommendationSourceAdapter {
               this.registerTrainerAvatarSource(activityId, source),
           },
         );
-        this.consecutiveFailures = 0;
-        this.circuitOpenedAt = undefined;
+        circuit.failures = 0;
+        circuit.openedAt = undefined;
         this.emit({ outcome: 'success', attempt, durationMs: this.now() - startedAt });
         return items;
       } catch (error) {
         const sourceError =
           error instanceof VivaExerciseSourceError ? error : new VivaExerciseSourceError(true);
         if (!sourceError.retryable || attempt === attempts) {
-          this.consecutiveFailures += 1;
-          if (this.consecutiveFailures >= (this.options.circuitFailureThreshold ?? 3)) {
-            this.circuitOpenedAt = now;
+          circuit.failures += 1;
+          if (circuit.failures >= (this.options.circuitFailureThreshold ?? 3)) {
+            circuit.openedAt = now;
           }
           this.emit({
             outcome: 'failure',

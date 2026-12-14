@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useScheduleClock } from './useScheduleClock.js';
+import { useEffect, useState } from 'react';
 import type { PublicTournamentSummary } from '@phub/api-sdk';
 import type { AuthGateway } from './auth-gateway.js';
 import { TournamentSummaryCard } from './TournamentSummaryCard.js';
@@ -9,8 +10,8 @@ export function TournamentDirectoryPage({
 }: {
   gateway: Pick<AuthGateway, 'listPublicTournamentSummaries'>;
 }) {
-  const range = useMemo(() => tournamentDetailRange(), []),
-    [items, setItems] = useState<readonly PublicTournamentSummary[] | null>(null),
+  const clock = useScheduleClock(false);
+  const [items, setItems] = useState<readonly PublicTournamentSummary[] | null>(null),
     [error, setError] = useState(false),
     [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -22,7 +23,7 @@ export function TournamentDirectoryPage({
       };
     }
     const controller = new AbortController();
-    void readTournamentDirectory(list, range, controller.signal).then(
+    void readTournamentDirectory(list, tournamentDetailRange(), controller.signal).then(
       (page) => {
         if (current) {
           setItems(page);
@@ -41,7 +42,12 @@ export function TournamentDirectoryPage({
       current = false;
       controller.abort();
     };
-  }, [gateway, range, attempt]);
+  }, [gateway, clock.revision, attempt]);
+  const upcoming = items?.filter(
+    (item) =>
+      (item.status === 'REGISTRATION' || item.status === 'FULL') &&
+      Date.parse(item.startsAt) > clock.now,
+  );
   return (
     <main className="games-page">
       <header>
@@ -63,12 +69,12 @@ export function TournamentDirectoryPage({
             Повторить
           </button>
         </p>
-      ) : items === null ? (
+      ) : upcoming === undefined ? (
         <p role="status">Загружаем турниры…</p>
-      ) : items.length === 0 ? (
+      ) : upcoming.length === 0 ? (
         <p>В выбранные дни турниров пока нет.</p>
       ) : (
-        items.map((item) => (
+        upcoming.map((item) => (
           <TournamentSummaryCard
             key={item.id}
             tournament={{ ...item, route: `/tournaments?event=${encodeURIComponent(item.id)}` }}
