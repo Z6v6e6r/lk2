@@ -142,20 +142,21 @@ export function createLegacyGameRosterBridgeRepository(
             (select count(*) from games.seat_reservations where tenant_id=$1 and game_id=$2 and state='ACTIVE' and expires_at>statement_timestamp() and user_id<>$3)
             >=g.capacity as "full"
           from games.games g left join lateral (
-          select r.id,r.expires_at,(s.snapshot->>'offer'='true' and not(s.snapshot ? 'dispatch')) as offer,
-            (r.expires_at<=clock_timestamp() or r.state<>'ACTIVE' or s.snapshot ? 'reconciliation') as review,
-            s.snapshot->'dispatch' ? 'visit' and coalesce(s.snapshot#>>'{checkout,hub,count}','1')<>'0' as requires_visit,
-            s.snapshot#>>'{checkout,hub,tenantKey}' as hub_tenant,s.snapshot->'checkout'->>'bookingId' as booking_id,
-            s.snapshot->'checkout'->>'operationId' as operation_id,s.snapshot->'checkout'->>'operationType' as operation_type
+          select r.id,r.expires_at,(binding.value->>'offer'='true' and not(binding.value ? 'dispatch')) as offer,
+            (r.expires_at<=clock_timestamp() or r.state<>'ACTIVE' or binding.value ? 'reconciliation') as review,
+            binding.value->'dispatch' ? 'visit' and coalesce(binding.value#>>'{checkout,hub,count}','1')<>'0' as requires_visit,
+            binding.value#>>'{checkout,hub,tenantKey}' as hub_tenant,binding.value->'checkout'->>'bookingId' as booking_id,
+            binding.value->'checkout'->>'operationId' as operation_id,binding.value->'checkout'->>'operationType' as operation_type
           from games.seat_reservations r join eligibility.payment_snapshots s on s.tenant_id=r.tenant_id
             and s.activity_type='GAME' and s.activity_id=r.game_id and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
+          cross join lateral (select s.snapshot || r.lk1_checkout as value) binding
           where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3
-            and (($5::uuid is not null and r.id=$5 and s.snapshot ? 'checkout') or ($5 is null and ((r.state='ACTIVE' and r.expires_at>clock_timestamp() and r.payment_state='REQUIRES_ACTION'
-              and (s.snapshot ? 'dispatch' or s.snapshot->>'offer'='true'))
-             or (r.state in ('ACTIVE','EXPIRED','CANCELLED') and s.snapshot ? 'dispatch'
-              and coalesce(s.snapshot->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN')))))
-            and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
-            and s.snapshot->>'clientId'=$4 order by r.created_at desc limit 1) current_seat on true where g.tenant_id=$1 and g.id=$2`,
+            and (($5::uuid is not null and r.id=$5 and binding.value ? 'checkout') or ($5 is null and ((r.state='ACTIVE' and r.expires_at>clock_timestamp() and r.payment_state='REQUIRES_ACTION'
+              and (binding.value ? 'dispatch' or binding.value->>'offer'='true'))
+             or (r.state in ('ACTIVE','EXPIRED','CANCELLED') and binding.value ? 'dispatch'
+              and coalesce(binding.value->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN')))))
+            and binding.value->>'owner'='LK1_SPLIT' and binding.value->>'reservationId'=r.id::text
+            and binding.value->>'clientId'=$4 order by r.created_at desc limit 1) current_seat on true where g.tenant_id=$1 and g.id=$2`,
         [
           input.tenantId,
           input.gameId,
@@ -221,9 +222,9 @@ export function createLegacyGameRosterBridgeRepository(
             and e.last_synced_at is not null and e.sync_error_code is null and e.external_id in ($5,$6)
           where r.tenant_id=$1 and r.game_id=$2 and r.id=$3 and r.user_id=$4
             and g.lifecycle_state='SCHEDULED' and g.payment_mode='SPLIT'
-            and ((r.state='ACTIVE' and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()) or ($8::boolean and r.state in ('ACTIVE','EXPIRED') and s.snapshot ? 'dispatch'))
+            and ((r.state='ACTIVE' and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()) or ($8::boolean and r.state in ('ACTIVE','EXPIRED') and (s.snapshot || r.lk1_checkout) ? 'dispatch'))
             and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
-            and s.snapshot->>'clientId'=$7 for update of g,r,s`,
+            and s.snapshot->>'clientId'=$7 for update of g,r`,
           [
             input.tenantId,
             input.gameId,
@@ -245,26 +246,33 @@ export function createLegacyGameRosterBridgeRepository(
               ...(input.visit ? { visit: input.visit } : {}),
             };
         const updated = await client.query(
-          `update eligibility.payment_snapshots
-           set snapshot=snapshot || $3::jsonb where tenant_id=$1 and operation_id=$2
-           and ($4::boolean or (snapshot->>'expiresAt')::timestamptz>clock_timestamp())
-           and coalesce(snapshot->>'reconciliation','REQUIRED')='REQUIRED'
-           and (not (snapshot ? 'checkout') or ($4::boolean and snapshot @> $3::jsonb))
+          `update games.seat_reservations r
+           set lk1_checkout=r.lk1_checkout || $3::jsonb
+           from eligibility.payment_snapshots s
+           where s.tenant_id=$1 and s.operation_id=$2 and r.id=$9 and r.tenant_id=s.tenant_id
+           and r.game_id=$8 and r.user_id=$7 and r.eligibility_decision_id=s.decision_id
+           and s.snapshot->>'reservationId'=r.id::text
+           and ($4::boolean or ((s.snapshot || r.lk1_checkout)->>'expiresAt')::timestamptz>clock_timestamp())
+           and coalesce((s.snapshot || r.lk1_checkout)->>'reconciliation','REQUIRED')='REQUIRED'
+           and (not ((s.snapshot || r.lk1_checkout) ? 'checkout') or ($4::boolean and (s.snapshot || r.lk1_checkout)->'checkout' = $3::jsonb->'checkout'))
            and not exists (
              select 1 from eligibility.payment_snapshots previous
              where previous.tenant_id=$1 and previous.player_id=$7 and previous.activity_id=$8
                and previous.activity_type='GAME' and previous.operation_id<>$2
                and previous.snapshot->>'owner'='LK1_SPLIT'
-               and previous.snapshot ? 'dispatch'
-               and coalesce(previous.snapshot->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN')
-               and exists (select 1 from games.seat_reservations prior where prior.tenant_id=previous.tenant_id
-                 and prior.id::text=previous.snapshot->>'reservationId' and prior.state in ('ACTIVE','EXPIRED'))
+               and exists (
+                 select 1 from games.seat_reservations prior
+                 where prior.tenant_id=previous.tenant_id and prior.game_id=$8 and prior.user_id=$7
+                   and prior.id::text=previous.snapshot->>'reservationId'
+                   and prior.state in ('ACTIVE','EXPIRED','CANCELLED')
+                   and (previous.snapshot || prior.lk1_checkout) ? 'dispatch'
+                     and coalesce((previous.snapshot || prior.lk1_checkout)->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN'))
            )
-           and case when $4::boolean then snapshot->'dispatch'->>'paymentRef'=$5
-             and ( $3::jsonb->'checkout'->>'operationType'<>'SUBSCRIPTION_BOOKING' or snapshot->'dispatch' ? 'visit')
-             and (not (snapshot->'dispatch' ? 'visit') or $3::jsonb->'checkout'->>'operationType'='SUBSCRIPTION_BOOKING'
+           and case when $4::boolean then (s.snapshot || r.lk1_checkout)->'dispatch'->>'paymentRef'=$5
+             and ( $3::jsonb->'checkout'->>'operationType'<>'SUBSCRIPTION_BOOKING' or (s.snapshot || r.lk1_checkout)->'dispatch' ? 'visit')
+             and (not ((s.snapshot || r.lk1_checkout)->'dispatch' ? 'visit') or $3::jsonb->'checkout'->>'operationType'='SUBSCRIPTION_BOOKING'
                  or $3::jsonb->'checkout' ? 'hub')
-             and snapshot->'dispatch'->>'exerciseId'=$6 else not (snapshot ? 'dispatch') end`,
+             and (s.snapshot || r.lk1_checkout)->'dispatch'->>'exerciseId'=$6 else not ((s.snapshot || r.lk1_checkout) ? 'dispatch') end`,
           [
             input.tenantId,
             row.operation_id,
@@ -274,6 +282,7 @@ export function createLegacyGameRosterBridgeRepository(
             input.exerciseId,
             input.actorUserId,
             input.gameId,
+            input.reservationId,
           ],
         );
         return updated.rowCount === 1 ? new Date(row.expires_at).toISOString() : null;
