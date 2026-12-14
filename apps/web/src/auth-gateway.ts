@@ -568,7 +568,10 @@ export interface AuthGateway {
     kind: 'IMPRESSION' | 'CLICK',
   ) => Promise<{ readonly accepted: boolean }>;
   readonly listTrainingSchedule: () => Promise<TrainingSchedulePage>;
-  readonly listEventCatalog: (query: EventCatalogQuery) => Promise<EventCatalogPage>;
+  readonly listEventCatalog: (
+    query: EventCatalogQuery,
+    signal?: AbortSignal,
+  ) => Promise<EventCatalogPage>;
   readonly continueEventCatalog: (
     cursor: string,
     limit?: number,
@@ -2099,6 +2102,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   async function executeScheduleCommands(
     job: BookingScreenReadJob,
     commands: readonly BookingScreenScheduleReadCommand[],
+    signal?: AbortSignal,
   ): Promise<void> {
     const generation = principalGeneration;
     const userId = currentUserId;
@@ -2110,12 +2114,18 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         nextIndex += 1;
         if (!command) return;
         try {
+          if (signal?.aborted || generation !== principalGeneration || userId !== currentUserId)
+            return;
           const payload = await clientTransport.executeClientAssistedScheduleRead({
             operation: command.operation,
             date: command.date,
+            ...(command.directoryRegion ? { directoryRegion: command.directoryRegion } : {}),
           });
+          if (signal?.aborted || generation !== principalGeneration || userId !== currentUserId)
+            return;
           await client.submitBookingScreenReadResult(job.jobId, command.commandId, payload);
         } catch (error) {
+          if (signal?.aborted) return;
           handleDirectVivaError(error, generation, userId);
           // Completion reports PARTIAL and still returns eligible local games.
         }
@@ -2213,14 +2223,53 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
   async function loadClientAssistedEventCatalog(
     query: EventCatalogQuery,
+    signal?: AbortSignal,
   ): Promise<EventCatalogPage> {
-    const job = await client.startEventCatalogReadJob(query);
+    const generation = principalGeneration;
+    const directory =
+      query.surface === 'TRAININGS' &&
+      options.tenantKey === 'local-padel' &&
+      query.localDates.length <= 7;
+    if (directory) {
+      const plan = await loadRoutingPlan();
+      if (
+        generation !== principalGeneration ||
+        plan.mode !== 'MIXED_END_USER_READS' ||
+        !plan.directViva
+      )
+        throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+    }
+    signal?.throwIfAborted();
+    const job = await client.startEventCatalogReadJob(query, directory ? 2 : undefined);
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>
         command.operation === 'schedule.read',
     );
-    await executeScheduleCommands(job, commands);
+    if (
+      directory &&
+      (commands.length !== query.localDates.length * 2 ||
+        job.screen !== 'EVENT_CATALOG' ||
+        job.commands.length !== commands.length ||
+        !Number.isInteger(job.concurrency) ||
+        job.concurrency < 1 ||
+        job.concurrency > 3 ||
+        !(Date.parse(job.expiresAt) > Date.now()) ||
+        new Set(commands.map((c) => c.commandId)).size !== commands.length ||
+        !query.localDates.every((date) =>
+          ['default', 'spb'].every((region) =>
+            commands.some((c) => c.date === date && c.directoryRegion === region),
+          ),
+        ))
+    )
+      throw new Error('BOOKING_SCREEN_READ_JOB_MISMATCH');
+    await executeScheduleCommands(job, commands, signal);
+    signal?.throwIfAborted();
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
     const completion = await client.completeBookingScreenReadJob(job.jobId, query.limit);
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
+    if (directory && completion.completedCommands === 0)
+      throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
     if (completion.screen !== 'EVENT_CATALOG') {
       throw new Error('BOOKING_SCREEN_READ_JOB_MISMATCH');
     }
@@ -2722,13 +2771,22 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return request;
     },
 
-    listEventCatalog(query) {
-      if (query.surface === 'TRAININGS') return client.listTrainingCatalogue(query);
-      return nativeClient ? nativeUnavailable() : loadClientAssistedEventCatalog(query);
+    listEventCatalog(query, signal) {
+      if (
+        nativeClient ||
+        (query.surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
+      )
+        return query.surface === 'TRAININGS'
+          ? client.listTrainingCatalogue(query)
+          : nativeUnavailable();
+      return loadClientAssistedEventCatalog(query, signal);
     },
 
     continueEventCatalog(cursor, limit, surface) {
-      return nativeClient || surface === 'TRAININGS'
+      return nativeClient ||
+        (surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
         ? client.continueTrainingCatalogue(cursor, limit)
         : client.continueEventCatalog(cursor, limit);
     },

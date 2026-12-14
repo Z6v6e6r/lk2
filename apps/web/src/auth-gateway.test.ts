@@ -3980,9 +3980,12 @@ describe('CANCEL invocation survives session transitions without acquiring new a
   );
 });
 
-it.each(['android', 'web'] as const)(
+it.each([
+  ['android', 'local-padel'],
+  ['web', 'other-tenant'],
+] as const)(
   '%s training catalogue stays on the server route and does not open browser provider read jobs',
-  async (platform) => {
+  async (platform, tenantKey) => {
     const session = profilePhotoSession();
     const calls: string[] = [];
     const fetchImplementation = vi.fn<typeof fetch>((input) => {
@@ -3995,7 +3998,7 @@ it.each(['android', 'web'] as const)(
     });
     const gateway = createBrowserAuthGateway({
       baseUrl: 'https://lk2.padlhub.su',
-      tenantKey: 'local-padel',
+      tenantKey,
       platform,
       nativeSessionTransport: platform === 'android',
       appVersion: 'test',
@@ -4218,4 +4221,122 @@ describe('Android profile provider observation (ADR 0023)', () => {
     releases[1]?.();
     await expect(next).resolves.toEqual(secondProviderProfile);
   });
+});
+
+it.each([
+  'off',
+  'ready',
+  'mismatch',
+  'invalidOrigin',
+  'abort',
+  'retry401',
+  'oldApi',
+  'expired',
+  'rateLimited',
+] as const)('uses only enabled viewer-bound training jobs on Web (%s)', async (mode) => {
+  const calls: string[] = [];
+  const controller = new AbortController();
+  let attempts = 0;
+  const success = mode === 'ready' || mode === 'retry401';
+  const date = '2035-04-02';
+  const jobId = '10000000-0000-4000-8000-000000000001';
+  const plan = profilePhotoRoutingPlan(Date.now(), '125');
+  if (mode === 'off') plan.mode = 'PADLHUB_ONLY';
+  if (mode !== 'invalidOrigin') plan.directViva.apiBaseUrl = 'https://api.vivacrm.ru/end-user/api';
+  const fetchImplementation = vi.fn<typeof fetch>((input, init) => {
+    const url = requestUrl(input);
+    calls.push(url);
+    const ok = (body: unknown) => Promise.resolve(Response.json(body));
+    if (url.endsWith('/auth/session/refresh')) return ok(profilePhotoSession());
+    if (url.endsWith('/routing-plan')) return ok(plan);
+    if (url.endsWith('/auth/viva/access'))
+      return ok({ accessToken: 'synthetic-delegation', expiresAt: '2099-07-11T12:05:00.000Z' });
+    if (url.endsWith('/booking-screen-read-jobs')) {
+      expect(JSON.parse(init?.body as string)).toMatchObject({ trainingDirectoryVersion: 2 });
+      if (mode === 'abort') controller.abort();
+      if (mode === 'oldApi') return Promise.resolve(new Response(null, { status: 400 }));
+      return ok({
+        jobId,
+        screen: 'EVENT_CATALOG',
+        concurrency: 2,
+        expiresAt: mode === 'expired' ? '2000-01-01T00:00:00Z' : '2099-07-11T12:05:00.000Z',
+        commands: ['default', mode === 'mismatch' ? 'default' : 'spb'].map(
+          (directoryRegion, i) => ({
+            commandId: jobId.slice(0, -1) + String(i + 2),
+            operation: 'schedule.read',
+            directoryRegion,
+            date,
+          }),
+        ),
+      });
+    }
+    if (url.startsWith('https://api.vivacrm.ru/')) {
+      expect(init?.redirect).toBe('error');
+      expect(init?.credentials).toBe('omit');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-delegation');
+      attempts++;
+      if (mode === 'retry401' && attempts === 1)
+        return Promise.resolve(new Response(null, { status: 401 }));
+      if (mode === 'rateLimited') return Promise.resolve(new Response(null, { status: 429 }));
+      return ok([]);
+    }
+    if (url.includes('/results/')) return ok({ accepted: true, itemCount: 0 });
+    if (url.endsWith('/complete'))
+      return ok({
+        screen: 'EVENT_CATALOG',
+        completedCommands: success ? 2 : 0,
+        catalog: { state: 'READY', items: [], nextCursor: null },
+      });
+    if (url.includes('/event-catalog?')) return ok({ state: 'READY', items: [], nextCursor: null });
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  const gateway = createBrowserAuthGateway({
+    baseUrl: 'https://lk2.padlhub.su',
+    tenantKey: 'local-padel',
+    platform: 'web',
+    appVersion: 'test',
+    fetchImplementation,
+  });
+  await gateway.restoreSession();
+  const request = gateway.listEventCatalog(
+    {
+      surface: 'TRAININGS',
+      localDates: [date],
+      kinds: ['GROUP_TRAINING'],
+      availability: 'INCLUDE_FULL',
+      limit: 20,
+    },
+    controller.signal,
+  );
+  if (success) {
+    await expect(request).resolves.toMatchObject({ state: 'READY' });
+    expect(calls.filter((u) => u.endsWith('/auth/viva/access'))).toHaveLength(
+      mode === 'retry401' ? 2 : 1,
+    );
+    expect(attempts).toBe(mode === 'retry401' ? 3 : 2);
+    expect(
+      calls
+        .filter((u) => u.includes('/exercises?'))
+        .slice(0, 2)
+        .map((u) => new URL(u).searchParams.get('city')),
+    ).toEqual([null, 'Санкт-Петербург']);
+    expect(calls.filter((u) => u.includes('/results/'))).toHaveLength(2);
+    await gateway.continueEventCatalog(jobId, 20, 'TRAININGS');
+    expect(calls.at(-1)).toContain('/user/api/v2/local-padel/event-catalog?');
+  } else {
+    await expect(request).rejects.toThrow();
+    if (mode === 'rateLimited') {
+      expect(attempts).toBe(2);
+      expect(calls.some((u) => u.includes('/results/'))).toBe(false);
+    } else
+      expect(
+        calls.some(
+          (u) =>
+            u.includes('/exercises?') || u.includes('/auth/viva/access') || u.includes('/results/'),
+        ),
+      ).toBe(false);
+    if (mode === 'off')
+      expect(calls.some((u) => u.endsWith('/booking-screen-read-jobs'))).toBe(false);
+  }
+  expect(calls.some((u) => u.includes('/trainings/catalog?'))).toBe(false);
 });

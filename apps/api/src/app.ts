@@ -145,6 +145,7 @@ import type { AuthService } from './auth/auth-service.js';
 import { registerBookingPreferenceRoutes } from './bookings/booking-preference-routes.js';
 import {
   registerBookingRecommendationRoutes,
+  tournamentStationBindings,
   type EventCatalogItem,
 } from './bookings/booking-recommendation-routes.js';
 import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
@@ -1727,6 +1728,16 @@ export async function buildApp(options: BuildAppOptions) {
     handlers: [authenticate, authorizeGamesPlayer, resolveTenant],
   });
   registerBookingRecommendationRoutes(app as unknown as FastifyInstance, {
+    tournamentStations: tournamentStationBindings(options.config),
+    getTrainingRoutingRevision: async (tenantId, userId) => {
+      if (!options.config.VIVA_DIRECT_READ_ENABLED) return undefined;
+      const stored = await clientRoutingPlanRepository?.get(tenantId, userId);
+      return stored?.delegationReady &&
+        stored.providerTenantKey === 'iSkq6G' &&
+        canUseDirectViva({ config: options.config, stored, platform: 'web' })
+        ? stored.revision
+        : undefined;
+    },
     ...(options.gameReadRepository?.listRecommendationCardProjections
       ? {
           gameRepository: options.gameReadRepository as Pick<
