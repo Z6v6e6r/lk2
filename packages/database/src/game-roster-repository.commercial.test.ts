@@ -1028,6 +1028,9 @@ describe('game roster commercial paid join', () => {
 });
 
 describe('immutable paid JOIN confirmation binding', () => {
+  const replaySnapshotSelect =
+    'select snapshot.snapshot || reservation.lk1_checkout as binding_snapshot';
+
   const binding = {
     providerClientId: 'client-1',
     providerMappingId: tenantId,
@@ -1120,7 +1123,7 @@ describe('immutable paid JOIN confirmation binding', () => {
     async (_, snapshot, expected) => {
       const confirmation = input();
       const { pool, query } = poolWithHandler((text) => {
-        if (text.includes('select snapshot.snapshot as binding_snapshot'))
+        if (text.includes(replaySnapshotSelect))
           return { rows: snapshot === undefined ? [] : [{ binding_snapshot: snapshot }] };
         return baseHandler(text, {
           replayRow: commandRow({
@@ -1138,9 +1141,7 @@ describe('immutable paid JOIN confirmation binding', () => {
         await expect(result).rejects.toThrow('GAME_PAYMENT_SNAPSHOT_MISSING');
       else await expect(result).resolves.toMatchObject({ outcome: expected, replayed: true });
       expect(writtenStatements(query)).toEqual([]);
-      const read = query.mock.calls.find(([text]) =>
-        text.includes('select snapshot.snapshot as binding_snapshot'),
-      );
+      const read = query.mock.calls.find(([text]) => text.includes(replaySnapshotSelect));
       expect(read?.[1]).toEqual([tenantId, gameId, reservationId, playerId]);
     },
   );
@@ -1248,7 +1249,7 @@ describe('immutable paid JOIN confirmation binding', () => {
     };
     const supplied = change === 'v1' ? input() : confirmation;
     const { pool, query } = poolWithHandler((text) =>
-      text.includes('select snapshot.snapshot as binding_snapshot')
+      text.includes(replaySnapshotSelect)
         ? { rows: [{ binding_snapshot: row }] }
         : baseHandler(text, {
             replayRow: commandRow({
@@ -1285,7 +1286,7 @@ describe('immutable paid JOIN confirmation binding', () => {
       },
     };
     const { pool, query } = poolWithHandler((text) =>
-      text.includes('select snapshot.snapshot as binding_snapshot')
+      text.includes(replaySnapshotSelect)
         ? { rows: [{ binding_snapshot: { ...snapshot, managedJoinReceipt: stored } }] }
         : baseHandler(text, {
             replayRow: commandRow({
