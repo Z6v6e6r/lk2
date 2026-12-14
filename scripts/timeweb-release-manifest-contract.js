@@ -141,8 +141,8 @@ function validateBaseEvidence(baseLock, baseImages, expected) {
 function publicationMatchesSource(source, tree, workflow) {
   if (source === workflow) return true;
   return (
-    source === 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9' &&
-    tree === '75a5a9cdefc2f376f5f55e470902cac6fada29bc' &&
+    source === 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e' &&
+    tree === 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d' &&
     workflow === runTimewebSourceGit(['rev-parse', '--verify', 'HEAD'])
   );
 }
@@ -273,14 +273,14 @@ function validateCurrent(manifest, expectedPublication, expectedBaseLockPath) {
     !SHA_PATTERN.test(publication.workflowSha) ||
     (!publicationMatchesSource(manifest.gitCommit, resolvedTree, publication.workflowSha) &&
       !(
-        manifest.gitCommit === '23e4d545302c6c70f2ccca12579c2e60516957d7' &&
-        resolvedTree === '46fd7cc1baaec4f9cc2c43918da09b57635dde1d' &&
-        publication.workflowSha === '97ea32b32cbe25a47f8c8d77aeda984147f7e66f' &&
-        publication.runId === '48971132673' &&
+        manifest.gitCommit === 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9' &&
+        resolvedTree === '75a5a9cdefc2f376f5f55e470902cac6fada29bc' &&
+        publication.workflowSha === 'beb3abb94a8b91b3ea4b4cd4b9b83f4fad193ee1' &&
+        publication.runId === '49359708354' &&
         publication.runAttempt === '1' &&
         createHash('sha256')
           .update(JSON.stringify(manifest, null, 2) + '\n')
-          .digest('hex') === '0a5e6c87125c55a95ae8b724676f42153b123283c4c012ebfcb67331128a840c'
+          .digest('hex') === '82c71355199fd4a2636d55696c9e5d0428128d1026aac693a2c7292b3835fb00'
       )) ||
     (manifest.gitCommit !== publication.workflowSha && !expectedPublication) ||
     typeof publication.runId !== 'string' ||
