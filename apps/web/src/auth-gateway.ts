@@ -2289,7 +2289,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return {
       generation,
       userId,
-      assertCurrent() {
+      assertCurrent: () => {
         if (
           generation !== principalGeneration ||
           userId !== currentUserId ||
