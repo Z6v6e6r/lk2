@@ -1088,3 +1088,35 @@ describe('legacy game import repository', () => {
     });
   });
 });
+
+it.each([true, false])(
+  'stores LK1 rating units without replacing a roster or payment version, existing=%s',
+  async (existing) => {
+    const gameId = '6418f90b-0fa6-4c04-a3da-57707e2f0ae2';
+    const { pool, clientQuery } = fakePool((text, values) => {
+      if (text.includes('from identity.tenants')) return { rows: [{ id: tenantId }] };
+      if (existing && text.includes('from integration.external_entity_map') && values[2] === 'game')
+        return { rows: [{ internal_id: gameId }] };
+      return { rows: [] };
+    });
+    await createLegacyGameImportRepository(pool).importSnapshots({
+      tenantKey: 'local-padel',
+      snapshots: [
+        {
+          ...snapshot,
+          levelFrom: 'D+',
+          levelTo: 'D+',
+          lk1RatingRange: { from: 225000, until: 275000 },
+        },
+      ],
+      correlationId: 'legacy-quarter-test',
+      now: new Date('2026-07-18T10:00:00.000Z'),
+    });
+    const sql = clientQuery.mock.calls.find(([text]) => text.includes('lk1_rating_from'));
+    expect(sql?.[1]).toEqual(expect.arrayContaining([225000, 275000]));
+    expect(sql?.[0]).toContain(existing ? 'lk1_rating_from is null' : 'insert into games.games');
+    expect(
+      clientQuery.mock.calls.some(([text]) => text.includes('set revision = revision + 1')),
+    ).toBe(false);
+  },
+);

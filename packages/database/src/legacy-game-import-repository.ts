@@ -54,6 +54,7 @@ export interface LegacyGameImportSnapshot {
   readonly paymentMode: 'ORGANIZER_PAYS' | 'SPLIT';
   readonly levelFrom: GamePlayerLevel | null;
   readonly levelTo: GamePlayerLevel | null;
+  readonly lk1RatingRange?: { readonly from: number; readonly until: number };
   readonly organizerExternalId: string;
   readonly participants: readonly LegacyGameImportParticipant[];
 }
@@ -1130,6 +1131,26 @@ async function importOne(
         );
         aggregateChanged = (updated.rowCount ?? 0) > 0;
       }
+      // A schedule's bounds are fixed at creation. Re-import enriches an old
+      // grade-only snapshot once and cannot widen an already stored range.
+      const bounds = input.snapshot.lk1RatingRange;
+      if (bounds && desiredLifecycleState === 'SCHEDULED') {
+        await client.query(
+          `update games.games set lk1_rating_from = $3, lk1_rating_until = $4
+            where tenant_id = $1 and id = $2 and lifecycle_state = 'SCHEDULED'
+              and lk1_rating_from is null and lk1_rating_until is null
+              and level_from = $5 and level_to = $6`,
+          [
+            input.tenantId,
+            existingGameId,
+            bounds.from,
+            bounds.until,
+            input.snapshot.levelFrom,
+            input.snapshot.levelTo,
+          ],
+        );
+        // Preserve the mirror roster revision and any existing payment binding.
+      }
       if (desiredLifecycleState !== 'SCHEDULED') {
         const lifecycleUpdate = await client.query(
           `update games.games
@@ -1335,10 +1356,11 @@ async function importOne(
          tenant_id, id, revision, organizer_user_id, title, kind, visibility,
          lifecycle_state, station_id, court_id, court_name, starts_at, ends_at, timezone,
          capacity, waitlist_enabled, payment_mode, level_from, level_to, result_state,
-         cancellation_reason_code, cancelled_at, started_at, finished_at, created_at, updated_at
+         cancellation_reason_code, cancelled_at, started_at, finished_at, created_at, updated_at,
+         lk1_rating_from, lk1_rating_until
        ) values (
          $1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-         $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24
+         $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24, $25, $26
        )`,
       [
         input.tenantId,
@@ -1371,6 +1393,8 @@ async function importOne(
         state === 'IN_PROGRESS' || state === 'FINISHED' ? input.snapshot.startsAt : null,
         state === 'FINISHED' ? input.snapshot.endsAt : null,
         initialCreatedAt,
+        input.snapshot.lk1RatingRange?.from ?? null,
+        input.snapshot.lk1RatingRange?.until ?? null,
       ],
     );
     await upsertMappingAliases(client, {

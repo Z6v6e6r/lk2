@@ -53,6 +53,7 @@ export interface LegacyGameSourceSnapshot {
   readonly paymentMode: 'ORGANIZER_PAYS' | 'SPLIT';
   readonly levelFrom: GamePlayerLevel | null;
   readonly levelTo: GamePlayerLevel | null;
+  readonly lk1RatingRange?: { readonly from: number; readonly until: number };
   readonly organizerExternalId: string;
   readonly participants: readonly LegacyGameSourceParticipant[];
   /** One-way player key proven by the server-side viewer-phone lookup, when present. */
@@ -199,6 +200,7 @@ const LEGACY_GAME_PROJECTION = {
   'settings.maxRating': 1,
   'settings.payMode': 1,
   'settings.ratingGame': 1,
+  'metadata.ratingRangePrecise': 1,
   'metadata.gameFormat': 1,
   'metadata.gameTitle': 1,
   'metadata.vivaExerciseId': 1,
@@ -501,6 +503,44 @@ function participant(
   };
 }
 
+// The old LK1 wheel used 0..4 and encoded D+/C+/B+ as 2..4 of the base grade.
+// The schedule keeps "+" in the grade and numbers its quarters from 1 to 4.
+function gameQuarterRange(value: unknown, minGrade: unknown, maxGrade: unknown) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  const grades = ['D', 'D+', 'C', 'C+', 'B', 'B+', 'A'];
+  const edges = [100000, 200000, 300000, 350000, 400000, 470000, 550000, 700000];
+  const bound = (grade: unknown, step: unknown, upper: boolean) => {
+    if (
+      typeof grade !== 'string' ||
+      typeof step !== 'number' ||
+      !Number.isInteger(step) ||
+      step < 0 ||
+      step > 4
+    )
+      return null;
+    const i = grades.indexOf(grade);
+    if (i < 0) return null;
+    const width = (edges[i + 1]! - edges[i]!) / 4;
+    return {
+      grade,
+      step,
+      legacy: grade === 'A' || step < 2 ? grade : grade + '+',
+      score: edges[i]! + width * (upper ? step : step - 1),
+    };
+  };
+  const low = bound(row.minGrade, row.minLevel, false);
+  const high = bound(row.maxGrade, row.maxLevel, true);
+  if (!low || !high) return false;
+  if (low.step === 0 || high.step === 0 || low.grade !== minGrade || high.grade !== maxGrade) {
+    return low.legacy === minGrade && high.legacy === maxGrade ? null : false;
+  }
+  if (low.score >= high.score) return false;
+  // Half-open intervals except for the absolute ceiling, which includes 7.00000.
+  return { from: low.score, until: high.score === 700000 ? 700001 : high.score };
+}
+
 function mapLegacyGame(
   raw: RawLegacyGame,
   viewerPhoneE164?: string,
@@ -564,6 +604,8 @@ function mapLegacyGame(
     : undefined;
   const minRating = playerLevel(raw.settings?.minRating);
   const maxRating = playerLevel(raw.settings?.maxRating);
+  const lk1RatingRange = gameQuarterRange(raw.metadata?.ratingRangePrecise, minRating, maxRating);
+  if (lk1RatingRange === false) return undefined;
   const sourceUpdatedAt = isoInstant(raw.updatedAt) ?? null;
   const updatedAt = sourceUpdatedAt ?? startsAt;
   const ratingGame = raw.settings?.ratingGame === true;
@@ -627,6 +669,7 @@ function mapLegacyGame(
     paymentMode,
     levelFrom: minRating,
     levelTo: maxRating,
+    ...(lk1RatingRange ? { lk1RatingRange } : {}),
     organizerExternalId,
     participants,
     viewerParticipantExternalId: stringValue(viewerParticipantExternalId) ?? null,

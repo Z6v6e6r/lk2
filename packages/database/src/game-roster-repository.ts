@@ -364,6 +364,8 @@ interface LockedGameRow extends QueryResultRow {
   readonly sport_code: string;
   readonly level_from: string | null;
   readonly level_to: string | null;
+  readonly lk1_rating_from: number | null;
+  readonly lk1_rating_until: number | null;
   readonly min_level_id: string | null;
   readonly max_level_id: string | null;
   readonly database_now: Date | string;
@@ -456,6 +458,7 @@ interface EligibilityFactsRow extends QueryResultRow {
   readonly policy_version: number | null;
   readonly player_level_id: string | null;
   readonly player_rank: number | null;
+  readonly cup_rating: string | number | null;
   readonly player_level_source: string | null;
   readonly player_scale_version: number | null;
   readonly minimum_level_id: string | null;
@@ -688,7 +691,7 @@ async function lockGame(
   return queryOne<LockedGameRow>(
     client,
     `select id, station_id, court_id, revision, lifecycle_state, visibility, organizer_user_id, starts_at, ends_at, join_cutoff_at,
-            capacity, waitlist_enabled, payment_mode, sport_code, level_from, level_to,
+            capacity, waitlist_enabled, payment_mode, sport_code, level_from, level_to, lk1_rating_from, lk1_rating_until,
             min_level_id, max_level_id, now()::text as database_now
        from games.games
       where tenant_id = $1 and id = $2
@@ -704,7 +707,7 @@ async function lockProcessGame(
   return queryOne<LockedGameRow>(
     client,
     `select id, station_id, court_id, revision, lifecycle_state, starts_at, ends_at, join_cutoff_at,
-            capacity, waitlist_enabled, payment_mode, sport_code, level_from, level_to,
+            capacity, waitlist_enabled, payment_mode, sport_code, level_from, level_to, lk1_rating_from, lk1_rating_until,
             min_level_id, max_level_id, now()::text as database_now
        from games.games
       where tenant_id = $1 and id = $2
@@ -826,6 +829,7 @@ async function evaluateGameParticipationEligibility(
        policy.version as policy_version,
        player.level_id as player_level_id,
        player_level.rank as player_rank,
+       profile.level_value as cup_rating,
        player.source as player_level_source,
        player.scale_version as player_scale_version,
        minimum.id as minimum_level_id,
@@ -853,6 +857,9 @@ async function evaluateGameParticipationEligibility(
         on player_level.tenant_id = player.tenant_id
        and player_level.sport_code = player.sport_code
        and player_level.id = player.level_id
+      left join profile.user_summaries profile
+        on profile.tenant_id = player.tenant_id and profile.user_id = player.player_id
+       and player.sport_code = 'PADEL' and profile.level_label = player_level.code
       left join lateral (
         select id, rank, scale_version
           from eligibility.canonical_levels
@@ -934,6 +941,15 @@ async function evaluateGameParticipationEligibility(
       activityId: input.gameId,
       sportId: game.sport_code,
       playerId: input.playerId,
+      ...(game.lk1_rating_from != null && game.lk1_rating_until != null
+        ? {
+            lk1QuarterRange: {
+              from: game.lk1_rating_from,
+              until: game.lk1_rating_until,
+              playerRating: facts.cup_rating == null ? null : Number(facts.cup_rating),
+            },
+          }
+        : {}),
       playerLevel:
         facts.player_level_id && facts.player_rank !== null && facts.player_level_source
           ? {
