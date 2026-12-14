@@ -1106,6 +1106,7 @@ it.each([true, false])(
           ...snapshot,
           levelFrom: 'D+',
           levelTo: 'D+',
+          waitlistEnabled: false,
           lk1RatingRange: { from: 225000, until: 275000 },
         },
       ],
@@ -1113,7 +1114,8 @@ it.each([true, false])(
       now: new Date('2026-07-18T10:00:00.000Z'),
     });
     const sql = clientQuery.mock.calls.find(([text]) => text.includes('lk1_rating_from'));
-    expect(sql?.[1]).toEqual(expect.arrayContaining([225000, 275000]));
+    expect(sql?.[1]).toEqual(expect.arrayContaining([225000, 275000, false]));
+    if (existing) expect(sql?.[0]).toContain('waitlist_enabled = waitlist_enabled and $7');
     expect(sql?.[0]).toContain(existing ? 'lk1_rating_from is null' : 'insert into games.games');
     expect(
       clientQuery.mock.calls.some(([text]) => text.includes('set revision = revision + 1')),

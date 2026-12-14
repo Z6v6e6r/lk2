@@ -141,6 +141,7 @@ interface RawParticipant {
 }
 
 interface RawLegacyGame extends Document {
+  readonly invite?: { readonly waitlistEnabled?: unknown; readonly maxPlayers?: unknown };
   readonly id?: unknown;
   readonly status?: unknown;
   readonly archived?: unknown;
@@ -200,6 +201,11 @@ const LEGACY_GAME_PROJECTION = {
   'settings.maxRating': 1,
   'settings.payMode': 1,
   'settings.ratingGame': 1,
+  'invite.waitlistEnabled': 1,
+  'invite.maxPlayers': 1,
+  'metadata.waitlistEnabled': 1,
+  'metadata.maxPlayers': 1,
+  'metadata.playersLimit': 1,
   'metadata.ratingRangePrecise': 1,
   'metadata.gameFormat': 1,
   'metadata.gameTitle': 1,
@@ -606,6 +612,20 @@ function mapLegacyGame(
   const maxRating = playerLevel(raw.settings?.maxRating);
   const lk1RatingRange = gameQuarterRange(raw.metadata?.ratingRangePrecise, minRating, maxRating);
   if (lk1RatingRange === false) return undefined;
+  // Never silently truncate a quarter-limited game to a different capacity.
+  const declaredCapacity =
+    raw.invite?.maxPlayers ?? raw.metadata?.maxPlayers ?? raw.metadata?.playersLimit;
+  if (
+    lk1RatingRange &&
+    (participantMap.size > capacity ||
+      (declaredCapacity != null && numericValue(declaredCapacity) !== capacity))
+  )
+    return undefined;
+  const waitlistEnabled =
+    !lk1RatingRange ||
+    (typeof raw.invite?.waitlistEnabled === 'boolean'
+      ? raw.invite.waitlistEnabled
+      : raw.metadata?.waitlistEnabled !== false);
   const sourceUpdatedAt = isoInstant(raw.updatedAt) ?? null;
   const updatedAt = sourceUpdatedAt ?? startsAt;
   const ratingGame = raw.settings?.ratingGame === true;
@@ -665,7 +685,7 @@ function mapLegacyGame(
     timezone: 'Europe/Moscow',
     station,
     capacity,
-    waitlistEnabled: true,
+    waitlistEnabled,
     paymentMode,
     levelFrom: minRating,
     levelTo: maxRating,

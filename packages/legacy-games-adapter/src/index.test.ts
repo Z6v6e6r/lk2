@@ -1012,6 +1012,40 @@ describe('LK1 quarter admission import', () => {
       expect(map(1, 5)).toBeUndefined();
     }
   });
+  it('respects disabled queues and rejects conflicting quarter game capacities', () => {
+    const raw = phoneGameDocument({});
+    const game = {
+      ...raw,
+      settings: { payMode: 'split', minRating: 'D+', maxRating: 'D+', ratingGame: true },
+      metadata: {
+        ...raw.metadata,
+        gameFormat: 'doubles',
+        ratingRangePrecise: { minGrade: 'D+', maxGrade: 'D+', minLevel: 2, maxLevel: 3 },
+      },
+    };
+    expect(
+      testing.mapLegacyGame({ ...game, invite: { maxPlayers: 4, waitlistEnabled: false } }),
+    ).toMatchObject({ capacity: 4, waitlistEnabled: false });
+    expect(testing.mapLegacyGame({ ...game, invite: { maxPlayers: 2 } })).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({ ...game, metadata: { ...game.metadata, playersLimit: 2 } }),
+    ).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({
+        ...game,
+        metadata: { ...game.metadata, gameFormat: 'singles' },
+        participants: ['first', 'second', 'third'].map((id) => ({
+          id,
+          name: id,
+          status: 'CONFIRMED',
+        })),
+      }),
+    ).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({ ...game, metadata: { ...game.metadata, waitlistEnabled: false } }),
+    ).toMatchObject({ waitlistEnabled: false });
+  });
+
   it('includes 7.00000 and preserves old zero-based selections', () => {
     const raw = { ...phoneGameDocument({}), settings: { minRating: 'A', maxRating: 'A' } };
     const map = (n: number) =>

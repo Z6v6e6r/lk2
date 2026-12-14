@@ -57,6 +57,7 @@ const PUBLIC_ERROR_MESSAGES: Partial<Record<GameRosterCommandErrorCode, string>>
   GAME_ALREADY_RESERVED: 'Место уже зарезервировано.',
   GAME_ALREADY_WAITLISTED: 'Вы уже в листе ожидания.',
   GAME_FULL: 'В игре нет свободных мест.',
+  GAME_PAYMENT_REQUIRED: 'Для записи нужно оплатить своё место.',
   GAME_WAITLIST_DISABLED: 'Лист ожидания отключён.',
   GAME_WAITLIST_NOT_AVAILABLE: 'Сейчас нельзя встать в лист ожидания.',
   PLAYER_LEVEL_REQUIRED: 'Укажите уровень, чтобы присоединиться.',

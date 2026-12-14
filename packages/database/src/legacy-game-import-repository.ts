@@ -1136,10 +1136,12 @@ async function importOne(
       const bounds = input.snapshot.lk1RatingRange;
       if (bounds && desiredLifecycleState === 'SCHEDULED') {
         await client.query(
-          `update games.games set lk1_rating_from = $3, lk1_rating_until = $4
+          `update games.games set lk1_rating_from = $3, lk1_rating_until = $4,
+                  waitlist_enabled = waitlist_enabled and $7
             where tenant_id = $1 and id = $2 and lifecycle_state = 'SCHEDULED'
-              and lk1_rating_from is null and lk1_rating_until is null
-              and level_from = $5 and level_to = $6`,
+              and ((lk1_rating_from is null and lk1_rating_until is null)
+                or (lk1_rating_from = $3 and lk1_rating_until = $4 and waitlist_enabled and not $7))
+              and level_from = $5 and level_to = $6 and capacity = $8`,
           [
             input.tenantId,
             existingGameId,
@@ -1147,6 +1149,8 @@ async function importOne(
             bounds.until,
             input.snapshot.levelFrom,
             input.snapshot.levelTo,
+            input.snapshot.waitlistEnabled,
+            input.snapshot.capacity,
           ],
         );
         // Preserve the mirror roster revision and any existing payment binding.
