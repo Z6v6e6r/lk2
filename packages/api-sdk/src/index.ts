@@ -1407,6 +1407,7 @@ export class PadlHubApiClient {
         screen: 'EVENT_CATALOG',
         query,
         ...(trainingDirectoryVersion === 2 &&
+        this.options.platform === 'web' &&
         this.options.tenantKey === 'local-padel' &&
         query.surface === 'TRAININGS' &&
         query.localDates.length <= 7

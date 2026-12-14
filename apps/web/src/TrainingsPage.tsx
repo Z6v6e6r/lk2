@@ -56,7 +56,7 @@ function isExpiredCatalogCursor(error: Error | null): boolean {
   return (
     error !== null &&
     'code' in error &&
-    (error as Error & { readonly code?: string }).code === 'CATALOG_CURSOR_EXPIRED'
+    (error.code === 'CATALOG_CURSOR_EXPIRED' || error.code === 'CATALOG_CURSOR_INVALID')
   );
 }
 
@@ -673,7 +673,7 @@ export function TrainingsPage({
             ) : null}
           </div>
         ))}
-        {nextCursor ? (
+        {nextCursor && !cursorExpired ? (
           <button
             className="games-load-more"
             type="button"

@@ -2772,7 +2772,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listEventCatalog(query, signal) {
-      if (nativeClient || (query.surface === 'TRAININGS' && options.tenantKey !== 'local-padel'))
+      if (
+        nativeClient ||
+        (query.surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
+      )
         return query.surface === 'TRAININGS'
           ? client.listTrainingCatalogue(query)
           : nativeUnavailable();
@@ -2780,7 +2784,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     continueEventCatalog(cursor, limit, surface) {
-      return nativeClient || (surface === 'TRAININGS' && options.tenantKey !== 'local-padel')
+      return nativeClient ||
+        (surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
         ? client.continueTrainingCatalogue(cursor, limit)
         : client.continueEventCatalog(cursor, limit);
     },

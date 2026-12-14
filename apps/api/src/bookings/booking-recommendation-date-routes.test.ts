@@ -1,9 +1,11 @@
+import { LegacyTournamentSummaryAdapter } from '@phub/legacy-games-adapter';
 import { MemoryEventCatalogSnapshotStore } from './event-catalog-snapshot-store.js';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBookingScreenReadJobStore } from './booking-screen-read-job-store.js';
 import {
   registerBookingRecommendationRoutes,
+  tournamentStationBindings,
   type EventCatalogItem,
 } from './booking-recommendation-routes.js';
 
@@ -15,7 +17,14 @@ afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
-function setup(failTournament = false) {
+function setup(
+  failTournament = false,
+  overrides: Partial<Parameters<typeof registerBookingRecommendationRoutes>[1]> = {},
+) {
+  const viewer: { sid: string; revision: string | undefined } = {
+    sid: '30000000-0000-4000-8000-000000000001',
+    revision: '125',
+  };
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-07-17T12:00:00Z'));
   const app = Fastify();
@@ -47,7 +56,7 @@ function setup(failTournament = false) {
       tenants: [tenantId],
       roles: ['client'],
       permissions: ['games.play'],
-      sid: '30000000-0000-4000-8000-000000000001',
+      sid: viewer.sid,
     };
     return Promise.resolve();
   };
@@ -72,8 +81,10 @@ function setup(failTournament = false) {
     tournamentSource: { readDate },
     publicTenantHandlers: [authenticate],
     authenticatedTenantHandlers: [authenticate],
+    getTrainingRoutingRevision: () => Promise.resolve(viewer.revision),
+    ...overrides,
   });
-  return { app, store, readDate, snapshots };
+  return { app, store, readDate, snapshots, viewer };
 }
 describe('date-specific recommendation read jobs', () => {
   it('persists the last visible calendar day and issues exactly one schedule read; legacy reads keep seven days', async () => {
@@ -157,7 +168,8 @@ describe('date-specific recommendation read jobs', () => {
 });
 
 it('requires both fixed regions per training date and isolates untrusted results from other screens', async () => {
-  const { app } = setup();
+  const { app, viewer } = setup();
+  const headers = { 'x-app-platform': 'web' };
   const date = '2026-07-18';
   const query = {
     surface: 'TRAININGS',
@@ -167,7 +179,12 @@ it('requires both fixed regions per training date and isolates untrusted results
     limit: 1,
   };
   const start = (body: object) =>
-    app.inject({ method: 'POST', url: path, payload: { screen: 'EVENT_CATALOG', query, ...body } });
+    app.inject({
+      headers,
+      method: 'POST',
+      url: path,
+      payload: { screen: 'EVENT_CATALOG', query, ...body },
+    });
   expect((await start({})).json<{ commands: unknown[] }>().commands).toHaveLength(1);
   expect((await start({ trainingDirectoryVersion: 3 })).statusCode).toBe(400);
   expect((await start({ trainingDirectoryVersion: 2, city: 'other' })).statusCode).toBe(400);
@@ -179,6 +196,27 @@ it('requires both fixed regions per training date and isolates untrusted results
       })
     ).statusCode,
   ).toBe(400);
+  for (const date of ['2026-07-16', '2027-07-16', '2026-09-31']) {
+    const invalid = await start({
+      trainingDirectoryVersion: 2,
+      query: { ...query, localDates: [date] },
+    });
+    expect(invalid.statusCode).toBe(400);
+  }
+  expect(
+    (
+      await start({
+        trainingDirectoryVersion: 2,
+        query: { ...query, localDates: ['2026-07-17', '2027-07-15'] },
+      })
+    ).statusCode,
+  ).toBe(200);
+  viewer.revision = undefined;
+  expect((await start({ trainingDirectoryVersion: 2 })).statusCode).toBe(503);
+  viewer.revision = '125';
+  headers['x-app-platform'] = 'android';
+  expect((await start({ trainingDirectoryVersion: 2 })).statusCode).toBe(503);
+  headers['x-app-platform'] = 'web';
   const job = (await start({ trainingDirectoryVersion: 2 })).json<{
     jobId: string;
     commands: { commandId: string; directoryRegion: string }[];
@@ -186,16 +224,29 @@ it('requires both fixed regions per training date and isolates untrusted results
   expect(job.commands.map((c) => c.directoryRegion)).toEqual(['default', 'spb']);
   const submit = (index: number, payload: unknown) =>
     app.inject({
+      headers,
       method: 'POST',
       url: path + '/' + job.jobId + '/results/' + job.commands[index]!.commandId,
       payload: { payload },
     });
   const complete = () =>
     app.inject({
+      headers,
       method: 'POST',
       url: path + '/' + job.jobId + '/complete',
       payload: { limit: 1 },
     });
+  const sid = viewer.sid;
+  viewer.sid = '30000000-0000-4000-8000-000000000002';
+  expect((await submit(0, [])).statusCode).toBe(404);
+  expect((await complete()).statusCode).toBe(404);
+  viewer.sid = sid;
+  viewer.revision = '126';
+  expect((await submit(0, [])).statusCode).toBe(404);
+  viewer.revision = '125';
+  headers['x-app-platform'] = 'ios';
+  expect((await submit(0, [])).statusCode).toBe(404);
+  headers['x-app-platform'] = 'web';
   const exercise = {
     id: 'private-id',
     type: { id: 605, name: 'Групповая тренировка' },
@@ -236,9 +287,16 @@ it('requires both fixed regions per training date and isolates untrusted results
   expect(ready.body).not.toContain('trainingDirectoryVersion');
   const next = (cursor: string) =>
     app.inject({
+      headers,
       method: 'GET',
       url: '/user/api/v2/local-padel/event-catalog?limit=1&cursor=' + cursor,
     });
+  expect(ready.body).not.toContain('directoryBinding');
+  viewer.sid = '30000000-0000-4000-8000-000000000002';
+  expect(
+    (await next(ready.json<{ catalog: { nextCursor: string } }>().catalog.nextCursor)).statusCode,
+  ).toBe(400);
+  viewer.sid = sid;
   vi.setSystemTime(Date.now() + 590_000);
   const second = await next(ready.json<{ catalog: { nextCursor: string } }>().catalog.nextCursor);
   expect(second.statusCode).toBe(200);
@@ -275,3 +333,119 @@ it('retains the sliding lifetime of GAMES cursors and returns 410 after inactivi
     if (page.statusCode === 200) nextCursor = page.json<{ nextCursor: string }>().nextCursor;
   }
 });
+
+it.each([
+  'mapped',
+  'off',
+  'otherTenant',
+  'slug',
+  'timezone',
+  'unpublished',
+  'conflict',
+  'unknown',
+  'name',
+] as const)(
+  'uses verified published stations for GAMES tournaments without importing legacy mappings (%s)',
+  async (mode) => {
+    const studioId = '00000000-0000-4000-8000-000000000004';
+    const stationId = '00000000-0000-4000-8000-000000000005';
+    const slug = 'station',
+      studioName = 'Test station',
+      timeZone = 'Europe/Moscow';
+    const source = new LegacyTournamentSummaryAdapter({
+      fetchImplementation: () =>
+        Promise.resolve(
+          Response.json(
+            ['current', 'started', 'private', 'cancelled'].map((id) => ({
+              id,
+              studioId: mode === 'unknown' ? stationId : studioId,
+              studioName: mode === 'name' ? 'Other' : studioName,
+              name: 'Test ' + id,
+              maxPlayers: 10,
+              participantsCount: 3,
+              rawStatus: id === 'cancelled' ? 'CANCELLED' : 'REGISTRATION',
+              isPublic: id !== 'private',
+              startsAt: id === 'started' ? '2026-07-17T11:00:00Z' : '2026-07-17T13:00:00Z',
+              endsAt: '2026-07-17T14:00:00Z',
+            })),
+          ),
+        ),
+    });
+    const { app } = setup(false, {
+      tournamentSource: source,
+      tournamentStations: tournamentStationBindings({
+        LK1_DISCOVERY_ENABLED: mode !== 'off',
+        LK1_DISCOVERY_TARGET_TENANT: 'local-padel',
+        LK1_DISCOVERY_NODE_RED_APPROVALS: {
+          mode: 'MAPPED_PUBLIC',
+          studios: [{ studioId, studioName, slug }],
+        },
+        LK1_DISCOVERY_STATIONS: { [studioId]: { stationId, timeZone } },
+      }),
+      bookingScreenMappingRepository: {
+        resolve: ({ stationExternalIds }) =>
+          Promise.resolve({
+            bookings: [],
+            games: [],
+            stations:
+              mode === 'conflict'
+                ? [{ stationId: 'different', externalId: stationExternalIds![0]! }]
+                : [],
+          }),
+      },
+      locationRepository: {
+        getPublished: vi.fn().mockResolvedValue(
+          mode === 'unpublished'
+            ? undefined
+            : {
+                id: stationId,
+                title: studioName,
+                slug: mode === 'slug' ? 'other' : slug,
+                timezone: mode === 'timezone' ? 'Asia/Tokyo' : timeZone,
+                publicationStatus: 'PUBLISHED',
+                address: null,
+              },
+        ),
+      },
+    });
+    const url = mode === 'otherTenant' ? path.replace('local-padel', 'another') : path;
+    const start = await app.inject({
+      method: 'POST',
+      url,
+      payload: {
+        screen: 'EVENT_CATALOG',
+        query: {
+          surface: 'GAMES',
+          localDates: ['2026-07-17'],
+          kinds: ['TOURNAMENT'],
+          availability: 'INCLUDE_FULL',
+          limit: 20,
+        },
+      },
+    });
+    expect(start.statusCode).toBe(200);
+    const completed = await app.inject({
+      method: 'POST',
+      url: url + '/' + start.json<{ jobId: string }>().jobId + '/complete',
+      payload: { limit: 20 },
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.body).not.toContain(studioId);
+    expect(completed.json()).toMatchObject({
+      catalog:
+        mode === 'mapped'
+          ? {
+              state: 'READY',
+              totalMatched: 1,
+              items: [
+                {
+                  kind: 'TOURNAMENT',
+                  station: { id: stationId },
+                  tournament: { title: 'Test current', capacity: { open: 7 } },
+                },
+              ],
+            }
+          : { state: 'PARTIAL', items: [] },
+    });
+  },
+);

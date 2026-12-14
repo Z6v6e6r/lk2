@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import type { AppConfig } from '@phub/config';
 import type {
   BookingPreferencesRepository,
   BookingScreenMappingRepository,
@@ -11,6 +12,7 @@ import type {
 } from '@phub/database';
 import {
   localVivaExerciseAssociationId,
+  localStationAssociationId,
   type PublicTournamentSummary,
 } from '@phub/legacy-games-adapter';
 import {
@@ -253,7 +255,45 @@ async function readAllPublicGames(input: {
   return { items: [...byId.values()], complete };
 }
 
+type TournamentStations = ReadonlyMap<
+  string,
+  { stationId: string; slug: string; studioName: string; timeZone: string }
+>;
+
+// Reuse the approved LK1 studio identity only for the public tournament directory.
+// Never match by label alone, import mappings, or infer permission to join.
+export function tournamentStationBindings(
+  config: Pick<
+    AppConfig,
+    | 'LK1_DISCOVERY_ENABLED'
+    | 'LK1_DISCOVERY_TARGET_TENANT'
+    | 'LK1_DISCOVERY_NODE_RED_APPROVALS'
+    | 'LK1_DISCOVERY_STATIONS'
+  >,
+): TournamentStations {
+  const approvals = config.LK1_DISCOVERY_NODE_RED_APPROVALS;
+  const map = config.LK1_DISCOVERY_STATIONS;
+  if (
+    !config.LK1_DISCOVERY_ENABLED ||
+    config.LK1_DISCOVERY_TARGET_TENANT !== 'local-padel' ||
+    !map ||
+    !approvals ||
+    Array.isArray(approvals) ||
+    approvals.mode !== 'MAPPED_PUBLIC'
+  )
+    return new Map();
+  return new Map(
+    approvals.studios.flatMap(({ studioId, studioName, slug }) => {
+      const station = Object.hasOwn(map, studioId) ? map[studioId] : undefined;
+      return station && station.stationId !== studioId.toLowerCase()
+        ? [[localStationAssociationId(studioId), { ...station, studioName, slug }] as const]
+        : [];
+    }),
+  );
+}
+
 async function canonicalTournaments(input: {
+  readonly approved?: TournamentStations;
   readonly tenantId: string;
   readonly tournaments: readonly PublicTournamentSummary[];
   readonly source?: TournamentSummarySource;
@@ -286,7 +326,11 @@ async function canonicalTournaments(input: {
   });
   const stationIds = new Map(mappings.stations.map((row) => [row.externalId, row.stationId]));
   const gameIds = new Map(mappings.games.map((row) => [row.associationId, row.gameId]));
-  const canonicalStationIds = [...new Set(mappings.stations.map((row) => row.stationId))];
+  for (const { externalId } of sourceRows) {
+    const binding = input.approved?.get(externalId);
+    if (binding && !stationIds.has(externalId)) stationIds.set(externalId, binding.stationId);
+  }
+  const canonicalStationIds = [...new Set(stationIds.values())];
   const locations = new Map(
     (
       await Promise.all(
@@ -298,6 +342,17 @@ async function canonicalTournaments(input: {
   );
   const items = sourceRows.flatMap(({ tournament, externalId }) => {
     const location = locations.get(stationIds.get(externalId) ?? '');
+    const binding = input.approved?.get(externalId);
+    if (
+      binding &&
+      (location?.id !== binding.stationId ||
+        location.publicationStatus !== 'PUBLISHED' ||
+        location.slug !== binding.slug ||
+        location.timezone !== binding.timeZone ||
+        tournament.venue !== binding.studioName ||
+        input.source?.readStationExternalId?.(tournament.id, binding.studioName) !== externalId)
+    )
+      return [];
     return location
       ? [
           {
@@ -428,6 +483,11 @@ function withTournamentOrganizerAvatarUrls(
 export function registerBookingRecommendationRoutes(
   app: FastifyInstance,
   options: {
+    readonly tournamentStations?: TournamentStations;
+    readonly getTrainingRoutingRevision?: (
+      tenantId: string,
+      userId: string,
+    ) => Promise<string | undefined>;
     readonly gameRepository?: CardReadRepository;
     readonly photoRepository?: Pick<ProfileSummaryRepository, 'getPhotoDeliveryIds'>;
     readonly preferencesRepository?: BookingPreferencesRepository;
@@ -454,6 +514,38 @@ export function registerBookingRecommendationRoutes(
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  async function directoryBinding(
+    request: FastifyRequest,
+    current: NonNullable<ReturnType<typeof principal>>,
+  ) {
+    if (
+      (request.params as { tenantKey: string }).tenantKey !== 'local-padel' ||
+      request.headers['x-app-platform'] !== 'web'
+    )
+      return undefined;
+    const revision = await options.getTrainingRoutingRevision?.(current.tenantId, current.userId);
+    return revision
+      ? snapshotVersion([
+          'TRAININGS',
+          current.tenantId,
+          current.userId,
+          current.sessionId,
+          revision,
+        ])
+      : undefined;
+  }
+  async function canReadJob(
+    request: FastifyRequest,
+    job: BookingScreenReadJob,
+    current: NonNullable<ReturnType<typeof principal>>,
+  ) {
+    if (!samePrincipal(job, current)) return false;
+    if (!job.commands.some((c) => c.operation === 'schedule.read' && c.directoryRegion))
+      return true;
+    return Boolean(
+      job.directoryBinding && job.directoryBinding === (await directoryBinding(request, current)),
+    );
+  }
   app.post(
     '/user/api/v1/:tenantKey/booking-screen-read-jobs',
     { preHandler: [...options.authenticatedTenantHandlers] },
@@ -476,10 +568,19 @@ export function registerBookingRecommendationRoutes(
           ? (normalizeTrainingEventCatalogQuery(body.query) ??
             normalizeGamesEventCatalogQuery(body.query))
           : undefined;
+      const today = moscowDate(now);
+      const last = moscowDate(new Date(now.getTime() + 363 * 86_400_000));
       const regional =
         body?.trainingDirectoryVersion === 2 &&
         catalogQuery?.surface === 'TRAININGS' &&
         catalogQuery.localDates.length <= 7 &&
+        catalogQuery.localDates.every(
+          (date) =>
+            date >= today &&
+            date <= last &&
+            Number.isFinite(Date.parse(date)) &&
+            new Date(date).toISOString().slice(0, 10) === date,
+        ) &&
         (request.params as { tenantKey: string }).tenantKey === 'local-padel';
       const legacyScreen =
         body?.screen === 'FOR_ME' ||
@@ -505,6 +606,8 @@ export function registerBookingRecommendationRoutes(
       }
       if (!options.clientAssistedJobStore) return unavailable(request, reply);
 
+      const binding = regional ? await directoryBinding(request, current) : undefined;
+      if (regional && !binding) return unavailable(request, reply);
       const jobId = randomUUID();
       const screen = body.screen as BookingScreenReadJob['screen'];
       const job: BookingScreenReadJob = {
@@ -514,6 +617,7 @@ export function registerBookingRecommendationRoutes(
         userId: current.userId,
         createdAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + CLIENT_ASSISTED_JOB_TTL_SECONDS * 1_000).toISOString(),
+        ...(binding ? { directoryBinding: binding } : {}),
         ...(catalogQuery ? { catalogQuery } : {}),
         ...(validLocalDate ? { localDate: localDate } : {}),
         commands:
@@ -593,7 +697,7 @@ export function registerBookingRecommendationRoutes(
       }
       const job = await options.clientAssistedJobStore.get(jobId);
       const command = job?.commands.find((item) => item.commandId === commandId);
-      if (!job || !command || !samePrincipal(job, current)) {
+      if (!job || !command || !(await canReadJob(request, job, current))) {
         return sendApiError(
           request,
           reply,
@@ -828,7 +932,7 @@ export function registerBookingRecommendationRoutes(
         );
       }
       const job = await options.clientAssistedJobStore.get(jobId);
-      if (!job || !samePrincipal(job, current)) {
+      if (!job || !(await canReadJob(request, job, current))) {
         return sendApiError(
           request,
           reply,
@@ -936,11 +1040,18 @@ export function registerBookingRecommendationRoutes(
                 dates: job.catalogQuery.localDates,
               })
             : { items: [], complete: true };
+          const mappedDirectory =
+            tenantKey === 'local-padel' && options.tournamentStations?.size
+              ? options.tournamentStations
+              : undefined;
           const canonicalTournamentRead = selectedKinds.has('TOURNAMENT')
             ? await canonicalTournaments({
+                ...(mappedDirectory ? { approved: mappedDirectory } : {}),
                 tenantId: current.tenantId,
                 tournaments: withTournamentOrganizerAvatarUrls(
-                  tournamentRead.items,
+                  mappedDirectory
+                    ? tournamentRead.items.filter((item) => Date.parse(item.startsAt) > Date.now())
+                    : tournamentRead.items,
                   options.tournamentSource,
                   tenantKey,
                 ),
@@ -1014,7 +1125,11 @@ export function registerBookingRecommendationRoutes(
             items: catalogItems,
             // Internal marker only. Existing catalogs retain their sliding cursor lifetime.
             metadata: directory
-              ? { ...catalog.metadata, trainingDirectoryVersion: 2 }
+              ? {
+                  ...catalog.metadata,
+                  trainingDirectoryVersion: 2,
+                  directoryBinding: job.directoryBinding,
+                }
               : catalog.metadata,
           },
           EVENT_CATALOG_SNAPSHOT_TTL_SECONDS,
@@ -1282,7 +1397,23 @@ export function registerBookingRecommendationRoutes(
           'Курсор каталога недействителен.',
         );
       }
-      const metadata = result.page.metadata as EventCatalogMetadata;
+      const metadata = result.page.metadata as EventCatalogMetadata & {
+        trainingDirectoryVersion?: number;
+        directoryBinding?: string;
+      };
+      if (
+        metadata.trainingDirectoryVersion === 2 &&
+        (!metadata.directoryBinding ||
+          metadata.directoryBinding !== (await directoryBinding(request, current)))
+      ) {
+        return sendApiError(
+          request,
+          reply,
+          400,
+          'CATALOG_CURSOR_INVALID',
+          'Курсор каталога недействителен.',
+        );
+      }
       return {
         state: result.page.state,
         snapshotVersion: result.page.snapshotVersion,

@@ -409,3 +409,25 @@ it('refreshes an open directory across Moscow midnight, removing cancelled and s
   expect(screen.getByText('Новое время')).toBeVisible();
   expect(vi.mocked(api.listEventCatalog).mock.lastCall?.[0].localDates[0]).toBe('2035-04-02');
 });
+
+it.each(['CATALOG_CURSOR_INVALID', 'CATALOG_CURSOR_EXPIRED'])(
+  'restarts from the first page after %s',
+  async (code) => {
+    const api = gateway(catalogPage([catalogItem(training())], { nextCursor: 'previous-session' }));
+    vi.mocked(api.continueEventCatalog).mockRejectedValueOnce(
+      Object.assign(new Error('invalid'), { code }),
+    );
+    const user = userEvent.setup();
+    render(<TrainingsPage gateway={api} />);
+    await user.click(await screen.findByRole('button', { name: 'Показать ещё' }));
+    const restart = await screen.findByRole('button', { name: 'Обновить список' });
+    expect(screen.queryByRole('button', { name: 'Повторить загрузку' })).toBeNull();
+    vi.mocked(api.listEventCatalog).mockResolvedValueOnce(
+      catalogPage([catalogItem(training({ title: 'Свежее расписание' }))]),
+    );
+    await user.click(restart);
+    expect(await screen.findByText('Свежее расписание')).toBeVisible();
+    expect(api.continueEventCatalog).toHaveBeenCalledTimes(1);
+    expect(api.listEventCatalog).toHaveBeenCalledTimes(2);
+  },
+);

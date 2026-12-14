@@ -40,6 +40,7 @@ export interface BookingScreenReadJob {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly commands: readonly BookingScreenReadCommand[];
+  readonly directoryBinding?: string;
   readonly catalogQuery?: TrainingEventCatalogQuery | GamesEventCatalogQuery;
   readonly localDate?: string;
   readonly historyReason?: 'UNCOVERED' | 'STALE' | 'NEXT_PAGE';
