@@ -11,7 +11,7 @@ type Plan = Record<
     nextId: string;
   }
 >;
-export function contentRollback(archive: Buffer, lock?: string): Images;
+export function contentRollback(archive: Buffer, installedArchive: Buffer, lock?: string): Images;
 export function contentCandidate(archive: Buffer, receipt: unknown, lock?: string): Images;
 export function contentPlan(
   target: unknown,

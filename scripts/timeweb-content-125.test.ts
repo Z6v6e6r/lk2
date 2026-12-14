@@ -25,7 +25,7 @@ const seal = (...inputs: unknown[]) =>
   sign(
     null,
     Buffer.from(
-      JSON.stringify(['LK2_CONTENT_125_V1', '23e4d545302c6c70f2ccca12579c2e60516957d7', ...inputs]),
+      JSON.stringify(['LK2_CONTENT_125_V1', '96d164f35547bc7f911714dd22457171438764f4', ...inputs]),
     ),
     privateKey,
   );
@@ -83,7 +83,12 @@ function fixture() {
     };
     const config = {
       Image: rollback[name].image,
-      Labels: { 'org.opencontainers.image.revision': '7976243a38c21951af6ae465aae58b14298063b2' },
+      Labels: {
+        'org.opencontainers.image.revision':
+          name === 'api' || name === 'web'
+            ? '23e4d545302c6c70f2ccca12579c2e60516957d7'
+            : '7976243a38c21951af6ae465aae58b14298063b2',
+      },
       Env: name === 'api' ? ['GAMES_READ_ENABLED=true'] : [],
     };
     const hostConfig = {
@@ -145,7 +150,7 @@ function fixture() {
 }
 describe('content 125 manual topology, offline only', () => {
   it('never promotes an unverified archive', () => {
-    expect(() => contentRollback(Buffer.from('invalid'))).toThrow('ARCHIVE');
+    expect(() => contentRollback(Buffer.from('invalid'), Buffer.alloc(0))).toThrow('ARCHIVE');
     expect(() => contentCandidate(Buffer.from('invalid'), {})).toThrow('SOURCE');
   });
   it.each([
@@ -173,6 +178,23 @@ describe('content 125 manual topology, offline only', () => {
       ),
     ).toThrow();
   });
+  it.each(['api', 'web', 'worker', 'realtime'])(
+    'rejects a wrong installed revision for %s',
+    (name) => {
+      const { target, rollback, candidate } = fixture();
+      Object.assign(target.inspect[name]!.Config, {
+        Labels: {
+          'org.opencontainers.image.revision':
+            name === 'api' || name === 'web'
+              ? '7976243a38c21951af6ae465aae58b14298063b2'
+              : '23e4d545302c6c70f2ccca12579c2e60516957d7',
+        },
+      });
+      expect(() =>
+        contentPlan(target, rollback, candidate, seal(target, rollback, candidate), publicKey),
+      ).toThrow('RUNTIME');
+    },
+  );
   it('refuses substituted signed snapshots', () => {
     const { target, rollback, candidate } = fixture();
     const signature = seal(target, rollback, candidate);
