@@ -57,6 +57,28 @@ describe('client routing plan', () => {
     expect(canUseDirectViva({ config: enabledConfig, stored, platform: 'cup-admin' })).toBe(false);
   });
 
+  it('limits the scoped rollout to local-padel Web with the exact provider and operation', () => {
+    const config = loadConfig({ ...enabledEnvironment, VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB' });
+    const input = { config, tenantKey: 'local-padel', platform: 'web', stored } as const;
+    expect(buildClientRoutingPlan(input)).toMatchObject({
+      mode: 'MIXED_END_USER_READS',
+      directViva: { providerPhotoSync: false, providerPhoneSync: false },
+    });
+    for (const blocked of [
+      { ...input, tenantKey: 'another' },
+      { ...input, platform: 'ios' as const },
+      { ...input, platform: 'android' as const },
+      { ...input, stored: { ...stored, providerTenantKey: 'another' } },
+      { ...input, stored: { ...stored, directOperations: [] } },
+      { ...input, config: { ...config, VIVA_DIRECT_READ_ENABLED: false } },
+      { ...input, config: { ...config, VIVA_END_USER_API_URL: 'https://example.invalid' } },
+    ]) {
+      expect(canUseDirectViva(blocked)).toBe(false);
+      expect(buildClientRoutingPlan(blocked).directViva).toBeUndefined();
+    }
+    expect(canUseDirectViva({ config, stored, platform: 'web' })).toBe(false);
+  });
+
   it('returns an allowlisted short-lived mixed plan without credentials', () => {
     const config = loadConfig(enabledEnvironment);
     const now = new Date('2026-07-15T08:00:00.000Z');

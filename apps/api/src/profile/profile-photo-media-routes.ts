@@ -104,6 +104,7 @@ export function registerProfilePhotoMediaRoutes(
     readonly webpQuality: number;
     readonly previousObjectRetentionSeconds: number;
     readonly clientSyncEnabled: boolean;
+    readonly blockLocalPadelSync?: boolean;
     readonly commandHandlers: readonly preHandlerHookHandler[];
     readonly grantIssuer: string;
     readonly grantAudience: string;
@@ -123,7 +124,11 @@ export function registerProfilePhotoMediaRoutes(
       if (!tenantId || !userId || !sessionId) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
       }
-      if (!options.clientSyncEnabled) {
+      if (
+        !options.clientSyncEnabled ||
+        (options.blockLocalPadelSync &&
+          (request.params as { tenantKey: string }).tenantKey === 'local-padel')
+      ) {
         return sendApiError(
           request,
           reply,
@@ -300,7 +305,11 @@ export function registerProfilePhotoMediaRoutes(
       if (!tenantId || !userId || !sessionId) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
       }
-      if (!options.clientSyncEnabled) {
+      if (
+        !options.clientSyncEnabled ||
+        (options.blockLocalPadelSync &&
+          (request.params as { tenantKey: string }).tenantKey === 'local-padel')
+      ) {
         return sendApiError(
           request,
           reply,

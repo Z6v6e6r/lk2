@@ -7078,6 +7078,9 @@ components:
             type: string
             minLength: 1
             maxLength: 253
+        providerPhotoSync:
+          type: boolean
+          description: A false value disables client-assisted profile photo import and removal.
         providerPhoneSync:
           type: boolean
           description: >-

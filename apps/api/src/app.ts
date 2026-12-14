@@ -145,6 +145,7 @@ import type { AuthService } from './auth/auth-service.js';
 import { registerBookingPreferenceRoutes } from './bookings/booking-preference-routes.js';
 import {
   registerBookingRecommendationRoutes,
+  tournamentStationBindings,
   type EventCatalogItem,
 } from './bookings/booking-recommendation-routes.js';
 import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
@@ -1204,8 +1205,9 @@ export async function buildApp(options: BuildAppOptions) {
       options.config,
       [authenticate, resolveTenant],
       clientRoutingPlanRepository
-        ? async (tenantId, userId, platform) =>
+        ? async (tenantId, userId, platform, tenantKey) =>
             canUseDirectViva({
+              tenantKey,
               config: options.config,
               stored: await clientRoutingPlanRepository.get(tenantId, userId),
               platform,
@@ -1727,6 +1729,16 @@ export async function buildApp(options: BuildAppOptions) {
     handlers: [authenticate, authorizeGamesPlayer, resolveTenant],
   });
   registerBookingRecommendationRoutes(app as unknown as FastifyInstance, {
+    tournamentStations: tournamentStationBindings(options.config),
+    getTrainingRoutingRevision: async (tenantId, userId, tenantKey) => {
+      if (!options.config.VIVA_DIRECT_READ_ENABLED) return undefined;
+      const stored = await clientRoutingPlanRepository?.get(tenantId, userId);
+      return stored?.delegationReady &&
+        stored.providerTenantKey === 'iSkq6G' &&
+        canUseDirectViva({ config: options.config, stored, platform: 'web', tenantKey })
+        ? stored.revision
+        : undefined;
+    },
     ...(options.gameReadRepository?.listRecommendationCardProjections
       ? {
           gameRepository: options.gameReadRepository as Pick<
@@ -1998,6 +2010,7 @@ export async function buildApp(options: BuildAppOptions) {
       options.config.HOME_PROJECTION_MAX_STALE_SECONDS +
       60,
     clientSyncEnabled: options.config.PROFILE_PHOTO_CLIENT_SYNC_ENABLED,
+    blockLocalPadelSync: options.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB',
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
     grantIssuer: options.config.JWT_ISSUER,
     grantAudience: options.config.JWT_AUDIENCE,
@@ -2127,6 +2140,7 @@ export async function buildApp(options: BuildAppOptions) {
         );
       }
       const plan = buildClientRoutingPlan({
+        tenantKey: (request.params as { tenantKey: string }).tenantKey,
         config: options.config,
         stored,
         platform: clientPlatform(request),

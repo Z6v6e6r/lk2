@@ -15,7 +15,21 @@ export function canUseDirectViva(input: {
   readonly config: AppConfig;
   readonly stored: StoredClientRoutingPlan;
   readonly platform: ClientPlatform;
+  readonly tenantKey?: string;
 }): boolean {
+  // The restricted rollout must not wake a dormant plan for a different tenant or client.
+  if (input.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB') {
+    if (
+      input.platform !== 'web' ||
+      input.tenantKey !== 'local-padel' ||
+      input.stored.providerTenantKey !== 'iSkq6G' ||
+      input.config.VIVA_END_USER_API_URL.replace(/\/$/u, '') !==
+        'https://api.vivacrm.ru/end-user/api' ||
+      input.stored.directOperations.length !== 1 ||
+      input.stored.directOperations[0] !== 'profile.read'
+    )
+      return false;
+  }
   return Boolean(
     input.config.VIVA_DIRECT_READ_ENABLED &&
     input.stored.mode === 'MIXED_END_USER_READS' &&
@@ -31,6 +45,7 @@ export function buildClientRoutingPlan(input: {
   readonly config: AppConfig;
   readonly stored: StoredClientRoutingPlan;
   readonly platform: ClientPlatform;
+  readonly tenantKey?: string;
   readonly now?: Date;
 }): ClientRoutingPlan {
   const issuedAt = input.now ?? new Date();
@@ -68,7 +83,9 @@ export function buildClientRoutingPlan(input: {
             allowedMediaHosts: input.config.PROFILE_PHOTO_ALLOWED_HOSTS.split(',')
               .map((host) => host.trim().toLowerCase())
               .filter(Boolean),
-            providerPhoneSync: input.config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED,
+            ...(input.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB'
+              ? { providerPhotoSync: false, providerPhoneSync: false }
+              : { providerPhoneSync: input.config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED }),
           },
         }
       : {}),

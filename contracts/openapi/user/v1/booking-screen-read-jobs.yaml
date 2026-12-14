@@ -171,6 +171,10 @@ components:
         screen:
           type: string
           const: EVENT_CATALOG
+        trainingDirectoryVersion:
+          type: integer
+          const: 2
+          description: Opt in to two fixed schedule reads per day for local-padel TRAININGS, at most seven dates.
         query:
           $ref: '#/components/schemas/EventCatalogQuery'
     BookingScreenReadJob:
@@ -212,6 +216,10 @@ components:
         operation:
           type: string
           const: schedule.read
+        directoryRegion:
+          type: string
+          enum: [default, spb]
+          description: Server-assigned city scope for the version 2 training directory only.
         date:
           type: string
           format: date

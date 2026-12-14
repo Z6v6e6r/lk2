@@ -1972,9 +1972,11 @@ describe('PadlHub web authentication', () => {
     expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
   });
 
-  it('opens the read-only LK1 detail without using the canonical commands or catalogue', async () => {
+  it.each(['link', 'direct'])('opens the read-only LK1 detail via %s', async (entry) => {
     const id = 'a'.repeat(64);
-    window.history.replaceState({}, '', `/games/discovery/${id}`);
+    window.history.replaceState({}, '', entry === 'link' ? '/games' : `/games/discovery/${id}`);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(360);
     const observedAt = new Date().toISOString();
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
@@ -2008,13 +2010,29 @@ describe('PadlHub web authentication', () => {
 
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
+    if (entry === 'link') {
+      fireEvent.click(await screen.findByText('даты'));
+      const link = await screen.findByRole('link', { name: /Подробнее об игре/ });
+      expect(fireEvent.click(link)).toBe(false);
+      expect(window.location.pathname).toBe(`/games/discovery/${id}`);
+    }
     expect(
       await screen.findByRole('heading', { name: 'Игра из расписания ЛК1', level: 1 }),
     ).toBeVisible();
     expect(screen.getByText('Свободных мест 1 из 4')).toBeVisible();
     expect(screen.getByRole('link', { name: 'К событиям' })).toHaveAttribute('href', '/games');
-    expect(gateway.listLegacyGameDiscovery).toHaveBeenCalledOnce();
-    expect(gateway.listEventCatalog).not.toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+    scroll.mockRestore();
+    scrollY.mockRestore();
+    expect(gateway.restoreSession).toHaveBeenCalledOnce();
+    if (entry === 'direct') {
+      expect(gateway.listLegacyGameDiscovery).toHaveBeenCalledOnce();
+      expect(gateway.listEventCatalog).not.toHaveBeenCalled();
+    } else {
+      fireEvent.click(screen.getByRole('link', { name: 'К событиям' }));
+      await waitFor(() => expect(window.location.pathname).toBe('/games'));
+      expect(await screen.findByRole('link', { name: /Подробнее об игре/ })).toBeVisible();
+    }
     expect(gateway.getGame).not.toHaveBeenCalled();
   });
 

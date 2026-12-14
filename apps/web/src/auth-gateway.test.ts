@@ -1322,6 +1322,44 @@ describe('browser auth gateway', () => {
     expect(urls.filter((url) => url.endsWith('/auth/viva/access'))).toHaveLength(1);
   });
 
+  it.each(['upcoming', 'history'])(
+    'discards the previous account stale %s on logout',
+    async (surface) => {
+      let finish!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+      const fetchImplementation = vi.fn<typeof fetch>((input) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/auth/session/refresh'))
+          return Promise.resolve(Response.json(profilePhotoSession()));
+        if (url.endsWith('/auth/session'))
+          return Promise.resolve(new Response(null, { status: 204 }));
+        if (url.endsWith('read-jobs')) return pending;
+        return Promise.resolve(
+          Response.json({ items: [], freshness: 'STALE', staleAt: '2020-01-01T00:00:00Z' }),
+        );
+      });
+      const gateway = createBrowserAuthGateway({
+        baseUrl: 'https://api.padlhub.test/',
+        tenantKey: 'local-padel',
+        appVersion: 'test',
+        fetchImplementation,
+      });
+      await gateway.restoreSession();
+      const request =
+        surface === 'history' ? gateway.getActivityHistory({}) : gateway.getUpcomingBookings();
+      await vi.waitFor(() =>
+        expect(
+          fetchImplementation.mock.calls.some(([input]) => requestUrl(input).endsWith('read-jobs')),
+        ).toBe(true),
+      );
+      await gateway.logout();
+      finish(new Response(null, { status: 503 }));
+      await expect(request).rejects.toThrow('AUTH_PRINCIPAL_CHANGED');
+    },
+  );
+
   it('renders a fresh My bookings projection without contacting Viva', async () => {
     const userId = '00000000-0000-4000-8000-000000000001';
     const bookings = {
@@ -1698,106 +1736,111 @@ describe('browser auth gateway', () => {
     nowSpy.mockRestore();
   });
 
-  it('keeps an existing PadlHub WebP on a direct profile response without a Viva photo URL', async () => {
-    let now = Date.parse('2026-08-15T10:00:00.000Z');
-    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const userId = '00000000-0000-4000-8000-000000000001';
-    const tenantId = '00000000-0000-4000-8000-000000000002';
-    const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/44444444-4444-4444-8444-444444444444`;
-    const session = {
-      accessToken: 'short-lived-padlhub-token',
-      tokenType: 'Bearer',
-      expiresAt: '2099-07-11T12:10:00.000Z',
-      user: { id: userId, displayName: 'Анна' },
-      context: {
+  it.each([undefined, null, 'https://media.vivacrm.invalid/profile/anna'])(
+    'does not sync a missing or disabled provider photo (%s)',
+    async (photo) => {
+      let now = Date.parse('2026-08-15T10:00:00.000Z');
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const userId = '00000000-0000-4000-8000-000000000001';
+      const tenantId = '00000000-0000-4000-8000-000000000002';
+      const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/44444444-4444-4444-8444-444444444444`;
+      const session = {
+        accessToken: 'short-lived-padlhub-token',
+        tokenType: 'Bearer',
+        expiresAt: '2099-07-11T12:10:00.000Z',
+        user: { id: userId, displayName: 'Анна' },
+        context: {
+          userId,
+          tenantId,
+          displayName: 'Анна',
+          phoneLast4: '0001',
+          roles: ['client'],
+          permissions: ['profile.read'],
+        },
+      };
+      const routingPlan = {
+        revision: '7',
+        mode: 'MIXED_END_USER_READS',
+        issuedAt: new Date().toISOString(),
+        expiresAt: '2099-07-11T12:10:00.000Z',
+        operations: [
+          'profile.read',
+          'bookings.read',
+          'bookings.details.read',
+          'bookings.history.read',
+          'subscriptions.read',
+          'schedule.read',
+        ].map((operation) => ({
+          operation,
+          transport: operation === 'profile.read' ? 'DIRECT_VIVA' : 'PADLHUB_API',
+          fallback: operation === 'profile.read' ? 'UNAVAILABLE' : 'PADLHUB_API',
+        })),
+        directViva: {
+          ...(photo === undefined ? {} : { providerPhotoSync: false }),
+          apiBaseUrl: 'https://api.vivacrm.invalid/end-user/api',
+          providerTenantKey: 'iSkq6G',
+          accessTokenPath: '/auth/viva/access',
+          allowedRequestHeaders: ['Authorization'],
+          allowedMediaHosts: ['.vivacrm.invalid'],
+        },
+      };
+      const vivaProfile = {
+        ...(photo === undefined ? {} : { photo }),
+        id: '33333333-3333-4333-8333-333333333333',
+        firstName: 'Анна',
+        middleName: null,
+        lastName: 'Петрова',
+        phone: '+7 999 000-00-01',
+        deposit: 54_000,
+        customFields: [{ id: 'eabfe27b-3f72-4496-9185-1a2ec6e6465e', value: ['3,8'] }],
+      };
+      const fetchImplementation = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(session))
+        .mockResolvedValueOnce(Response.json(routingPlan))
+        .mockResolvedValueOnce(
+          Response.json({
+            accessToken: 'short-lived-viva-token',
+            expiresAt: '2099-07-11T12:10:00.000Z',
+            profilePhotoGrant: 'short-lived-profile-photo-grant',
+            profilePhoto: { avatarUrl, syncedAt: new Date(now).toISOString() },
+          }),
+        )
+        .mockResolvedValueOnce(Response.json(vivaProfile))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(
+          Response.json({
+            accessToken: 'refreshed-short-lived-viva-token',
+            expiresAt: '2099-07-11T12:10:00.000Z',
+            profilePhotoGrant: 'refreshed-short-lived-profile-photo-grant',
+          }),
+        )
+        .mockResolvedValueOnce(Response.json(vivaProfile))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const gateway = createBrowserAuthGateway({
+        baseUrl: 'https://api.padlhub.test/',
+        tenantKey: 'padlhub',
+        appVersion: 'test',
+        fetchImplementation,
+      });
+
+      await gateway.restoreSession();
+      await expect(gateway.getRoutingPlan()).resolves.toEqual(routingPlan);
+      await expect(gateway.getSelfProfile()).resolves.toMatchObject({
         userId,
-        tenantId,
-        displayName: 'Анна',
-        phoneLast4: '0001',
-        roles: ['client'],
-        permissions: ['profile.read'],
-      },
-    };
-    const routingPlan = {
-      revision: '7',
-      mode: 'MIXED_END_USER_READS',
-      issuedAt: new Date().toISOString(),
-      expiresAt: '2099-07-11T12:10:00.000Z',
-      operations: [
-        'profile.read',
-        'bookings.read',
-        'bookings.details.read',
-        'bookings.history.read',
-        'subscriptions.read',
-        'schedule.read',
-      ].map((operation) => ({
-        operation,
-        transport: operation === 'profile.read' ? 'DIRECT_VIVA' : 'PADLHUB_API',
-        fallback: operation === 'profile.read' ? 'UNAVAILABLE' : 'PADLHUB_API',
-      })),
-      directViva: {
-        apiBaseUrl: 'https://api.vivacrm.invalid/end-user/api',
-        providerTenantKey: 'iSkq6G',
-        accessTokenPath: '/auth/viva/access',
-        allowedRequestHeaders: ['Authorization'],
-        allowedMediaHosts: ['.vivacrm.invalid'],
-      },
-    };
-    const vivaProfile = {
-      id: '33333333-3333-4333-8333-333333333333',
-      firstName: 'Анна',
-      middleName: null,
-      lastName: 'Петрова',
-      phone: '+7 999 000-00-01',
-      deposit: 54_000,
-      customFields: [{ id: 'eabfe27b-3f72-4496-9185-1a2ec6e6465e', value: ['3,8'] }],
-    };
-    const fetchImplementation = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(session))
-      .mockResolvedValueOnce(Response.json(routingPlan))
-      .mockResolvedValueOnce(
-        Response.json({
-          accessToken: 'short-lived-viva-token',
-          expiresAt: '2099-07-11T12:10:00.000Z',
-          profilePhotoGrant: 'short-lived-profile-photo-grant',
-          profilePhoto: { avatarUrl, syncedAt: new Date(now).toISOString() },
-        }),
-      )
-      .mockResolvedValueOnce(Response.json(vivaProfile))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(
-        Response.json({
-          accessToken: 'refreshed-short-lived-viva-token',
-          expiresAt: '2099-07-11T12:10:00.000Z',
-          profilePhotoGrant: 'refreshed-short-lived-profile-photo-grant',
-        }),
-      )
-      .mockResolvedValueOnce(Response.json(vivaProfile))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    const gateway = createBrowserAuthGateway({
-      baseUrl: 'https://api.padlhub.test/',
-      tenantKey: 'padlhub',
-      appVersion: 'test',
-      fetchImplementation,
-    });
+        displayName: 'Анна Петрова',
+        avatarUrl: `https://api.padlhub.test${avatarUrl}`,
+      });
 
-    await gateway.restoreSession();
-    await expect(gateway.getRoutingPlan()).resolves.toEqual(routingPlan);
-    await expect(gateway.getSelfProfile()).resolves.toMatchObject({
-      userId,
-      displayName: 'Анна Петрова',
-      avatarUrl: `https://api.padlhub.test${avatarUrl}`,
-    });
+      const requestUrls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
+      expect(requestUrls.some((url) => url.endsWith('/profile/photo'))).toBe(false);
+      expect(requestUrls.some((url) => url.includes('profile/anna'))).toBe(false);
 
-    const requestUrls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
-    expect(requestUrls.some((url) => url.endsWith('/profile/photo'))).toBe(false);
-    expect(requestUrls.some((url) => url.includes('profile/anna'))).toBe(false);
-
-    now += 25 * 60 * 60 * 1_000;
-    expect((await gateway.getSelfProfile()).avatarUrl).toBeUndefined();
-    nowSpy.mockRestore();
-  });
+      now += 25 * 60 * 60 * 1_000;
+      expect((await gateway.getSelfProfile()).avatarUrl).toBeUndefined();
+      nowSpy.mockRestore();
+    },
+  );
 
   it('replaces, preserves on omission, and tombstones stable photo state in one browser session', async () => {
     let now = Date.parse('2026-08-15T10:00:00.000Z');
@@ -3980,9 +4023,12 @@ describe('CANCEL invocation survives session transitions without acquiring new a
   );
 });
 
-it.each(['android', 'web'] as const)(
+it.each([
+  ['android', 'local-padel'],
+  ['web', 'other-tenant'],
+] as const)(
   '%s training catalogue stays on the server route and does not open browser provider read jobs',
-  async (platform) => {
+  async (platform, tenantKey) => {
     const session = profilePhotoSession();
     const calls: string[] = [];
     const fetchImplementation = vi.fn<typeof fetch>((input) => {
@@ -3995,7 +4041,7 @@ it.each(['android', 'web'] as const)(
     });
     const gateway = createBrowserAuthGateway({
       baseUrl: 'https://lk2.padlhub.su',
-      tenantKey: 'local-padel',
+      tenantKey,
       platform,
       nativeSessionTransport: platform === 'android',
       appVersion: 'test',
@@ -4218,4 +4264,122 @@ describe('Android profile provider observation (ADR 0023)', () => {
     releases[1]?.();
     await expect(next).resolves.toEqual(secondProviderProfile);
   });
+});
+
+it.each([
+  'off',
+  'ready',
+  'mismatch',
+  'invalidOrigin',
+  'abort',
+  'retry401',
+  'oldApi',
+  'expired',
+  'rateLimited',
+] as const)('uses only enabled viewer-bound training jobs on Web (%s)', async (mode) => {
+  const calls: string[] = [];
+  const controller = new AbortController();
+  let attempts = 0;
+  const success = mode === 'ready' || mode === 'retry401';
+  const date = '2035-04-02';
+  const jobId = '10000000-0000-4000-8000-000000000001';
+  const plan = profilePhotoRoutingPlan(Date.now(), '125');
+  if (mode === 'off') plan.mode = 'PADLHUB_ONLY';
+  if (mode !== 'invalidOrigin') plan.directViva.apiBaseUrl = 'https://api.vivacrm.ru/end-user/api';
+  const fetchImplementation = vi.fn<typeof fetch>((input, init) => {
+    const url = requestUrl(input);
+    calls.push(url);
+    const ok = (body: unknown) => Promise.resolve(Response.json(body));
+    if (url.endsWith('/auth/session/refresh')) return ok(profilePhotoSession());
+    if (url.endsWith('/routing-plan')) return ok(plan);
+    if (url.endsWith('/auth/viva/access'))
+      return ok({ accessToken: 'synthetic-delegation', expiresAt: '2099-07-11T12:05:00.000Z' });
+    if (url.endsWith('/booking-screen-read-jobs')) {
+      expect(JSON.parse(init?.body as string)).toMatchObject({ trainingDirectoryVersion: 2 });
+      if (mode === 'abort') controller.abort();
+      if (mode === 'oldApi') return Promise.resolve(new Response(null, { status: 400 }));
+      return ok({
+        jobId,
+        screen: 'EVENT_CATALOG',
+        concurrency: 2,
+        expiresAt: mode === 'expired' ? '2000-01-01T00:00:00Z' : '2099-07-11T12:05:00.000Z',
+        commands: ['default', mode === 'mismatch' ? 'default' : 'spb'].map(
+          (directoryRegion, i) => ({
+            commandId: jobId.slice(0, -1) + String(i + 2),
+            operation: 'schedule.read',
+            directoryRegion,
+            date,
+          }),
+        ),
+      });
+    }
+    if (url.startsWith('https://api.vivacrm.ru/')) {
+      expect(init?.redirect).toBe('error');
+      expect(init?.credentials).toBe('omit');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-delegation');
+      attempts++;
+      if (mode === 'retry401' && attempts === 1)
+        return Promise.resolve(new Response(null, { status: 401 }));
+      if (mode === 'rateLimited') return Promise.resolve(new Response(null, { status: 429 }));
+      return ok([]);
+    }
+    if (url.includes('/results/')) return ok({ accepted: true, itemCount: 0 });
+    if (url.endsWith('/complete'))
+      return ok({
+        screen: 'EVENT_CATALOG',
+        completedCommands: success ? 2 : 0,
+        catalog: { state: 'READY', items: [], nextCursor: null },
+      });
+    if (url.includes('/event-catalog?')) return ok({ state: 'READY', items: [], nextCursor: null });
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  const gateway = createBrowserAuthGateway({
+    baseUrl: 'https://lk2.padlhub.su',
+    tenantKey: 'local-padel',
+    platform: 'web',
+    appVersion: 'test',
+    fetchImplementation,
+  });
+  await gateway.restoreSession();
+  const request = gateway.listEventCatalog(
+    {
+      surface: 'TRAININGS',
+      localDates: [date],
+      kinds: ['GROUP_TRAINING'],
+      availability: 'INCLUDE_FULL',
+      limit: 20,
+    },
+    controller.signal,
+  );
+  if (success) {
+    await expect(request).resolves.toMatchObject({ state: 'READY' });
+    expect(calls.filter((u) => u.endsWith('/auth/viva/access'))).toHaveLength(
+      mode === 'retry401' ? 2 : 1,
+    );
+    expect(attempts).toBe(mode === 'retry401' ? 3 : 2);
+    expect(
+      calls
+        .filter((u) => u.includes('/exercises?'))
+        .slice(0, 2)
+        .map((u) => new URL(u).searchParams.get('city')),
+    ).toEqual([null, 'Санкт-Петербург']);
+    expect(calls.filter((u) => u.includes('/results/'))).toHaveLength(2);
+    await gateway.continueEventCatalog(jobId, 20, 'TRAININGS');
+    expect(calls.at(-1)).toContain('/user/api/v2/local-padel/event-catalog?');
+  } else {
+    await expect(request).rejects.toThrow();
+    if (mode === 'rateLimited') {
+      expect(attempts).toBe(2);
+      expect(calls.some((u) => u.includes('/results/'))).toBe(false);
+    } else
+      expect(
+        calls.some(
+          (u) =>
+            u.includes('/exercises?') || u.includes('/auth/viva/access') || u.includes('/results/'),
+        ),
+      ).toBe(false);
+    if (mode === 'off')
+      expect(calls.some((u) => u.endsWith('/booking-screen-read-jobs'))).toBe(false);
+  }
+  expect(calls.some((u) => u.includes('/trainings/catalog?'))).toBe(false);
 });
