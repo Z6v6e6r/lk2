@@ -3236,10 +3236,14 @@ export function createGameRosterRepository(
         if (legacySplit) await settlement('APPLIED');
         if (reservation.state === 'ACTIVE') {
           const reservationUpdate = await client.query(
-            `update games.seat_reservations
-              set state = case when $4 then 'EXPIRED' else 'CONFIRMED' end, payment_state = case when $4 then 'EXPIRED' else 'PAID' end, terminal_at = now(), updated_at = now()
-            where tenant_id = $1 and game_id = $2 and id = $3 and state = 'ACTIVE'`,
-            [input.tenantId, input.gameId, input.reservationId, canRecover],
+            canRecover
+              ? `update games.seat_reservations
+                    set state = 'EXPIRED', payment_state = 'EXPIRED', terminal_at = now(), updated_at = now()
+                  where tenant_id = $1 and game_id = $2 and id = $3 and state = 'ACTIVE'`
+              : `update games.seat_reservations
+                    set state = 'CONFIRMED', payment_state = 'PAID', terminal_at = now(), updated_at = now()
+                  where tenant_id = $1 and game_id = $2 and id = $3 and state = 'ACTIVE'`,
+            [input.tenantId, input.gameId, input.reservationId],
           );
           if (reservationUpdate.rowCount !== 1)
             throw new Error('GAME_RESERVATION_CONFIRM_WRITE_LOST');
