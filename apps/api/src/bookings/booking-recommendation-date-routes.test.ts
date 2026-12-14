@@ -2,7 +2,10 @@ import { MemoryEventCatalogSnapshotStore } from './event-catalog-snapshot-store.
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBookingScreenReadJobStore } from './booking-screen-read-job-store.js';
-import { registerBookingRecommendationRoutes } from './booking-recommendation-routes.js';
+import {
+  registerBookingRecommendationRoutes,
+  type EventCatalogItem,
+} from './booking-recommendation-routes.js';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const userId = '20000000-0000-4000-8000-000000000001';
@@ -18,6 +21,7 @@ function setup(failTournament = false) {
   const app = Fastify();
   apps.push(app);
   const store = new MemoryBookingScreenReadJobStore();
+  const snapshots = new MemoryEventCatalogSnapshotStore<EventCatalogItem>();
   const readDate = failTournament
     ? vi.fn().mockRejectedValue(new Error('offline'))
     : vi.fn().mockResolvedValue([
@@ -49,7 +53,7 @@ function setup(failTournament = false) {
   };
   registerBookingRecommendationRoutes(app, {
     clientAssistedJobStore: store,
-    eventCatalogSnapshotStore: new MemoryEventCatalogSnapshotStore(),
+    eventCatalogSnapshotStore: snapshots,
     gameRepository: {
       listRecommendationCardProjections: vi.fn().mockResolvedValue({ candidates: [], history: [] }),
     },
@@ -69,7 +73,7 @@ function setup(failTournament = false) {
     publicTenantHandlers: [authenticate],
     authenticatedTenantHandlers: [authenticate],
   });
-  return { app, store, readDate };
+  return { app, store, readDate, snapshots };
 }
 describe('date-specific recommendation read jobs', () => {
   it('persists the last visible calendar day and issues exactly one schedule read; legacy reads keep seven days', async () => {
@@ -229,6 +233,7 @@ it('requires both fixed regions per training date and isolates untrusted results
     catalog: { state: 'READY', totalMatched: 3 },
   });
   expect(ready.body).not.toContain('private-id');
+  expect(ready.body).not.toContain('trainingDirectoryVersion');
   const next = (cursor: string) =>
     app.inject({
       method: 'GET',
@@ -239,4 +244,34 @@ it('requires both fixed regions per training date and isolates untrusted results
   expect(second.statusCode).toBe(200);
   vi.setSystemTime(Date.now() + 11_000);
   expect((await next(second.json<{ nextCursor: string }>().nextCursor)).statusCode).toBe(410);
+});
+
+it('retains the sliding lifetime of GAMES cursors and returns 410 after inactivity', async () => {
+  const { app, snapshots } = setup();
+  const binding = { tenantId, userId, snapshotId: 'games', queryHash: 'games-query' };
+  await snapshots.create(
+    {
+      ...binding,
+      version: 'a'.repeat(64),
+      generatedAt: new Date().toISOString(),
+      staleAt: new Date(Date.now() + 600000).toISOString(),
+      state: 'READY',
+      items: Array.from({ length: 4 }, () => ({ kind: 'GAME' }) as EventCatalogItem),
+      metadata: { totalMatched: 4, facets: null, sourceStatus: [] },
+    },
+    600,
+  );
+  const first = await snapshots.firstPage({ ...binding, limit: 1, ttlSeconds: 600 });
+  if (first.outcome !== 'PAGE') throw Error('Missing fixture');
+  let nextCursor = first.page.nextCursor;
+  for (const ms of [590000, 11000, 601000]) {
+    vi.setSystemTime(Date.now() + ms);
+    expect(nextCursor).toBeTruthy();
+    const page = await app.inject({
+      method: 'GET',
+      url: '/user/api/v2/local-padel/event-catalog?limit=1&cursor=' + nextCursor,
+    });
+    expect(page.statusCode).toBe(ms === 601000 ? 410 : 200);
+    if (page.statusCode === 200) nextCursor = page.json<{ nextCursor: string }>().nextCursor;
+  }
 });

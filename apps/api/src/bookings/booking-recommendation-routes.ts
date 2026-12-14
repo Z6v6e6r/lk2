@@ -892,12 +892,13 @@ export function registerBookingRecommendationRoutes(
           readonly metadata: EventCatalogMetadata;
         };
         let queryHash: string;
+        const directory =
+          job.catalogQuery.surface === 'TRAININGS' &&
+          job.commands.length > 0 &&
+          job.commands.every(
+            (command) => command.operation === 'schedule.read' && command.directoryRegion,
+          );
         if (job.catalogQuery.surface === 'TRAININGS') {
-          const directory =
-            job.commands.length > 0 &&
-            job.commands.every(
-              (command) => command.operation === 'schedule.read' && command.directoryRegion,
-            );
           const activities = results.flatMap((result) =>
             result.kind === 'schedule' ? result.activities : [],
           );
@@ -1011,7 +1012,10 @@ export function registerBookingRecommendationRoutes(
             staleAt,
             state: catalog.state,
             items: catalogItems,
-            metadata: catalog.metadata,
+            // Internal marker only. Existing catalogs retain their sliding cursor lifetime.
+            metadata: directory
+              ? { ...catalog.metadata, trainingDirectoryVersion: 2 }
+              : catalog.metadata,
           },
           EVENT_CATALOG_SNAPSHOT_TTL_SECONDS,
         );
@@ -1256,7 +1260,10 @@ export function registerBookingRecommendationRoutes(
       });
       if (
         result.outcome === 'EXPIRED' ||
-        (result.outcome === 'PAGE' && !(Date.parse(result.page.staleAt) > Date.now()))
+        (result.outcome === 'PAGE' &&
+          (result.page.metadata as { trainingDirectoryVersion?: number } | undefined)
+            ?.trainingDirectoryVersion === 2 &&
+          !(Date.parse(result.page.staleAt) > Date.now()))
       ) {
         return sendApiError(
           request,
