@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createHash, generateKeyPairSync, sign, randomUUID } from 'node:crypto';
 import {
   contentPlan,
@@ -7,6 +7,27 @@ import {
   contentRollback,
   contentCandidate,
 } from './timeweb-content-125.js';
+// Only synthetic discovery data enters the test. The controller pins the private approved digest.
+const { discoveryEnv, fixtureDigest } = await vi.hoisted(async () => {
+  const { createHash } = await import('node:crypto');
+  const settings = {
+    GAMES_READ_ENABLED: 'true',
+    LK1_DISCOVERY_ENABLED: 'true',
+    LK1_DISCOVERY_TARGET_TENANT: 'local-padel',
+    LK1_DISCOVERY_STATIONS: '{}',
+    LK1_DISCOVERY_NODE_RED_APPROVALS: '{"mode":"MAPPED_PUBLIC","studios":[]}',
+  };
+  return {
+    discoveryEnv: Object.entries(settings).map(([k, v]) => k + '=' + v),
+    fixtureDigest: createHash('sha256')
+      .update(JSON.stringify(settings, null, 2))
+      .digest('hex'),
+  };
+});
+vi.mock('./verify-timeweb-content-publication.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  discoveryDigest: fixtureDigest,
+}));
 const ledgerHash = '7b9817b01946dc34f2cd842219242c019de05ace707ddc69bccf1f792566274c';
 const continuity = {
   ledgerHash,
@@ -25,7 +46,7 @@ const seal = (...inputs: unknown[]) =>
   sign(
     null,
     Buffer.from(
-      JSON.stringify(['LK2_CONTENT_125_V1', 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9', ...inputs]),
+      JSON.stringify(['LK2_CONTENT_125_V1', 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e', ...inputs]),
     ),
     privateKey,
   );
@@ -86,10 +107,10 @@ function fixture() {
       Labels: {
         'org.opencontainers.image.revision':
           name === 'api' || name === 'web'
-            ? '23e4d545302c6c70f2ccca12579c2e60516957d7'
+            ? 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9'
             : '7976243a38c21951af6ae465aae58b14298063b2',
       },
-      Env: name === 'api' ? ['GAMES_READ_ENABLED=true'] : [],
+      Env: name === 'api' ? [...discoveryEnv] : [],
     };
     const hostConfig = {
         AutoRemove: false,
@@ -140,7 +161,9 @@ function fixture() {
       restored: continuity,
       retainedIds: target.expectedIds,
       ready: { api: true, web: true },
-      discovery: 'DISABLED',
+      discovery: 'MAPPED_PUBLIC',
+      discoverySha256: fixtureDigest,
+      directReadsEnabled: false,
       workerUnchanged: true,
       realtimeUnchanged: true,
       monitoringPassed: true,
@@ -187,7 +210,7 @@ describe('content 125 manual topology, offline only', () => {
           'org.opencontainers.image.revision':
             name === 'api' || name === 'web'
               ? '7976243a38c21951af6ae465aae58b14298063b2'
-              : '23e4d545302c6c70f2ccca12579c2e60516957d7',
+              : 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9',
         },
       });
       expect(() =>
@@ -214,7 +237,7 @@ describe('content 125 manual topology, offline only', () => {
     );
     const replacement = renderContentReplacement(plan, 'api', target.inspect.api);
     replacement.withPrivateRequest((body) => {
-      expect(body.Env).toEqual(['GAMES_READ_ENABLED=true']);
+      expect(body.Env).toEqual(discoveryEnv);
       expect(body.Image).toBe(candidate.api!.image);
     });
     expect(replacement.restoreId).toBe(target.expectedIds.api);
@@ -246,6 +269,32 @@ describe('content 125 manual topology, offline only', () => {
       ),
     ).not.toContain('GAMES_READ');
     target.inspect.api!.Config.Env.push('LK1_DISCOVERY_ENABLED=true');
+    expect(() =>
+      contentPlan(target, rollback, candidate, seal(target, rollback, candidate), publicKey),
+    ).toThrow('DISCOVERY');
+  });
+  it('refuses discovery drift, early activation and incorrect postchecks', async () => {
+    const { target, rollback, candidate, obs } = fixture();
+    const plan = contentPlan(
+      target,
+      rollback,
+      candidate,
+      seal(target, rollback, candidate),
+      publicKey,
+    );
+    for (const drift of [{ discoverySha256: '0'.repeat(64) }, { directReadsEnabled: true }]) {
+      await expect(rehearseContent(plan, { ...obs, ...drift })).resolves.toMatchObject({
+        outcome: 'ROLLED_BACK',
+        failure: 'CONTENT_125_POSTCHECK',
+        trace: ['activate:api', 'activate:web', 'restore:web', 'restore:api'],
+      });
+    }
+    const config = target.inspect.api!.Config;
+    config.Env.push('VIVA_DIRECT_READ_ENABLED=true');
+    expect(() =>
+      contentPlan(target, rollback, candidate, seal(target, rollback, candidate), publicKey),
+    ).toThrow('ROUTING');
+    config.Env = [...discoveryEnv.slice(0, -1), 'LK1_DISCOVERY_NODE_RED_APPROVALS={}'];
     expect(() =>
       contentPlan(target, rollback, candidate, seal(target, rollback, candidate), publicKey),
     ).toThrow('DISCOVERY');

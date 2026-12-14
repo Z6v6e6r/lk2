@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const application = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
-const tree = '75a5a9cdefc2f376f5f55e470902cac6fada29bc';
+// Digest of the approved five discovery settings, in canonical key order.
+export const discoveryDigest = 'b8307bcbc5b814af508cee75e57692ea23ac75304d3b595cb24286d4fc2548ab';
+const application = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
+const tree = 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d';
 const predecessor = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
-const base = '23e4d545302c6c70f2ccca12579c2e60516957d7';
+const base = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
 const repository = 'Z6v6e6r/lk2';
 const services = ['api', 'web', 'worker', 'realtime', 'migrator'];
 
@@ -59,11 +61,11 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   } else {
     const pr = run.pull_requests?.[0];
     requireMatch(
-      id === '49350724606' &&
+      id === '49377812520' &&
         sha === application &&
         run.event === 'pull_request' &&
         run.pull_requests?.length === 1 &&
-        pr.number === 758 &&
+        pr.number === 762 &&
         pr.head?.sha === application &&
         pr.base?.sha === base,
       'PR CI',
@@ -120,7 +122,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   requireMatch(/^[1-9][0-9]*$/u.test(mainRun ?? ''), 'main run ID');
   for (const [id, sha, isMain] of [
     [mainRun, workflow, true],
-    ['49350724606', application, false],
+    ['49377812520', application, false],
   ]) {
     const get = (suffix) =>
       JSON.parse(

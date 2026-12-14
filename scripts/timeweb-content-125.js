@@ -1,5 +1,9 @@
 // Preparation only. No Docker socket, shell, database or production entry point.
-import { checkContentCi, checkLocalContentTrees } from './verify-timeweb-content-publication.js';
+import {
+  checkContentCi,
+  checkLocalContentTrees,
+  discoveryDigest,
+} from './verify-timeweb-content-publication.js';
 import { runTimewebSourceGit } from './verify-timeweb-frozen-source.js';
 import { createHash, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,9 +14,9 @@ import {
 import { parseStrictJson } from './strict-json.js';
 import { validateCanonicalManifest } from './timeweb-release-manifest-contract.js';
 
-const installed = '23e4d545302c6c70f2ccca12579c2e60516957d7';
+const installed = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
 const previous = '7976243a38c21951af6ae465aae58b14298063b2';
-const source = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
+const source = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
 
 const ledger = '7b9817b01946dc34f2cd842219242c019de05ace707ddc69bccf1f792566274c';
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -72,12 +76,12 @@ export function contentRollback(archive, installedArchive, lock) {
   const current = images(
     installedArchive,
     {
-      archiveSha256: 'a57a3f91f2d0a22bf99c25266646a01bddc63f9ed0aaa51eed1294ab8c88f81c',
-      manifestSha256: '0a5e6c87125c55a95ae8b724676f42153b123283c4c012ebfcb67331128a840c',
+      archiveSha256: '958536d127bf1e5f65d0edcd0085a792bb516653044ce74f18b67e28e8ec6d1f',
+      manifestSha256: '82c71355199fd4a2636d55696c9e5d0428128d1026aac693a2c7292b3835fb00',
       source: installed,
-      tree: '46fd7cc1baaec4f9cc2c43918da09b57635dde1d',
-      workflowSha: '97ea32b32cbe25a47f8c8d77aeda984147f7e66f',
-      runId: '48971132673',
+      tree: '75a5a9cdefc2f376f5f55e470902cac6fada29bc',
+      workflowSha: 'beb3abb94a8b91b3ea4b4cd4b9b83f4fad193ee1',
+      runId: '49359708354',
     },
     lock,
   );
@@ -88,11 +92,11 @@ export function contentCandidate(archive, receipt, lock) {
   const publisher = runTimewebSourceGit(['rev-parse', '--verify', 'HEAD']);
   requireProof(
     receipt.workflowSha === publisher &&
-      receipt.mainCi !== '48959451318' &&
-      receipt.sourceCi === '49350724606' &&
+      receipt.mainCi !== '49355177184' &&
+      receipt.sourceCi === '49377812520' &&
       receipt.runAttempt === '1' &&
       receipt.source === source &&
-      receipt.tree === '75a5a9cdefc2f376f5f55e470902cac6fada29bc',
+      receipt.tree === 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d',
     'SOURCE',
   );
   checkLocalContentTrees(source, publisher);
@@ -210,13 +214,35 @@ export function contentPlan(target, rollback, candidate, signature, operatorPubl
       'RUNTIME',
     );
     ids.add(value.Id);
-    requireProof(
-      !config.Env.some((v) => v.startsWith('LK1_DISCOVERY_')) &&
-        (name !== 'api' ||
-          config.Env.filter((v) => v.startsWith('GAMES_READ_ENABLED=')).join('') ===
-            'GAMES_READ_ENABLED=true'),
-      'DISCOVERY',
-    );
+    const discovery = config.Env.filter((v) => v.startsWith('LK1_DISCOVERY_'));
+    if (name === 'api') {
+      const keys = [
+        'GAMES_READ_ENABLED',
+        'LK1_DISCOVERY_ENABLED',
+        'LK1_DISCOVERY_TARGET_TENANT',
+        'LK1_DISCOVERY_STATIONS',
+        'LK1_DISCOVERY_NODE_RED_APPROVALS',
+      ];
+      const settings = Object.fromEntries(
+        keys.map((key) => {
+          const matches = config.Env.filter((v) => v.startsWith(key + '='));
+          requireProof(matches.length === 1, 'DISCOVERY');
+          return [key, matches[0].slice(key.length + 1)];
+        }),
+      );
+      requireProof(
+        discovery.length === 4 && hash(JSON.stringify(settings, null, 2)) === discoveryDigest,
+        'DISCOVERY',
+      );
+      // Keep direct reads off until a distinct, approved routing transition.
+      const direct = config.Env.filter((v) => v.startsWith('VIVA_DIRECT_READ_'));
+      requireProof(
+        direct.length === 0 || isDeepStrictEqual(direct, ['VIVA_DIRECT_READ_ENABLED=false']),
+        'ROUTING',
+      );
+    } else {
+      requireProof(discovery.length === 0, 'DISCOVERY');
+    }
     if (name !== 'api' && name !== 'web') continue;
     const binding = runtimeBinding(value);
     requireProof(
@@ -281,7 +307,9 @@ export async function rehearseContent(plan, observations) {
       observe() {
         assertContinuity(observations.after);
         requireProof(
-          observations.discovery === 'DISABLED' &&
+          observations.discovery === 'MAPPED_PUBLIC' &&
+            observations.discoverySha256 === discoveryDigest &&
+            observations.directReadsEnabled === false &&
             observations.workerUnchanged === true &&
             observations.realtimeUnchanged === true,
           'POSTCHECK',

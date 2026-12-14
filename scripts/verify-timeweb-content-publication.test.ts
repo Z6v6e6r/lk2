@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { checkContentCi, checkContentTrees } from './verify-timeweb-content-publication.js';
 
-const source = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
+const source = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
 const main = 'a'.repeat(40);
-const base = '23e4d545302c6c70f2ccca12579c2e60516957d7';
+const base = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
 const installed = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
-const tree = '75a5a9cdefc2f376f5f55e470902cac6fada29bc';
+const tree = 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d';
 const repository = { full_name: 'Z6v6e6r/lk2' };
 const success = { status: 'completed', conclusion: 'success', run_attempt: 1 };
 
 function ci(controller: boolean) {
   const run = {
-    id: controller ? 100 : 49350724606,
+    id: controller ? 100 : 49377812520,
     head_sha: controller ? main : source,
     repository,
     head_repository: repository,
@@ -20,7 +20,7 @@ function ci(controller: boolean) {
     event: controller ? 'push' : 'pull_request',
     path: '.github/workflows/pull-request.yaml',
     head_branch: controller ? 'main' : 'codex/candidate',
-    pull_requests: controller ? [] : [{ number: 758, head: { sha: source }, base: { sha: base } }],
+    pull_requests: controller ? [] : [{ number: 762, head: { sha: source }, base: { sha: base } }],
   };
   const jobs = [
     'ci-plan',
