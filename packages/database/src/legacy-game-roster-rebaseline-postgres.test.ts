@@ -1450,16 +1450,23 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
       verifiedBy: 'LEGACY_NODE_RED' as const,
       evidenceHash: command().requestHash,
     };
-    const confirm = (legacyClientId: string) =>
+    const confirm = (legacyClientId: string, attempt = command()) =>
       roster.confirmPayment({
-        ...command(),
+        ...attempt,
         actorUserId: other.actorUserId,
         legacyClientId,
         reservationId: second.reservationId,
         evidence,
       });
     expect(await confirm(actor.clientId)).toMatchObject({ outcome: 'rejected' });
-    expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
+    const originalConfirmation = command();
+    expect(await confirm(other.clientId, originalConfirmation)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await confirm(other.clientId, originalConfirmation)).toMatchObject({
+      outcome: 'applied',
+      replayed: true,
+    });
     expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
     expect(await bridge.dispatchedSeat!(second)).toBeNull();
     const lateEvidence = {
@@ -1480,7 +1487,7 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
       ).toMatchObject({ code: 'GAME_RESERVATION_EXPIRED' });
     await withTenantTransaction(pool, tenantId, async (client) => {
       const { rows } = await client.query(
-        "select snapshot->>'reconciliation' state,snapshot->'review' review from eligibility.payment_snapshots where tenant_id=$1 and snapshot->>'reservationId'=$2",
+        "select lk1_checkout->>'reconciliation' state,lk1_checkout->'review' review from games.seat_reservations where tenant_id=$1 and id=$2",
         [tenantId, reservationId],
       );
       expect(rows).toEqual([

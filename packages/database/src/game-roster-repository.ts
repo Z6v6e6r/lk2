@@ -1727,7 +1727,7 @@ async function loadPaidJoinAttempt(
     client,
     `select reservation.id, reservation.state, reservation.payment_state,
             reservation.expires_at, snapshot.snapshot->'providerBinding' as provider_binding,
-            snapshot.snapshot as binding_snapshot
+            snapshot.snapshot || reservation.lk1_checkout as binding_snapshot
        from eligibility.payment_snapshots snapshot
        join games.seat_reservations reservation
          on reservation.tenant_id = snapshot.tenant_id
@@ -2078,9 +2078,9 @@ async function pendingLegacyPayment(
     join games.seat_reservations r on r.tenant_id=s.tenant_id and r.game_id=s.activity_id
       and r.user_id=s.player_id and r.id::text=s.snapshot->>'reservationId'
     where s.tenant_id=$1 and s.activity_id=$2 and s.activity_type='GAME' and s.player_id=$3
-      and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot ? 'dispatch'
+      and s.snapshot->>'owner'='LK1_SPLIT' and (s.snapshot || r.lk1_checkout) ? 'dispatch'
       and r.state in ('ACTIVE','EXPIRED','CANCELLED')
-      and coalesce(s.snapshot->>'reconciliation','REQUIRED') not in ('APPLIED','NO_CHARGE','COMPENSATED') limit 1`,
+      and coalesce((s.snapshot || r.lk1_checkout)->>'reconciliation','REQUIRED') not in ('APPLIED','NO_CHARGE','COMPENSATED') limit 1`,
     [tenant, game, player],
   );
   return !!result.rowCount;
@@ -2732,7 +2732,7 @@ export function createGameRosterRepository(
           // Recheck the original actor/reservation snapshot without repeating any mutation.
           const snapshot = await queryOne<{ binding_snapshot: unknown }>(
             client,
-            `select snapshot.snapshot as binding_snapshot
+            `select snapshot.snapshot || reservation.lk1_checkout as binding_snapshot
                from games.seat_reservations reservation
                join eligibility.payment_snapshots snapshot
                  on snapshot.tenant_id = reservation.tenant_id
@@ -2776,7 +2776,7 @@ export function createGameRosterRepository(
                   ) as payment_snapshot_exists,
                   (select jsonb_build_object('operation_id', snapshot.operation_id,
                             'provider_binding', snapshot.snapshot->'providerBinding',
-                            'binding_snapshot', snapshot.snapshot)
+                            'binding_snapshot', snapshot.snapshot || games.seat_reservations.lk1_checkout)
                      from eligibility.payment_snapshots snapshot
                     where snapshot.tenant_id=games.seat_reservations.tenant_id
                       and snapshot.decision_id=games.seat_reservations.eligibility_decision_id
@@ -3028,9 +3028,12 @@ export function createGameRosterRepository(
               : {}),
           };
           const update = await client.query(
-            `update eligibility.payment_snapshots set snapshot=snapshot || $3::jsonb
-            where tenant_id=$1 and operation_id=$2 and snapshot->>'reservationId'=$4
-              and coalesce(snapshot->>'reconciliation','REQUIRED')='REQUIRED'`,
+            `update games.seat_reservations r set lk1_checkout=r.lk1_checkout || $3::jsonb
+            from eligibility.payment_snapshots s
+            where s.tenant_id=$1 and s.operation_id=$2 and s.snapshot->>'reservationId'=$4
+              and r.tenant_id=s.tenant_id and r.id::text=$4 and r.game_id=s.activity_id
+              and r.user_id=s.player_id and r.eligibility_decision_id=s.decision_id
+              and coalesce((s.snapshot || r.lk1_checkout)->>'reconciliation','REQUIRED')='REQUIRED'`,
             [
               input.tenantId,
               paidSnapshot!.operation_id,
@@ -3569,7 +3572,7 @@ export function createGameRosterRepository(
                   and s.activity_type='GAME' and s.activity_id=r.game_id and s.player_id=r.user_id
                   and s.decision_id=r.eligibility_decision_id and s.snapshot->>'owner'='LK1_SPLIT'
                   and s.snapshot->>'reservationId'=r.id::text
-                  and ($5::uuid is null or (r.user_id=$5 and s.snapshot->>'offer'='true' and not(s.snapshot ? 'dispatch'))))))
+                  and ($5::uuid is null or (r.user_id=$5 and s.snapshot->>'offer'='true' and not((s.snapshot || r.lk1_checkout) ? 'dispatch'))))))
             for update`,
           [
             input.tenantId,
@@ -3604,9 +3607,13 @@ export function createGameRosterRepository(
         // discard a dispatched operation, including one whose HTTP reply was lost.
         if (input.legacySplitOnly) {
           await client.query(
-            `update eligibility.payment_snapshots set snapshot=snapshot || '{"reconciliation":"REQUIRED"}'::jsonb
-            where tenant_id=$1 and activity_type='GAME' and activity_id=$2 and player_id=$3
-              and snapshot->>'owner'='LK1_SPLIT' and snapshot->>'reservationId'=$4 and snapshot ? 'dispatch' and not(snapshot ? 'reconciliation')`,
+            `update games.seat_reservations r set lk1_checkout=r.lk1_checkout || '{"reconciliation":"REQUIRED"}'::jsonb
+            from eligibility.payment_snapshots s
+            where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3 and r.id::text=$4
+              and s.tenant_id=r.tenant_id and s.activity_type='GAME' and s.activity_id=r.game_id
+              and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
+              and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=$4
+              and (s.snapshot || r.lk1_checkout) ? 'dispatch' and not((s.snapshot || r.lk1_checkout) ? 'reconciliation')`,
             [input.tenantId, input.gameId, reservation.user_id, input.reservationId],
           );
         }
