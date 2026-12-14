@@ -1393,6 +1393,23 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
         legacySplitOnly: true,
       }),
     ).toMatchObject({ outcome: 'applied' });
+    // A late BOUND is evidence for the original checkout, never a new dispatch.
+    expect(await reserve(actor)).toMatchObject({ code: 'GAME_RECONCILIATION_REQUIRED' });
+    expect(await bridge.checkout!(claim)).toBeNull();
+    const card = {
+      bookingId: randomUUID(),
+      operationId: randomUUID(),
+      operationType: 'TRANSACTION' as const,
+      amountMinor: 250000,
+    };
+    expect(await bridge.checkout!({ ...claim, result: card })).not.toBeNull();
+    expect(
+      await bridge.checkout!({ ...claim, result: { ...card, operationId: randomUUID() } }),
+    ).toBeNull();
+    expect(await bridge.dispatchedSeat!(claim)).toMatchObject({
+      review: true,
+      checkout: { operationId: card.operationId },
+    });
     const next = await reserve(other);
     if (next.outcome !== 'applied' || !next.reservationId) throw Error('Missing second hold');
     const second = {
@@ -1445,5 +1462,30 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
     expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
     expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
     expect(await bridge.dispatchedSeat!(second)).toBeNull();
+    const lateEvidence = {
+      ...evidence,
+      ...card,
+      paidAt: new Date(Date.now() - 90000).toISOString(),
+      evidenceHash: command().requestHash,
+    };
+    for (let i = 0; i < 2; i++)
+      expect(
+        await roster.confirmPayment({
+          ...command(),
+          actorUserId: actor.actorUserId,
+          legacyClientId: actor.clientId,
+          reservationId,
+          evidence: lateEvidence,
+        }),
+      ).toMatchObject({ code: 'GAME_RESERVATION_EXPIRED' });
+    await withTenantTransaction(pool, tenantId, async (client) => {
+      const { rows } = await client.query(
+        "select snapshot->>'reconciliation' state,snapshot->'review' review from eligibility.payment_snapshots where tenant_id=$1 and snapshot->>'reservationId'=$2",
+        [tenantId, reservationId],
+      );
+      expect(rows).toEqual([
+        { state: 'REVIEW_RETURN', review: { key: reservationId, card: true, visit: false } },
+      ]);
+    });
   });
 });

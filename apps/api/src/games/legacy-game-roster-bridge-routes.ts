@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
 
 import type {
   GameRosterCommandErrorCode,
@@ -17,18 +17,29 @@ import {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXTERNAL_GAME_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const locator = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/);
+const visitSchema = z
+  .object({ clientSubscriptionId: locator, count: z.number().int().positive().safe() })
+  .strict();
 const commandSchema = z.discriminatedUnion('command', [
-  z.object({ command: z.literal('MY_ROSTER') }).strict(),
+  z
+    .object({ command: z.literal('MY_ROSTER'), proofReservationId: z.string().uuid().optional() })
+    .strict(),
+  z.object({ command: z.literal('DECLINE_OFFER'), reservationId: z.string().uuid() }).strict(),
   z
     .object({
       command: z.literal('SPLIT_CHECKOUT'),
       reservationId: z.string().uuid(),
       paymentRef: locator,
+      visit: visitSchema.optional(),
       exerciseId: locator,
       clientId: locator,
       clientPhone: z.string().regex(/^\+?[0-9]{8,15}$/),
       result: z
         .object({
+          hub: z
+            .object({ count: z.number().int().min(0).max(1), tenantKey: locator })
+            .strict()
+            .optional(),
           bookingId: locator,
           operationType: z.enum(['TRANSACTION', 'SUBSCRIPTION_BOOKING']),
           operationId: locator,
@@ -58,6 +69,10 @@ const commandSchema = z.discriminatedUnion('command', [
           clientPhoneE164: z.string().regex(/^\+[1-9][0-9]{7,14}$/),
           status: z.literal('CONFIRMED'),
           verifiedAt: z.string().datetime({ offset: true }),
+          paidAt: z.string().datetime({ offset: true }).optional(),
+          visit: visitSchema
+            .extend({ paidAt: z.string().datetime({ offset: true }).optional() })
+            .optional(),
           amountMinor: z.number().int().nonnegative().optional(),
           currency: z
             .string()
@@ -93,6 +108,7 @@ const PUBLIC_ERROR_MESSAGES: Partial<Record<GameRosterCommandErrorCode, string>>
   GAME_PAYMENT_EVIDENCE_CONFLICT: 'Данные подтверждения оплаты противоречат сохранённым.',
   GAME_PAYMENT_MODE_MISMATCH: 'Платёж не соответствует способу оплаты игры.',
   GAME_PAYMENT_SNAPSHOT_MISSING: 'Не найдено исходное решение о допуске.',
+  GAME_RECONCILIATION_REQUIRED: 'Проверяем оплату. Повторно платить не нужно.',
   GAME_RESERVATION_EXPIRED: 'Срок резерва места истёк.',
   GAME_RESERVATION_NOT_FOUND: 'Резерв места не найден.',
 };
@@ -132,7 +148,8 @@ export function registerLegacyGameRosterBridgeRoutes(
     readonly rosterRepository?: Pick<
       GameRosterRepository,
       'join' | 'joinWaitlist' | 'confirmPayment'
-    >;
+    > &
+      Partial<Pick<GameRosterRepository, 'expireReservation'>>;
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
@@ -273,9 +290,65 @@ export function registerLegacyGameRosterBridgeRoutes(
           'Профиль игрока изменился.',
         );
       }
+      if (parsed.data.command === 'DECLINE_OFFER') {
+        if (!ctx.split || !clientId || !options.rosterRepository.expireReservation)
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_RESERVATION_UNAVAILABLE',
+            'Предложение недоступно.',
+          );
+        const declined = await options.rosterRepository.expireReservation({
+          tenantId,
+          gameId: ctx.gameId,
+          commandId: randomUUID(),
+          legacySplitOnly: true,
+          declineOfferBy: ctx.userId,
+          reservationId: parsed.data.reservationId,
+          idempotencyKey: 'decline:' + ctx.userId + ':' + parsed.data.reservationId,
+          requestHash: createHash('sha256')
+            .update(JSON.stringify([ctx.userId, ctx.gameId, parsed.data.reservationId]))
+            .digest('hex'),
+          correlationId: request.id,
+        });
+        if (declined.outcome !== 'applied')
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_RESERVATION_UNAVAILABLE',
+            'Предложение недоступно.',
+          );
+        return reply.send({ declined: true });
+      }
       if (parsed.data.command === 'MY_ROSTER') {
         if (!clientId)
           return sendApiError(request, reply, 409, 'LEGACY_ACTOR_NOT_LINKED', 'Профиль не связан.');
+        if (parsed.data.proofReservationId && ctx.split) {
+          const proof = await options.contextRepository.dispatchedSeat?.({
+            tenantId,
+            actorUserId: ctx.userId,
+            gameId: ctx.gameId,
+            clientId,
+            proofReservationId: parsed.data.proofReservationId,
+          });
+          return reply.send({ legacyGameId: externalGameId, clientId, dispatched: proof });
+        }
+        if (ctx.split && options.contextRepository.viewerStatus) {
+          const status = await options.contextRepository.viewerStatus({
+            tenantId,
+            actorUserId: ctx.userId,
+            gameId: ctx.gameId,
+            clientId,
+          });
+          return reply.send({
+            userId: ctx.userId,
+            clientId,
+            legacyGameId: externalGameId,
+            ...status,
+          });
+        }
         const dispatched = ctx.split
           ? await options.contextRepository.dispatchedSeat?.({
               tenantId,
@@ -321,7 +394,18 @@ export function registerLegacyGameRosterBridgeRoutes(
           reservationId: data.reservationId,
           exerciseId: data.exerciseId,
           paymentRef: data.paymentRef,
-          ...(data.result ? { result: data.result } : {}),
+          ...(data.visit ? { visit: data.visit } : {}),
+          ...(data.result
+            ? {
+                result: {
+                  bookingId: data.result.bookingId,
+                  operationType: data.result.operationType,
+                  operationId: data.result.operationId,
+                  amountMinor: data.result.amountMinor,
+                  ...(data.result.hub ? { hub: data.result.hub } : {}),
+                },
+              }
+            : {}),
         });
         if (!expiresAt)
           return sendApiError(
@@ -380,7 +464,15 @@ export function registerLegacyGameRosterBridgeRoutes(
                 // Provider lookup time varies across retries of the same proof.
                 evidence:
                   ctx.split && clientId
-                    ? { ...parsed.data.evidence, clientId, verifiedAt: undefined }
+                    ? {
+                        ...parsed.data.evidence,
+                        clientId,
+                        verifiedAt: undefined,
+                        paidAt: undefined,
+                        visit: parsed.data.evidence.visit
+                          ? { ...parsed.data.evidence.visit, paidAt: undefined }
+                          : undefined,
+                      }
                     : parsed.data.evidence,
               }),
               correlationId: request.id,
@@ -402,11 +494,31 @@ export function registerLegacyGameRosterBridgeRoutes(
                   // Provider lookup time varies across retries of the same proof.
                   evidence:
                     ctx.split && clientId
-                      ? { ...parsed.data.evidence, clientId, verifiedAt: undefined }
+                      ? {
+                          ...parsed.data.evidence,
+                          clientId,
+                          verifiedAt: undefined,
+                          paidAt: undefined,
+                          visit: parsed.data.evidence.visit
+                            ? { ...parsed.data.evidence.visit, paidAt: undefined }
+                            : undefined,
+                        }
                       : parsed.data.evidence,
                 }),
                 verifiedAt: parsed.data.evidence.verifiedAt,
                 verifiedBy: 'LEGACY_NODE_RED',
+                ...(parsed.data.evidence.paidAt ? { paidAt: parsed.data.evidence.paidAt } : {}),
+                ...(parsed.data.evidence.visit
+                  ? {
+                      visit: {
+                        clientSubscriptionId: parsed.data.evidence.visit.clientSubscriptionId,
+                        count: parsed.data.evidence.visit.count,
+                        ...(parsed.data.evidence.visit.paidAt
+                          ? { paidAt: parsed.data.evidence.visit.paidAt }
+                          : {}),
+                      },
+                    }
+                  : {}),
                 ...(parsed.data.evidence.amountMinor === undefined
                   ? {}
                   : { amountMinor: parsed.data.evidence.amountMinor }),

@@ -36,16 +36,22 @@ export interface LegacyCheckout {
   readonly clientId: string;
   readonly exerciseId: string;
   readonly paymentRef: string;
+  readonly visit?: { readonly clientSubscriptionId: string; readonly count: number };
   readonly reservationId: string;
   readonly result?: {
     readonly bookingId: string;
     readonly operationType: 'TRANSACTION' | 'SUBSCRIPTION_BOOKING';
     readonly operationId: string;
     readonly amountMinor: number;
+    readonly hub?: { readonly count: number; readonly tenantKey: string };
   };
 }
 
 export interface LegacySeatStatus {
+  readonly offer?: boolean;
+  readonly review?: boolean;
+  readonly requiresVisit?: boolean;
+  readonly hubTenant?: string;
   readonly reservationId: string;
   readonly expiresAt: string;
   readonly checkout?: Pick<
@@ -55,8 +61,13 @@ export interface LegacySeatStatus {
 }
 
 export interface LegacyGameRosterBridgeRepository {
-  dispatchedSeat?(
+  viewerStatus?(
     input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'>,
+  ): Promise<{ waiting: boolean; full: boolean; dispatched?: LegacySeatStatus }>;
+  dispatchedSeat?(
+    input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'> & {
+      proofReservationId?: string;
+    },
   ): Promise<LegacySeatStatus | null>;
   reserveSplit?(
     input: GameRosterUserCommandInput & { clientId: string },
@@ -102,47 +113,92 @@ function safeLevelValue(value: number | string | null): number | null {
 export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
 ): LegacyGameRosterBridgeRepository {
-  return {
-    dispatchedSeat(input) {
-      return withTenantTransaction(pool, input.tenantId, async (client) => {
-        // Read-only recovery after a lost redirect or a device change. Never
-        // return provider URLs, payment credentials, or another player's data.
-        const row = await queryOne<{
-          id: string;
-          expires_at: Date;
-          booking_id: string | null;
-          operation_id: string | null;
-          operation_type: string | null;
-        }>(
-          client,
-          `
-          select r.id,r.expires_at,s.snapshot->'checkout'->>'bookingId' as booking_id,
+  async function viewerStatus(
+    input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'> & {
+      proofReservationId?: string;
+    },
+  ): Promise<{ waiting: boolean; full: boolean; dispatched?: LegacySeatStatus }> {
+    return withTenantTransaction(pool, input.tenantId, async (client) => {
+      // Read-only recovery after a lost redirect or a device change. Never
+      // return provider URLs, payment credentials, or another player's data.
+      const row = await queryOne<{
+        id: string;
+        expires_at: Date;
+        offer: boolean;
+        waiting: boolean;
+        full: boolean;
+        review: boolean;
+        requires_visit: boolean;
+        hub_tenant: string | null;
+        booking_id: string | null;
+        operation_id: string | null;
+        operation_type: string | null;
+      }>(
+        client,
+        `
+          select current_seat.*,
+            exists(select 1 from games.waitlist_entries where tenant_id=$1 and game_id=$2 and user_id=$3 and state='ACTIVE') waiting,
+            (select count(*) from games.participations where tenant_id=$1 and game_id=$2 and state='ACTIVE')+
+            (select count(*) from games.seat_reservations where tenant_id=$1 and game_id=$2 and state='ACTIVE' and expires_at>statement_timestamp() and user_id<>$3)
+            >=g.capacity as "full"
+          from games.games g left join lateral (
+          select r.id,r.expires_at,(s.snapshot->>'offer'='true' and not(s.snapshot ? 'dispatch')) as offer,
+            (r.expires_at<=clock_timestamp() or r.state<>'ACTIVE' or s.snapshot ? 'reconciliation') as review,
+            s.snapshot->'dispatch' ? 'visit' and coalesce(s.snapshot#>>'{checkout,hub,count}','1')<>'0' as requires_visit,
+            s.snapshot#>>'{checkout,hub,tenantKey}' as hub_tenant,s.snapshot->'checkout'->>'bookingId' as booking_id,
             s.snapshot->'checkout'->>'operationId' as operation_id,s.snapshot->'checkout'->>'operationType' as operation_type
           from games.seat_reservations r join eligibility.payment_snapshots s on s.tenant_id=r.tenant_id
             and s.activity_type='GAME' and s.activity_id=r.game_id and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
-          where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3 and r.state='ACTIVE'
-            and r.expires_at>clock_timestamp() and r.payment_state='REQUIRES_ACTION'
+          where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3
+            and (($5::uuid is not null and r.id=$5 and s.snapshot ? 'checkout') or ($5 is null and ((r.state='ACTIVE' and r.expires_at>clock_timestamp() and r.payment_state='REQUIRES_ACTION'
+              and (s.snapshot ? 'dispatch' or s.snapshot->>'offer'='true'))
+             or (r.state in ('ACTIVE','EXPIRED','CANCELLED') and s.snapshot ? 'dispatch'
+              and coalesce(s.snapshot->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN')))))
             and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
-            and s.snapshot->>'clientId'=$4 and s.snapshot ? 'dispatch'`,
-          [input.tenantId, input.gameId, input.actorUserId, input.clientId],
-        );
-        if (!row) return null;
-        const seat = { reservationId: row.id, expiresAt: new Date(row.expires_at).toISOString() };
-        if (
-          !row.booking_id ||
-          !row.operation_id ||
-          (row.operation_type !== 'TRANSACTION' && row.operation_type !== 'SUBSCRIPTION_BOOKING')
-        )
-          return seat;
-        return {
+            and s.snapshot->>'clientId'=$4 order by r.created_at desc limit 1) current_seat on true where g.tenant_id=$1 and g.id=$2`,
+        [
+          input.tenantId,
+          input.gameId,
+          input.actorUserId,
+          input.clientId,
+          input.proofReservationId ?? null,
+        ],
+      );
+      if (!row) throw Error('GAME_NOT_FOUND');
+      const status = { waiting: row.waiting, full: row.full };
+      if (!row.id) return status;
+      const seat = {
+        reservationId: row.id,
+        expiresAt: new Date(row.expires_at).toISOString(),
+        ...(row.offer ? { offer: true } : {}),
+        ...(row.review ? { review: true } : {}),
+        ...(row.requires_visit ? { requiresVisit: true } : {}),
+        ...(input.proofReservationId && row.hub_tenant ? { hubTenant: row.hub_tenant } : {}),
+      };
+      if (
+        !row.booking_id ||
+        !row.operation_id ||
+        (row.operation_type !== 'TRANSACTION' && row.operation_type !== 'SUBSCRIPTION_BOOKING')
+      )
+        return { ...status, dispatched: seat };
+      return {
+        ...status,
+        dispatched: {
           ...seat,
           checkout: {
             bookingId: row.booking_id,
             operationId: row.operation_id,
             operationType: row.operation_type,
           },
-        };
-      });
+        },
+      };
+    });
+  }
+  return {
+    viewerStatus,
+    async dispatchedSeat(input) {
+      const result = await viewerStatus(input);
+      return result.dispatched ?? null;
     },
     reserveSplit(input) {
       return reserveLegacySplit(pool, input);
@@ -165,7 +221,7 @@ export function createLegacyGameRosterBridgeRepository(
             and e.last_synced_at is not null and e.sync_error_code is null and e.external_id in ($5,$6)
           where r.tenant_id=$1 and r.game_id=$2 and r.id=$3 and r.user_id=$4
             and g.lifecycle_state='SCHEDULED' and g.payment_mode='SPLIT'
-            and r.state='ACTIVE' and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()
+            and ((r.state='ACTIVE' and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()) or ($8::boolean and r.state in ('ACTIVE','EXPIRED') and s.snapshot ? 'dispatch'))
             and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
             and s.snapshot->>'clientId'=$7 for update of g,r,s`,
           [
@@ -176,17 +232,23 @@ export function createLegacyGameRosterBridgeRepository(
             input.exerciseId,
             exerciseHash,
             input.clientId,
+            !!input.result,
           ],
         );
         if (!row) return null;
         const result = input.result;
         const payload = result
           ? { ...result, exerciseId: input.exerciseId }
-          : { paymentRef: input.paymentRef, exerciseId: input.exerciseId };
+          : {
+              paymentRef: input.paymentRef,
+              exerciseId: input.exerciseId,
+              ...(input.visit ? { visit: input.visit } : {}),
+            };
         const updated = await client.query(
           `update eligibility.payment_snapshots
            set snapshot=snapshot || $3::jsonb where tenant_id=$1 and operation_id=$2
-           and (snapshot->>'expiresAt')::timestamptz>clock_timestamp()
+           and ($4::boolean or (snapshot->>'expiresAt')::timestamptz>clock_timestamp())
+           and coalesce(snapshot->>'reconciliation','REQUIRED')='REQUIRED'
            and (not (snapshot ? 'checkout') or ($4::boolean and snapshot @> $3::jsonb))
            and not exists (
              select 1 from eligibility.payment_snapshots previous
@@ -194,11 +256,14 @@ export function createLegacyGameRosterBridgeRepository(
                and previous.activity_type='GAME' and previous.operation_id<>$2
                and previous.snapshot->>'owner'='LK1_SPLIT'
                and previous.snapshot ? 'dispatch'
-               and coalesce(previous.snapshot->>'reconciliation','REQUIRED')='REQUIRED'
+               and coalesce(previous.snapshot->>'reconciliation','REQUIRED') in ('REQUIRED','REVIEW_RETURN')
                and exists (select 1 from games.seat_reservations prior where prior.tenant_id=previous.tenant_id
                  and prior.id::text=previous.snapshot->>'reservationId' and prior.state in ('ACTIVE','EXPIRED'))
            )
            and case when $4::boolean then snapshot->'dispatch'->>'paymentRef'=$5
+             and ( $3::jsonb->'checkout'->>'operationType'<>'SUBSCRIPTION_BOOKING' or snapshot->'dispatch' ? 'visit')
+             and (not (snapshot->'dispatch' ? 'visit') or $3::jsonb->'checkout'->>'operationType'='SUBSCRIPTION_BOOKING'
+                 or $3::jsonb->'checkout' ? 'hub')
              and snapshot->'dispatch'->>'exerciseId'=$6 else not (snapshot ? 'dispatch') end`,
           [
             input.tenantId,
