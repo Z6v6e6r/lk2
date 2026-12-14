@@ -482,7 +482,7 @@ describe('Timeweb amd64 publication workflow', () => {
       });
     expect(validateRequest(currentSourceSha).status).toBe(0);
     expect(validateRequest(supersededSourceSha).status).not.toBe(0);
-    const fixed = '23e4d545302c6c70f2ccca12579c2e60516957d7';
+    const fixed = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
     const fixedRequest = (changes: Record<string, string>) =>
       spawnSync('bash', ['-c', validationScript], {
         encoding: 'utf8',
@@ -496,19 +496,19 @@ describe('Timeweb amd64 publication workflow', () => {
         },
       }).status;
     expect(fixedRequest({})).toBe(0);
-    const confirmation = 'PUBLISH_TIMEWEB_CONTENT_125_23E4D545302C_' + currentSourceSha;
+    const confirmation = 'PUBLISH_TIMEWEB_CONTENT_125_E0ED12F84B4C_' + currentSourceSha;
     expect(fixedRequest({ OPERATION: 'publish', CONFIRMATION: confirmation })).toBe(0);
     for (const changes of [
       { CONTENT_MAIN_CI: '' },
       { CONTENT_MAIN_CI: '12x' },
-      { SOURCE_CI: '48962812254' },
+      { SOURCE_CI: '49350724606' },
       { EXPECTED_SOURCE_SHA: supersededSourceSha },
       { EXPECTED_WORKFLOW_SHA: fixed },
       { REQUEST_REF: 'refs/heads/codex/test' },
       { REQUEST_SHA: fixed },
       { RUN_ATTEMPT: '2' },
       { CONFIRMATION: confirmation },
-      { OPERATION: 'publish', CONFIRMATION: 'PUBLISH_TIMEWEB_AMD64_23E4D545302C' },
+      { OPERATION: 'publish', CONFIRMATION: 'PUBLISH_TIMEWEB_AMD64_E0ED12F84B4C' },
       { OPERATION: 'publish', CONFIRMATION: confirmation + '0' },
     ] as Record<string, string>[])
       expect(fixedRequest(changes)).not.toBe(0);

@@ -10,8 +10,9 @@ import {
 import { parseStrictJson } from './strict-json.js';
 import { validateCanonicalManifest } from './timeweb-release-manifest-contract.js';
 
+const installed = '23e4d545302c6c70f2ccca12579c2e60516957d7';
 const previous = '7976243a38c21951af6ae465aae58b14298063b2';
-const source = '23e4d545302c6c70f2ccca12579c2e60516957d7';
+const source = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
 
 const ledger = '7b9817b01946dc34f2cd842219242c019de05ace707ddc69bccf1f792566274c';
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -55,8 +56,8 @@ function images(archive, expected, lock) {
     ]),
   );
 }
-export function contentRollback(archive, lock) {
-  return images(
+export function contentRollback(archive, installedArchive, lock) {
+  const prior = images(
     archive,
     {
       archiveSha256: '7602f34997b3098598926120b235fbb95543745b36571f772c3d85a3429ee0b2',
@@ -68,6 +69,19 @@ export function contentRollback(archive, lock) {
     },
     lock,
   );
+  const current = images(
+    installedArchive,
+    {
+      archiveSha256: 'a57a3f91f2d0a22bf99c25266646a01bddc63f9ed0aaa51eed1294ab8c88f81c',
+      manifestSha256: '0a5e6c87125c55a95ae8b724676f42153b123283c4c012ebfcb67331128a840c',
+      source: installed,
+      tree: '46fd7cc1baaec4f9cc2c43918da09b57635dde1d',
+      workflowSha: '97ea32b32cbe25a47f8c8d77aeda984147f7e66f',
+      runId: '48971132673',
+    },
+    lock,
+  );
+  return { ...prior, api: current.api, web: current.web };
 }
 // Run the canonical validator in the frozen publisher checkout. No weakening of HEAD binding.
 export function contentCandidate(archive, receipt, lock) {
@@ -75,10 +89,10 @@ export function contentCandidate(archive, receipt, lock) {
   requireProof(
     receipt.workflowSha === publisher &&
       receipt.mainCi !== '48959451318' &&
-      receipt.sourceCi === '48962812254' &&
+      receipt.sourceCi === '49350724606' &&
       receipt.runAttempt === '1' &&
       receipt.source === source &&
-      receipt.tree === '46fd7cc1baaec4f9cc2c43918da09b57635dde1d',
+      receipt.tree === '75a5a9cdefc2f376f5f55e470902cac6fada29bc',
     'SOURCE',
   );
   checkLocalContentTrees(source, publisher);
@@ -186,7 +200,8 @@ export function contentPlan(target, rollback, candidate, signature, operatorPubl
         config.Image === rollback[name].image &&
         value.Image ===
           configDigest(target.previousManifests[name], rollback[name].runtimeDigest) &&
-        labels['org.opencontainers.image.revision'] === previous &&
+        labels['org.opencontainers.image.revision'] ===
+          (name === 'api' || name === 'web' ? installed : previous) &&
         !labels['com.docker.compose.project'] &&
         !labels['com.docker.compose.service'] &&
         !labels['phub.release-id'] &&
