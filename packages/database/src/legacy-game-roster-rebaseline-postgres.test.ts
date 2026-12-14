@@ -1368,6 +1368,11 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
     expect(await bridge.checkout!({ ...claim, ...other })).toBeNull();
     expect(await bridge.checkout!(claim)).toBe(seat.expiresAt);
     expect(await bridge.checkout!(claim)).toBeNull();
+    expect(await bridge.dispatchedSeat!(claim)).toEqual({
+      reservationId,
+      expiresAt: seat.expiresAt,
+    });
+    expect(await bridge.dispatchedSeat!({ ...claim, ...other })).toBeNull();
     const scheduled = await withTenantTransaction(pool, tenantId, async (client) => {
       const row = await client.query<{ id: string; seconds: number }>(
         `select c.id,extract(epoch from r.expires_at-r.created_at)::int as seconds from games.scheduled_commands c join games.seat_reservations r on r.game_id=c.game_id and r.tenant_id=c.tenant_id where r.id=$1 and c.payload->>'reservationId'=r.id::text and c.command_type='game.reservation.expire.v1'`,
@@ -1408,6 +1413,16 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
     expect(
       await bridge.checkout!({ ...second, result: { ...resultProof, amountMinor: 1 } }),
     ).toBeNull();
+    expect(await bridge.dispatchedSeat!(second)).toEqual({
+      reservationId: next.reservationId,
+      expiresAt: next.expiresAt,
+      checkout: {
+        operationType: resultProof.operationType,
+        bookingId: resultProof.bookingId,
+        operationId: resultProof.operationId,
+      },
+    });
+    expect(await bridge.dispatchedSeat!({ ...second, clientId: actor.clientId })).toBeNull();
     const evidence = {
       ...resultProof,
       provider: 'VIVA' as const,
@@ -1429,5 +1444,6 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
     expect(await confirm(actor.clientId)).toMatchObject({ outcome: 'rejected' });
     expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
     expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
+    expect(await bridge.dispatchedSeat!(second)).toBeNull();
   });
 });

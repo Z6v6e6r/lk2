@@ -276,9 +276,22 @@ export function registerLegacyGameRosterBridgeRoutes(
       if (parsed.data.command === 'MY_ROSTER') {
         if (!clientId)
           return sendApiError(request, reply, 409, 'LEGACY_ACTOR_NOT_LINKED', 'Профиль не связан.');
+        const dispatched = ctx.split
+          ? await options.contextRepository.dispatchedSeat?.({
+              tenantId,
+              actorUserId: ctx.userId,
+              gameId: ctx.gameId,
+              clientId,
+            })
+          : null;
         return reply
           .header('Cache-Control', 'no-store')
-          .send({ userId: ctx.userId, clientId, legacyGameId: externalGameId });
+          .send({
+            userId: ctx.userId,
+            clientId,
+            legacyGameId: externalGameId,
+            ...(dispatched ? { dispatched } : {}),
+          });
       }
       if (parsed.data.command === 'SPLIT_CHECKOUT') {
         const data = parsed.data;

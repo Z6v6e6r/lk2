@@ -45,7 +45,19 @@ export interface LegacyCheckout {
   };
 }
 
+export interface LegacySeatStatus {
+  readonly reservationId: string;
+  readonly expiresAt: string;
+  readonly checkout?: Pick<
+    NonNullable<LegacyCheckout['result']>,
+    'bookingId' | 'operationId' | 'operationType'
+  >;
+}
+
 export interface LegacyGameRosterBridgeRepository {
+  dispatchedSeat?(
+    input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'>,
+  ): Promise<LegacySeatStatus | null>;
   reserveSplit?(
     input: GameRosterUserCommandInput & { clientId: string },
   ): Promise<GameRosterCommandResult>;
@@ -91,6 +103,47 @@ export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
 ): LegacyGameRosterBridgeRepository {
   return {
+    dispatchedSeat(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        // Read-only recovery after a lost redirect or a device change. Never
+        // return provider URLs, payment credentials, or another player's data.
+        const row = await queryOne<{
+          id: string;
+          expires_at: Date;
+          booking_id: string | null;
+          operation_id: string | null;
+          operation_type: string | null;
+        }>(
+          client,
+          `
+          select r.id,r.expires_at,s.snapshot->'checkout'->>'bookingId' as booking_id,
+            s.snapshot->'checkout'->>'operationId' as operation_id,s.snapshot->'checkout'->>'operationType' as operation_type
+          from games.seat_reservations r join eligibility.payment_snapshots s on s.tenant_id=r.tenant_id
+            and s.activity_type='GAME' and s.activity_id=r.game_id and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
+          where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3 and r.state='ACTIVE'
+            and r.expires_at>clock_timestamp() and r.payment_state='REQUIRES_ACTION'
+            and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
+            and s.snapshot->>'clientId'=$4 and s.snapshot ? 'dispatch'`,
+          [input.tenantId, input.gameId, input.actorUserId, input.clientId],
+        );
+        if (!row) return null;
+        const seat = { reservationId: row.id, expiresAt: new Date(row.expires_at).toISOString() };
+        if (
+          !row.booking_id ||
+          !row.operation_id ||
+          (row.operation_type !== 'TRANSACTION' && row.operation_type !== 'SUBSCRIPTION_BOOKING')
+        )
+          return seat;
+        return {
+          ...seat,
+          checkout: {
+            bookingId: row.booking_id,
+            operationId: row.operation_id,
+            operationType: row.operation_type,
+          },
+        };
+      });
+    },
     reserveSplit(input) {
       return reserveLegacySplit(pool, input);
     },
