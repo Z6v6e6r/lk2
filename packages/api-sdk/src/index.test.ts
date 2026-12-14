@@ -2853,3 +2853,37 @@ it('uses PadlHub-only training catalogue GETs and preserves original registratio
     /auth\/session\/refresh|booking-screen-read-jobs|viva/,
   );
 });
+
+it.each(['same', 'changed', 'unknown', 'android'] as const)(
+  'limits training GET refresh to a known Web viewer (%s)',
+  async (mode) => {
+    const otherId = '77777777-7777-4777-8777-777777777777';
+    const nextId = mode === 'changed' ? otherId : authenticatedSession.user.id;
+    const rotated = {
+      ...authenticatedSession,
+      accessToken: 'rotated-synthetic-training-access',
+      user: { ...authenticatedSession.user, id: nextId },
+      context: { ...authenticatedSession.context, userId: nextId },
+    };
+    let refreshes = 0;
+    let reads = 0;
+    const fetcher = vi.fn<typeof fetch>((input, init) => {
+      if (requestUrl(input).endsWith('/auth/session/refresh'))
+        return Promise.resolve(jsonResponse(++refreshes === 1 ? authenticatedSession : rotated));
+      if (++reads === 1)
+        return Promise.resolve(jsonResponse({ code: 'AUTH_REQUIRED', message: 'Expired' }, 401));
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + rotated.accessToken);
+      return Promise.resolve(jsonResponse({ state: 'READY' }));
+    });
+    const client = createClient(fetcher, { platform: mode === 'android' ? 'android' : 'web' });
+    if (mode !== 'unknown') await client.refreshSession();
+    const result = client.continueTrainingCatalogue('11111111-1111-4111-8111-111111111111');
+    if (mode === 'same') await expect(result).resolves.toMatchObject({ state: 'READY' });
+    else
+      await expect(result).rejects.toMatchObject(
+        mode === 'changed' ? { code: 'AUTH_PRINCIPAL_CHANGED' } : { status: 401 },
+      );
+    expect(reads).toBe(mode === 'same' ? 2 : 1);
+    expect(refreshes).toBe(mode === 'unknown' ? 0 : mode === 'android' ? 1 : 2);
+  },
+);

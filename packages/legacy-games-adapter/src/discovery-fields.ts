@@ -1,3 +1,15 @@
+import type { GamePlayerLevel } from '@phub/games';
+
+export function numericPlayerGrade(rating: number): GamePlayerLevel {
+  if (rating < 2) return 'D';
+  if (rating < 3) return 'D+';
+  if (rating < 3.5) return 'C';
+  if (rating < 4) return 'C+';
+  if (rating < 4.7) return 'B';
+  if (rating < 5.5) return 'B+';
+  return 'A';
+}
+
 type SourceRecord = Readonly<Record<string, unknown>>;
 
 export type DiscoveryPrice = {

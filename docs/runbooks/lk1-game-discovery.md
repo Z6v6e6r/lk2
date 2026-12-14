@@ -2,7 +2,32 @@
 
 The authenticated display feed serves public LK1 discovery in Home, Games and the read-only game detail. The API starts a read at readiness and repeats 30 seconds after each attempt. The feed uses an in-memory tenant snapshot. The application marks it unavailable if a source read fails, a scan crosses its row budget, or the observation is older than 120 seconds. A failed scan retains the last successful timestamp in the API process and emits a redacted error code. After restart the process reports `SYNCING` until a complete scan finishes. Structured success logs include the completion time, positive and zero per-station counts, and the latest observed future start.
 
-## Source and consistency
+## Approved public Node-RED games
+
+This alternative API source is off by default. It targets only authenticated `local-padel` readers with the existing games permission. Keep `GAMES_READ_ENABLED`, `LK1_DISCOVERY_ENABLED`, `LK1_DISCOVERY_TARGET_TENANT` and `LK1_DISCOVERY_STATIONS` as below. Set `LK1_DISCOVERY_NODE_RED_APPROVALS` in protected API configuration and omit both Mongo URI and source tenant. A missing or invalid approval list cannot enable this source. No provider credentials, imports, result reads, join or payment commands are involved.
+
+In exact-ID mode the owner approves a versioned list of exact public game IDs. Reconcile each entry against the approved package and a fresh observation. Use a JSON array of 1–500 distinct records with these required fields.
+
+- `id` is the case-sensitive LK1 game ID. Each `exerciseId` must be a unique UUID and match all four exercise references on the row.
+- `studioId` is the approved source UUID with a verified LK2 station mapping. Use the reviewed `studioName` and `roomName`.
+- `startsAt` and `endsAt` are ISO instants with offsets, checked against both ISO and numeric source times.
+- `participants` and `waitlist` are array lengths. `joinPrice` is the exact source string. `ratingGame` is a boolean and `capacity` is the confirmed match size. The card omits names, free text, prices, free places and results. These counts do not establish availability or a cash price.
+
+One anonymous HTTPS GET to the fixed Node-RED public feed accepts at most 500 games and 12 MiB within 10 seconds. Redirects, filtered or partial pages and duplicate game or exercise identities fail the observation. Three failures pause reads for two minutes. The API requires explicit null source tenant, PAID, paid=true, archived=false and isPrivate=false. In exact-ID mode only future games matching all approved fields qualify. A changed, removed, private or canceled game disappears on the next successful read. Never expand an exact-ID list from new feed rows. Keep canonical suppression, station photos and tenant checks on the existing API route.
+
+Before enabling, obtain separate admission for the API settings and version, verify station UUIDs, confirm the approved subset on the target network and check authenticated API and Web display. Keep the list and raw payloads out of logs and Git. Revoke by removing an approval or disabling discovery and restarting the API. No database rollback is needed.
+
+### Automatic updates for verified stations
+
+For a separately admitted station scope, replace the exact-ID array in `LK1_DISCOVERY_NODE_RED_APPROVALS` with an object containing `mode` equal to `MAPPED_PUBLIC` and a nonempty `studios` array. Each entry must have the verified LK1 `studioId` UUID, exact public `studioName` and matching LK2 profile `slug`. Supply the server-issued profile UUID and zone through `LK1_DISCOVERY_STATIONS`. Verify every tuple by authenticated local-padel profile readback. The API checks the tenant, UUID, slug, timezone and non-archived profile on each read. A draft can identify the station without publishing its profile or photos. Never synthesize UUIDs, assign tenant keys, or automatically convert an existing ID list.
+
+This authorizes read-only display of new and changed LK1 games at those stations. The same complete Node-RED page replaces the previous snapshot. Only future public PAID PadlHub records with explicit payment evidence, consistent exercise and time references, active split where applicable, and confirmed participants qualify. Cancellation markers, results and mismatched mappings suppress the game. A source failure hides the snapshot. Confirmation refers to LK1 state, without a separate Viva booking check. JOIN, LEVEL enforcement, residency and imports are independent. This is the signed-in discovery route, not a copy in the anonymous canonical catalogue.
+
+Display only the first public name token and grade of confirmed players. Never log response bodies, player details, payment references or booking IDs. Count holds without exposing their identities. Show a public split estimate only when the rounded total divided by capacity agrees with the published join amount and no pricing policy exists. The estimate is advisory. Never infer a quote from the organizer's settlement. Missing price or grade does not block the card.
+
+Before release, compare source, mapped and served counts per station, full games, unknown fields and exclusions. Verify the authenticated mobile list and detail, then observe a later successful snapshot. Disable discovery and restart API on incorrect visibility or station leakage. Revert API/Web together to the admitted predecessor if required. No database changes.
+
+## Mongo source and consistency
 
 The LK1 source reviewed for ECP #61 is `70836fb60b6107af053e79741d93ee37c31c1f00`. The public selector in `scripts/nodered_games_nodes/fn_list_query.js` has no upper date boundary. LK2 scans the complete tenant cursor across every configured station without an upper date. It retains a three-day completed-game lookback for result display. Each scan uses one primary snapshot session with batches of 100 and a ten-second client abort budget across both cursors. The sentinel after 500 candidate rows or 2,500 result revisions is a scan failure. The row budget, cursor latency, latest published source date, and station inventory are part of operator admission. Match the full published population by stable source key and station, and include mapped stations with zero eligible games. Repeat the parity check without assuming an expected fixed count.
 
@@ -19,7 +44,7 @@ The existing authenticated training catalogue uses its user-bound Viva delegatio
 
 An authenticated Viva catalogue call can refresh OAuth delegation and persist a Redis catalogue snapshot. Use an existing authorized session and its ordinary read path in an approved smoke. CUP reads for this scope omit `refresh=if-stale`. The display reader has no provider or business command calls.
 
-## API settings and operator activation
+## Mongo settings and operator activation
 
 | Setting                       | Source before enabling                                                                                                            |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
