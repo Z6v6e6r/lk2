@@ -177,3 +177,17 @@ describe('evaluateLevelEligibility', () => {
     ).toBe('ACTIVITY_LEVEL_INVALID');
   });
 });
+
+it('does not silently bypass a precise LK1 restriction via OFF or a tolerance', () => {
+  const target = context({ lk1QuarterRange: { from: 225000, until: 275000, playerRating: 2.75 } });
+  expect(evaluateLevelEligibility(target, policy).reasonCode).toBe('LEVEL_NOT_ALLOWED');
+  expect(
+    evaluateLevelEligibility(
+      { ...target, validPersonalInvitationId: 'invite' },
+      { ...policy, mode: 'OFF' },
+    ).outcome,
+  ).toBe('FAIL');
+  expect(
+    evaluateLevelEligibility({ ...target, validPersonalInvitationId: 'invite' }, policy).reasonCode,
+  ).toBe('PERSONAL_INVITE_BYPASS');
+});

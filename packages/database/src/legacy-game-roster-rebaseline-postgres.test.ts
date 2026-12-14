@@ -1,3 +1,6 @@
+import { createGameRosterRepository } from './game-roster-repository.js';
+import { createCupPlayerLevelProjectionRepository } from './cup-player-level-projection-repository.js';
+import { createLegacyGameRosterBridgeRepository } from './legacy-game-roster-bridge-repository.js';
 import { randomUUID, createHash } from 'node:crypto';
 
 import { Pool } from 'pg';
@@ -1276,4 +1279,213 @@ describePostgres('legacy roster rebaseline against real PostgreSQL', () => {
       }
     },
   );
+  it('only lets one eligible LK1 checkout occupy the last seat for twenty minutes', async () => {
+    const source: LegacyGameImportSnapshot = {
+      ...snapshot({ label: randomUUID(), players: 1, capacity: 2 }),
+      paymentMode: 'SPLIT' as const,
+      levelFrom: 'D+',
+      levelTo: 'D+',
+      lk1RatingRange: { from: 225000, until: 275000 },
+    };
+    const result = await repository.importSnapshots({
+      tenantKey,
+      snapshots: [source],
+      correlationId: randomUUID(),
+    });
+    const gameId = result.imported[0]!.gameId;
+    const bridge = createLegacyGameRosterBridgeRepository(pool);
+    const roster = createGameRosterRepository(pool);
+    const command = () => ({
+      tenantId,
+      gameId,
+      idempotencyKey: randomUUID(),
+      requestHash: createHash('sha256').update(randomUUID()).digest('hex'),
+      correlationId: randomUUID(),
+    });
+    await withTenantTransaction(pool, tenantId, async (client) => {
+      await client.query(
+        "insert into eligibility.canonical_levels(tenant_id,sport_code,code,title,rank,sort_order,aliases,scale_version) values($1,'PADEL','D+','D+',2,2,array['D+'],1)",
+        [tenantId],
+      );
+    });
+    async function player(numericValue: number) {
+      const actorUserId = randomUUID(),
+        clientId = randomUUID();
+      await withTenantTransaction(pool, tenantId, async (client) => {
+        await client.query(
+          "insert into identity.users(tenant_id,id,status) values($1,$2,'ACTIVE')",
+          [tenantId, actorUserId],
+        );
+        await client.query(
+          "insert into profile.user_summaries(tenant_id,user_id,display_name) values ($1,$2,'Guest')",
+          [tenantId, actorUserId],
+        );
+        await client.query(
+          "insert into integration.external_entity_map(tenant_id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values ($1,'VIVA','viva_profile',$2,$3,'synced',now())",
+          [tenantId, actorUserId, clientId],
+        );
+      });
+      const projected = await createCupPlayerLevelProjectionRepository(pool).apply({
+        ...command(),
+        externalClientId: clientId,
+        sportCode: 'PADEL',
+        levelCode: 'D+',
+        numericValue,
+        sourceRevision: 1,
+        sourceEventId: randomUUID(),
+        sourceEventType: 'RATING_MANUALLY_CHANGED',
+        formulaVersion: 'padel-rating-grade-v1',
+        occurredAt: new Date().toISOString(),
+      });
+      expect(projected.outcome).toBe('applied');
+      return { actorUserId, clientId };
+    }
+    const reserve = (actor: Awaited<ReturnType<typeof player>>) =>
+      bridge.reserveSplit!({ ...command(), ...actor });
+    expect(await reserve(await player(2.1))).toMatchObject({ code: 'LEVEL_NOT_ALLOWED' });
+    const players = await Promise.all([player(2.4), player(2.5)]);
+    const attempts = await Promise.all(players.map(reserve));
+    expect(attempts.filter((x) => x.outcome === 'applied')).toHaveLength(1);
+    const winner = attempts.findIndex((x) => x.outcome === 'applied');
+    const seat = attempts[winner]!;
+    if (seat.outcome !== 'applied' || !seat.reservationId || !seat.expiresAt)
+      throw Error('Missing seat');
+    const actor = players[winner]!,
+      other = players[1 - winner]!;
+    expect(await reserve(actor)).toMatchObject({
+      reservationId: seat.reservationId,
+      expiresAt: seat.expiresAt,
+    });
+    const reservationId = seat.reservationId;
+    const claim = {
+      ...actor,
+      tenantId,
+      gameId,
+      reservationId,
+      paymentRef: randomUUID(),
+      exerciseId: source.vivaExerciseExternalId!,
+    };
+    expect(await bridge.checkout!({ ...claim, ...other })).toBeNull();
+    expect(await bridge.checkout!(claim)).toBe(seat.expiresAt);
+    expect(await bridge.checkout!(claim)).toBeNull();
+    expect(await bridge.dispatchedSeat!(claim)).toEqual({
+      reservationId,
+      expiresAt: seat.expiresAt,
+    });
+    expect(await bridge.dispatchedSeat!({ ...claim, ...other })).toBeNull();
+    const scheduled = await withTenantTransaction(pool, tenantId, async (client) => {
+      const row = await client.query<{ id: string; seconds: number }>(
+        `select c.id,extract(epoch from r.expires_at-r.created_at)::int as seconds from games.scheduled_commands c join games.seat_reservations r on r.game_id=c.game_id and r.tenant_id=c.tenant_id where r.id=$1 and c.payload->>'reservationId'=r.id::text and c.command_type='game.reservation.expire.v1'`,
+        [reservationId],
+      );
+      await client.query(
+        "update games.seat_reservations set created_at=now()-interval '21 minutes',expires_at=now()-interval '1 minute' where id=$1",
+        [reservationId],
+      );
+      return row.rows[0]!;
+    });
+    expect(scheduled.seconds).toBe(1200);
+    expect(
+      await roster.expireReservation({
+        ...command(),
+        reservationId,
+        commandId: scheduled.id,
+        legacySplitOnly: true,
+      }),
+    ).toMatchObject({ outcome: 'applied' });
+    // A late BOUND is evidence for the original checkout, never a new dispatch.
+    expect(await reserve(actor)).toMatchObject({ code: 'GAME_RECONCILIATION_REQUIRED' });
+    expect(await bridge.checkout!(claim)).toBeNull();
+    const card = {
+      bookingId: randomUUID(),
+      operationId: randomUUID(),
+      operationType: 'TRANSACTION' as const,
+      amountMinor: 250000,
+    };
+    expect(await bridge.checkout!({ ...claim, result: card })).not.toBeNull();
+    expect(
+      await bridge.checkout!({ ...claim, result: { ...card, operationId: randomUUID() } }),
+    ).toBeNull();
+    expect(await bridge.dispatchedSeat!(claim)).toMatchObject({
+      review: true,
+      checkout: { operationId: card.operationId },
+    });
+    const next = await reserve(other);
+    if (next.outcome !== 'applied' || !next.reservationId) throw Error('Missing second hold');
+    const second = {
+      ...claim,
+      ...other,
+      reservationId: next.reservationId,
+      paymentRef: randomUUID(),
+    };
+    const resultProof = {
+      bookingId: randomUUID(),
+      operationType: 'TRANSACTION' as const,
+      operationId: randomUUID(),
+      amountMinor: 250000,
+    };
+    expect(await bridge.checkout!(second)).toBe(next.expiresAt);
+    expect(await bridge.checkout!({ ...second, result: resultProof })).toBe(next.expiresAt);
+    expect(await bridge.checkout!({ ...second, result: resultProof })).toBe(next.expiresAt);
+    expect(
+      await bridge.checkout!({ ...second, result: { ...resultProof, amountMinor: 1 } }),
+    ).toBeNull();
+    expect(await bridge.dispatchedSeat!(second)).toEqual({
+      reservationId: next.reservationId,
+      expiresAt: next.expiresAt,
+      checkout: {
+        operationType: resultProof.operationType,
+        bookingId: resultProof.bookingId,
+        operationId: resultProof.operationId,
+      },
+    });
+    expect(await bridge.dispatchedSeat!({ ...second, clientId: actor.clientId })).toBeNull();
+    const evidence = {
+      ...resultProof,
+      provider: 'VIVA' as const,
+      currency: 'RUB',
+      exerciseId: second.exerciseId,
+      clientPhoneE164: '+70000000000',
+      verifiedAt: new Date().toISOString(),
+      verifiedBy: 'LEGACY_NODE_RED' as const,
+      evidenceHash: command().requestHash,
+    };
+    const confirm = (legacyClientId: string) =>
+      roster.confirmPayment({
+        ...command(),
+        actorUserId: other.actorUserId,
+        legacyClientId,
+        reservationId: second.reservationId,
+        evidence,
+      });
+    expect(await confirm(actor.clientId)).toMatchObject({ outcome: 'rejected' });
+    expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
+    expect(await confirm(other.clientId)).toMatchObject({ outcome: 'applied' });
+    expect(await bridge.dispatchedSeat!(second)).toBeNull();
+    const lateEvidence = {
+      ...evidence,
+      ...card,
+      paidAt: new Date(Date.now() - 90000).toISOString(),
+      evidenceHash: command().requestHash,
+    };
+    for (let i = 0; i < 2; i++)
+      expect(
+        await roster.confirmPayment({
+          ...command(),
+          actorUserId: actor.actorUserId,
+          legacyClientId: actor.clientId,
+          reservationId,
+          evidence: lateEvidence,
+        }),
+      ).toMatchObject({ code: 'GAME_RESERVATION_EXPIRED' });
+    await withTenantTransaction(pool, tenantId, async (client) => {
+      const { rows } = await client.query(
+        "select snapshot->>'reconciliation' state,snapshot->'review' review from eligibility.payment_snapshots where tenant_id=$1 and snapshot->>'reservationId'=$2",
+        [tenantId, reservationId],
+      );
+      expect(rows).toEqual([
+        { state: 'REVIEW_RETURN', review: { key: reservationId, card: true, visit: false } },
+      ]);
+    });
+  });
 });

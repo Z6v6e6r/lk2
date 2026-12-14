@@ -79,6 +79,12 @@ export interface LevelEligibilityContext {
   readonly playerLevel?: PlayerSportLevel | null;
   readonly playerLevelUnknown?: boolean;
   readonly activityLevelConstraint: ActivityLevelConstraint;
+  /** A precise LK1 game constraint is binding even if coarse grade checks are disabled. */
+  readonly lk1QuarterRange?: {
+    readonly from: number;
+    readonly until: number;
+    readonly playerRating: number | null;
+  };
   readonly validPersonalInvitationId?: string;
   readonly actorIsOrganizer?: boolean;
 }
@@ -137,6 +143,38 @@ export function evaluateLevelEligibility(
     policy.upperToleranceSteps < 0
   ) {
     return result('FAIL', 'LEVEL_POLICY_MISCONFIGURED');
+  }
+  const quarters = context.lk1QuarterRange;
+  if (
+    quarters &&
+    context.activityType === 'GAME' &&
+    (!context.validPersonalInvitationId || policy.mode === 'OFF')
+  ) {
+    const { from, until, playerRating } = quarters;
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(until) ||
+      from < 100000 ||
+      until > 700001 ||
+      from >= until
+    ) {
+      return result('FAIL', 'ACTIVITY_LEVEL_INVALID');
+    }
+    if (
+      !context.playerLevel ||
+      playerRating === null ||
+      !Number.isFinite(playerRating) ||
+      playerRating < 1 ||
+      playerRating > 7 ||
+      context.playerLevel.sportId !== context.sportId
+    ) {
+      return result('FAIL', 'PLAYER_LEVEL_REQUIRED');
+    }
+    const scaled = Math.round(playerRating * 100000);
+    if (scaled < from || scaled >= until) {
+      return result('FAIL', 'LEVEL_NOT_ALLOWED', { from, until });
+    }
+    if (policy.mode === 'OFF') return result('PASS', 'LEVEL_ALLOWED', { from, until });
   }
   if (policy.mode === 'OFF') return result('SKIP', 'LEVEL_RULE_DISABLED');
   if (context.activityLevelConstraint.mode === 'NONE') {

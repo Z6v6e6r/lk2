@@ -1159,3 +1159,157 @@ describe('game roster repository', () => {
     ).toBe(true);
   });
 });
+
+describe('LK1 D+ quarters 2–3', () => {
+  function fixture(
+    mode: 'ORGANIZER_PAYS' | 'SPLIT' | 'SUBSCRIPTION' | 'NO_PAYMENT',
+    rating: number | null,
+    wait = false,
+  ) {
+    return poolWithHandler((text) => {
+      if (text.includes('from games.games') && text.includes('for update')) {
+        expect(text).toContain('lk1_rating_from');
+        return {
+          rows: [
+            {
+              ...lockedGame(mode),
+              level_from: 'D+',
+              level_to: 'D+',
+              lk1_rating_from: 225000,
+              lk1_rating_until: 275000,
+            },
+          ],
+        };
+      }
+      if (text.includes('eligibility.level_policies')) {
+        expect(text).toContain('profile.level_value');
+        expect(text).toContain('eligibility.cup_player_level_projections');
+        return {
+          rows: [
+            eligibilityFacts({
+              player_rank: 2,
+              minimum_rank: 2,
+              maximum_rank: 2,
+              player_level_id: playerId,
+              player_level_source: 'CALCULATED',
+              player_scale_version: 1,
+              cup_rating: rating,
+            }),
+          ],
+        };
+      }
+      if (text.includes('insert into games.participations'))
+        return { rows: [{ id: participationId }] };
+      if (text.includes('insert into games.waitlist_entries'))
+        return { rows: [{ id: waitlistEntryId, position: 1 }] };
+      if (text.includes('array_agg(user_id'))
+        return { rows: [{ user_ids: [organizerId, playerId] }] };
+      if (text.includes('from games.waitlist_entries') && text.includes('min(position)'))
+        return {
+          rows: [
+            {
+              id: waitlistEntryId,
+              user_id: playerId,
+              position: 1,
+              state: 'ACTIVE',
+              personal_invitation_id: null,
+            },
+          ],
+        };
+      if (text.includes('insert into games.seat_reservations'))
+        return {
+          rows: [
+            {
+              id: waitlistEntryId,
+              state: 'ACTIVE',
+              payment_state: 'PROCESSING',
+              expires_at: '2026-08-01T10:15:00Z',
+            },
+          ],
+        };
+      return baseHandler(text, {
+        paymentMode: mode,
+        facts: { active_participant_count: wait ? 2 : 1 },
+      });
+    });
+  }
+  for (const rating of [2.24999, 2.25, 2.74999, 2.75, null]) {
+    const inside = rating !== null && rating >= 2.25 && rating < 2.75;
+    const refusal = {
+      outcome: 'rejected',
+      code: rating === null ? 'PLAYER_LEVEL_REQUIRED' : 'LEVEL_NOT_ALLOWED',
+    };
+    it.each(['ORGANIZER_PAYS', 'SPLIT', 'SUBSCRIPTION'] as const)(
+      'checks %s before the seat/payment at ' + rating,
+      async (mode) => {
+        const { pool, query } = fixture(mode, rating);
+        const repo = createGameRosterRepository(pool as never);
+        const value =
+          mode === 'ORGANIZER_PAYS'
+            ? await repo.join(input())
+            : await repo.beginPaidJoin({
+                ...input(),
+                operationId: participationId,
+                subscriptionInstanceId: playerId,
+                reservationTtlSeconds: 900,
+                price: {
+                  amountMinor: 10000,
+                  basePriceMinor: 10000,
+                  currency: 'RUB',
+                  paidMinutes: 60,
+                  freeMinutes: 0,
+                  evaluatedAt: '2026-08-01T10:00:00Z',
+                  expiresAt: '2026-08-01T10:15:00Z',
+                },
+              });
+        expect(value).toMatchObject(
+          inside ? { outcome: mode === 'ORGANIZER_PAYS' ? 'applied' : 'reserved' } : refusal,
+        );
+        expect(
+          query.mock.calls.some(([sql]) =>
+            /insert into games\.(seat_reservations|participations)/.test(sql),
+          ),
+        ).toBe(inside);
+        if (!inside)
+          expect(
+            query.mock.calls.some(([sql]) =>
+              sql.includes('insert into eligibility.payment_snapshots'),
+            ),
+          ).toBe(false);
+      },
+    );
+    it.each(['ORGANIZER_PAYS', 'SPLIT'] as const)(
+      'checks %s waitlist at ' + rating,
+      async (mode) => {
+        const { pool, query } = fixture(mode, rating, true);
+        const value = await createGameRosterRepository(pool as never).joinWaitlist(input());
+        expect(value).toMatchObject(
+          inside ? { outcome: 'applied', viewerRelation: 'WAITLISTED' } : refusal,
+        );
+        expect(
+          query.mock.calls.some(([sql]) => sql.includes('insert into games.waitlist_entries')),
+        ).toBe(inside);
+      },
+    );
+  }
+  it.each([2.1, 2.5])(
+    'checks the current quarter again on eligible promotion at %s',
+    async (rating) => {
+      const { pool, query } = fixture('NO_PAYMENT', rating);
+      await createGameRosterRepository(pool as never).promoteWaitlist({
+        ...input(),
+        commandId: participationId,
+        waitlistEntryId,
+      });
+      expect(
+        query.mock.calls.some(([sql]) => sql.includes('insert into games.participations')),
+      ).toBe(rating === 2.5);
+      expect(
+        query.mock.calls.some(
+          ([sql, args]) =>
+            sql.includes('eligibility.decisions') && args?.includes('PROMOTE_WAITLIST'),
+        ),
+      ).toBe(true);
+    },
+  );
+});

@@ -2295,6 +2295,7 @@ export function createGameRepository(
                   last_error_code = 'GAME_COMMAND_CLAIM_EXPIRED'
             where tenant_id = $1 and state = 'PROCESSING'
               and ($2::text[] is null or command_type = any($2::text[]))
+              and (command_type <> 'game.reservation.expire.v1' or payload->>'owner' = 'LK1_SPLIT')
               and locked_at < now() - interval '60 seconds'`,
           [input.tenantId, input.commandTypes ? [...input.commandTypes] : null],
         );
@@ -2305,6 +2306,7 @@ export function createGameRepository(
               where tenant_id = $1
                 and state in ('PENDING', 'FAILED')
                 and ($4::text[] is null or command_type = any($4::text[]))
+                and (command_type <> 'game.reservation.expire.v1' or payload->>'owner' = 'LK1_SPLIT')
                 and due_at <= now()
                 and available_at <= now()
                 and attempts < 20

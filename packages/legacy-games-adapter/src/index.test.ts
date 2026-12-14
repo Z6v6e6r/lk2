@@ -983,3 +983,85 @@ describe('legacy games adapter', () => {
     expect(fetchImplementation).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('LK1 quarter admission import', () => {
+  it('keeps the original source version and reads the schedule bounds in both payment modes', () => {
+    expect(testing.legacyGameProjection).toHaveProperty(['metadata.ratingRangePrecise'], 1);
+    for (const payMode of ['self', 'split']) {
+      const row = {
+        ...phoneGameDocument({}),
+        settings: { payMode, minRating: 'D+', maxRating: 'D+', ratingGame: true },
+      };
+      const before = testing.mapLegacyGame(row);
+      expect(before).toBeDefined();
+      const map = (minLevel: number, maxLevel: number) =>
+        testing.mapLegacyGame({
+          ...row,
+          metadata: {
+            ...row.metadata,
+            ratingRangePrecise: { minGrade: 'D+', maxGrade: 'D+', minLevel, maxLevel },
+          },
+        });
+      expect(map(2, 3)).toMatchObject({
+        levelFrom: 'D+',
+        levelTo: 'D+',
+        externalVersion: before?.externalVersion,
+        lk1RatingRange: { from: 225000, until: 275000 },
+      });
+      expect(map(4, 1)).toBeUndefined();
+      expect(map(1, 5)).toBeUndefined();
+    }
+  });
+  it('respects disabled queues and rejects conflicting quarter game capacities', () => {
+    const raw = phoneGameDocument({});
+    const game = {
+      ...raw,
+      settings: { payMode: 'split', minRating: 'D+', maxRating: 'D+', ratingGame: true },
+      metadata: {
+        ...raw.metadata,
+        gameFormat: 'doubles',
+        ratingRangePrecise: { minGrade: 'D+', maxGrade: 'D+', minLevel: 2, maxLevel: 3 },
+      },
+    };
+    expect(
+      testing.mapLegacyGame({ ...game, invite: { maxPlayers: 4, waitlistEnabled: false } }),
+    ).toMatchObject({ capacity: 4, waitlistEnabled: false });
+    expect(testing.mapLegacyGame({ ...game, invite: { maxPlayers: 2 } })).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({ ...game, metadata: { ...game.metadata, playersLimit: 2 } }),
+    ).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({
+        ...game,
+        metadata: { ...game.metadata, gameFormat: 'singles' },
+        participants: ['first', 'second', 'third'].map((id) => ({
+          id,
+          name: id,
+          status: 'CONFIRMED',
+        })),
+      }),
+    ).toBeUndefined();
+    expect(
+      testing.mapLegacyGame({ ...game, metadata: { ...game.metadata, waitlistEnabled: false } }),
+    ).toMatchObject({ waitlistEnabled: false });
+  });
+
+  it('includes 7.00000 and preserves old zero-based selections', () => {
+    const raw = { ...phoneGameDocument({}), settings: { minRating: 'A', maxRating: 'A' } };
+    const map = (n: number) =>
+      testing.mapLegacyGame({
+        ...raw,
+        metadata: {
+          ratingRangePrecise: {
+            minGrade: 'A',
+            maxGrade: 'A',
+            minLevel: n,
+            maxLevel: 4,
+          },
+        },
+      });
+    expect(map(4)?.lk1RatingRange).toEqual({ from: 662500, until: 700001 });
+    expect(map(0)).toBeDefined();
+    expect(map(0)?.lk1RatingRange).toBeUndefined();
+  });
+});

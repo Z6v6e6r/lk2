@@ -211,6 +211,30 @@ describe('legacy game roster bridge routes', () => {
     expect(deniedResponse.json()).toMatchObject({ code: 'LEVEL_NOT_ALLOWED' });
   });
 
+  it('returns a payment conflict without claiming to have reserved a split seat', async () => {
+    const app = await appWith({
+      roster: rosterRepository({
+        outcome: 'rejected',
+        code: 'GAME_PAYMENT_REQUIRED',
+        replayed: false,
+      }),
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/internal/api/v1/local-padel/legacy-games/pay_legacy-game/roster-commands',
+      headers: {
+        authorization: 'Bearer signed-legacy-jwt',
+        'idempotency-key': 'split-join-needs-payment',
+        'x-phub-legacy-roster-token': bridgeToken,
+      },
+      payload: { command: 'JOIN_GAME' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'GAME_PAYMENT_REQUIRED' });
+    expect(response.json()).not.toHaveProperty('reservationId');
+    expect(response.json()).not.toHaveProperty('projection');
+  });
+
   it('accepts payment confirmation only through strict server evidence and verified identity', async () => {
     const roster = rosterRepository({
       outcome: 'applied',
