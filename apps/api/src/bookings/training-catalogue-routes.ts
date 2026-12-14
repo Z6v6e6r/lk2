@@ -142,6 +142,7 @@ export function registerTrainingCatalogueRoutes(
           sessionId: claims.sid,
           correlationId: request.id,
           dates: normalized.localDates,
+          directory: true,
         });
         const catalogue = buildTrainingEventCatalog({
           query: normalized,

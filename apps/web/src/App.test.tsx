@@ -4226,7 +4226,7 @@ describe('Android concrete tournament navigation and custody', () => {
       id,
       title: 'Synthetic Android tournament',
       format: 'Мексикано',
-      startsAt: new Date().toISOString(),
+      startsAt: new Date(Date.now() + 3_600_000).toISOString(),
       endsAt: new Date(Date.now() + 7200000).toISOString(),
       venue: 'Synthetic court',
       trainerName: null,
