@@ -442,6 +442,7 @@ export interface BookingScreenScheduleReadCommand {
   readonly commandId: string;
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface BookingScreenUpcomingReadCommand {
@@ -1395,11 +1396,23 @@ export class PadlHubApiClient {
     });
   }
 
-  public startEventCatalogReadJob(query: EventCatalogQuery): Promise<BookingScreenReadJob> {
+  public startEventCatalogReadJob(
+    query: EventCatalogQuery,
+    trainingDirectoryVersion?: 2,
+  ): Promise<BookingScreenReadJob> {
     return this.request<BookingScreenReadJob>('/booking-screen-read-jobs', {
       method: 'POST',
       idempotencyKey: createCorrelationId(),
-      body: jsonRequestBody({ screen: 'EVENT_CATALOG', query }),
+      body: jsonRequestBody({
+        screen: 'EVENT_CATALOG',
+        query,
+        ...(trainingDirectoryVersion === 2 &&
+        this.options.tenantKey === 'local-padel' &&
+        query.surface === 'TRAININGS' &&
+        query.localDates.length <= 7
+          ? { trainingDirectoryVersion: 2 }
+          : {}),
+      }),
     });
   }
 

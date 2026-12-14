@@ -233,7 +233,7 @@ export function TrainingsPage({
       refreshDepth.current = 0;
       let page = request.cursor
         ? await gateway.continueEventCatalog(request.cursor, query.limit, query.surface)
-        : await gateway.listEventCatalog(query);
+        : await gateway.listEventCatalog(query, request.signal);
       // Re-read already visible pages using only the new snapshot's cursors.
       const rows = [...page.items];
       for (let index = 1; index < depth && page.nextCursor; index++) {

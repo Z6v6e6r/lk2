@@ -15,6 +15,7 @@ import {
 } from '@phub/legacy-games-adapter';
 import {
   isGroupTrainingCatalogActivity,
+  completeTrainingDay,
   normalizeVivaExerciseRecommendationPayload,
   normalizeVivaUpcomingBookingPayload,
   vivaReadSnapshotUuid,
@@ -328,11 +329,15 @@ function completedScheduleDates(
   const completedCommandIds = new Set(
     results.filter((result) => result.kind === 'schedule').map((result) => result.commandId),
   );
-  return job.commands.flatMap((command) =>
-    command.operation === 'schedule.read' && completedCommandIds.has(command.commandId)
-      ? [command.date]
-      : [],
-  );
+  const days = new Map<string, boolean>();
+  for (const command of job.commands) {
+    if (command.operation === 'schedule.read')
+      days.set(
+        command.date,
+        days.get(command.date) !== false && completedCommandIds.has(command.commandId),
+      );
+  }
+  return [...days].flatMap(([date, complete]) => (complete ? [date] : []));
 }
 
 async function recommendationStationIds(input: {
@@ -471,6 +476,11 @@ export function registerBookingRecommendationRoutes(
           ? (normalizeTrainingEventCatalogQuery(body.query) ??
             normalizeGamesEventCatalogQuery(body.query))
           : undefined;
+      const regional =
+        body?.trainingDirectoryVersion === 2 &&
+        catalogQuery?.surface === 'TRAININGS' &&
+        catalogQuery.localDates.length <= 7 &&
+        (request.params as { tenantKey: string }).tenantKey === 'local-padel';
       const legacyScreen =
         body?.screen === 'FOR_ME' ||
         body?.screen === 'GROUP_TRAININGS' ||
@@ -481,7 +491,9 @@ export function registerBookingRecommendationRoutes(
           (Object.keys(body).some((key) => key !== 'screen' && key !== 'localDate') ||
             (localDate !== undefined && (body.screen !== 'FOR_ME' || !validLocalDate)))) ||
         (!legacyScreen &&
-          (body.screen !== 'EVENT_CATALOG' || Object.keys(body).length !== 2 || !catalogQuery))
+          (body.screen !== 'EVENT_CATALOG' ||
+            Object.keys(body).length !== (regional ? 3 : 2) ||
+            !catalogQuery))
       ) {
         return sendApiError(
           request,
@@ -512,11 +524,19 @@ export function registerBookingRecommendationRoutes(
                 ? []
                 : (catalogQuery?.localDates ??
                   (validLocalDate ? [localDate] : recommendationDates(now)))
-              ).map((date) => ({
-                commandId: randomUUID(),
-                operation: 'schedule.read' as const,
-                date,
-              }))
+              ).flatMap((date) => {
+                const command = {
+                  commandId: randomUUID(),
+                  operation: 'schedule.read' as const,
+                  date,
+                };
+                return regional
+                  ? [
+                      { ...command, directoryRegion: 'default' as const },
+                      { ...command, commandId: randomUUID(), directoryRegion: 'spb' as const },
+                    ]
+                  : [command];
+              })
             : [
                 {
                   commandId: randomUUID(),
@@ -627,7 +647,18 @@ export function registerBookingRecommendationRoutes(
             }[];
           };
       try {
-        if (command.operation === 'schedule.read') {
+        if (
+          command.operation === 'schedule.read' &&
+          command.directoryRegion &&
+          job.catalogQuery?.surface === 'TRAININGS'
+        ) {
+          // Browser observations are display-only. Never populate shared avatar or association caches.
+          const payload = completeTrainingDay(body.payload, command.date, true);
+          result = {
+            kind: 'schedule',
+            activities: normalizeVivaExerciseRecommendationPayload(payload),
+          };
+        } else if (command.operation === 'schedule.read') {
           const exerciseExternalIds = new Map<string, string>();
           const stationExternalIds = new Map<string, string>();
           const activities = normalizeVivaExerciseRecommendationPayload(body.payload, {
@@ -862,12 +893,19 @@ export function registerBookingRecommendationRoutes(
         };
         let queryHash: string;
         if (job.catalogQuery.surface === 'TRAININGS') {
+          const directory =
+            job.commands.length > 0 &&
+            job.commands.every(
+              (command) => command.operation === 'schedule.read' && command.directoryRegion,
+            );
+          const activities = results.flatMap((result) =>
+            result.kind === 'schedule' ? result.activities : [],
+          );
           const trainingCatalog = buildTrainingEventCatalog({
-            activities: withHostAvatarUrls(
-              results.flatMap((result) => (result.kind === 'schedule' ? result.activities : [])),
-              options.exerciseSource,
-              tenantKey,
-            ),
+            fromCompleteTrainingDates: directory,
+            activities: directory
+              ? activities
+              : withHostAvatarUrls(activities, options.exerciseSource, tenantKey),
             query: job.catalogQuery,
             completedDates: completedScheduleDates(job, results),
             timezone: EVENT_CATALOG_TIMEZONE,
@@ -1216,7 +1254,10 @@ export function registerBookingRecommendationRoutes(
         limit,
         ttlSeconds: EVENT_CATALOG_SNAPSHOT_TTL_SECONDS,
       });
-      if (result.outcome === 'EXPIRED') {
+      if (
+        result.outcome === 'EXPIRED' ||
+        (result.outcome === 'PAGE' && !(Date.parse(result.page.staleAt) > Date.now()))
+      ) {
         return sendApiError(
           request,
           reply,

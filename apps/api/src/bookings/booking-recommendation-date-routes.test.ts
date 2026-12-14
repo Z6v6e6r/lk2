@@ -1,3 +1,4 @@
+import { MemoryEventCatalogSnapshotStore } from './event-catalog-snapshot-store.js';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBookingScreenReadJobStore } from './booking-screen-read-job-store.js';
@@ -48,6 +49,7 @@ function setup(failTournament = false) {
   };
   registerBookingRecommendationRoutes(app, {
     clientAssistedJobStore: store,
+    eventCatalogSnapshotStore: new MemoryEventCatalogSnapshotStore(),
     gameRepository: {
       listRecommendationCardProjections: vi.fn().mockResolvedValue({ candidates: [], history: [] }),
     },
@@ -148,4 +150,93 @@ describe('date-specific recommendation read jobs', () => {
       expect(items.map((item) => item.kind)).toEqual(failTournament ? [] : ['TOURNAMENT']);
     },
   );
+});
+
+it('requires both fixed regions per training date and isolates untrusted results from other screens', async () => {
+  const { app } = setup();
+  const date = '2026-07-18';
+  const query = {
+    surface: 'TRAININGS',
+    localDates: [date],
+    kinds: ['GROUP_TRAINING'],
+    availability: 'INCLUDE_FULL',
+    limit: 1,
+  };
+  const start = (body: object) =>
+    app.inject({ method: 'POST', url: path, payload: { screen: 'EVENT_CATALOG', query, ...body } });
+  expect((await start({})).json<{ commands: unknown[] }>().commands).toHaveLength(1);
+  expect((await start({ trainingDirectoryVersion: 3 })).statusCode).toBe(400);
+  expect((await start({ trainingDirectoryVersion: 2, city: 'other' })).statusCode).toBe(400);
+  expect(
+    (
+      await start({
+        trainingDirectoryVersion: 2,
+        query: { ...query, localDates: Array.from({ length: 8 }, (_, n) => '2026-07-' + (18 + n)) },
+      })
+    ).statusCode,
+  ).toBe(400);
+  const job = (await start({ trainingDirectoryVersion: 2 })).json<{
+    jobId: string;
+    commands: { commandId: string; directoryRegion: string }[];
+  }>();
+  expect(job.commands.map((c) => c.directoryRegion)).toEqual(['default', 'spb']);
+  const submit = (index: number, payload: unknown) =>
+    app.inject({
+      method: 'POST',
+      url: path + '/' + job.jobId + '/results/' + job.commands[index]!.commandId,
+      payload: { payload },
+    });
+  const complete = () =>
+    app.inject({
+      method: 'POST',
+      url: path + '/' + job.jobId + '/complete',
+      payload: { limit: 1 },
+    });
+  const exercise = {
+    id: 'private-id',
+    type: { id: 605, name: 'Групповая тренировка' },
+    direction: { name: 'Академия падел' },
+    timeFrom: date + 'T10:00:00+03:00',
+    timeTo: date + 'T11:00:00+03:00',
+    studio: { id: 'private-studio', name: 'Station' },
+    freePlaces: 2,
+  };
+  expect(
+    (await submit(0, [exercise, { ...exercise, id: 'cancel', canceled: true }])).statusCode,
+  ).toBe(202);
+  expect((await submit(1, [{ ...exercise, status: 'UNEXPECTED' }])).statusCode).toBe(400);
+  const partial = await complete();
+  expect(partial.json()).toMatchObject({
+    catalog: { state: 'PARTIAL', items: [{ kind: 'GROUP_TRAINING' }], totalMatched: null },
+  });
+  expect(
+    (
+      await submit(1, [
+        exercise,
+        { ...exercise, id: 'third' },
+        {
+          ...exercise,
+          id: 'second',
+          type: { id: 1755, name: 'Пробная групповая' },
+          direction: { id: 4971, name: 'Пробная групповая тренировка' },
+        },
+      ])
+    ).statusCode,
+  ).toBe(202);
+  const ready = await complete();
+  expect(ready.json()).toMatchObject({
+    completedCommands: 2,
+    catalog: { state: 'READY', totalMatched: 3 },
+  });
+  expect(ready.body).not.toContain('private-id');
+  const next = (cursor: string) =>
+    app.inject({
+      method: 'GET',
+      url: '/user/api/v2/local-padel/event-catalog?limit=1&cursor=' + cursor,
+    });
+  vi.setSystemTime(Date.now() + 590_000);
+  const second = await next(ready.json<{ catalog: { nextCursor: string } }>().catalog.nextCursor);
+  expect(second.statusCode).toBe(200);
+  vi.setSystemTime(Date.now() + 11_000);
+  expect((await next(second.json<{ nextCursor: string }>().nextCursor)).statusCode).toBe(410);
 });

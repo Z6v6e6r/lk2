@@ -8,6 +8,7 @@ export interface BookingScreenScheduleReadCommand {
   readonly commandId: string;
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface BookingScreenUpcomingReadCommand {

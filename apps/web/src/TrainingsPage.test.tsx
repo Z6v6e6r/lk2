@@ -164,6 +164,7 @@ describe('TrainingsPage', () => {
         availability: 'INCLUDE_FULL',
         limit: 20,
       }),
+      expect.any(AbortSignal),
     );
     expect(screen.getByRole('heading', { name: 'Тренировки' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Групповые тренировки' })).toBeInTheDocument();
@@ -222,6 +223,7 @@ describe('TrainingsPage', () => {
     await waitFor(() =>
       expect(api.listEventCatalog).toHaveBeenLastCalledWith(
         expect.objectContaining({ categoryIds: [advanced.category!.id], limit: 20 }),
+        expect.any(AbortSignal),
       ),
     );
     await waitFor(() => expect(screen.queryByText(beginner.title)).not.toBeInTheDocument());
@@ -344,6 +346,7 @@ it('anchors the seven-day TRAININGS window to Moscow at the UTC day boundary', a
           '2035-04-08',
         ],
       }),
+      expect.any(AbortSignal),
     );
   } finally {
     vi.useRealTimers();

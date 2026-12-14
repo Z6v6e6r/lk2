@@ -439,6 +439,7 @@ export interface ClientReadExecution<TResult> {
 export interface ClientAssistedScheduleReadCommand {
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface ClientAssistedUpcomingBookingsReadCommand {
@@ -492,7 +493,13 @@ function parseReadRequest(request: DirectVivaReadRequest) {
   }
 }
 
-function directReadUrl(plan: ClientRoutingPlan, request: ReturnType<typeof parseReadRequest>): URL {
+type TransportRead = ReturnType<typeof parseReadRequest> | ClientAssistedScheduleReadCommand;
+function regionOf(request: TransportRead) {
+  return request.operation === 'schedule.read' && 'directoryRegion' in request
+    ? request.directoryRegion
+    : undefined;
+}
+function directReadUrl(plan: ClientRoutingPlan, request: TransportRead): URL {
   if (!plan.directViva) throw new Error('Direct Viva transport is missing');
   const base = plan.directViva.apiBaseUrl.replace(/\/$/, '');
   const tenant = encodeURIComponent(plan.directViva.providerTenantKey);
@@ -524,6 +531,7 @@ function directReadUrl(plan: ClientRoutingPlan, request: ReturnType<typeof parse
     case 'schedule.read':
       url = new URL(`${base}/v1/${tenant}/exercises`);
       url.searchParams.set('date', request.date);
+      if (regionOf(request) === 'spb') url.searchParams.set('city', 'Санкт-Петербург');
       return url;
   }
 }
@@ -567,11 +575,17 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
     options.fetchImplementation ??
     ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-  const circuit = new Map<DirectVivaReadOperation, { failures: number; retryAt: number }>();
+  const circuit = new Map<
+    DirectVivaReadOperation | 'spb' | 'default',
+    { failures: number; retryAt: number }
+  >();
 
+  // One weekly directory issues up to fourteen reads. Report successful regional
+  // reads at most once per minute per region, without suppressing failures.
+  const reportedAt = new Map<'default' | 'spb', number>();
   async function directReadCore(
     plan: ClientRoutingPlan,
-    request: ReturnType<typeof parseReadRequest>,
+    request: TransportRead,
     allowTokenRefresh: boolean,
   ): Promise<unknown> {
     const token =
@@ -584,7 +598,9 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 8_000);
     try {
+      const regional = regionOf(request);
       const response = await fetchImplementation(directReadUrl(plan, request), {
+        ...(regional ? { redirect: 'error' as const } : {}),
         method: 'GET',
         mode: 'cors',
         credentials: 'omit',
@@ -595,7 +611,7 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
         await options.refreshVivaAccessToken();
         return directReadCore(plan, request, false);
       }
-      if (!response.ok) {
+      if (!response.ok || (regional && (response.status !== 200 || response.redirected))) {
         throw new ClientTransportError(
           response.status === 401 ? 'DIRECT_VIVA_REAUTH_REQUIRED' : 'DIRECT_VIVA_UNAVAILABLE',
           request.operation,
@@ -632,12 +648,13 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
 
   async function directRead<TResult = unknown>(
     plan: ClientRoutingPlan,
-    request: ReturnType<typeof parseReadRequest>,
+    request: TransportRead,
     allowTokenRefresh: boolean,
     normalize?: (payload: unknown) => TResult,
   ): Promise<TResult> {
     const startedAt = Date.now();
-    const currentCircuit = circuit.get(request.operation);
+    const circuitKey = regionOf(request) ?? request.operation;
+    const currentCircuit = circuit.get(circuitKey);
     if (currentCircuit && currentCircuit.retryAt > startedAt) {
       options.onMetric?.({
         operation: request.operation,
@@ -660,7 +677,13 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
           error,
         );
       }
-      circuit.delete(request.operation);
+      circuit.delete(circuitKey);
+      const region = regionOf(request);
+      if (region) {
+        const last = reportedAt.get(region);
+        if (last !== undefined && Date.now() - last < 60_000) return result;
+        reportedAt.set(region, Date.now());
+      }
       options.onMetric?.({
         operation: request.operation,
         routingRevision: plan.revision,
@@ -678,7 +701,7 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
             : 'UNAVAILABLE';
       if (outcome === 'UNAVAILABLE' || outcome === 'INVALID') {
         const failures = Math.min(5, (currentCircuit?.failures ?? 0) + 1);
-        circuit.set(request.operation, {
+        circuit.set(circuitKey, {
           failures,
           retryAt: Date.now() + Math.min(30_000, 1_000 * 2 ** (failures - 1)),
         });
@@ -705,9 +728,18 @@ export function createClientTransportExecutor(options: ClientTransportExecutorOp
     async executeClientAssistedScheduleRead(
       command: ClientAssistedScheduleReadCommand,
     ): Promise<unknown> {
-      const request = scheduleRequestSchema.parse(command);
+      const request = scheduleRequestSchema
+        .extend({ directoryRegion: z.enum(['default', 'spb']).optional() })
+        .parse(command);
       const plan = await effectivePlan(options.getRoutingPlan);
-      if (plan?.mode !== 'MIXED_END_USER_READS' || !plan.directViva) {
+      if (
+        plan?.mode !== 'MIXED_END_USER_READS' ||
+        !plan.directViva ||
+        (request.directoryRegion &&
+          (plan.directViva.providerTenantKey !== 'iSkq6G' ||
+            plan.directViva.apiBaseUrl.replace(/\/$/, '') !==
+              'https://api.vivacrm.ru/end-user/api'))
+      ) {
         throw new ClientTransportError('DIRECT_VIVA_UNAVAILABLE', request.operation);
       }
       return directRead(plan, request, true);
