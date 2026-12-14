@@ -16,7 +16,28 @@ import {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXTERNAL_GAME_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const locator = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/);
 const commandSchema = z.discriminatedUnion('command', [
+  z.object({ command: z.literal('MY_ROSTER') }).strict(),
+  z
+    .object({
+      command: z.literal('SPLIT_CHECKOUT'),
+      reservationId: z.string().uuid(),
+      paymentRef: locator,
+      exerciseId: locator,
+      clientId: locator,
+      clientPhone: z.string().regex(/^\+?[0-9]{8,15}$/),
+      result: z
+        .object({
+          bookingId: locator,
+          operationType: z.enum(['TRANSACTION', 'SUBSCRIPTION_BOOKING']),
+          operationId: locator,
+          amountMinor: z.number().int().nonnegative(),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
   z
     .object({
       command: z.enum(['JOIN_GAME', 'JOIN_WAITLIST']),
@@ -241,6 +262,70 @@ export function registerLegacyGameRosterBridgeRoutes(
           'Игра ещё не перенесена в канонический контур.',
         );
       }
+      const ctx = resolved.context;
+      const clientId = ctx.clientId;
+      if (clientId && actor.clientId && actor.clientId !== clientId) {
+        return sendApiError(
+          request,
+          reply,
+          409,
+          'LEGACY_ACTOR_NOT_LINKED',
+          'Профиль игрока изменился.',
+        );
+      }
+      if (parsed.data.command === 'MY_ROSTER') {
+        if (!clientId)
+          return sendApiError(request, reply, 409, 'LEGACY_ACTOR_NOT_LINKED', 'Профиль не связан.');
+        return reply
+          .header('Cache-Control', 'no-store')
+          .send({ userId: ctx.userId, clientId, legacyGameId: externalGameId });
+      }
+      if (parsed.data.command === 'SPLIT_CHECKOUT') {
+        const data = parsed.data;
+        const digits = (value: string) => value.replace(/^\+/, '');
+        if (
+          !ctx.split ||
+          !clientId ||
+          clientId !== data.clientId ||
+          !ctx.player.phoneE164 ||
+          digits(ctx.player.phoneE164) !== digits(data.clientPhone) ||
+          !options.contextRepository.checkout ||
+          (data.result &&
+            (data.result.operationType === 'TRANSACTION'
+              ? data.result.amountMinor <= 0
+              : data.result.operationId !== data.result.bookingId || data.result.amountMinor !== 0))
+        )
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_PAYMENT_EVIDENCE_CONFLICT',
+            'Не удалось подтвердить привязку резерва.',
+          );
+        const expiresAt = await options.contextRepository.checkout({
+          tenantId,
+          gameId: ctx.gameId,
+          actorUserId: ctx.userId,
+          clientId,
+          reservationId: data.reservationId,
+          exerciseId: data.exerciseId,
+          paymentRef: data.paymentRef,
+          ...(data.result ? { result: data.result } : {}),
+        });
+        if (!expiresAt)
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'GAME_RESERVATION_UNAVAILABLE',
+            'Проверьте статус предыдущей попытки.',
+          );
+        return reply.header('Cache-Control', 'no-store').send({
+          reservationId: data.reservationId,
+          expiresAt,
+          stage: data.result ? 'BOUND' : 'CLAIMED',
+        });
+      }
       if (
         parsed.data.command === 'CONFIRM_PAYMENT' &&
         parsed.data.evidence.clientPhoneE164 !== resolved.context.player.phoneE164
@@ -271,6 +356,7 @@ export function registerLegacyGameRosterBridgeRoutes(
       const result =
         parsed.data.command === 'CONFIRM_PAYMENT'
           ? await options.rosterRepository.confirmPayment({
+              ...(ctx.split && clientId ? { legacyClientId: clientId } : {}),
               tenantId,
               actorUserId: resolved.context.userId,
               gameId: resolved.context.gameId,
@@ -280,7 +366,11 @@ export function registerLegacyGameRosterBridgeRoutes(
                 gameId: resolved.context.gameId,
                 externalGameId,
                 reservationId: parsed.data.reservationId,
-                evidence: parsed.data.evidence,
+                // Provider lookup time varies across retries of the same proof.
+                evidence:
+                  ctx.split && clientId
+                    ? { ...parsed.data.evidence, clientId, verifiedAt: undefined }
+                    : parsed.data.evidence,
               }),
               correlationId: request.id,
               reservationId: parsed.data.reservationId,
@@ -298,7 +388,11 @@ export function registerLegacyGameRosterBridgeRoutes(
                   gameId: resolved.context.gameId,
                   externalGameId,
                   reservationId: parsed.data.reservationId,
-                  evidence: parsed.data.evidence,
+                  // Provider lookup time varies across retries of the same proof.
+                  evidence:
+                    ctx.split && clientId
+                      ? { ...parsed.data.evidence, clientId, verifiedAt: undefined }
+                      : parsed.data.evidence,
                 }),
                 verifiedAt: parsed.data.evidence.verifiedAt,
                 verifiedBy: 'LEGACY_NODE_RED',
@@ -310,9 +404,18 @@ export function registerLegacyGameRosterBridgeRoutes(
                   : {}),
               },
             })
-          : await options.rosterRepository[
-              parsed.data.command === 'JOIN_GAME' ? 'join' : 'joinWaitlist'
-            ]({
+          : await (
+              parsed.data.command === 'JOIN_GAME' &&
+                ctx.split &&
+                clientId &&
+                ctx.player.phoneE164 &&
+                options.contextRepository.reserveSplit
+                ? (args: Parameters<GameRosterRepository['join']>[0]) =>
+                    options.contextRepository!.reserveSplit!({ ...args, clientId })
+                : options.rosterRepository[
+                    parsed.data.command === 'JOIN_GAME' ? 'join' : 'joinWaitlist'
+                  ]
+            )({
               tenantId,
               actorUserId: resolved.context.userId,
               gameId: resolved.context.gameId,
@@ -359,6 +462,7 @@ export function registerLegacyGameRosterBridgeRoutes(
           aggregateRevision: result.revision,
           relation: result.viewerRelation,
           ...(result.reservationId ? { reservationId: result.reservationId } : {}),
+          ...(result.expiresAt ? { expiresAt: result.expiresAt } : {}),
           player: resolved.context.player,
         },
       });

@@ -121,6 +121,7 @@ describe('Games lifecycle process manager', () => {
           'game.lifecycle.start.v1',
           'game.lifecycle.finish.v1',
           'game.waitlist.promote.v1',
+          'game.reservation.expire.v1',
         ],
       }),
     );
@@ -170,6 +171,38 @@ describe('Games lifecycle process manager', () => {
     );
   });
 
+  it('releases only LK1 reservations and completes the lease after expiry', async () => {
+    const completeScheduledCommand = vi.fn().mockResolvedValue(true);
+    const expireReservation = vi.fn().mockResolvedValue({ outcome: 'applied', replayed: false });
+    const reservationId = waitlistEntryId;
+    const result = await runGameLifecycleProcessManagerCycle({
+      repository: {
+        claimScheduledCommands: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              ...command(startCommandId, 'game.lifecycle.start.v1'),
+              commandType: 'game.reservation.expire.v1',
+              payload: { reservationId, owner: 'LK1_SPLIT', gameId },
+            },
+          ])
+          .mockResolvedValueOnce([]),
+        executeLifecycleCommand: vi.fn(),
+        completeScheduledCommand,
+        retryScheduledCommand: vi.fn(),
+      },
+      rosterRepository: { promoteWaitlist: vi.fn(), expireReservation },
+      tenantId,
+      workerId: 'worker',
+      batchSize: 2,
+      logger,
+    });
+    expect(expireReservation).toHaveBeenCalledWith(
+      expect.objectContaining({ reservationId, tenantId, gameId, legacySplitOnly: true }),
+    );
+    expect(completeScheduledCommand).toHaveBeenCalledOnce();
+    expect(result.applied).toBe(1);
+  });
   it('promotes a free waitlist entry and completes the leased scheduled command', async () => {
     const completeScheduledCommand = vi.fn().mockResolvedValue(true);
     const promoteWaitlist = vi.fn<GameRosterRepository['promoteWaitlist']>().mockResolvedValue({

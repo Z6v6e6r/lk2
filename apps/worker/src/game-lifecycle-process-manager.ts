@@ -8,7 +8,12 @@ import type {
 import type { Logger } from 'pino';
 
 export const GAME_PROCESS_MANAGER_COMMAND_TYPES: readonly ClaimedGameScheduledCommand['commandType'][] =
-  ['game.lifecycle.start.v1', 'game.lifecycle.finish.v1', 'game.waitlist.promote.v1'];
+  [
+    'game.lifecycle.start.v1',
+    'game.lifecycle.finish.v1',
+    'game.waitlist.promote.v1',
+    'game.reservation.expire.v1',
+  ];
 
 export interface GameLifecycleProcessManagerCycleResult {
   readonly claimed: number;
@@ -69,7 +74,8 @@ export async function runGameLifecycleProcessManagerCycle(input: {
     | 'completeScheduledCommand'
     | 'retryScheduledCommand'
   >;
-  readonly rosterRepository: Pick<GameRosterRepository, 'promoteWaitlist'>;
+  readonly rosterRepository: Pick<GameRosterRepository, 'promoteWaitlist'> &
+    Partial<Pick<GameRosterRepository, 'expireReservation'>>;
   readonly tenantId: string;
   readonly workerId: string;
   readonly logger: Pick<Logger, 'info' | 'warn' | 'error'>;
@@ -97,6 +103,41 @@ export async function runGameLifecycleProcessManagerCycle(input: {
     result.claimed += 1;
 
     try {
+      if (command.commandType === 'game.reservation.expire.v1') {
+        const id = command.payload.reservationId;
+        if (
+          command.payload.owner !== 'LK1_SPLIT' ||
+          command.payload.gameId !== command.gameId ||
+          typeof id !== 'string' ||
+          !input.rosterRepository.expireReservation
+        )
+          throw Error('GAME_RESERVATION_EXPIRY_PAYLOAD_INVALID');
+        const expired = await input.rosterRepository.expireReservation({
+          tenantId: input.tenantId,
+          gameId: command.gameId,
+          commandId: command.id,
+          reservationId: id,
+          legacySplitOnly: true,
+          idempotencyKey: 'scheduled:' + command.id,
+          requestHash: createHash('sha256')
+            .update(JSON.stringify([command.id, command.gameId, id]))
+            .digest('hex'),
+          correlationId: correlationId(command),
+        });
+        if (expired.outcome === 'not_due' || expired.outcome === 'idempotency_conflict')
+          throw Error('GAME_RESERVATION_EXPIRY_RETRY');
+        if (
+          !(await input.repository.completeScheduledCommand({
+            tenantId: input.tenantId,
+            workerId: input.workerId,
+            commandId: command.id,
+          }))
+        )
+          throw Error('GAME_RESERVATION_EXPIRY_COMPLETION_LOST');
+        if (expired.outcome === 'applied' && !expired.replayed) result.applied += 1;
+        else result.alreadyApplied += 1;
+        continue;
+      }
       if (command.commandType === 'game.waitlist.promote.v1') {
         const entryId = waitlistEntryId(command);
         const promoted = await input.rosterRepository.promoteWaitlist({

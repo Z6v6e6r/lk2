@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+import {
+  reserveLegacySplit,
+  type GameRosterCommandResult,
+  type GameRosterUserCommandInput,
+} from './game-roster-repository.js';
 import type { Pool, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
@@ -7,6 +13,8 @@ export interface LegacyGameRosterBridgeContext {
   readonly userId: string;
   readonly gameId: string;
   readonly gameRevision: number;
+  readonly split?: boolean;
+  readonly clientId?: string;
   readonly player: {
     readonly userId: string;
     readonly displayName: string;
@@ -21,7 +29,27 @@ export type ResolveLegacyGameRosterBridgeResult =
   | { readonly outcome: 'actor_not_linked' }
   | { readonly outcome: 'game_not_mapped' };
 
+export interface LegacyCheckout {
+  readonly tenantId: string;
+  readonly gameId: string;
+  readonly actorUserId: string;
+  readonly clientId: string;
+  readonly exerciseId: string;
+  readonly paymentRef: string;
+  readonly reservationId: string;
+  readonly result?: {
+    readonly bookingId: string;
+    readonly operationType: 'TRANSACTION' | 'SUBSCRIPTION_BOOKING';
+    readonly operationId: string;
+    readonly amountMinor: number;
+  };
+}
+
 export interface LegacyGameRosterBridgeRepository {
+  reserveSplit?(
+    input: GameRosterUserCommandInput & { clientId: string },
+  ): Promise<GameRosterCommandResult>;
+  checkout?(input: LegacyCheckout): Promise<string | null>;
   resolve(input: {
     readonly tenantId: string;
     readonly issuer: string;
@@ -38,6 +66,8 @@ interface BridgeRow extends QueryResultRow {
   readonly level_value: number | string | null;
   readonly game_id: string | null;
   readonly game_revision: number | string | null;
+  readonly payment_mode: string;
+  readonly client_id: string | null;
 }
 
 function safeRevision(value: number | string | null): number {
@@ -61,6 +91,76 @@ export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
 ): LegacyGameRosterBridgeRepository {
   return {
+    reserveSplit(input) {
+      return reserveLegacySplit(pool, input);
+    },
+    checkout(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const exerciseHash = createHash('sha256')
+          .update('phub-local-public-clone-v1:viva-exercise:' + input.exerciseId.toLowerCase())
+          .digest('hex');
+        // One dispatch per seat. A lost HTTP response must not start a second payment.
+        const row = await queryOne<{ operation_id: string; expires_at: Date }>(
+          client,
+          `
+          select s.operation_id,r.expires_at from games.seat_reservations r
+          join games.games g on g.tenant_id=r.tenant_id and g.id=r.game_id
+          join eligibility.payment_snapshots s on s.tenant_id=r.tenant_id and s.activity_id=r.game_id
+            and s.activity_type='GAME' and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
+          join integration.external_entity_map e on e.tenant_id=g.tenant_id and e.internal_id=g.id
+            and e.external_system='VIVA' and e.entity_type='exercise' and e.sync_status='synced'
+            and e.last_synced_at is not null and e.sync_error_code is null and e.external_id in ($5,$6)
+          where r.tenant_id=$1 and r.game_id=$2 and r.id=$3 and r.user_id=$4
+            and g.lifecycle_state='SCHEDULED' and g.payment_mode='SPLIT'
+            and r.state='ACTIVE' and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()
+            and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'reservationId'=r.id::text
+            and s.snapshot->>'clientId'=$7 for update of g,r,s`,
+          [
+            input.tenantId,
+            input.gameId,
+            input.reservationId,
+            input.actorUserId,
+            input.exerciseId,
+            exerciseHash,
+            input.clientId,
+          ],
+        );
+        if (!row) return null;
+        const result = input.result;
+        const payload = result
+          ? { ...result, exerciseId: input.exerciseId }
+          : { paymentRef: input.paymentRef, exerciseId: input.exerciseId };
+        const updated = await client.query(
+          `update eligibility.payment_snapshots
+           set snapshot=snapshot || $3::jsonb where tenant_id=$1 and operation_id=$2
+           and (snapshot->>'expiresAt')::timestamptz>clock_timestamp()
+           and (not (snapshot ? 'checkout') or ($4::boolean and snapshot @> $3::jsonb))
+           and not exists (
+             select 1 from eligibility.payment_snapshots previous
+             where previous.tenant_id=$1 and previous.player_id=$7 and previous.activity_id=$8
+               and previous.activity_type='GAME' and previous.operation_id<>$2
+               and previous.snapshot->>'owner'='LK1_SPLIT'
+               and previous.snapshot ? 'dispatch'
+               and coalesce(previous.snapshot->>'reconciliation','REQUIRED')='REQUIRED'
+               and exists (select 1 from games.seat_reservations prior where prior.tenant_id=previous.tenant_id
+                 and prior.id::text=previous.snapshot->>'reservationId' and prior.state in ('ACTIVE','EXPIRED'))
+           )
+           and case when $4::boolean then snapshot->'dispatch'->>'paymentRef'=$5
+             and snapshot->'dispatch'->>'exerciseId'=$6 else not (snapshot ? 'dispatch') end`,
+          [
+            input.tenantId,
+            row.operation_id,
+            JSON.stringify(result ? { checkout: payload } : { dispatch: payload }),
+            !!result,
+            input.paymentRef,
+            input.exerciseId,
+            input.actorUserId,
+            input.gameId,
+          ],
+        );
+        return updated.rowCount === 1 ? new Date(row.expires_at).toISOString() : null;
+      });
+    },
     resolve(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const row = await queryOne<BridgeRow>(
@@ -71,7 +171,11 @@ export function createLegacyGameRosterBridgeRepository(
                   case when cup.player_id is not null then profile.level_label end as level_label,
                   case when cup.player_id is not null then profile.level_value end as level_value,
                   game.id as game_id,
-                  game.revision as game_revision
+                  game.revision as game_revision,game.payment_mode,
+                  (select v.external_id from integration.external_entity_map v
+                     where v.tenant_id=actor.tenant_id and v.internal_id=actor.id and v.external_system='VIVA'
+                       and v.entity_type='viva_profile' and v.sync_status='synced' and v.last_synced_at is not null
+                       and v.sync_error_code is null) as client_id
              from integration.external_identity_map identity_map
              join identity.users actor
                on actor.tenant_id = identity_map.tenant_id
@@ -109,6 +213,8 @@ export function createLegacyGameRosterBridgeRepository(
             userId: row.user_id,
             gameId: row.game_id,
             gameRevision: safeRevision(row.game_revision),
+            ...(row.payment_mode === 'SPLIT' ? { split: true } : {}),
+            ...(row.client_id ? { clientId: row.client_id } : {}),
             player: {
               userId: row.user_id,
               displayName: row.display_name,
