@@ -12,7 +12,7 @@ import { validateCanonicalManifest } from './timeweb-release-manifest-contract.j
 
 const installed = '23e4d545302c6c70f2ccca12579c2e60516957d7';
 const previous = '7976243a38c21951af6ae465aae58b14298063b2';
-const source = '96d164f35547bc7f911714dd22457171438764f4';
+const source = 'ebdace0c8ff2c450b18b969e4dd8ade6b9ceefff';
 
 const ledger = '7b9817b01946dc34f2cd842219242c019de05ace707ddc69bccf1f792566274c';
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -89,10 +89,10 @@ export function contentCandidate(archive, receipt, lock) {
   requireProof(
     receipt.workflowSha === publisher &&
       receipt.mainCi !== '48959451318' &&
-      receipt.sourceCi === '49346404493' &&
+      receipt.sourceCi === '49349129183' &&
       receipt.runAttempt === '1' &&
       receipt.source === source &&
-      receipt.tree === '4c5f53ca9534de8b8bc23e2bd602b45c48dff4f7',
+      receipt.tree === 'df754eef5d1f62c7db5269103060ab058ba601b6',
     'SOURCE',
   );
   checkLocalContentTrees(source, publisher);

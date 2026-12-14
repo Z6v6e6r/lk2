@@ -141,8 +141,8 @@ function validateBaseEvidence(baseLock, baseImages, expected) {
 function publicationMatchesSource(source, tree, workflow) {
   if (source === workflow) return true;
   return (
-    source === '96d164f35547bc7f911714dd22457171438764f4' &&
-    tree === '4c5f53ca9534de8b8bc23e2bd602b45c48dff4f7' &&
+    source === 'ebdace0c8ff2c450b18b969e4dd8ade6b9ceefff' &&
+    tree === 'df754eef5d1f62c7db5269103060ab058ba601b6' &&
     workflow === runTimewebSourceGit(['rev-parse', '--verify', 'HEAD'])
   );
 }

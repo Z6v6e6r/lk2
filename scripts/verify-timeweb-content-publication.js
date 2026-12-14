@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const application = '96d164f35547bc7f911714dd22457171438764f4';
-const tree = '4c5f53ca9534de8b8bc23e2bd602b45c48dff4f7';
+const application = 'ebdace0c8ff2c450b18b969e4dd8ade6b9ceefff';
+const tree = 'df754eef5d1f62c7db5269103060ab058ba601b6';
 const predecessor = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
 const base = '23e4d545302c6c70f2ccca12579c2e60516957d7';
@@ -59,11 +59,11 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   } else {
     const pr = run.pull_requests?.[0];
     requireMatch(
-      id === '49346404493' &&
+      id === '49349129183' &&
         sha === application &&
         run.event === 'pull_request' &&
         run.pull_requests?.length === 1 &&
-        pr.number === 755 &&
+        pr.number === 758 &&
         pr.head?.sha === application &&
         pr.base?.sha === base,
       'PR CI',
@@ -120,7 +120,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   requireMatch(/^[1-9][0-9]*$/u.test(mainRun ?? ''), 'main run ID');
   for (const [id, sha, isMain] of [
     [mainRun, workflow, true],
-    ['49346404493', application, false],
+    ['49349129183', application, false],
   ]) {
     const get = (suffix) =>
       JSON.parse(
