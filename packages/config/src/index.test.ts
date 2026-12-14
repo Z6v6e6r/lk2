@@ -24,6 +24,73 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('requires explicit nonempty, unique Node-RED approvals for local-padel without Mongo', () => {
+    const studioId = '00000000-0000-4000-8000-000000000002';
+    const approval = {
+      id: 'game',
+      exerciseId: '00000000-0000-4000-8000-000000000001',
+      studioId,
+      studioName: 'Club',
+      roomName: 'T1',
+      startsAt: '2030-01-01T11:00:00Z',
+      endsAt: '2030-01-01T12:00:00Z',
+      participants: 1,
+      waitlist: 0,
+      ratingGame: false,
+      capacity: 4,
+      joinPrice: '2000',
+    };
+    const settings = {
+      ...validEnvironment,
+      GAMES_READ_ENABLED: 'true',
+      LK1_DISCOVERY_ENABLED: 'true',
+      LK1_DISCOVERY_TARGET_TENANT: 'local-padel',
+      LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify([approval]),
+      LK1_DISCOVERY_STATIONS: JSON.stringify({
+        [studioId]: {
+          stationId: '00000000-0000-4000-8000-000000000003',
+          timeZone: 'Europe/Moscow',
+        },
+      }),
+    };
+    expect(loadConfig(settings).LK1_DISCOVERY_NODE_RED_APPROVALS).toEqual([approval]);
+    const studio = { studioId, studioName: 'Club', slug: 'club' };
+    const policy = { mode: 'MAPPED_PUBLIC', studios: [studio] };
+    expect(
+      loadConfig({ ...settings, LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify(policy) })
+        .LK1_DISCOVERY_NODE_RED_APPROVALS,
+    ).toEqual(policy);
+    for (const studios of [
+      [],
+      [studio, studio],
+      [{ ...studio, studioId: approval.exerciseId }],
+      [{ ...studio, slug: '' }],
+    ]) {
+      expect(() =>
+        loadConfig({
+          ...settings,
+          LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify({ ...policy, studios }),
+        }),
+      ).toThrow(/discovery|LK1_DISCOVERY/u);
+    }
+    for (const delta of [
+      { LK1_DISCOVERY_TARGET_TENANT: 'other' },
+      { LK1_DISCOVERY_STATIONS: undefined },
+      { GAMES_READ_ENABLED: 'false' },
+      { LK1_DISCOVERY_SOURCE_TENANT: 'other' },
+      { LK1_DISCOVERY_MONGO_URI: 'mongodb://localhost' },
+      ...[
+        [],
+        [approval, approval],
+        [approval, { ...approval, id: 'other' }],
+        [{ ...approval, id: '*' }],
+        [{ ...approval, studioId: approval.exerciseId }],
+        [{ ...approval, endsAt: approval.startsAt }],
+      ].map((rows) => ({ LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify(rows) })),
+    ])
+      expect(() => loadConfig({ ...settings, ...delta })).toThrow(/discovery|LK1_DISCOVERY/u);
+  });
+
   it('pins the optional discovery reader to the producer tenant and a unique station map', () => {
     const stationId = '4b2fe49a-1503-4107-8bee-39420abc0001';
     const station = { stationId, timeZone: 'Europe/Moscow' };

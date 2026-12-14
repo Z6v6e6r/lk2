@@ -275,10 +275,18 @@ function LegacyGameDiscoveryFeed({
             </p>
           ) : (
             <>
+              <p>
+                {game.freePlaces === 0 && game.participants.length === game.capacity
+                  ? 'Состав набран'
+                  : 'Запланирована'}
+              </p>
+              {game.levelRange ? <p>Уровень · {game.levelRange}</p> : null}
               <p title={game.price ? 'Сохранённый тариф ЛК1' : undefined}>
                 {game.price
                   ? `${priceFormat.format(game.price.amountMinor / 100)} за участника`
-                  : 'Цена не подтверждена'}
+                  : game.estimatedJoinRub
+                    ? `Ориентировочно ${priceFormat.format(game.estimatedJoinRub)} за участника`
+                    : 'Цена не подтверждена'}
               </p>
               <p>
                 {game.freePlaces === null

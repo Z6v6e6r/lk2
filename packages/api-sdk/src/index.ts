@@ -1494,7 +1494,10 @@ export class PadlHubApiClient {
   }
 
   public listLegacyGameDiscovery(): Promise<LegacyGameDiscoveryPage> {
-    return this.request('/games/legacy-discovery');
+    return this.request('/games/legacy-discovery', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
   }
 
   public listPublicGames(input: PublicGameFilters = {}): Promise<PublicGameCardPage> {

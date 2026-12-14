@@ -15,6 +15,54 @@ const booleanFromEnvironmentDefaultTrue = z
   .transform((value) => value === 'true');
 const pkcs8PrivateKeyHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 
+const approvedPublicGames = z
+  .array(
+    z.strictObject({
+      id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/u),
+      exerciseId: z.uuid(),
+      studioId: z.uuid(),
+      studioName: z.string().trim().min(1).max(160),
+      roomName: z.string().trim().min(1).max(160),
+      startsAt: z.iso.datetime({ offset: true }),
+      endsAt: z.iso.datetime({ offset: true }),
+      participants: z.int().min(0).max(32),
+      waitlist: z.int().nonnegative(),
+      ratingGame: z.boolean(),
+      capacity: z.int().min(1).max(32),
+      joinPrice: z.string().min(1).max(64),
+    }),
+  )
+  .min(1)
+  .max(500)
+  .refine(
+    (rows) =>
+      rows.every((row) => Date.parse(row.startsAt) < Date.parse(row.endsAt)) &&
+      new Set(rows.map((row) => row.id)).size === rows.length &&
+      new Set(rows.map((row) => row.exerciseId.toLowerCase())).size === rows.length,
+  );
+
+const nodeRedAdmission = z.union([
+  approvedPublicGames,
+  z.strictObject({
+    mode: z.literal('MAPPED_PUBLIC'),
+    studios: z
+      .array(
+        z.strictObject({
+          studioId: z.uuid(),
+          studioName: z.string().trim().min(1).max(160),
+          slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}$/u),
+        }),
+      )
+      .min(1)
+      .max(100)
+      .refine(
+        (rows) =>
+          new Set(rows.map((row) => row.studioId.toLowerCase())).size === rows.length &&
+          new Set(rows.map((row) => row.slug)).size === rows.length,
+      ),
+  }),
+]);
+
 const discoveryStationMap = z
   .record(
     z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,199}$/iu),
@@ -237,6 +285,22 @@ const environmentSchema = z.object({
   HOME_READ_MODE: z.enum(['mock', 'projection']).default('mock'),
   GAMES_READ_ENABLED: booleanFromEnvironment,
   LK1_DISCOVERY_ENABLED: booleanFromEnvironment,
+  LK1_DISCOVERY_NODE_RED_APPROVALS: z
+    .string()
+    .transform((value, context) => {
+      try {
+        const result = nodeRedAdmission.safeParse(JSON.parse(value));
+        if (result.success) return result.data;
+      } catch {
+        // Keep operator inputs and parse errors out of logs.
+      }
+      context.addIssue({
+        code: 'custom',
+        message: 'Expected approved public games or explicit mapped studios',
+      });
+      return z.NEVER;
+    })
+    .optional(),
   LK1_DISCOVERY_MONGO_URI: z
     .string()
     .regex(/^mongodb(?:\+srv)?:\/\//u)
@@ -1314,18 +1378,34 @@ export function loadConfig(
     throw new Error(
       'TOURNAMENT_LOCAL_COMMANDS_ENABLED requires discovery and trusted actor identity',
     );
-  const discoveryInputs = [
-    parsed.data.LK1_DISCOVERY_MONGO_URI,
-    parsed.data.LK1_DISCOVERY_SOURCE_TENANT,
-    parsed.data.LK1_DISCOVERY_TARGET_TENANT,
-    parsed.data.LK1_DISCOVERY_STATIONS,
-  ];
+  const approvals = parsed.data.LK1_DISCOVERY_NODE_RED_APPROVALS;
+  const stations = parsed.data.LK1_DISCOVERY_STATIONS;
   if (
-    parsed.data.LK1_DISCOVERY_ENABLED &&
-    (!discoveryInputs.every(Boolean) || !parsed.data.GAMES_READ_ENABLED)
+    approvals &&
+    (parsed.data.LK1_DISCOVERY_MONGO_URI ||
+      parsed.data.LK1_DISCOVERY_SOURCE_TENANT ||
+      parsed.data.LK1_DISCOVERY_TARGET_TENANT !== 'local-padel' ||
+      !stations ||
+      (Array.isArray(approvals) ? approvals : approvals.studios).some(
+        (row) =>
+          !Object.hasOwn(stations, row.studioId) ||
+          stations[row.studioId]?.stationId === row.studioId.toLowerCase(),
+      ))
   ) {
     throw new Error(
-      'LK1 discovery requires a dedicated Mongo URI, both tenant keys, a station map and GAMES_READ_ENABLED',
+      'Node-RED discovery requires only local-padel and a complete station map without Mongo settings',
+    );
+  }
+  if (
+    parsed.data.LK1_DISCOVERY_ENABLED &&
+    (!parsed.data.GAMES_READ_ENABLED ||
+      !stations ||
+      !parsed.data.LK1_DISCOVERY_TARGET_TENANT ||
+      (!approvals &&
+        (!parsed.data.LK1_DISCOVERY_MONGO_URI || !parsed.data.LK1_DISCOVERY_SOURCE_TENANT)))
+  ) {
+    throw new Error(
+      'LK1 discovery requires one approved source, target tenant, station map and GAMES_READ_ENABLED',
     );
   }
   if (

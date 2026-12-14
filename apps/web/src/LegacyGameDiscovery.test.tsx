@@ -61,6 +61,34 @@ afterEach(() => {
 });
 
 describe('LK1 read-only discovery', () => {
+  it('renders the public grade, status and non-binding split estimate without JOIN', async () => {
+    await act(() => {
+      render(
+        <LegacyGameDiscovery
+          load={() =>
+            Promise.resolve(
+              snapshot([
+                item({
+                  levelRange: 'D–C+',
+                  price: null,
+                  estimatedJoinRub: 1313,
+                  court: 'Корт №4',
+                  freePlaces: 0,
+                }),
+              ]),
+            )
+          }
+        />,
+      );
+      return Promise.resolve();
+    });
+    expect(screen.getByText('Запланирована')).toBeVisible();
+    expect(screen.getByText('Уровень · D–C+')).toBeVisible();
+    expect(screen.getByText(/Ориентировочно 1\s*313\s*₽ за участника/u)).toBeVisible();
+    expect(screen.getByText(/Тестовая станция · Корт №4/u)).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('updates roster and confirmed score without command affordances, then withdraws an omitted game', async () => {
     const load = vi
       .fn<() => Promise<LegacyGameDiscoveryPage>>()
