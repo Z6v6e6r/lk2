@@ -378,8 +378,9 @@ it('refreshes an open directory across Moscow midnight, removing cancelled and s
       catalogItem(training({ id: 'moved', title: 'Прежнее время' })),
     ]),
   );
-  await act(() => {
+  await act(async () => {
     render(<TrainingsPage gateway={api} />);
+    await vi.advanceTimersByTimeAsync(0);
   });
   expect(screen.getByText('Отменяемая')).toBeVisible();
   expect(screen.queryByText('Уже началась')).toBeNull();

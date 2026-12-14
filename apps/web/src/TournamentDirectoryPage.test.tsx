@@ -88,8 +88,9 @@ it('keeps full tournaments, expires started cards and removes withdrawn events o
       .mockResolvedValue({
         items: [{ ...item, id: 'new', title: 'Новый турнир', startsAt: item.endsAt }],
       });
-    await act(() => {
+    await act(async () => {
       render(<TournamentDirectoryPage gateway={{ listPublicTournamentSummaries: list }} />);
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByText('Тестовый турнир')).toBeVisible();
     await act(async () => {
