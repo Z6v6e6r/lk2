@@ -1494,7 +1494,10 @@ export class PadlHubApiClient {
   }
 
   public listLegacyGameDiscovery(): Promise<LegacyGameDiscoveryPage> {
-    return this.request('/games/legacy-discovery');
+    return this.request('/games/legacy-discovery', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
   }
 
   public listPublicGames(input: PublicGameFilters = {}): Promise<PublicGameCardPage> {
@@ -2088,7 +2091,7 @@ export class PadlHubApiClient {
     }
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 
@@ -2096,7 +2099,7 @@ export class PadlHubApiClient {
     const params = new URLSearchParams({ cursor, limit: String(limit) });
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 

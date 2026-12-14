@@ -1,3 +1,4 @@
+import { numericPlayerGrade } from './discovery-fields.js';
 import { createHash } from 'node:crypto';
 
 import type { GameKind, GamePaymentState, GamePlayerLevel, GameVisibility } from '@phub/games';
@@ -277,13 +278,7 @@ function playerLevel(value: unknown): GamePlayerLevel | null {
   }
   const rating = numericValue(value);
   if (rating === undefined) return null;
-  if (rating < 2) return 'D';
-  if (rating < 3) return 'D+';
-  if (rating < 3.5) return 'C';
-  if (rating < 4) return 'C+';
-  if (rating < 4.7) return 'B';
-  if (rating < 5.5) return 'B+';
-  return 'A';
+  return numericPlayerGrade(rating);
 }
 
 function playerLevelValue(value: unknown): number | null {
@@ -2452,3 +2447,4 @@ export const testing = {
 export { TournamentLocalOwnerClient } from './tournament-local-owner.js';
 
 export * from './discovery.js';
+export * from './node-red-discovery.js';

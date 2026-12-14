@@ -6484,6 +6484,13 @@ components:
         timeZone:
           type: string
           description: IANA time zone of the mapped station.
+        levelRange:
+          type: string
+          description: Display-only LK1 player grade range. Never used for eligibility.
+        estimatedJoinRub:
+          type: integer
+          minimum: 1
+          description: Rounded public split estimate in RUB. Never a payable quote.
         price:
           type: [object, 'null']
           additionalProperties: false

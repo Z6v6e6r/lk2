@@ -12,6 +12,7 @@ import type {
   EventCatalogPage,
   EventCatalogQuery,
 } from './auth-gateway.js';
+import { useScheduleClock } from './useScheduleClock.js';
 import { usePaginatedEventSearch } from './usePaginatedEventSearch.js';
 
 type TrainingLevelRangeFilter = 'ALL' | 'D_C_PLUS' | 'C_C_PLUS' | 'C_B_PLUS' | 'B_A';
@@ -181,7 +182,7 @@ export function TrainingsPage({
   const [registrationId, setRegistrationId] = useState<string | null>(eventId ?? null);
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<readonly string[]>([]);
   const [selectedStationIds, setSelectedStationIds] = useState<readonly string[]>([]);
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [chosenDate, setSelectedDate] = useState<string | null>(null);
   const [levelRange, setLevelRange] = useState<TrainingLevelRangeFilter>('ALL');
   const [startsAfter, setStartsAfter] = useState<TrainingStartAfterFilter>('ALL');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -189,10 +190,11 @@ export function TrainingsPage({
   const [stationLabels, setStationLabels] = useState<Readonly<Record<string, string>>>({});
 
   const [week, setWeek] = useState(0);
+  const clock = useScheduleClock(Boolean(registrationId));
+  const today = dateKey(new Date(clock.now));
   const days = useMemo(
     () =>
       Array.from({ length: 7 }, (_, index) => {
-        const today = dateKey(new Date());
         const date = new Date(
           Date.parse(`${today}T00:00:00+03:00`) + (week * 7 + index) * 86_400_000,
         );
@@ -202,8 +204,9 @@ export function TrainingsPage({
           weekday: weekdayFormatter.format(date).replace('.', ''),
         };
       }),
-    [week],
+    [week, today],
   );
+  const selectedDate = days.some((day) => day.key === chosenDate) ? chosenDate : null;
 
   const catalogQuery = useMemo<EventCatalogQuery>(() => {
     const selectedRange = levelRangeFilters[levelRange];
@@ -220,13 +223,33 @@ export function TrainingsPage({
     };
   }, [days, levelRange, selectedCategoryIds, selectedDate, selectedStationIds, startsAfter]);
   const queryKey = useMemo(() => JSON.stringify(catalogQuery), [catalogQuery]);
+  const refreshDepth = useRef(0);
   const loadCatalogPage = useCallback(
-    async (query: EventCatalogQuery, request: { readonly cursor?: string }) => {
-      const page = request.cursor
-        ? await gateway.continueEventCatalog(request.cursor, query.limit)
+    async (
+      query: EventCatalogQuery,
+      request: { readonly cursor?: string; readonly signal: AbortSignal },
+    ) => {
+      const depth = refreshDepth.current;
+      refreshDepth.current = 0;
+      let page = request.cursor
+        ? await gateway.continueEventCatalog(request.cursor, query.limit, query.surface)
         : await gateway.listEventCatalog(query);
+      // Re-read already visible pages using only the new snapshot's cursors.
+      const rows = [...page.items];
+      for (let index = 1; index < depth && page.nextCursor; index++) {
+        request.signal.throwIfAborted();
+        const next = await gateway.continueEventCatalog(
+          page.nextCursor,
+          query.limit,
+          query.surface,
+        );
+        if (next.snapshotVersion !== page.snapshotVersion)
+          throw new Error('CATALOG_SNAPSHOT_CHANGED');
+        rows.push(...next.items);
+        page = next;
+      }
       return {
-        items: page.items.filter((item): item is TrainingCatalogItem => 'activity' in item),
+        items: rows.filter((item): item is TrainingCatalogItem => 'activity' in item),
         nextCursor: page.nextCursor,
         metadata: {
           state: page.state,
@@ -255,7 +278,35 @@ export function TrainingsPage({
     loadPage: loadCatalogPage,
     itemKey: (item) => `${item.kind}:${item.activity.id}`,
   });
-  const activities = useMemo(() => items.map((item) => item.activity), [items]);
+  const lastRefresh = useRef(clock.revision);
+  const previousQuery = useRef(queryKey);
+  useEffect(() => {
+    if (previousQuery.current !== queryKey) {
+      previousQuery.current = queryKey;
+      lastRefresh.current = clock.revision;
+      return;
+    }
+    if (lastRefresh.current === clock.revision || loading || loadingMore || registrationId) return;
+    lastRefresh.current = clock.revision;
+    refreshDepth.current = Math.ceil(items.length / catalogQuery.limit);
+    void restart();
+  }, [
+    queryKey,
+    items.length,
+    catalogQuery.limit,
+    clock.revision,
+    loading,
+    loadingMore,
+    registrationId,
+    restart,
+  ]);
+  const activities = useMemo(
+    () =>
+      items
+        .map((item) => item.activity)
+        .filter((activity) => Date.parse(activity.startsAt) > clock.now),
+    [items, clock.now],
+  );
   const cursorExpired = errorPhase === 'more' && isExpiredCatalogCursor(error);
 
   const categories = useMemo(
@@ -538,7 +589,14 @@ export function TrainingsPage({
 
       <div className="trainings-list-heading">
         <h2>Групповые тренировки</h2>
-        {!loading && metadata?.state === 'READY' ? <span>{metadata.totalMatched}</span> : null}
+        {!loading && metadata?.state === 'READY' ? (
+          <span>
+            {Math.max(
+              0,
+              (metadata.totalMatched ?? items.length) - (items.length - activities.length),
+            )}
+          </span>
+        ) : null}
       </div>
 
       {error ? (
@@ -590,7 +648,11 @@ export function TrainingsPage({
             Загружаем групповые тренировки…
           </div>
         ) : null}
-        {!loading && !error && metadata?.state === 'READY' && activities.length === 0 ? (
+        {!loading &&
+        !error &&
+        metadata?.state === 'READY' &&
+        !nextCursor &&
+        activities.length === 0 ? (
           <div className="games-empty">
             <span aria-hidden="true">◌</span>
             <h2>Подходящих тренировок пока нет</h2>
