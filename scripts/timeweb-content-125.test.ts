@@ -25,7 +25,7 @@ const seal = (...inputs: unknown[]) =>
   sign(
     null,
     Buffer.from(
-      JSON.stringify(['LK2_CONTENT_125_V1', 'ebdace0c8ff2c450b18b969e4dd8ade6b9ceefff', ...inputs]),
+      JSON.stringify(['LK2_CONTENT_125_V1', 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9', ...inputs]),
     ),
     privateKey,
   );
