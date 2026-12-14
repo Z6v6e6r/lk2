@@ -284,14 +284,12 @@ export function registerLegacyGameRosterBridgeRoutes(
               clientId,
             })
           : null;
-        return reply
-          .header('Cache-Control', 'no-store')
-          .send({
-            userId: ctx.userId,
-            clientId,
-            legacyGameId: externalGameId,
-            ...(dispatched ? { dispatched } : {}),
-          });
+        return reply.header('Cache-Control', 'no-store').send({
+          userId: ctx.userId,
+          clientId,
+          legacyGameId: externalGameId,
+          ...(dispatched ? { dispatched } : {}),
+        });
       }
       if (parsed.data.command === 'SPLIT_CHECKOUT') {
         const data = parsed.data;
