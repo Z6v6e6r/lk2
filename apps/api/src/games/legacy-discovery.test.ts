@@ -558,6 +558,29 @@ describe('LK1 discovery on an isolated HTTP stand', () => {
     },
   );
 
+  it('requires the approved slug and zone on a current profile in the same tenant', async () => {
+    const query = vi.fn((sql: string) =>
+      Promise.resolve({
+        rows: sql.includes('locations.profiles')
+          ? [{ id: station.stationId, slug: 'club', timezone: station.timeZone }]
+          : [],
+      }),
+    );
+    const pool = { connect: () => Promise.resolve({ query, release: vi.fn() }) } as unknown as Pool;
+    const [candidate] = projectLegacyDiscovery([game('match')], [], sourceTenant, now, stations);
+    if (!candidate) throw new Error('test data');
+    const match = { ...candidate, expectedStationSlug: 'club' };
+    const mismatch = { ...match, expectedStationSlug: 'other' };
+    const wrongZone = { ...match, card: { ...match.card, timeZone: 'Asia/Novosibirsk' } };
+    expect(
+      (await excludeCanonicalLegacyGames(pool, targetId, [match, mismatch, wrongZone])).items,
+    ).toEqual([match]);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("publication_status in ('DRAFT','PUBLISHED')"),
+      [targetId, [station.stationId]],
+    );
+  });
+
   it('looks up only tenant-scoped canonical associations without mutating their rows', async () => {
     const query = vi.fn((sql: string) =>
       Promise.resolve({

@@ -54,6 +54,25 @@ describe('loadConfig', () => {
       }),
     };
     expect(loadConfig(settings).LK1_DISCOVERY_NODE_RED_APPROVALS).toEqual([approval]);
+    const studio = { studioId, studioName: 'Club', slug: 'club' };
+    const policy = { mode: 'MAPPED_PUBLIC', studios: [studio] };
+    expect(
+      loadConfig({ ...settings, LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify(policy) })
+        .LK1_DISCOVERY_NODE_RED_APPROVALS,
+    ).toEqual(policy);
+    for (const studios of [
+      [],
+      [studio, studio],
+      [{ ...studio, studioId: approval.exerciseId }],
+      [{ ...studio, slug: '' }],
+    ]) {
+      expect(() =>
+        loadConfig({
+          ...settings,
+          LK1_DISCOVERY_NODE_RED_APPROVALS: JSON.stringify({ ...policy, studios }),
+        }),
+      ).toThrow(/discovery|LK1_DISCOVERY/u);
+    }
     for (const delta of [
       { LK1_DISCOVERY_TARGET_TENANT: 'other' },
       { LK1_DISCOVERY_STATIONS: undefined },

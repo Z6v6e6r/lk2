@@ -49,6 +49,8 @@ export interface LegacyDiscoveryCard {
   readonly stationId: string;
   readonly timeZone: string;
   readonly price: DiscoveryPrice | null;
+  readonly estimatedJoinRub?: number;
+  readonly levelRange?: string;
   readonly freePlaces: number | null;
   readonly court: string | null;
   readonly kind: 'FRIENDLY' | 'RATING';
@@ -59,6 +61,7 @@ export interface LegacyDiscoveryCard {
 }
 
 export interface LegacyDiscoveryCandidate {
+  readonly expectedStationSlug?: string;
   readonly card: LegacyDiscoveryCard;
   readonly gameKeys: readonly string[];
   readonly exerciseKeys: readonly string[];

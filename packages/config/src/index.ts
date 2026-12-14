@@ -41,6 +41,28 @@ const approvedPublicGames = z
       new Set(rows.map((row) => row.exerciseId.toLowerCase())).size === rows.length,
   );
 
+const nodeRedAdmission = z.union([
+  approvedPublicGames,
+  z.strictObject({
+    mode: z.literal('MAPPED_PUBLIC'),
+    studios: z
+      .array(
+        z.strictObject({
+          studioId: z.uuid(),
+          studioName: z.string().trim().min(1).max(160),
+          slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}$/u),
+        }),
+      )
+      .min(1)
+      .max(100)
+      .refine(
+        (rows) =>
+          new Set(rows.map((row) => row.studioId.toLowerCase())).size === rows.length &&
+          new Set(rows.map((row) => row.slug)).size === rows.length,
+      ),
+  }),
+]);
+
 const discoveryStationMap = z
   .record(
     z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,199}$/iu),
@@ -267,14 +289,14 @@ const environmentSchema = z.object({
     .string()
     .transform((value, context) => {
       try {
-        const result = approvedPublicGames.safeParse(JSON.parse(value));
+        const result = nodeRedAdmission.safeParse(JSON.parse(value));
         if (result.success) return result.data;
       } catch {
         // Keep operator inputs and parse errors out of logs.
       }
       context.addIssue({
         code: 'custom',
-        message: 'Expected a bounded list of unique approved public games',
+        message: 'Expected approved public games or explicit mapped studios',
       });
       return z.NEVER;
     })
@@ -1364,7 +1386,11 @@ export function loadConfig(
       parsed.data.LK1_DISCOVERY_SOURCE_TENANT ||
       parsed.data.LK1_DISCOVERY_TARGET_TENANT !== 'local-padel' ||
       !stations ||
-      approvals.some((row) => !Object.hasOwn(stations, row.studioId)))
+      (Array.isArray(approvals) ? approvals : approvals.studios).some(
+        (row) =>
+          !Object.hasOwn(stations, row.studioId) ||
+          stations[row.studioId]?.stationId === row.studioId.toLowerCase(),
+      ))
   ) {
     throw new Error(
       'Node-RED discovery requires only local-padel and a complete station map without Mongo settings',

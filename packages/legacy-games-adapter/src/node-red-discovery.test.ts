@@ -166,3 +166,125 @@ describe('approved public Node-RED games', () => {
     expect(await source.read(new Date(now.getTime() + 120000))).toHaveLength(1);
   });
 });
+
+describe('mapped public station admission', () => {
+  const player = {
+    id: 'synthetic',
+    name: 'Иван Скрытый',
+    ratingNumeric: '3.65',
+    status: 'CONFIRMED',
+  };
+  const split = {
+    enabled: true,
+    status: 'ACTIVE',
+    vivaExerciseId: exerciseId,
+    shareCount: 4,
+    totalAmount: 8000,
+    payments: [
+      { id: 'payment-id', clientId: player.id, status: 'PAID' },
+      { clientId: 'hold', status: 'PAYMENT_PENDING', createdAt: '2030-01-01T09:55:00Z' },
+    ],
+  };
+  const mapped = {
+    ...game,
+    source: 'padlhub_lk',
+    createdByFlow: true,
+    organizer: { id: player.id },
+    participants: [player],
+    invite: { maxPlayers: 4, waitlistEnabled: true },
+    settings: { ...game.settings, minRating: 'D+', maxRating: 'C', payMode: 'split' },
+    metadata: { ...metadata, splitPayment: split, matchResult: { status: 'NO_RESULT' } },
+    payment: { paid: true, paidAt: '2030-01-01T09:00:00Z' },
+    booking: { ...booking, bookingIds: [exerciseId] },
+  };
+  const admission = {
+    mode: 'MAPPED_PUBLIC',
+    studios: [{ studioId, studioName: 'Club', slug: 'club' }],
+  } as const;
+  const observe = (rows: unknown[], at = now) =>
+    createNodeRedDiscoverySource(admission, stations, () =>
+      Promise.resolve(Response.json({ ...page, games: rows, total: rows.length })),
+    ).read(at);
+  it('admits new IDs, recomputes changed public fields and removes absent rows', async () => {
+    const [item] = await observe([mapped]);
+    expect(item?.expectedStationSlug).toBe('club');
+    expect(item?.card).toMatchObject({
+      participants: ['Иван (C+)'],
+      freePlaces: 2,
+      estimatedJoinRub: 2000,
+      price: null,
+      levelRange: 'D+–C',
+      court: 'Court 2',
+      stationId,
+    });
+    expect(JSON.stringify(item?.card)).not.toMatch(
+      /Скрытый|synthetic|payment-id|hidden|hold|approved-game|00000000000[12]/u,
+    );
+    const changed = {
+      ...mapped,
+      booking: { ...mapped.booking, roomName: 'Court 4' },
+      participants: [player, { id: 'two', name: '8 (123) 456-78-90', status: 'CONFIRMED' }],
+    };
+    const [updated] = await observe([changed], new Date('2030-01-01T10:06:00Z'));
+    expect(updated?.card).toMatchObject({
+      id: item?.card.id,
+      court: 'Court 4',
+      freePlaces: 2,
+      participants: ['Иван (C+)', 'Игрок'],
+    });
+    expect(await observe([{ ...mapped, id: 'another' }])).toHaveLength(1);
+    expect(await observe([], now)).toEqual([]);
+    expect(await observe([mapped], new Date(approved.startsAt))).toEqual([]);
+  });
+  it.each([
+    { tenantKey: 'other' },
+    { tenantKey: undefined },
+    { archived: true },
+    { createdByFlow: false },
+    { source: 'other' },
+    { status: 'CANCELED' },
+    { status: 'FINISHED' },
+    { status: 'DRAFT' },
+    { status: 'PAYMENT_PENDING' },
+    { settings: { ...mapped.settings, isPrivate: true } },
+    { settings: { ...mapped.settings, isPrivate: undefined } },
+    { payment: { paid: true } },
+    { payment: { ...mapped.payment, paid: false } },
+    { payment: { ...mapped.payment, paidAt: approved.endsAt } },
+    { booking: { ...mapped.booking, studioId: exerciseId } },
+    { booking: { ...mapped.booking, studioName: 'Another' } },
+    { booking: { ...mapped.booking, roomName: '8 (900) 000-00-00' } },
+    { booking: { ...mapped.booking, bookingIds: [] } },
+    { booking: { ...mapped.booking, exerciseId: stationId } },
+    { booking: { ...mapped.booking, endTs: booking.startTs } },
+    { metadata: { ...mapped.metadata, matchResult: { status: 'CONFIRMED' } } },
+    {
+      metadata: {
+        ...mapped.metadata,
+        matchResult: { status: 'NO_RESULT', confirmedAt: approved.startsAt },
+      },
+    },
+    { metadata: { ...mapped.metadata, bookingMissing: true } },
+    {
+      metadata: { ...mapped.metadata, splitPayment: { ...split, cancelledAt: approved.startsAt } },
+    },
+    {
+      metadata: {
+        ...mapped.metadata,
+        splitPayment: { ...split, vivaCancellation: { exerciseCancelled: true } },
+      },
+    },
+    { metadata: { ...mapped.metadata, splitPayment: { ...split, status: 'CANCELED' } } },
+    { participants: [] },
+    { participants: [player, player] },
+  ])('excludes closed, ambiguous or unconfirmed rows %#', async (delta) => {
+    expect(await observe([{ ...mapped, ...delta }])).toEqual([]);
+  });
+  it('does not present a settlement or a conflicting price as the join cost', async () => {
+    const [item] = await observe([
+      { ...mapped, metadata: { ...mapped.metadata, joinPrice: '500' } },
+    ]);
+    expect(item?.card.price).toBeNull();
+    expect(item?.card.estimatedJoinRub).toBeUndefined();
+  });
+});

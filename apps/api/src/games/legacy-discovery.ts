@@ -186,6 +186,18 @@ export async function excludeCanonicalLegacyGames(
         [...new Set(candidates.flatMap((candidate) => candidate.exerciseKeys))],
       ],
     );
+    const mappedIds = [
+      ...new Set(candidates.filter((c) => c.expectedStationSlug).map((c) => c.card.stationId)),
+    ];
+    const profiles = new Map<string, { slug: string; timezone: string }>();
+    if (mappedIds.length) {
+      const result = await client.query<{ id: string; slug: string; timezone: string }>(
+        `select id, slug, timezone from locations.profiles
+         where tenant_id=$1 and id=any($2::uuid[]) and publication_status in ('DRAFT','PUBLISHED')`,
+        [tenantId, mappedIds],
+      );
+      for (const row of result.rows) profiles.set(row.id, row);
+    }
     const legacy = new Set(
       rows
         .filter((row) => row.external_system === 'LK_LEGACY_SNAPSHOT')
@@ -197,6 +209,9 @@ export async function excludeCanonicalLegacyGames(
     return {
       items: candidates.filter(
         (candidate) =>
+          (!candidate.expectedStationSlug ||
+            (profiles.get(candidate.card.stationId)?.slug === candidate.expectedStationSlug &&
+              profiles.get(candidate.card.stationId)?.timezone === candidate.card.timeZone)) &&
           !candidate.gameKeys.some((key) => legacy.has(key)) &&
           !candidate.exerciseKeys.some((key) => exercises.has(key)),
       ),
