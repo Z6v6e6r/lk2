@@ -498,6 +498,24 @@ describe('Timeweb amd64 publication workflow', () => {
     expect(fixedRequest({})).toBe(0);
     const confirmation = 'PUBLISH_TIMEWEB_CONTENT_125_CFF1A3DFE5B0_' + currentSourceSha;
     expect(fixedRequest({ OPERATION: 'publish', CONFIRMATION: confirmation })).toBe(0);
+    const games = '922e2347ba76b4520fb1a9cf655cbd700ff356ba';
+    const gamesPublish = {
+      OPERATION: 'publish',
+      EXPECTED_SOURCE_SHA: games,
+      CONFIRMATION: 'PUBLISH_TIMEWEB_GAMES_127_922E2347BA76_' + currentSourceSha,
+    };
+    expect(fixedRequest({ EXPECTED_SOURCE_SHA: games })).toBe(0);
+    expect(fixedRequest(gamesPublish)).toBe(0);
+    for (const patch of [
+      { EXPECTED_SOURCE_SHA: fixed },
+      { CONTENT_MAIN_CI: '' },
+      { SOURCE_CI: '49463380627' },
+      { CONFIRMATION: confirmation },
+      { CONFIRMATION: gamesPublish.CONFIRMATION.replace('GAMES_127', 'CONTENT_125') },
+      { CONFIRMATION: gamesPublish.CONFIRMATION.slice(0, -1) },
+      { OPERATION: 'source_check_only' },
+    ] as Record<string, string>[])
+      expect(fixedRequest({ ...gamesPublish, ...patch })).not.toBe(0);
     for (const changes of [
       { CONTENT_MAIN_CI: '' },
       { CONTENT_MAIN_CI: '12x' },

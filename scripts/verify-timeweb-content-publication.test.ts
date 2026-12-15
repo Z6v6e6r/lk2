@@ -112,3 +112,81 @@ describe('LK2 content publisher admission', () => {
     },
   );
 });
+
+describe('Games #760 publication after #762', () => {
+  const games = '922e2347ba76b4520fb1a9cf655cbd700ff356ba';
+  const dir = 'packages/database/migrations';
+  const diff =
+    'A\t' +
+    dir +
+    '/0125_legacy_game_quarters.sql\nA\t' +
+    dir +
+    '/0126_lk1_reservation_checkout.sql';
+  const lock = 'd5dc89dd65279f4a865a74feb0fc71d7e3b235a7';
+  it('only admits both additions on the exact installed tree and dependencies', () => {
+    const refs: Record<string, string> = {
+      HEAD: main,
+      [games + '^{tree}']: '0827254e728e415a2c1549198d983d0447b4a006',
+      [games + '^2']: source,
+      [source + '^{tree}']: tree,
+      [installed + ':' + dir]: migrations,
+      [source + ':' + dir]: migrations,
+      [games + ':' + dir]: '1cb81d21c757ddf2592f7893a3aad76542e437f2',
+      [source + ':package-lock.json']: lock,
+      [games + ':package-lock.json']: lock,
+    };
+    const check = (changed = '', delta = diff) =>
+      checkContentTrees(games, main, (cmd: string, ref: string, ...args: string[]) => {
+        if (cmd === 'diff') {
+          expect(args.slice(-4)).toEqual([source, games, '--', dir]);
+          return delta;
+        }
+        if (cmd === 'merge-base') return args[0] === source ? source : installed;
+        if (ref === changed) return 'drift';
+        return refs[ref] ?? ref.split(':')[1];
+      });
+    expect(() => check()).not.toThrow();
+    for (const ref of [
+      ...Object.keys(refs),
+      games + ':apps/worker/Dockerfile',
+      main + ':.github/workflows/pull-request.yaml',
+    ]) {
+      expect(() => check(ref)).toThrow();
+    }
+    for (const delta of [diff.split('\n')[0], diff.replace('A', 'M'), diff + '\nA\tother.sql'])
+      expect(() => check('', delta)).toThrow();
+  });
+
+  it('rejects a successful run from any other PR, base or retry', () => {
+    const { run, jobs } = ci(false);
+    const id = 49463380627;
+    const pr = { number: 760, head: { sha: games }, base: { sha: source } };
+    const check = (patch: Record<string, unknown> = {}, rows = jobs) =>
+      checkContentCi(
+        { ...run, id, head_sha: games, pull_requests: [pr], ...patch },
+        {
+          total_count: rows.length,
+          jobs: rows.map((j) => ({ ...j, run_id: id, head_sha: games })),
+        },
+        String(id),
+        games,
+        false,
+      );
+    expect(() => check()).not.toThrow();
+    for (const patch of [
+      { id: run.id },
+      { run_attempt: 2 },
+      { pull_requests: [{ ...pr, number: 762 }] },
+      { pull_requests: [{ ...pr, base: { sha: base } }] },
+      { pull_requests: [{ ...pr, head: { sha: source } }] },
+      { pull_requests: [pr, pr] },
+    ])
+      expect(() => check(patch)).toThrow();
+    expect(() =>
+      check(
+        {},
+        jobs.filter((j) => j.name !== 'docker-build (worker)'),
+      ),
+    ).toThrow();
+  });
+});

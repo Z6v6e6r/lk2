@@ -24,11 +24,11 @@ on:
         required: false
         type: string
       content_main_ci_run_id:
-        description: Only for LK2-61 ledger 125. First-attempt full push CI of the reviewed current main publisher
+        description: Only for the pinned PR 762 (125) or PR 760 (127) source. First-attempt full push CI of the reviewed current main publisher
         required: false
         type: string
       confirmation:
-        description: Leave empty for validation or type PUBLISH_TIMEWEB_AMD64_<FIRST_12_SHA_UPPERCASE>
+        description: Leave empty for validation. Use PUBLISH_TIMEWEB_AMD64_<FIRST_12_SHA_UPPERCASE> for main or the profile-specific confirmation for pinned sources.
         required: false
         type: string
 
@@ -82,7 +82,11 @@ jobs:
           if test -n "${CONTENT_MAIN_CI:-}"; then
             [[ "$CONTENT_MAIN_CI" =~ ^[1-9][0-9]*$ ]] || exit 64
             test -z "${SOURCE_CI:-}"
-            test "$EXPECTED_SOURCE_SHA" = cff1a3dfe5b02b933ab8e10b3ee8917711013f8e
+            case "$EXPECTED_SOURCE_SHA" in
+              cff1a3dfe5b02b933ab8e10b3ee8917711013f8e) profile=CONTENT_125 ;;
+              922e2347ba76b4520fb1a9cf655cbd700ff356ba) profile=GAMES_127 ;;
+              *) exit 64 ;;
+            esac
             test "$EXPECTED_SOURCE_SHA" != "$REQUEST_SHA"
           else
             test "$EXPECTED_SOURCE_SHA" = "$REQUEST_SHA"
@@ -99,7 +103,7 @@ jobs:
               confirmation_sha="$(printf '%s' "$EXPECTED_SOURCE_SHA" | cut -c1-12 | tr '[:lower:]' '[:upper:]')"
               expected="PUBLISH_TIMEWEB_AMD64_$confirmation_sha"
               if test -n "${CONTENT_MAIN_CI:-}"; then
-                expected="PUBLISH_TIMEWEB_CONTENT_125_${confirmation_sha}_${WORKFLOW_SHA}"
+                expected="PUBLISH_TIMEWEB_${profile}_${confirmation_sha}_${WORKFLOW_SHA}"
               fi
               test "$CONFIRMATION" = "$expected" || {
                 echo '::error::The exact publication confirmation is required.'
