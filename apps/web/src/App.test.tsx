@@ -2673,7 +2673,10 @@ describe('PadlHub web authentication', () => {
 
   it('keeps the original Home on the primary route', async () => {
     window.history.replaceState({}, '', '/');
-    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listLegacyGameDiscovery: vi.fn().mockRejectedValue(new Error('Unexpected LK1 feed request')),
+    });
     const { container } = render(<App gateway={gateway} tenantKey="padlhub" />);
 
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
@@ -2686,6 +2689,7 @@ describe('PadlHub web authentication', () => {
     await waitFor(() =>
       expect(gateway.listBookingRecommendations).toHaveBeenCalledWith({ limit: 6 }),
     );
+    expect(gateway.listLegacyGameDiscovery).not.toHaveBeenCalled();
   });
 
   it('keeps the new photo-grid Home V3 available on its own route', async () => {
