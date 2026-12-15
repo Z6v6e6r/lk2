@@ -194,6 +194,8 @@ export type ProfileActionCapability = components['schemas']['ProfileActionCapabi
 export type ProfileContacts = components['schemas']['ProfileContacts'];
 export type ProfileContact = components['schemas']['ProfileContact'];
 export type ProfileContactProvenance = components['schemas']['ProfileContactProvenance'];
+export type ProfileOnboarding = components['schemas']['ProfileOnboarding'];
+export type OnboardingUpdate = components['schemas']['OnboardingUpdate'];
 export type ProfilePrivacySettings = components['schemas']['ProfilePrivacySettings'];
 export type ProfilePrivacyUpdateRequest = components['schemas']['ProfilePrivacyUpdateRequest'];
 export type ProfileFriendship = components['schemas']['ProfileFriendship'];
@@ -1148,6 +1150,18 @@ export class PadlHubApiClient {
 
   public getProfileContacts(): Promise<ProfileContacts> {
     return this.request<ProfileContacts>('/profile/contacts');
+  }
+
+  public getProfileOnboarding(): Promise<ProfileOnboarding> {
+    return this.request<ProfileOnboarding>('/profile/onboarding', { cache: 'no-store' });
+  }
+  public saveProfileOnboarding(input: OnboardingUpdate): Promise<ProfileOnboarding> {
+    const idempotencyKey = createCorrelationId();
+    return this.request<ProfileOnboarding>('/profile/onboarding', {
+      method: 'PUT',
+      idempotencyKey,
+      body: jsonRequestBody(input),
+    });
   }
 
   public getProfilePrivacySettings(): Promise<ProfilePrivacySettings> {

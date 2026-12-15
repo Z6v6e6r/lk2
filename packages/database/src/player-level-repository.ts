@@ -341,7 +341,7 @@ export function createPlayerLevelRepository(
   };
 }
 
-async function readCupLevel(
+export async function readCupLevel(
   client: PoolClient,
   tenantId: string,
   playerId: string,

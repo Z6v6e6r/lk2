@@ -501,6 +501,10 @@ export interface LegalAcceptance {
 }
 
 export interface AuthGateway {
+  readonly onboarding?: Pick<
+    PadlHubApiClient,
+    'getProfileOnboarding' | 'saveProfileOnboarding' | 'getOwnLevelAssessment'
+  >;
   readonly listSupportTickets?: PadlHubApiClient['listSupportTickets'];
   readonly getSupportTicket?: PadlHubApiClient['getSupportTicket'];
   readonly createSupportTicket?: PadlHubApiClient['createSupportTicket'];
@@ -2650,6 +2654,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return guardedRequest;
     },
 
+    onboarding: {
+      getProfileOnboarding: () => client.getProfileOnboarding(),
+      saveProfileOnboarding: (input) => client.saveProfileOnboarding(input),
+      getOwnLevelAssessment: () => client.getOwnLevelAssessment(),
+    },
     getProfilePrivacy() {
       if (nativeClient) return client.getProfilePrivacySettings();
       profilePrivacyPromise ??= client.getProfilePrivacySettings().catch((error: unknown) => {

@@ -65,11 +65,49 @@ export function readPushAttribution(search: string): PushAttribution {
   };
 }
 
-/**
- * The Viva OAuth callback always redirects to the app root, so a deep link to the
- * push opt-in page has to be remembered in the same tab and restored after login.
- * Only the fixed internal opt-in path or the validated CUP Support draft is accepted.
- */
+// Only known in-app destinations survive OAuth. Never persist fragments, credentials or arbitrary return URLs.
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const playerPath = new RegExp(
+  '^/(?:profile|games|chats|locations|communities|subscriptions|support)/' + uuid + '/?$',
+  'i',
+);
+const tournamentChat = new RegExp('^/tournaments/' + uuid + '/chat/?$', 'i');
+function validContinuation(path: string): boolean {
+  if (
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('\\') ||
+    path.includes('#') ||
+    path.length > 4096 ||
+    /[\p{Cc}]/u.test(path)
+  )
+    return false;
+  const url = new URL(path, 'https://lk2.padlhub.su');
+  if (url.pathname + url.search !== path) return false;
+  if (url.pathname === PUSH_OPT_IN_PATH || cupSupportHandoffContinuation(path)) return true;
+  if (
+    !playerPath.test(url.pathname) &&
+    !tournamentChat.test(url.pathname) &&
+    !/^\/(?:games(?:\/new|\/discovery\/[0-9a-f]{64})?|trainings|tournaments|communities|locations|profile|support|chats(?:\/new)?|subscriptions|bookings)\/?$/u.test(
+      url.pathname,
+    )
+  )
+    return false;
+  const allowed =
+    url.pathname === '/chats/new'
+      ? ['recipientUserId', 'open']
+      : ['event', 'invitationId', 'view', 'tab', 'date'];
+  for (const [key, value] of url.searchParams) {
+    if (
+      !allowed.includes(key) ||
+      url.searchParams.getAll(key).length !== 1 ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(value)
+    )
+      return false;
+  }
+  return true;
+}
+
 export function rememberAuthContinuation(
   href: string,
   session: Storage | null = sessionStorageOrNull(),
@@ -77,11 +115,17 @@ export function rememberAuthContinuation(
 ): void {
   if (!session) return;
   try {
+    session.removeItem(AUTH_CONTINUATION_STORAGE_KEY);
     const current = new URL(href);
     if (
-      current.pathname !== PUSH_OPT_IN_PATH &&
-      (current.origin !== 'https://lk2.padlhub.su' ||
-        !cupSupportHandoffContinuation(current.pathname + current.search))
+      current.origin !== 'https://lk2.padlhub.su' &&
+      (typeof window === 'undefined' || current.origin !== window.location.origin)
+    )
+      return;
+    if (
+      current.username ||
+      current.password ||
+      !validContinuation(current.pathname + current.search)
     )
       return;
     session.setItem(
@@ -111,12 +155,7 @@ export function takeAuthContinuation(
       record.at > now + 60_000
     )
       return null;
-    if (
-      typeof record.path !== 'string' ||
-      (!record.path.startsWith(PUSH_OPT_IN_PATH) && !cupSupportHandoffContinuation(record.path))
-    )
-      return null;
-    if (record.path.startsWith('//') || record.path.includes('\\')) return null;
+    if (typeof record.path !== 'string' || !validContinuation(record.path)) return null;
     return record.path;
   } catch {
     return null;

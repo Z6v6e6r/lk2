@@ -1915,6 +1915,72 @@ describe('PadlHub web authentication', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  it('returns from OAuth to a friend only after missing profile fields are saved', async () => {
+    const target = '6a81e965-c508-4321-812c-4be323606a70';
+    rememberAuthContinuation('https://lk2.padlhub.su/profile/' + target);
+    window.history.replaceState({}, '', '/');
+    const userId = session.context.user.id;
+    const status = { userId, city: 'Москва', displayName: 'Игрок ПадлхАБ' };
+    const onboarding = {
+      getProfileOnboarding: vi
+        .fn()
+        .mockResolvedValue({ ...status, missing: ['lastName', 'email'] }),
+      saveProfileOnboarding: vi
+        .fn()
+        .mockResolvedValueOnce({ ...status, missing: ['email'] })
+        .mockResolvedValueOnce({ ...status, missing: [] }),
+      getOwnLevelAssessment: vi.fn(),
+    };
+    const gateway = createGateway({
+      onboarding,
+      restoreSession: vi.fn().mockResolvedValue(session),
+    });
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    const lastName = await screen.findByLabelText('Фамилия');
+    expect(window.location.pathname).toBe('/profile/' + target);
+    expect(screen.queryByLabelText('Имя')).toBeNull();
+    expect(screen.queryByLabelText('Пол')).toBeNull();
+    expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
+    await user.type(lastName, 'Петрова');
+    await user.click(screen.getByRole('button', { name: 'Продолжить' }));
+    expect(onboarding.saveProfileOnboarding).toHaveBeenCalledWith({ userId, lastName: 'Петрова' });
+    const email = await screen.findByRole('textbox', { name: /Электронная почта/ });
+    expect(screen.queryByLabelText('Город')).toBeNull();
+    await user.type(email, 'example@example.test');
+    await user.click(screen.getByRole('button', { name: 'Сохранить и продолжить' }));
+    expect(onboarding.saveProfileOnboarding).toHaveBeenLastCalledWith({
+      userId,
+      email: 'example@example.test',
+    });
+    await waitFor(() => expect(gateway.getPlayerProfile).toHaveBeenCalledWith(target));
+    expect(gateway.addProfileFriend).not.toHaveBeenCalled();
+    expect(onboarding.getOwnLevelAssessment).not.toHaveBeenCalled();
+  });
+  it('keeps the gate closed on failure and restores a completed profile on retry', async () => {
+    const target = '6a81e965-c508-4321-812c-4be323606a70';
+    window.history.replaceState({}, '', '/profile/' + target);
+    const onboarding = {
+      getProfileOnboarding: vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValue({
+        userId: session.context.user.id,
+        missing: [],
+        city: 'Москва',
+        displayName: 'Анна Петрова',
+      }),
+      saveProfileOnboarding: vi.fn(),
+      getOwnLevelAssessment: vi.fn(),
+    };
+    const gateway = createGateway({
+      onboarding,
+      restoreSession: vi.fn().mockResolvedValue(session),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось проверить');
+    expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Проверить профиль' }));
+    await waitFor(() => expect(gateway.getPlayerProfile).toHaveBeenCalledWith(target));
+    expect(onboarding.saveProfileOnboarding).not.toHaveBeenCalled();
+  });
   it('sends a friend request from the viewer-filtered profile', async () => {
     const targetUserId = '6a81e965-c508-4321-812c-4be323606a70';
     window.history.replaceState({}, '', `/profile/${targetUserId}`);

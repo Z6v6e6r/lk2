@@ -1,3 +1,5 @@
+import { ProfileOnboarding } from './ProfileOnboarding.js';
+import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
 import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
 import { confirmedPadelProfileLevel } from './profile-padel-level.js';
 import { HomePushPrompt } from './HomePushPrompt.js';
@@ -955,7 +957,35 @@ export function App({
   realtimeUrl,
   devicePush,
 }: AppProps): React.JSX.Element {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [auth, dispatch] = useReducer(reducer, initialState);
+  const [completed, setCompleted] = useState<{
+    session: AuthenticatedSession;
+    status: OnboardingStatus;
+    gateway: AuthGateway;
+  } | null>(null);
+  const completeOnboarding = useCallback(
+    (status: OnboardingStatus) => {
+      if (auth.session) setCompleted({ session: auth.session, status, gateway });
+    },
+    [auth.session, gateway],
+  );
+  const checked =
+    completed && completed.session === auth.session && completed.gateway === gateway
+      ? completed.status
+      : null;
+  const support =
+    typeof window !== 'undefined' &&
+    resolveProtectedRoute(window.location.pathname).kind === 'support';
+  const onboarding =
+    auth.session &&
+    !checked &&
+    !support &&
+    !(import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1')
+      ? gateway.onboarding
+      : undefined;
+  // Do not start destination effects (including chat creation) before the server admits this session.
+  const state: AuthState = onboarding ? { ...auth, session: null, view: 'restoring' } : auth;
+
   const communityRealtimeTransport = useMemo(() => {
     if (!realtimeUrl || typeof WebSocket === 'undefined') return undefined;
     return createCommunityRealtimeTransport({
@@ -1072,7 +1102,8 @@ export function App({
   const realAccountPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1';
   const nativeYandexLogin = clientPlatform === 'android' && androidYandexLogin;
   const entryView =
-    localPreview || realAccountPreview
+    // A community invitation is a transient bearer fragment. Keep it in this tab across SMS sign-in.
+    localPreview || realAccountPreview || communityInviteToken
       ? 'phone'
       : clientPlatform === 'android'
         ? nativeYandexLogin
@@ -1490,18 +1521,17 @@ export function App({
     };
   }, [entryView, gateway, publicGiftRoute]);
 
-  // Viva OAuth returns to the app root. Restore a validated internal push or CUP Support
-  // continuation after login while its short TTL is active (see push-opt-in.ts).
+  // Restore before collecting missing fields so reloading a step keeps the destination.
   const [, forceRouteRender] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
-    if (state.view !== 'home' || !state.session) return;
+    if (auth.view !== 'home' || !auth.session) return;
     const target = takeAuthContinuation();
-    if (!target) return;
+    if (!target || window.location.pathname !== '/') return;
     const current = `${window.location.pathname}${window.location.search}`;
     if (current === target) return;
     window.history.replaceState(window.history.state, '', target);
     forceRouteRender();
-  }, [state.session, state.view]);
+  }, [auth.session, auth.view]);
 
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
@@ -2421,6 +2451,9 @@ export function App({
   }
 
   function handleLogout(): void {
+    signOut(entryView);
+  }
+  function signOut(nextEntry: AuthEntryView): void {
     chatNavigationEpoch.current += 1;
     gateway.closeQuarterCreate?.();
     if (clientPlatform === 'android') {
@@ -2491,7 +2524,8 @@ export function App({
           setNotificationConversations([]);
           setWebPushConfiguration(null);
           setNotificationsError(null);
-          dispatch({ type: 'logout-completed', entryView });
+          setCompleted(null);
+          dispatch({ type: 'logout-completed', entryView: nextEntry });
         },
         (error: unknown) => {
           dispatch({ type: 'logout-failed', message: userMessage(error, 'logout') });
@@ -3120,6 +3154,22 @@ export function App({
     );
   }
 
+  const checkingSession = auth.session;
+  if (onboarding && checkingSession) {
+    return (
+      <ProfileOnboarding
+        key={checkingSession.context.user.id}
+        api={onboarding}
+        session={checkingSession}
+        gateway={gateway}
+        onComplete={completeOnboarding}
+        signingOut={auth.busy === 'logout'}
+        onLogout={handleLogout}
+        onPhoneLogin={() => signOut('phone')}
+      />
+    );
+  }
+
   if (state.view === 'restoring') {
     return (
       <main className="app-shell app-shell-loading" aria-labelledby="restore-title">
@@ -3173,7 +3223,18 @@ export function App({
       return (
         <ProfilePage
           subscriptionRenewalAvailable={clientPlatform === 'web'}
-          profile={userProfile}
+          profile={
+            showingOwnProfile && checked && userProfile.profile.userId === checked.userId
+              ? {
+                  ...userProfile,
+                  profile: { ...userProfile.profile, displayName: checked.displayName },
+                }
+              : userProfile
+          }
+          {...(showingOwnProfile && checked?.preliminaryLevel != null
+            ? { preliminaryLevel: checked.preliminaryLevel }
+            : {})}
+          {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
           {...(showingOwnProfile &&
           profileHistory?.session === session &&
           profileHistory?.gateway === gateway
@@ -4053,7 +4114,10 @@ export function App({
               {import.meta.env.DEV && !realAccountPreview ? (
                 <p className="dev-hint">Тестовый вход: +79990000001 / 0000</p>
               ) : null}
-              {clientPlatform === 'web' && !localPreview && !realAccountPreview ? (
+              {clientPlatform === 'web' &&
+              !communityInviteToken &&
+              !localPreview &&
+              !realAccountPreview ? (
                 <button
                   className="text-button auth-alternative"
                   type="button"

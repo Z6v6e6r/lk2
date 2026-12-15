@@ -247,6 +247,26 @@ describe('VivaIdentityProvider', () => {
     expect(verification).not.toHaveProperty('accessToken');
   });
 
+  it.each([
+    [null, null, 'Игрок ПадлхАБ'],
+    ['Анна', 'Петрова', 'Анна Петрова'],
+  ])('never uses a phone-derived OTP login as public name', async (given, family, expected) => {
+    const { accessToken, jwk } = await signedAccessToken({
+      phone_number: '79991234567',
+      phone_number_verified: true,
+      given_name: given,
+      family_name: family,
+      name: '79990000001_realm',
+      preferred_username: '79990000001_realm',
+    });
+    const provider = new VivaIdentityProvider({
+      ...options(),
+      mode: 'sandbox',
+      fetchImplementation: tokenAndJwksFetch(accessToken, jwk),
+    });
+    const result = await provider.verifyPhoneCode({ ...input, code: '1234' });
+    expect(result).toMatchObject({ identity: { displayName: expected } });
+  });
   it('resolves OTP identity from verified token claims without an End User API request', async () => {
     const { accessToken, jwk } = await signedAccessToken({
       phone_number: '79991234567',
@@ -629,6 +649,7 @@ describe('VivaIdentityProvider', () => {
   });
 
   it.each([
+    ['login', '79990000001_realm'],
     ['email', 'person@example.test'],
     ['phone', '+7 (999) 000-00-01'],
   ])(

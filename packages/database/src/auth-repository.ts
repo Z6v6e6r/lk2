@@ -1,3 +1,4 @@
+import { publicPlayerName } from '@phub/domain';
 import { randomUUID } from 'node:crypto';
 
 // `profile.user_summaries (tenant_id, phone_e164)` is unique since migration 0091: a phone that a
@@ -193,7 +194,7 @@ function mapAuthUser(row: AuthUserRow): AuthUser {
   return {
     id: row.id,
     tenantId: row.tenant_id,
-    displayName: row.display_name,
+    displayName: publicPlayerName(row.display_name),
     ...(row.phone_last_4 ? { phoneLast4: row.phone_last_4 } : {}),
   };
 }
@@ -525,9 +526,13 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
               `
                 update profile.user_summaries
                 set
-                  display_name = $3,
+                  display_name = case
+                    when onboarding_first_name is not null and onboarding_last_name is not null
+                      then onboarding_first_name || ' ' || onboarding_last_name
+                    when $3 = 'Игрок ПадлхАБ' then display_name
+                    else $3 end,
                   phone_e164 = coalesce($4, phone_e164),
-                  email = coalesce($5, email),
+                  email = coalesce(email, $5),
                   photo_url = coalesce($6, photo_url),
                   updated_at = now()
                 where tenant_id = $1 and user_id = $2
@@ -535,7 +540,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
               [
                 input.tenantId,
                 existing.id,
-                input.displayName,
+                publicPlayerName(input.displayName),
                 input.phoneE164 ?? null,
                 input.email ?? null,
                 input.photoUrl ?? null,
@@ -584,7 +589,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
             [
               input.tenantId,
               user.id,
-              input.displayName,
+              publicPlayerName(input.displayName),
               input.phoneE164 ?? null,
               input.email ?? null,
               input.photoUrl ?? null,
