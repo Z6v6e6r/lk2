@@ -162,7 +162,11 @@ export function ProfileOnboarding({
       }
       setError(
         e instanceof Error && 'status' in e && e.status === 400
-          ? 'Проверьте введённые данные. Для имени и фамилии используйте буквы.'
+          ? current?.fields.includes('firstName')
+            ? 'Проверьте дату рождения и написание имени и фамилии.'
+            : current?.fields.includes('email')
+              ? 'Проверьте город и адрес электронной почты.'
+              : 'Проверьте указанный уровень и ответы анкеты.'
           : 'Не удалось сохранить данные. Повторите попытку или проверьте профиль.',
       );
     } finally {
@@ -216,7 +220,7 @@ export function ProfileOnboarding({
             </button>
           </>
         ) : current ? (
-          <form key={current.title} onSubmit={(e) => void submit(e)}>
+          <form key={current.title} onChange={() => setError('')} onSubmit={(e) => void submit(e)}>
             <fieldset disabled={busy || signingOut}>
               {current.fields.includes('firstName') ? (
                 <>

@@ -1957,6 +1957,62 @@ describe('PadlHub web authentication', () => {
     expect(gateway.addProfileFriend).not.toHaveBeenCalled();
     expect(onboarding.getOwnLevelAssessment).not.toHaveBeenCalled();
   });
+  it('clears the incomplete assessment warning on correction and submits only the selected branch', async () => {
+    const userId = session.context.user.id;
+    const onboarding = {
+      getProfileOnboarding: vi
+        .fn()
+        .mockResolvedValue({
+          userId,
+          missing: ['level'],
+          city: 'Москва',
+          displayName: 'Анна Петрова',
+        }),
+      saveProfileOnboarding: vi
+        .fn()
+        .mockResolvedValue({ userId, missing: [], city: 'Москва', displayName: 'Анна Петрова' }),
+      getOwnLevelAssessment: vi.fn().mockResolvedValue({
+        version: 'padel-self-assessment-v1',
+        baseQuestionId: 'experience',
+        branches: { new: ['goal'] },
+        questions: [
+          {
+            id: 'experience',
+            type: 'single',
+            text: 'Опыт',
+            options: [{ id: 'new', label: 'Новичок' }],
+          },
+          {
+            id: 'goal',
+            type: 'multi',
+            text: 'Цель',
+            options: [{ id: 'fitness', label: 'Фитнес' }],
+          },
+        ],
+      }),
+    };
+    const gateway = createGateway({
+      onboarding,
+      restoreSession: vi.fn().mockResolvedValue(session),
+    });
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    await user.click(await screen.findByRole('button', { name: 'Пройти анкету' }));
+    await user.click(await screen.findByLabelText('Новичок'));
+    await user.click(screen.getByRole('button', { name: 'Сохранить и продолжить' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ответьте на все вопросы');
+    expect(onboarding.saveProfileOnboarding).not.toHaveBeenCalled();
+    await user.click(screen.getByLabelText('Фитнес'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Сохранить и продолжить' }));
+    expect(onboarding.saveProfileOnboarding).toHaveBeenCalledWith({
+      userId,
+      assessment: {
+        version: 'padel-self-assessment-v1',
+        answers: { experience: ['new'], goal: ['fitness'] },
+      },
+    });
+  });
   it('keeps the gate closed on failure and restores a completed profile on retry', async () => {
     const target = '6a81e965-c508-4321-812c-4be323606a70';
     window.history.replaceState({}, '', '/profile/' + target);
