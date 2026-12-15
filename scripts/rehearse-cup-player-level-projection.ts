@@ -64,8 +64,8 @@ try {
     ]);
     await connection.query(
       `insert into integration.external_entity_map
-         (tenant_id, external_system, entity_type, internal_id, external_id, sync_status)
-       values ($1, 'VIVA', 'viva_profile', $2, $3, 'synced')`,
+         (tenant_id, external_system, entity_type, internal_id, external_id, sync_status, last_synced_at)
+       values ($1, 'VIVA', 'viva_profile', $2, $3, 'synced', now())`,
       [tenantId, playerId, externalClientId],
     );
     await connection.query(

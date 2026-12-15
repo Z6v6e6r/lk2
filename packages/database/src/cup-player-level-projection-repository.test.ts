@@ -124,6 +124,14 @@ describe('CUP player level projection repository', () => {
     const currentProjectionRead = executedStatements.find((statement) =>
       statement.includes('from eligibility.cup_player_level_projections'),
     );
+    const mapping = executedStatements.find((statement) =>
+      statement.includes('from integration.external_entity_map'),
+    );
+    expect(mapping).toContain("mapping.sync_status = 'synced'");
+    expect(mapping).toContain('mapping.sync_error_code is null');
+    expect(mapping).toContain('mapping.last_synced_at is not null');
+    expect(mapping).toContain("actor.status = 'ACTIVE'");
+    expect(mapping).toContain('for update of mapping, actor');
     expect(eventRead).toBeDefined();
     expect(eventRead).not.toMatch(/for update/i);
     expect(canonicalRead).toBeDefined();
