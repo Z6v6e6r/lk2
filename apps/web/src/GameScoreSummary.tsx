@@ -1,6 +1,11 @@
 import type { GameCard } from './auth-gateway.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
 
+type ScorePlayer = Pick<
+  GameCard['participants'][number],
+  'userId' | 'displayName' | 'avatarUrl' | 'level' | 'levelValue'
+>;
+
 export interface GameScoreSummarySet {
   readonly teamAUserIds?: readonly string[] | undefined;
   readonly teamBUserIds?: readonly string[] | undefined;
@@ -15,7 +20,7 @@ interface ScoreCell {
 
 interface SummaryRow {
   readonly key: string;
-  readonly participants: readonly GameCard['participants'][number][];
+  readonly participants: readonly ScorePlayer[];
   readonly scores: readonly ScoreCell[];
   readonly wins: number;
   readonly gamesWon: number;
@@ -85,7 +90,7 @@ function headToHeadMargin(
 }
 
 function PlayerAvatars(props: {
-  readonly participants: readonly GameCard['participants'][number][];
+  readonly participants: readonly ScorePlayer[];
 }): React.JSX.Element {
   return (
     <span className="game-score-summary__avatars" aria-hidden="true">
@@ -109,7 +114,7 @@ function PlayerAvatars(props: {
 }
 
 export function GameScoreSummary(props: {
-  readonly participants: readonly GameCard['participants'][number][];
+  readonly participants: readonly ScorePlayer[];
   readonly sets: readonly GameScoreSummarySet[];
 }): React.JSX.Element | null {
   const participantById = new Map(
@@ -140,10 +145,7 @@ export function GameScoreSummary(props: {
           key,
           participants: userIds
             .map((userId) => participantById.get(userId))
-            .filter(
-              (participant): participant is GameCard['participants'][number] =>
-                participant !== undefined,
-            ),
+            .filter((participant): participant is ScorePlayer => participant !== undefined),
           scores,
           wins: scores.filter((score) => score.won).length,
           gamesWon: scores.reduce((total, score) => total + score.score, 0),

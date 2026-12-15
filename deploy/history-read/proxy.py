@@ -23,7 +23,7 @@ def main():
                "-i", "/etc/ph-history/reader", "ph-history@147.45.103.3", "read-history-v1"]
     result = subprocess.run(command, input=raw, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env={}, check=True, timeout=6)
-    if not 0 < len(result.stdout) <= 8192:
+    if not 0 < len(result.stdout) <= 65536:
         return 3
     sys.stdout.buffer.write(result.stdout)
     return 0

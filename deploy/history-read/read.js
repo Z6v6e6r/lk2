@@ -3,7 +3,71 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const number = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 999;
 
-function latestScore(game, rows, viewerId) {
+// Matches buildPublicMemberKey in LK1 fn_result_submit_build_query.js. Reject collisions
+// within the verified roster. Never match players by display name or array order.
+function publicMemberKey(key) {
+  if (typeof key !== 'string' || !key || key.length > 256) return null;
+  if (/^rm_[a-z0-9]+$/i.test(key)) return key;
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+  return 'rm_' + (hash >>> 0).toString(36);
+}
+
+function scorecard(game, row) {
+  const roster = row.resultRosterSnapshot;
+  const members = roster.members;
+  const published = row.rosterSnapshot?.members;
+  const pairings = row.effectiveSetPairings;
+  if (
+    members.length !== 4 ||
+    !Array.isArray(published) ||
+    published.length !== 4 ||
+    !Array.isArray(pairings) ||
+    pairings.length !== row.sets.length ||
+    new Set(members.map((m) => m?.id)).size !== 4
+  )
+    return;
+  const keys = members.map((m) => publicMemberKey(m?.memberKey));
+  if (keys.includes(null) || new Set(keys).size !== 4) return;
+  const players = [];
+  for (const [index, member] of members.entries()) {
+    if (
+      typeof member?.id !== 'string' ||
+      !uuid.test(member.id) ||
+      !playing(game, roster, member.id)
+    )
+      return;
+    const player = published.find((p) => p?.memberKey === keys[index]);
+    if (typeof player?.name !== 'string') return;
+    const displayName = player.name.trim().split(/\s+/u)[0];
+    if (displayName.length > 32 || !/^[\p{L}]{1,32}(?:[-’'][\p{L}]{1,20})?$/u.test(displayName))
+      return;
+    const levelValue = player.ratingNumeric;
+    players.push({
+      displayName,
+      levelValue:
+        Number.isFinite(levelValue) && levelValue >= 0 && levelValue <= 10 ? levelValue : null,
+      photoKey: digest('phub-local-public-clone-v1:player:' + member.id.toLowerCase()),
+    });
+  }
+  const slots = [];
+  for (const [index, pair] of pairings.entries()) {
+    if (pair?.setIndex !== index || !Array.isArray(pair.teamSlots) || pair.teamSlots.length !== 4)
+      return;
+    const positions = pair.teamSlots.map((p) => keys.indexOf(p?.memberKey));
+    if (positions.includes(-1) || new Set(positions).size !== 4) return;
+    slots.push(positions);
+  }
+  return { kind: game.settings?.ratingGame === true ? 'RATING' : 'FRIENDLY', players, slots };
+}
+function playing(game, roster, id) {
+  const members = game.participants.filter((p) => p?.id === id);
+  return members.length
+    ? members.length === 1 && ['PAID', 'CONFIRMED'].includes(members[0].status)
+    : game.organizer?.id === id && roster.organizerInMatch === true;
+}
+
+function latestScore(game, rows, viewerId, withCard) {
   const versions = rows.filter(
     (r) => r.gameId === game.id && r.tenantKey === null && r.deleted !== true,
   );
@@ -32,17 +96,17 @@ function latestScore(game, rows, viewerId) {
     !row.sets.every((s) => number(s?.left) && number(s?.right))
   )
     return null;
-  const members = game.participants.filter((p) => p?.id === viewerId);
-  if (
-    members.length
-      ? members.length !== 1 || !['PAID', 'CONFIRMED'].includes(members[0].status)
-      : game.organizer?.id !== viewerId || roster.organizerInMatch !== true
-  )
-    return null;
-  return { status, result: row.sets.map((s) => s.left + ':' + s.right).join(', ') };
+  if (!playing(game, roster, viewerId)) return null;
+  const card = withCard ? scorecard(game, row) : undefined;
+  return {
+    status,
+    ...(card ? { card } : {}),
+    result: row.sets.map((s) => s.left + ':' + s.right).join(', '),
+  };
 }
 
-async function read(client, { viewerId, slots }) {
+async function read(client, { viewerId, slots, format }) {
+  const withCard = format === 'SCORECARD_V1';
   if (
     typeof viewerId !== 'string' ||
     !uuid.test(viewerId) ||
@@ -86,7 +150,8 @@ async function read(client, { viewerId, slots }) {
         'booking.startTs': { $in: slots.map((s) => s.start) },
         $or: [{ 'participants.id': viewerId }, { 'organizer.id': viewerId }],
       },
-      'id source createdByFlow tenantKey status archived booking.startTs booking.endTs booking.timeFromIso booking.timeToIso booking.studioName booking.vivaExerciseId metadata.vivaExerciseId participants.id participants.status organizer.id resultId resultStatus resultLifecycleState',
+      'id source createdByFlow tenantKey status archived booking.startTs booking.endTs booking.timeFromIso booking.timeToIso booking.studioName booking.vivaExerciseId metadata.vivaExerciseId participants.id participants.status organizer.id resultId resultStatus resultLifecycleState' +
+        (withCard ? ' settings.ratingGame' : ''),
       100,
     );
     const matches = slots.map(({ start, end, venue, key }) => {
@@ -123,12 +188,17 @@ async function read(client, { viewerId, slots }) {
       ? await fetchRows(
           'lk_game_results',
           { tenantKey: { $type: 'null' }, gameId: { $in: ids }, deleted: { $ne: true } },
-          'id gameId tenantKey deleted source status lifecycleState effectiveState review.state submittedAtTs resultRosterSnapshot.members.id resultRosterSnapshot.organizerInMatch score.teamA score.teamB sets.left sets.right',
+          'id gameId tenantKey deleted source status lifecycleState effectiveState review.state submittedAtTs resultRosterSnapshot.members.id resultRosterSnapshot.organizerInMatch score.teamA score.teamB sets.left sets.right' +
+            (withCard
+              ? ' resultRosterSnapshot.members.memberKey rosterSnapshot.members.memberKey rosterSnapshot.members.name rosterSnapshot.members.ratingNumeric effectiveSetPairings.setIndex effectiveSetPairings.teamSlots.memberKey'
+              : ''),
           500,
         )
       : [];
     return matches.map((g) =>
-      g && ids.filter((id) => id === g.id).length === 1 ? latestScore(g, rows, viewerId) : null,
+      g && ids.filter((id) => id === g.id).length === 1
+        ? latestScore(g, rows, viewerId, withCard)
+        : null,
     );
   } finally {
     await session.endSession();

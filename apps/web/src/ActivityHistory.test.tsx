@@ -182,8 +182,9 @@ describe('ActivityHistoryPanel', () => {
     expect(await screen.findByText('Открытая игра')).toBeVisible();
     expect(screen.queryByText(duplicateSubtitle)).not.toBeInTheDocument();
     expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.getByText('Тестовая станция')).toBeVisible();
-    expect(screen.getByText('Результат')).toBeVisible();
+    expect(screen.getByText('Тестовая станция · 09:00')).toBeVisible();
+    expect(screen.getByLabelText('Счёт по сетам')).toHaveTextContent('6:4');
+    expect(screen.queryByText('Результат')).toBeNull();
     expect(screen.getByText('6:4')).toBeVisible();
   });
 
@@ -224,6 +225,63 @@ describe('ActivityHistoryPanel', () => {
           game.deepLink,
         );
       else expect(screen.queryByRole('link')).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    'shows the compact LK1 scorecard with matching pairs and a usable dialog (rotated=%s)',
+    async (rotated) => {
+      const archived: ActivityHistoryItem = {
+        id: 'card',
+        kind: 'GAME',
+        status: 'COMPLETED',
+        occurredAt: '2026-12-10T06:00:00Z',
+        route: null,
+        title: 'Открытая игра',
+        startsAt: '2026-12-10T06:00:00Z',
+        endsAt: '2026-12-10T07:00:00Z',
+        venue: 'Нагатинская',
+        gameResultStatus: rotated ? 'CONFIRMED' : 'PENDING_REVIEW',
+        result: '1:6, 6:3, 2:5',
+        gameScorecard: {
+          kind: 'RATING',
+          players: ['Михаил', 'Алексей', 'Мария', 'Ирина'].map((displayName) => ({
+            displayName,
+            level: 'C',
+            levelValue: 3.1,
+            avatarUrl: null,
+          })),
+          sets: [
+            { teamA: 1, teamB: 6, slots: [0, 1, 2, 3] },
+            { teamA: 6, teamB: 3, slots: rotated ? [0, 2, 1, 3] : [0, 1, 2, 3] },
+            { teamA: 2, teamB: 5, slots: [0, 1, 2, 3] },
+          ],
+        },
+      };
+      render(
+        <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
+      );
+      const card = await screen.findByRole('article');
+      expect(card).toHaveClass('game-card', 'is-compact');
+      expect(screen.getByText('Игра на рейтинг')).toBeVisible();
+      expect(screen.getByText('Нагатинская · 09:00')).toBeVisible();
+      expect(screen.getByLabelText('Дата игры: чт, 10 декабря')).toHaveTextContent('10чт');
+      const table = screen.getByRole('table', { name: 'Счёт по сетам' });
+      expect(within(table).getAllByRole('row')).toHaveLength(rotated ? 4 : 2);
+      expect(table.querySelectorAll('.game-score-summary__avatar')).toHaveLength(4);
+      if (!rotated) {
+        expect(within(table).getByRole('rowheader', { name: 'Михаил, Алексей' })).toBeVisible();
+        expect(within(table).getByLabelText('Выиграно сетов: 2')).toBeVisible();
+      }
+      expect(screen.getByText(rotated ? 'Результат внесён' : 'На подтверждении')).toBeVisible();
+      expect(screen.queryByText('1:6, 6:3, 2:5')).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
+      const modal = document.querySelector('dialog')!;
+      modal.showModal = () => {
+        modal.open = true;
+      };
+      fireEvent.click(screen.getByRole('button', { name: archived.title }));
+      expect(within(screen.getByRole('dialog')).getByRole('table')).toBeVisible();
     },
   );
 

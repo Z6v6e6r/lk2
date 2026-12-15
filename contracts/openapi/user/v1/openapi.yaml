@@ -8663,6 +8663,65 @@ components:
             $ref: '#/components/schemas/TournamentHistoryPlayerResult'
         viewer:
           $ref: '#/components/schemas/TournamentHistoryPlayerResult'
+    HistoryGameScorecard:
+      type: object
+      additionalProperties: false
+      required: [kind, players, sets]
+      properties:
+        kind:
+          type: string
+          enum: [FRIENDLY, RATING]
+        players:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required: [displayName, avatarUrl, level, levelValue]
+            properties:
+              displayName:
+                type: string
+                minLength: 1
+                maxLength: 32
+              avatarUrl:
+                type: [string, 'null']
+                pattern: '^/public/api/v1/media/profile-photos/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+              level:
+                oneOf:
+                  - $ref: ./games.yaml#/components/schemas/GamePlayerLevel
+                  - type: 'null'
+              levelValue:
+                type: [number, 'null']
+                minimum: 0
+                maximum: 10
+        sets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [teamA, teamB, slots]
+            properties:
+              teamA:
+                type: integer
+                minimum: 0
+                maximum: 999
+              teamB:
+                type: integer
+                minimum: 0
+                maximum: 999
+              slots:
+                description: Zero-based positions in players, first two for team A and last two for team B.
+                type: array
+                minItems: 4
+                maxItems: 4
+                uniqueItems: true
+                items:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
     ActivityHistoryItem:
       type: object
       additionalProperties: false
@@ -8703,6 +8762,8 @@ components:
         result:
           type: [string, 'null']
           maxLength: 160
+        gameScorecard:
+          $ref: '#/components/schemas/HistoryGameScorecard'
         gameResultStatus:
           type: string
           enum: [CONFIRMED, PENDING_REVIEW]
