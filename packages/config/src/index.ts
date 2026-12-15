@@ -308,15 +308,6 @@ const environmentSchema = z.object({
       return z.NEVER;
     })
     .optional(),
-  CUP_HISTORY_MONGO_URI: z
-    .string()
-    .regex(/^mongodb(?:\+srv)?:\/\//u)
-    .optional(),
-  CUP_HISTORY_TENANT_ID: z.string().uuid().optional(),
-  CUP_HISTORY_CURSOR_KEY: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/i)
-    .optional(),
   LK1_DISCOVERY_MONGO_URI: z
     .string()
     .regex(/^mongodb(?:\+srv)?:\/\//u)
@@ -1061,16 +1052,6 @@ export function loadConfig(
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS',
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS_FILE',
     ),
-    CUP_HISTORY_MONGO_URI: materializeFileSecret(
-      environment,
-      'CUP_HISTORY_MONGO_URI',
-      'CUP_HISTORY_MONGO_URI_FILE',
-    ),
-    CUP_HISTORY_CURSOR_KEY: materializeFileSecret(
-      environment,
-      'CUP_HISTORY_CURSOR_KEY',
-      'CUP_HISTORY_CURSOR_KEY_FILE',
-    ),
     CUP_RATING_SERVICE_TOKEN: materializeFileSecret(
       environment,
       'CUP_RATING_SERVICE_TOKEN',
@@ -1119,13 +1100,6 @@ export function loadConfig(
       .join('; ');
     throw new Error(`Invalid application configuration: ${issues}`);
   }
-  const historySettings = [
-    parsed.data.CUP_HISTORY_MONGO_URI,
-    parsed.data.CUP_HISTORY_TENANT_ID,
-    parsed.data.CUP_HISTORY_CURSOR_KEY,
-  ];
-  if (historySettings.some(Boolean) && !historySettings.every(Boolean))
-    throw new Error('CUP_HISTORY requires a dedicated Mongo URI, tenant ID and cursor key');
   if (parsed.data.DATABASE_POOL_WARM_CONNECTIONS > parsed.data.DATABASE_POOL_MAX) {
     throw new Error('DATABASE_POOL_WARM_CONNECTIONS must not exceed DATABASE_POOL_MAX');
   }

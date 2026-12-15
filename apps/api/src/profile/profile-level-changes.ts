@@ -1,4 +1,4 @@
-import { resolveLevelHistoryOwner } from '@phub/database';
+import { archiveViewer } from '../bookings/lk1-history.js';
 import { createCupLevelHistorySource, InvalidHistoryCursor } from '@phub/legacy-games-adapter';
 import type { AppConfig } from '@phub/config';
 import type { Pool } from 'pg';
@@ -17,21 +17,22 @@ const querySchema = z
   })
   .strict();
 
-export function createLevelChanges(config: AppConfig, pool: Pool) {
-  const {
-    CUP_HISTORY_MONGO_URI: uri,
-    CUP_HISTORY_TENANT_ID: owner,
-    CUP_HISTORY_CURSOR_KEY: key,
-  } = config;
-  if (!uri || !owner || !key) return undefined;
-  const source = createCupLevelHistorySource(uri, Buffer.from(key, 'hex'));
+export function createLevelChanges(
+  config: Pick<AppConfig, 'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED'>,
+  pool: Pool,
+) {
+  if (!config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED) return undefined;
+  const source = createCupLevelHistorySource();
   return {
-    close: source.close,
     async list(tenantId: string, userId: string, cursor?: string) {
-      if (tenantId !== owner) throw new Error('HISTORY_DISABLED');
-      const clientId = await resolveLevelHistoryOwner(pool, tenantId, userId);
-      if (!clientId) return null;
-      return source.list(tenantId, userId, clientId, cursor);
+      const viewer = { tenantId, userId };
+      const mapping = await archiveViewer(pool, viewer);
+      if (!mapping) return null;
+      const result = await source.list(tenantId, userId, mapping.id, mapping.external_id, cursor);
+      const current = await archiveViewer(pool, viewer);
+      if (current?.id !== mapping.id || current.external_id !== mapping.external_id)
+        throw new Error('HISTORY_OWNER_CHANGED');
+      return result;
     },
   };
 }
@@ -41,10 +42,9 @@ export function registerLevelChanges(
   handlers: readonly preHandlerHookHandler[],
   service?: LevelChanges,
 ) {
-  if (service) app.addHook('onClose', async () => service.close());
   app.get(
     '/user/api/v1/:tenantKey/profile/level-history/changes',
-    { preHandler: [...handlers] },
+    { preHandler: [...handlers], config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
     async (request, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const tenantId = request.tenantId,

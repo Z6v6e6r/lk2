@@ -9,7 +9,7 @@ import type { Pool } from 'pg';
 
 type Viewer = { readonly tenantId: string; readonly userId: string };
 
-async function archiveViewer(pool: Pool, viewer: Viewer) {
+export async function archiveViewer(pool: Pool, viewer: Viewer) {
   return withTenantTransaction(pool, viewer.tenantId, async (client) => {
     const { rows } = await client.query<{ external_id: string; id: string }>(
       `

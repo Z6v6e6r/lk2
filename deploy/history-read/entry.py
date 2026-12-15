@@ -17,9 +17,21 @@ def main():
     if len(raw) > 16384:
         return 2
     request = json.loads(raw)
-    if (type(request) is not dict or (set(request) != {"viewerId", "slots"} and
+    if type(request) is not dict or type(request.get("viewerId")) is not str or not re.fullmatch(
+            r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", request["viewerId"]):
+        return 2
+    if request.get("format") == "LEVEL_CHANGES_V1":
+        if set(request) != {"viewerId", "format", "after"}:
+            return 2
+        pos = request["after"]
+        if pos is not None and (type(pos) is not dict or set(pos) != {"at", "id", "binding"}
+                or any(type(v) is not str for v in pos.values())
+                or not re.fullmatch(r"[0-9a-f]{32}", pos["binding"])
+                or not re.fullmatch(r"[0-9A-Za-z._:~-]{1,256}", pos["id"])
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z", pos["at"])):
+            return 2
+    elif ((set(request) != {"viewerId", "slots"} and
             not (set(request) == {"viewerId", "slots", "format"} and request["format"] == "SCORECARD_V1"))
-            or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", request["viewerId"])
             or type(request["slots"]) is not list or not 1 <= len(request["slots"]) <= 50
             or any(type(slot) is not dict or set(slot) != {"start", "end", "venue", "key"}
                    for slot in request["slots"])):

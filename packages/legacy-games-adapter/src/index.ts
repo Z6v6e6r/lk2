@@ -2521,7 +2521,7 @@ export const testing = {
 export { TournamentLocalOwnerClient } from './tournament-local-owner.js';
 
 export { numericPlayerGrade };
-export * from './archive.js';
+export { readArchivedGames, type ArchiveSlot, type ArchivedGame } from './archive.js';
 export * from './discovery.js';
 export * from './node-red-discovery.js';
 

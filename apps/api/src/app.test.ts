@@ -825,7 +825,7 @@ describe('health endpoints', () => {
       config,
       logger: createLogger('api-test', 'silent'),
       pool: fakePool(),
-      levelChanges: { list, close: vi.fn() },
+      levelChanges: { list },
     });
     apps.push(app);
     const url = '/user/api/v1/local-padel/profile/level-history/changes';

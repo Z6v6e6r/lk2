@@ -1,4 +1,5 @@
-import { readArchivedGames } from '@phub/legacy-games-adapter';
+import { createLevelChanges } from '../profile/profile-level-changes.js';
+import { createCupLevelHistorySource, readArchivedGames } from '@phub/legacy-games-adapter';
 import type { ActivityHistoryItem } from '@phub/database';
 import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import { createLk1HistoryReader } from './lk1-history.js';
 vi.mock('@phub/legacy-games-adapter', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readArchivedGames: vi.fn(),
+  createCupLevelHistorySource: vi.fn(),
 }));
 const mapping = { external_id: '31111111-1111-4111-8111-111111111111', id: 'mapping' };
 const input = {
@@ -34,11 +36,43 @@ function harness(...responses: unknown[][]) {
   );
   const pool = { connect: () => Promise.resolve({ query, release: vi.fn() }) } as unknown as Pool;
   const onFailure = vi.fn();
-  return { read: createLk1HistoryReader(pool, onFailure), query, onFailure };
+  return { pool, read: createLk1HistoryReader(pool, onFailure), query, onFailure };
 }
 
 describe('LK1 history viewer binding', () => {
   beforeEach(() => vi.resetAllMocks());
+  it('checks canonical ownership before and after the private rating read', async () => {
+    const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    vi.mocked(createCupLevelHistorySource).mockReturnValue({ list });
+    const config = { ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true };
+    expect(
+      createLevelChanges({ ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: false }, harness().pool),
+    ).toBeUndefined();
+    await expect(
+      createLevelChanges(config, harness([]).pool)!.list('tenant', 'viewer'),
+    ).resolves.toBeNull();
+    expect(list).not.toHaveBeenCalled();
+    await expect(
+      createLevelChanges(config, harness([mapping], [{ ...mapping, id: 'relinked' }]).pool)!.list(
+        'tenant',
+        'viewer',
+      ),
+    ).rejects.toThrow('OWNER_CHANGED');
+    await expect(
+      createLevelChanges(config, harness([mapping], [mapping]).pool)!.list(
+        'tenant',
+        'viewer',
+        'cursor',
+      ),
+    ).resolves.toEqual({ items: [], nextCursor: null });
+    expect(list).toHaveBeenLastCalledWith(
+      'tenant',
+      'viewer',
+      mapping.id,
+      mapping.external_id,
+      'cursor',
+    );
+  });
   it('limits the lookup to the authenticated tenant and active owner of one synced profile', async () => {
     const { read, query } = harness([mapping], [mapping]);
     const archive = new Map<string, never>();

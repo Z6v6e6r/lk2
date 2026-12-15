@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { numericPlayerGrade } from './discovery-fields.js';
-import { MongoClient } from 'mongodb';
+import { requestArchivePage } from './archive.js';
 
-type Position = { at: string; id: string };
+type Position = { at: string; id: string; binding: string };
 export class InvalidHistoryCursor extends Error {}
 
 function seal(key: Buffer, scope: Buffer, position: Position): string {
@@ -28,207 +28,107 @@ function open(key: Buffer, scope: Buffer, cursor: string): Position {
   }
 }
 
-type RatingEvent = {
-  id: string;
-  occurredAt: string;
-  eventType: string;
-  player: { key: string; clientId?: string | null };
-  change: { before: number | null; after: number; gradeAfter: string };
-  source?: { kind?: string; domain?: string };
-};
 function validLevel(value: number) {
   return (
     Number.isFinite(value) && Math.round(value * 1e5) / 1e5 === value && value >= 1 && value <= 7
   );
 }
-function category(row: RatingEvent) {
-  const type = row.eventType;
-  if (row.change.before === null) return 'INITIAL';
-  if (
-    /CORRECTION|REVERTED|ANNULLED|MANUALLY_CHANGED|RECONCIL|START_RATING_CHANGED/.test(type) ||
-    row.source?.kind === 'ADMIN_MANUAL'
-  )
-    return 'CORRECTION';
-  if (
-    type.startsWith('TOURNAMENT_') ||
-    row.source?.kind === 'TOURNAMENT' ||
-    row.source?.domain?.startsWith('TOURNAMENT')
-  )
-    return 'TOURNAMENT';
-  if (
-    type.startsWith('GAME_RESULT_') ||
-    row.source?.kind === 'GAME' ||
-    row.source?.domain?.startsWith('GAME_RESULT')
-  )
-    return 'GAME';
-  return 'OTHER';
-}
-const pageSize = 10;
-export function createCupLevelHistorySource(
-  uri: string,
-  key: Buffer,
-  client: Pick<MongoClient, 'db' | 'startSession' | 'close'> = new MongoClient(uri, {
-    maxPoolSize: 4,
-    serverSelectionTimeoutMS: 2500,
-    connectTimeoutMS: 2500,
-    socketTimeoutMS: 3500,
-    waitQueueTimeoutMS: 1500,
-    retryReads: false,
-    readPreference: 'primary',
-  }),
-) {
-  let unavailableUntil = 0;
-  return {
-    close: () => client.close(),
-    async list(tenantId: string, userId: string, clientId: string, cursor?: string) {
-      if (Date.now() < unavailableUntil) throw new Error('HISTORY_UNAVAILABLE');
-      const session = client.startSession({ snapshot: true });
-      const options = { session, signal: AbortSignal.timeout(5500), maxTimeMS: 2000 };
-      try {
-        const db = client.db('games');
-        const states = await db
-          .collection<{ clientId: string; playerKey: string; ownership: string }>(
-            'player_rating_state',
-          )
-          .find(
-            { clientId },
-            { ...options, projection: { _id: 0, clientId: 1, playerKey: 1, ownership: 1 } },
-          )
-          .limit(2)
-          .toArray();
-        const state = states[0];
-        if (!state && !cursor) return { items: [], nextCursor: null };
-        if (
-          !state ||
-          states.length !== 1 ||
-          state.ownership !== 'CUP_CANONICAL' ||
-          state.clientId !== clientId ||
-          typeof state.playerKey !== 'string' ||
-          !state.playerKey
-        )
-          throw new Error('HISTORY_IDENTITY_UNAVAILABLE');
-        const scope = Buffer.from(
-          JSON.stringify(['level-history-v1', tenantId, userId, clientId, state.playerKey]),
-        );
-        const pos = cursor ? open(key, scope, cursor) : null;
 
-        // The CUP index orders a player's events by time. Only sort a timestamp
-        // bucket on Mongo when it straddles the page boundary.
-        const events = db.collection<RatingEvent>('rating_events');
-        const filter = {
-          'player.key': state.playerKey,
-          $expr: {
-            $or: [
-              { $ne: ['$change.before', '$change.after'] },
-              { $ne: ['$change.gradeBefore', '$change.gradeAfter'] },
-            ],
-          },
-        };
-        const fields = {
-          ...options,
-          projection: {
-            _id: 0,
-            id: 1,
-            occurredAt: 1,
-            eventType: 1,
-            'player.key': 1,
-            'player.clientId': 1,
-            'change.before': 1,
-            'change.after': 1,
-            'change.gradeAfter': 1,
-            'source.kind': 1,
-            'source.domain': 1,
-          },
-        };
-        const rows = await events
-          .find(
-            {
-              ...filter,
-              ...(pos
-                ? {
-                    occurredAt: { $lte: pos.at },
-                    $or: [
-                      { occurredAt: { $lt: pos.at } },
-                      { occurredAt: pos.at, id: { $gt: pos.id } },
-                    ],
-                  }
-                : {}),
-            },
-            fields,
-          )
-          .sort({ occurredAt: -1 })
-          .limit(pageSize + 1)
-          .toArray();
-        const boundary = rows[pageSize]?.occurredAt;
-        let page = rows.slice(0, pageSize);
-        if (typeof boundary === 'string' && page.at(-1)?.occurredAt === boundary) {
-          const newer = page.filter((row) => row.occurredAt !== boundary);
-          const tied = await events
-            .find(
-              {
-                ...filter,
-                occurredAt: boundary,
-                ...(pos?.at === boundary ? { id: { $gt: pos.id } } : {}),
-              },
-              fields,
-            )
-            .sort({ id: 1 })
-            .limit(pageSize - newer.length)
-            .toArray();
-          page = [...newer, ...tied];
-          if (page.length !== pageSize) throw new Error('HISTORY_PAGE_INVALID');
-        }
-        page.sort((a, b) =>
-          a.occurredAt === b.occurredAt
-            ? a.id === b.id
-              ? 0
-              : a.id < b.id
-                ? -1
-                : 1
-            : a.occurredAt > b.occurredAt
-              ? -1
-              : 1,
-        );
-        const items = page.map((row) => {
-          const { before, after, gradeAfter } = row.change;
-          if (
-            row.player.key !== state.playerKey ||
-            (row.player.clientId != null && row.player.clientId !== clientId) ||
-            typeof row.id !== 'string' ||
-            !/^[A-Za-z0-9._:~-]{1,256}$/.test(row.id) ||
-            typeof row.occurredAt !== 'string' ||
-            new Date(row.occurredAt).toISOString() !== row.occurredAt ||
-            !validLevel(after) ||
-            (before !== null && !validLevel(before)) ||
-            numericPlayerGrade(after) !== gradeAfter
-          )
-            throw new Error('HISTORY_EVENT_INVALID');
-          return {
-            changedAt: row.occurredAt,
-            levelLabel: gradeAfter,
-            levelValue: after,
-            previousValue: before,
-            kind: category(row),
-          };
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function decode(row: unknown) {
+  if (!record(row)) throw new Error('HISTORY_EVENT_INVALID');
+  const { changedAt, levelValue, previousValue, levelLabel, kind, legacyTournament } = row;
+  if (
+    typeof changedAt !== 'string' ||
+    new Date(changedAt).toISOString() !== changedAt ||
+    typeof levelValue !== 'number' ||
+    !validLevel(levelValue) ||
+    !(previousValue === null || (typeof previousValue === 'number' && validLevel(previousValue))) ||
+    !(
+      kind === 'INITIAL' ||
+      kind === 'TOURNAMENT' ||
+      kind === 'GAME' ||
+      kind === 'CORRECTION' ||
+      kind === 'OTHER'
+    )
+  )
+    throw new Error('HISTORY_EVENT_INVALID');
+  const grade = numericPlayerGrade(levelValue);
+  // Older CUP tournament writers stored D throughout [2,3). Preserve the exact score.
+  if (
+    levelLabel !== grade &&
+    !(
+      legacyTournament === true &&
+      levelLabel === 'D' &&
+      grade === 'D+' &&
+      kind !== 'GAME' &&
+      kind !== 'OTHER'
+    )
+  )
+    throw new Error('HISTORY_GRADE_INVALID');
+  return { changedAt, levelValue, previousValue, levelLabel: grade, kind };
+}
+
+export function createCupLevelHistorySource(transport = requestArchivePage) {
+  // The single API instance owns the key. After restart clients refresh the first page.
+  const key = randomBytes(32);
+  let unavailableUntil = 0;
+  let active = 0;
+  return {
+    async list(
+      tenantId: string,
+      userId: string,
+      mappingId: string,
+      clientId: string,
+      cursor?: string,
+    ) {
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(clientId))
+        throw new Error('HISTORY_IDENTITY_UNAVAILABLE');
+      const scope = Buffer.from(
+        JSON.stringify(['level-history-v1', tenantId, userId, mappingId, clientId]),
+      );
+      const after = cursor ? open(key, scope, cursor) : null;
+      if (Date.now() < unavailableUntil || active >= 4) throw new Error('HISTORY_UNAVAILABLE');
+      active++;
+      try {
+        const payload = JSON.stringify({ format: 'LEVEL_CHANGES_V1', viewerId: clientId, after });
+        const response = await transport(payload).catch((error: unknown) => {
+          unavailableUntil = Date.now() + 5000;
+          throw error;
         });
-        const last = page.at(-1);
+        if (!response) {
+          unavailableUntil = Date.now() + 5000;
+          throw new Error('HISTORY_UNAVAILABLE');
+        }
+        const raw: unknown = JSON.parse(response);
+        if (!record(raw) || !Array.isArray(raw.items) || raw.items.length > 10)
+          throw new Error('HISTORY_PAGE_INVALID');
+        const items = raw.items.map(decode);
+        const next = raw.next;
+        if (next === null) return { items, nextCursor: null };
+        if (
+          !record(next) ||
+          items.length !== 10 ||
+          typeof next.at !== 'string' ||
+          next.at !== items.at(-1)?.changedAt ||
+          typeof next.id !== 'string' ||
+          !/^[A-Za-z0-9._:~-]{1,256}$/.test(next.id) ||
+          typeof next.binding !== 'string' ||
+          !/^[0-9a-f]{32}$/.test(next.binding) ||
+          (after &&
+            (after.binding !== next.binding ||
+              next.at > after.at ||
+              (next.at === after.at && next.id <= after.id)))
+        )
+          throw new Error('HISTORY_POSITION_INVALID');
         return {
           items,
-          nextCursor:
-            rows.length > pageSize && last
-              ? seal(key, scope, { at: last.occurredAt, id: last.id })
-              : null,
+          nextCursor: seal(key, scope, { at: next.at, id: next.id, binding: next.binding }),
         };
-      } catch (error) {
-        if (
-          !(error instanceof InvalidHistoryCursor) &&
-          error instanceof Error &&
-          error.name.startsWith('Mongo')
-        )
-          unavailableUntil = Date.now() + 5000;
-        throw error;
       } finally {
-        await session.endSession();
+        active--;
       }
     },
   };
