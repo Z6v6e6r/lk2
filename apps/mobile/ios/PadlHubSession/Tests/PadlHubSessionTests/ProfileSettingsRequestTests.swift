@@ -36,4 +36,16 @@ final class ProfileSettingsRequestTests:XCTestCase {
     var h=headers();h["Cookie"]="synthetic"
     XCTAssertThrowsError(try SessionRequest(operation:.profileSettings,headers:h,body:body,profileSettings:ProfileSettingsRequest(resource:"privacy")).urlRequest(configuration:config()))
   }
+  func testOnboardingIsOwnerOnly() throws {
+    let data = #"{"userId":"11111111-1111-4111-8111-111111111111","level":2.5}"#
+    let request = ProfileSettingsRequest(resource:"onboarding")
+    let send = { (body:String) in try request.urlRequest(configuration:self.config(),headers:self.headers("onboarding"),body:body) }
+    XCTAssertEqual(try send(data).url?.path,"/user/api/v1/synthetic/profile/onboarding")
+    XCTAssertEqual(try CabinetRead(resource:.onboarding).url(configuration:config()).path,"/user/api/v1/synthetic/profile/onboarding")
+    XCTAssertEqual(try CabinetRead(resource:.levelAssessment).url(configuration:config()).path,"/user/api/v1/synthetic/profile/level-assessment")
+    XCTAssertThrowsError(try send(data.replacingOccurrences(of:"level",with:"phone")))
+    XCTAssertThrowsError(try send(data.replacingOccurrences(of:"2.5",with:"true")))
+    XCTAssertThrowsError(try send(data.replacingOccurrences(of:"2.5",with:"8")))
+    XCTAssertThrowsError(try CabinetRead(resource:.onboarding,query:["userId":"other"]).url(configuration:config()))
+  }
 }

@@ -1,16 +1,20 @@
 import type {
   BookingPreferences,
+  ProfileOnboarding,
+  OnboardingUpdate,
   BookingPreferencesUpdateRequest,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
 } from '@phub/api-sdk';
-export type ProfileSettingsResource = 'privacy' | 'preferences';
+export type ProfileSettingsResource = 'privacy' | 'preferences' | 'onboarding';
 export interface ProfileSettingsInputs {
   privacy: ProfilePrivacyUpdateRequest;
+  onboarding: OnboardingUpdate;
   preferences: BookingPreferencesUpdateRequest;
 }
 export interface ProfileSettingsResults {
   privacy: ProfilePrivacySettings;
+  onboarding: ProfileOnboarding;
   preferences: BookingPreferences;
 }
 export interface NativeProfileSettingsRequest {
@@ -32,6 +36,45 @@ export function readProfileSettingsBody(
   };
   if (body.length > 8192 || body.includes('\\')) fail();
   const v: unknown = JSON.parse(body);
+  if (resource === 'onboarding') {
+    if (
+      !record(v) ||
+      JSON.stringify(v) !== body ||
+      typeof v.userId !== 'string' ||
+      !uuid.test(v.userId) ||
+      Object.keys(v).length < 2
+    )
+      return fail();
+    for (const [key, value] of Object.entries(v)) {
+      if (key === 'userId') continue;
+      if (['firstName', 'lastName', 'birthDate', 'gender', 'email', 'city'].includes(key)) {
+        if (typeof value !== 'string' || !value.trim() || value.length > 254) return fail();
+      } else if (key === 'level') {
+        if (typeof value !== 'number' || value < 1 || value > 7 || v.assessment !== undefined)
+          return fail();
+      } else if (key === 'assessment') {
+        if (
+          !record(value) ||
+          !exact(value, ['version', 'answers']) ||
+          value.version !== 'padel-self-assessment-v1' ||
+          !record(value.answers) ||
+          !Object.keys(value.answers).length
+        )
+          return fail();
+        for (const [id, answers] of Object.entries(value.answers)) {
+          if (
+            !/^q[0-9]+_[0-9]+$/.test(id) ||
+            !Array.isArray(answers) ||
+            !answers.length ||
+            answers.length > 8 ||
+            answers.some((a) => typeof a !== 'string' || !/^[a-z0-9_]{1,40}$/.test(a))
+          )
+            return fail();
+        }
+      } else return fail();
+    }
+    return v as unknown as OnboardingUpdate;
+  }
   if (!record(v) || !Number.isSafeInteger(v.expectedVersion) || Number(v.expectedVersion) < 0)
     return fail();
   const keys =
@@ -100,6 +143,7 @@ export function readProfileSettingsBody(
   return v as unknown as ProfileSettingsInputs[ProfileSettingsResource];
 }
 export function profileSettingsPath(resource: ProfileSettingsResource): string {
+  if (resource === 'onboarding') return '/profile/onboarding';
   if (resource !== 'privacy' && resource !== 'preferences')
     throw new Error('NATIVE_REQUEST_REJECTED');
   return '/profile/' + (resource === 'privacy' ? 'privacy' : 'booking-preferences');
@@ -110,6 +154,14 @@ export async function profileSettingsCommand<R extends ProfileSettingsResource>(
   input: ProfileSettingsInputs[R],
 ): Promise<NativeProfileSettingsRequest> {
   const parsed = readProfileSettingsBody(resource, JSON.stringify(input));
+  if (resource === 'onboarding') {
+    // Do not derive a header from personal data. A lost response is recovered via the status read.
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('');
+    return { resource, body: JSON.stringify(parsed), key: 'profile-settings:onboarding:' + nonce };
+  }
+  if (!('expectedVersion' in parsed)) throw new Error('NATIVE_REQUEST_REJECTED');
   const body =
     resource === 'privacy'
       ? JSON.stringify({
@@ -144,7 +196,7 @@ export function profileSettingsResult<R extends ProfileSettingsResource>(
   resource: R,
   value: ProfileSettingsResults[R],
 ): ProfileSettingsResults[R] {
-  if (resource === 'privacy') return value;
+  if (resource !== 'preferences') return value;
   const v = value as BookingPreferences;
   return {
     ...v,

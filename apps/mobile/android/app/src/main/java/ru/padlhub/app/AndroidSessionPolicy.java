@@ -183,7 +183,7 @@ final class AndroidSessionPolicy {
         // Only reviewed PadlHub routes; media and provider handoffs remain separate capabilities.
         if (Arrays.asList("/context", "/routing-plan", "/profile", "/profile/privacy",
             "/profile/friends", "/profile/friend-requests", "/profile/level-history",
-            "/profile/level", "/profile/level-assessment", "/profile/booking-preferences",
+            "/profile/level", "/profile/onboarding", "/profile/level-assessment", "/profile/booking-preferences",
             "/bookings/upcoming", "/bookings/history", "/recommendations/bookings",
             "/home", "/home/base", "/locations", "/communities/mine", "/conversations",
             "/notifications", "/notifications/preferences", "/support/stations", "/support/dialogs",

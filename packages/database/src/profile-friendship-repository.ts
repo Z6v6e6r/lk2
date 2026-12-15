@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { profilePhotoDeliveryUrl } from '@phub/domain';
+import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
@@ -415,7 +415,7 @@ async function listPendingRequests(
     items: result.rows.map((row) => ({
       requestId: row.id,
       userId: row.peer_user_id,
-      displayName: row.display_name,
+      displayName: publicPlayerName(row.display_name),
       avatarUrl: row.delivery_id ? profilePhotoDeliveryUrl(input.tenantId, row.delivery_id) : null,
       levelLabel: row.level_label,
       createdAt: new Date(row.created_at).toISOString(),
@@ -715,7 +715,7 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
         return {
           items: result.rows.map((row) => ({
             userId: row.user_id,
-            displayName: row.display_name,
+            displayName: publicPlayerName(row.display_name),
             avatarUrl: row.delivery_id ? profilePhotoDeliveryUrl(tenantId, row.delivery_id) : null,
             levelLabel: row.level_label,
             addedAt: new Date(row.created_at).toISOString(),

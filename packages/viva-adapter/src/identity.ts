@@ -1,3 +1,4 @@
+import { publicPlayerName, DEFAULT_PLAYER_NAME } from '@phub/domain';
 import { createHash } from 'node:crypto';
 
 import {
@@ -122,28 +123,15 @@ function claimPresent(payload: JWTPayload | undefined, names: readonly string[])
   return names.some((name) => payload[name] !== undefined);
 }
 
-function oauthDisplayName(payload: JWTPayload): string {
-  const compoundName = [stringClaim(payload, ['given_name']), stringClaim(payload, ['family_name'])]
+function playerDisplayName(payload: JWTPayload): string {
+  const personal = [stringClaim(payload, ['given_name']), stringClaim(payload, ['family_name'])]
     .filter(Boolean)
     .join(' ');
-  for (const candidate of [
-    stringClaim(payload, ['name']),
-    compoundName,
-    stringClaim(payload, ['preferred_username']),
-  ]) {
-    const normalized = candidate
-      ?.replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-      .replace(/\s+/gu, ' ')
-      .trim()
-      .slice(0, 120);
-    if (
-      normalized &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(normalized) &&
-      !/^\+?[0-9][0-9 ()-]{7,}$/u.test(normalized)
-    )
-      return normalized;
+  for (const candidate of [personal, stringClaim(payload, ['name'])]) {
+    const name = publicPlayerName(candidate ?? '');
+    if (name !== DEFAULT_PLAYER_NAME) return name.slice(0, 120);
   }
-  return 'Игрок ПадлхАБ';
+  return DEFAULT_PLAYER_NAME;
 }
 
 function toVivaPhoneNumber(phoneE164: string): string {
@@ -266,11 +254,7 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
     if (payload.phone_number_verified !== true || tokenPhone !== fallbackPhone) {
       throw new IdentityProviderError('AUTH_PROVIDER_UNAVAILABLE');
     }
-    const tokenName = [stringClaim(payload, ['given_name']), stringClaim(payload, ['family_name'])]
-      .filter(Boolean)
-      .join(' ');
-    const displayName =
-      stringClaim(payload, ['name', 'preferred_username']) || tokenName || 'Игрок ПадлхАБ';
+    const displayName = playerDisplayName(payload);
     return {
       issuer: this.issuer,
       subject: payload.sub,
@@ -391,7 +375,7 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
         identity: {
           issuer: this.issuer,
           subject,
-          displayName: oauthDisplayName(payload),
+          displayName: playerDisplayName(payload),
         },
         identityResolution: 'SUBJECT_PROVISIONING',
       };

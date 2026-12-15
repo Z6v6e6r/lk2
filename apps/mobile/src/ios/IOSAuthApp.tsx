@@ -1,6 +1,8 @@
+import { ProfileOnboarding } from '../../../web/src/ProfileOnboarding.js';
+import type { AuthenticatedSession, OnboardingUpdate } from '@phub/api-sdk';
 import { ApiClientError } from '@phub/api-sdk';
 import { maskPhone, normalizePhoneE164 } from '@phub/auth';
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useMemo, useEffect, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 
 import logo from '../assets/padlhub-logo.svg';
@@ -209,6 +211,36 @@ function SignedOutForm({ session }: { readonly session: IOSSession }): React.JSX
 
 function SessionScreen({ session }: { readonly session: IOSSession }): React.JSX.Element {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const [checked, setChecked] = useState<AuthenticatedSession | null>(null);
+  const api = useMemo(
+    () => ({
+      getProfileOnboarding: () => session.read((client) => client.getProfileOnboarding()),
+      saveProfileOnboarding: (input: OnboardingUpdate) =>
+        session.updateProfileSettings('onboarding', input),
+      getOwnLevelAssessment: () => session.read((client) => client.getOwnLevelAssessment()),
+    }),
+    [session],
+  );
+  if (
+    state.status === 'signed-in' &&
+    state.session.context.runtimeCapabilities?.profileOnboarding &&
+    checked !== state.session
+  ) {
+    const logout = () => {
+      void session.logout().catch(() => undefined);
+    };
+    return (
+      <ProfileOnboarding
+        key={state.session.context.userId}
+        api={api}
+        userId={state.session.context.userId}
+        onComplete={() => setChecked(state.session)}
+        onLogout={logout}
+        onPhoneLogin={logout}
+        signingOut={false}
+      />
+    );
+  }
   if (state.status === 'signed-in')
     return (
       <Suspense

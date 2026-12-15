@@ -16,6 +16,8 @@ const reads: Readonly<Record<string, readonly [string, readonly string[]]>> = {
   '/home': ['home', []],
   '/home/base': ['homeBase', []],
   '/profile': ['profile', []],
+  '/profile/onboarding': ['onboarding', []],
+  '/profile/level-assessment': ['levelAssessment', []],
   '/profile/booking-preferences': ['preferences', []],
   '/profile/privacy': ['privacy', []],
   '/profile/level-history': ['levelHistory', ['limit']],

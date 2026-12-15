@@ -700,7 +700,8 @@ async function resolvePlayer(
          ? 'do nothing'
          : `do update set
        display_name = excluded.display_name,
-       updated_at = now()`
+       updated_at = now()
+       where profile.user_summaries.onboarding_first_name is null`
      }`,
     [tenantId, userId, cleanText(participant.displayName, 200, 'Игрок')],
   );

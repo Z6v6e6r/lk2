@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { profilePhotoDeliveryUrl } from '@phub/domain';
+import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
@@ -275,7 +275,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         return row
           ? {
               userId: row.user_id,
-              displayName: row.display_name,
+              displayName: publicPlayerName(row.display_name),
               avatarUrl: row.photo_url,
               levelLabel: row.level_label,
               levelValue: levelValue(row.level_value),
@@ -665,7 +665,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
               and nullif(btrim(display_name), '') is not null`,
           [tenantId, [...new Set(userIds)]],
         );
-        return new Map(rows.rows.map((row) => [row.user_id, row.display_name.trim()]));
+        return new Map(rows.rows.map((row) => [row.user_id, publicPlayerName(row.display_name)]));
       });
     },
 

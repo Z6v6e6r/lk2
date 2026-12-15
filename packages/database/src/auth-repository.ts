@@ -525,9 +525,13 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
               `
                 update profile.user_summaries
                 set
-                  display_name = $3,
+                  display_name = case
+                    when onboarding_first_name is not null and onboarding_last_name is not null
+                      then onboarding_first_name || ' ' || onboarding_last_name
+                    when $3 = 'Игрок ПадлхАБ' then display_name
+                    else $3 end,
                   phone_e164 = coalesce($4, phone_e164),
-                  email = coalesce($5, email),
+                  email = coalesce(email, $5),
                   photo_url = coalesce($6, photo_url),
                   updated_at = now()
                 where tenant_id = $1 and user_id = $2

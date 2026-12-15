@@ -1,3 +1,4 @@
+import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
   createNodeRedDiscoverySource,
@@ -1495,6 +1496,10 @@ const app = await buildApp({
     : {}),
   ...(giftCertificateArtifactStore ? { giftCertificateArtifactStore } : {}),
   profileContactReader: createContactReader(pool),
+  profileOnboardingRepository: createProfileOnboardingRepository(
+    pool,
+    config.PLAYER_IDENTITY_LINK_ENABLED,
+  ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
   profileFriendshipRepository: createProfileFriendshipRepository(pool),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),

@@ -60,6 +60,8 @@ interface ProfilePageProps {
   readonly friendsAvailable?: boolean;
   readonly subscriptionRenewalAvailable?: boolean;
   readonly profile: PlayerProfileView;
+  readonly initialCity?: ProfileCity;
+  readonly preliminaryLevel?: number;
   readonly padelLevel?: PlayerProfileView['profile']['level'] | null;
   readonly logoutBusy: boolean;
   readonly notificationUnreadCount?: number;
@@ -831,12 +833,12 @@ type ProfileChoiceState = {
   readonly open: ProfileChoice;
 };
 
-function readProfileCity(userId: string): ProfileCity {
+function readProfileCity(userId: string, fallback: ProfileCity = 'Москва'): ProfileCity {
   try {
     const value = window.localStorage.getItem(`lk2:profile:city:${userId}`);
-    return profileCities.find((city) => city === value) ?? 'Москва';
+    return profileCities.find((city) => city === value) ?? fallback;
   } catch {
-    return 'Москва';
+    return fallback;
   }
 }
 
@@ -2002,7 +2004,11 @@ function PrivacySettingsForm({
   );
 }
 
-function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps['playerLink']> }) {
+export function PlayerLinkForm({
+  link,
+}: {
+  readonly link: NonNullable<ProfilePageProps['playerLink']>;
+}) {
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState('');
@@ -2219,6 +2225,8 @@ export function ProfilePage({
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
+  initialCity,
+  preliminaryLevel,
   historyCounts,
   levelPending,
   onReloadLevel,
@@ -2271,7 +2279,7 @@ export function ProfilePage({
   const [choices, setChoices] = useState<ProfileChoiceState>(() => ({
     userId: profile.userId,
     isSelf,
-    city: isSelf ? readProfileCity(profile.userId) : 'Москва',
+    city: isSelf ? readProfileCity(profile.userId, initialCity) : 'Москва',
     open: null,
   }));
   const [activeDirectory, setActiveDirectory] = useState<
@@ -2283,7 +2291,7 @@ export function ProfilePage({
     setChoices({
       userId: profile.userId,
       isSelf,
-      city: isSelf ? readProfileCity(profile.userId) : 'Москва',
+      city: isSelf ? readProfileCity(profile.userId, initialCity) : 'Москва',
       open: null,
     });
   }
@@ -2293,7 +2301,7 @@ export function ProfilePage({
     ? 'Москва'
     : choices.userId === profile.userId && choices.isSelf
       ? choices.city
-      : readProfileCity(profile.userId);
+      : readProfileCity(profile.userId, initialCity);
   const profileLink = profileShareUrl(profile.userId, publicProfileOrigin);
   const independentSport: Exclude<ProfileSport, 'PADEL'> | null =
     activeSport === 'PADEL' ? null : activeSport;
@@ -2599,7 +2607,13 @@ export function ProfilePage({
               {!hasLevel && onReloadLevel ? (
                 <div className="profile-level-status">
                   <span role="status">
-                    {levelPending ? 'Уровень ещё не получен' : 'Не удалось загрузить уровень'}
+                    {preliminaryLevel != null
+                      ? 'Предварительный уровень ' +
+                        preliminaryLevel.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) +
+                        ' · ждём подтверждения клуба'
+                      : levelPending
+                        ? 'Уровень ещё не получен'
+                        : 'Не удалось загрузить уровень'}
                   </span>
                   <button type="button" onClick={onReloadLevel} aria-label="Обновить уровень">
                     Обновить

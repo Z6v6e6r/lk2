@@ -131,3 +131,28 @@ describe('auth continuation', () => {
     expect(takeAuthContinuation(storage, 2_000)).toBeNull();
   });
 });
+
+it('restores internal game, tournament and friend links once, never other origins or untrusted keys', () => {
+  const storage = memoryStorage();
+  const id = '6a81e965-c508-4321-812c-4be323606a70';
+  for (const path of [
+    '/profile/' + id,
+    '/games/' + id + '?invitationId=' + id,
+    '/tournaments?event=' + id,
+    '/trainings?event=' + id,
+    '/chats/new?recipientUserId=' + id,
+  ]) {
+    rememberAuthContinuation('https://lk2.padlhub.su' + path, storage);
+    expect(takeAuthContinuation(storage)).toBe(path);
+    expect(takeAuthContinuation(storage)).toBeNull();
+  }
+  for (const href of [
+    'https://outside.example/profile/' + id,
+    'https://lk2.padlhub.su/profile/' + id + '?redirect=outside',
+    'https://lk2.padlhub.su/profile/' + id + '?token=secret',
+    'https://lk2.padlhub.su/push-unsafe',
+  ]) {
+    rememberAuthContinuation(href, storage);
+    expect(takeAuthContinuation(storage)).toBeNull();
+  }
+});

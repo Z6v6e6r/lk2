@@ -1977,6 +1977,69 @@ paths:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1results~1{commandId}
   /{tenantKey}/profile/provider-read-jobs/{jobId}/complete:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1complete
+  /{tenantKey}/profile/onboarding:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileOnboarding
+      summary: Load the authenticated user's missing profile fields
+      responses:
+        '200':
+          description: Own missing fields. Phone verification and CUP ratings are server-owned.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileOnboarding'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      tags: [profiles]
+      operationId: updateProfileOnboarding
+      summary: Fill the authenticated user's missing profile fields
+      description: Only missing fields can be supplied. Self-assessment never grants game admission.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardingUpdate'
+      responses:
+        '200':
+          description: Latest owner status after applying or replaying the submitted step.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileOnboarding'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/profile/privacy:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -7263,6 +7326,54 @@ components:
           type: [string, 'null']
           format: date-time
           description: Recorded source timestamp, not a verification or ownership proof.
+    ProfileOnboarding:
+      type: object
+      additionalProperties: false
+      required: [userId, missing, displayName, city, preliminaryLevel]
+      properties:
+        userId: { type: string, format: uuid }
+        displayName: { type: string }
+        preliminaryLevel:
+          description: Private initial estimate only. Never used for participation.
+          type: [number, 'null']
+          minimum: 1
+          maximum: 7
+        city:
+          type: [string, 'null']
+          enum: [Москва, Питер, Сочи, Завидово, null]
+        missing:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [phone, firstName, lastName, gender, birthDate, email, city, level]
+    OnboardingUpdate:
+      type: object
+      additionalProperties: false
+      required: [userId]
+      minProperties: 2
+      properties:
+        userId: { type: string, format: uuid }
+        firstName: { type: string, minLength: 1, maxLength: 80 }
+        lastName: { type: string, minLength: 1, maxLength: 80 }
+        birthDate: { type: string, format: date }
+        gender: { type: string, enum: [M, F] }
+        city: { type: string, enum: [Москва, Питер, Сочи, Завидово] }
+        email: { type: string, format: email, maxLength: 254 }
+        level: { type: number, minimum: 1, maximum: 7 }
+        assessment:
+          type: object
+          additionalProperties: false
+          required: [version, answers]
+          properties:
+            version: { type: string, maxLength: 80 }
+            answers:
+              type: object
+              additionalProperties:
+                type: array
+                minItems: 1
+                maxItems: 8
+                items: { type: string, maxLength: 40 }
     ProfilePrivacySettings:
       type: object
       additionalProperties: false
@@ -8121,6 +8232,9 @@ components:
           description: Available to the current account when CUP support conversations are enabled.
         phoneSubjectLink: { type: boolean }
         playerIdentityLink: { type: boolean }
+        profileOnboarding:
+          type: boolean
+          description: The server supports mandatory profile completion before client commands.
         communityDirectory: { type: boolean }
         communityReadDetail: { type: boolean }
         communityReadFeed: { type: boolean }

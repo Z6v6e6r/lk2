@@ -1,3 +1,5 @@
+import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
+import { redactPlayerNames } from './profile/public-player-names.js';
 import {
   registerLegacyDiscoveryRoute,
   type LegacyDiscoveryRuntime,
@@ -227,6 +229,10 @@ import { registerWebPushRoutes } from './notifications/web-push-routes.js';
 import { registerAndroidPushRoutes } from './notifications/android-push-routes.js';
 import { registerClientResidencyRoutes } from './residency/client-residency-routes.js';
 import type { ClientResidencyService } from './residency/client-residency-service.js';
+import {
+  registerProfileOnboardingRoutes,
+  enforceOnboarding,
+} from './profile/profile-onboarding-routes.js';
 import { registerProfilePrivacyRoutes } from './profile/profile-privacy-routes.js';
 import { registerProfileFriendshipRoutes } from './profile/profile-friendship-routes.js';
 import { registerProfileLevelHistoryRoutes } from './profile/profile-level-history-routes.js';
@@ -425,6 +431,7 @@ export interface BuildAppOptions {
   readonly locationMediaStore?: LocationMediaStore;
   readonly giftCertificateArtifactStore?: GiftCertificateArtifactReadStore;
   readonly profileContactReader?: ContactReader;
+  readonly profileOnboardingRepository?: ProfileOnboardingRepository;
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
   readonly profileReachabilityRepository?: ProfileReachabilityRepository;
@@ -1069,6 +1076,7 @@ async function resolveTenant(request: FastifyRequest, reply: FastifyReply): Prom
     return;
   }
   request.tenantId = tenantId;
+  if (request.server.onboarding) await enforceOnboarding(request, reply, request.server.onboarding);
 }
 
 async function resolvePublicTenant(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -1109,6 +1117,7 @@ async function resolvePublicTenant(request: FastifyRequest, reply: FastifyReply)
 
 declare module 'fastify' {
   interface FastifyInstance {
+    onboarding: ProfileOnboardingRepository | null;
     accessSessionChecker: BuildAppOptions['accessSessionChecker'] | null;
     config: AppConfig;
     pool?: Pool;
@@ -1155,6 +1164,7 @@ export async function buildApp(options: BuildAppOptions) {
       : remoteEventAvatarMedia);
 
   const userRuntimeCapabilities = {
+    ...(options.profileOnboardingRepository ? { profileOnboarding: true } : {}),
     ...(options.config.PLAYER_IDENTITY_LINK_ENABLED && options.playerIdentityService
       ? { playerIdentityLink: true }
       : {}),
@@ -1194,6 +1204,7 @@ export async function buildApp(options: BuildAppOptions) {
     (typeof options.authService?.isAccessSessionActive === 'function'
       ? options.authService.isAccessSessionActive.bind(options.authService)
       : undefined);
+  app.decorate('onboarding', options.profileOnboardingRepository ?? null);
   app.decorate('accessSessionChecker', accessSessionChecker ?? null);
   if (options.pool) app.decorate('pool', options.pool);
 
@@ -1235,6 +1246,12 @@ export async function buildApp(options: BuildAppOptions) {
       message: 'Слишком много запросов. Повторите позже.',
       correlationId: correlationIdFromHeader(request),
     }),
+  });
+
+  app.addHook('preSerialization', async (request, _reply, payload) => {
+    const route = request.routeOptions.url;
+    if (!route?.startsWith('/user/api/') && !route?.startsWith('/public/api/')) return payload;
+    return redactPlayerNames(payload);
   });
 
   app.addHook('onRequest', async (request, reply) => {
@@ -2198,6 +2215,13 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     ...(options.profileContactReader ? { reader: options.profileContactReader } : {}),
     authenticatedTenantHandlers: [authenticate, resolveTenant],
+  });
+  registerProfileOnboardingRoutes(app as unknown as FastifyInstance, {
+    ...(options.profileOnboardingRepository
+      ? { repository: options.profileOnboardingRepository }
+      : {}),
+    authenticatedTenantHandlers: [authenticate, resolveTenant],
+    commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
   registerProfilePrivacyRoutes(app as unknown as FastifyInstance, {
     ...(options.profilePrivacyRepository ? { repository: options.profilePrivacyRepository } : {}),
