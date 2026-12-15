@@ -476,6 +476,7 @@ const environmentSchema = z.object({
   ACTIVITY_HISTORY_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_SYNC_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: booleanFromEnvironment,
+  ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_FRESH_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
   ACTIVITY_HISTORY_PROVIDER_PAGE_SIZE: z.coerce.number().int().min(1).max(100).default(50),
   // The old LK can supply roster changes through either a safe local public clone or the staged
@@ -1501,6 +1502,16 @@ export function loadConfig(
   ) {
     throw new Error(
       'ACTIVITY_HISTORY_SYNC_ENABLED requires Viva OAuth and VIVA_MODE=sandbox or production',
+    );
+  }
+  if (
+    parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
+    (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED ||
+      !parsed.data.LEGACY_GAMES_MONGODB_URI ||
+      parsed.data.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY !== 'local-padel')
+  ) {
+    throw new Error(
+      'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED requires history sync and the local-padel LK1 Mongo archive',
     );
   }
   if (parsed.data.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED) {

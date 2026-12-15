@@ -571,3 +571,151 @@ export function createLegacyDiscoverySource(
     close: () => client.close(),
   };
 }
+
+/** One authenticated viewer's LK1 archive. Only presentation fields leave the snapshot. */
+export interface ArchivedGame {
+  readonly title: string;
+  readonly venueName: string;
+  readonly startsAt: string;
+  readonly endsAt: string;
+  readonly subtitle: string | null;
+  readonly result: string;
+}
+
+export async function readArchivedGames(
+  input: {
+    readonly uri: string;
+    readonly viewerId: string;
+    readonly exerciseIds: readonly string[];
+    readonly now: Date;
+  },
+  client: Pick<MongoClient, 'db' | 'startSession' | 'close'> = new MongoClient(input.uri, {
+    readPreference: 'primary',
+    maxPoolSize: 1,
+    retryReads: false,
+    serverSelectionTimeoutMS: 3000,
+    connectTimeoutMS: 3000,
+    socketTimeoutMS: 3000,
+  }),
+): Promise<ReadonlyMap<string, ArchivedGame>> {
+  const ids = [...new Set(input.exerciseIds)];
+  const output = new Map<string, ArchivedGame>();
+  const signal = AbortSignal.timeout(6000);
+  const session = client.startSession({ snapshot: true });
+  try {
+    if (!ids.length || ids.length > 100 || !key(input.viewerId)) return output;
+    const db = client.db('games');
+    // Match the dedicated, untagged padlhub_lk flow only. An exercise from the
+    // relayed booking page is a lookup hint, never evidence of participation.
+    const games = await db
+      .collection<GameRow>('lk_games')
+      .find(
+        {
+          source: 'padlhub_lk',
+          createdByFlow: true,
+          tenantKey: { $type: 'null' },
+          archived: false,
+          status: 'PAID',
+          'booking.vivaExerciseId': { $in: ids },
+        },
+        {
+          session,
+          signal,
+          maxTimeMS: 3000,
+          projection: {
+            _id: 0,
+            id: 1,
+            source: 1,
+            createdByFlow: 1,
+            tenantKey: 1,
+            archived: 1,
+            status: 1,
+            'booking.vivaExerciseId': 1,
+            'metadata.vivaExerciseId': 1,
+            'booking.timeFromIso': 1,
+            'booking.timeToIso': 1,
+            'booking.studioName': 1,
+            'booking.roomName': 1,
+            'metadata.gameTitle': 1,
+            'participants.id': 1,
+            'participants.status': 1,
+            'organizer.id': 1,
+            'metadata.organizerInMatch': 1,
+            resultStatus: 1,
+            resultLifecycleState: 1,
+            resultId: 1,
+          },
+        },
+      )
+      .limit(101)
+      .toArray();
+    if (games.length > 100) throw new LegacyDiscoveryReadError('SOURCE_LIMIT');
+    const eligible = games.filter((game) => {
+      const exercise = key(game.booking?.vivaExerciseId);
+      return (
+        exercise &&
+        ids.includes(exercise) &&
+        game.metadata?.vivaExerciseId === exercise &&
+        games.filter((other) => other.booking?.vivaExerciseId === exercise).length === 1 &&
+        game.source === 'padlhub_lk' &&
+        game.createdByFlow === true &&
+        game.tenantKey === null &&
+        game.status === 'PAID' &&
+        game.archived === false &&
+        key(game.id) &&
+        game.resultStatus === 'CONFIRMED' &&
+        game.resultLifecycleState === 'CONFIRMED' &&
+        ((game.metadata?.organizerInMatch === true && game.organizer?.id === input.viewerId) ||
+          (isSourceArray(game.participants) &&
+            game.participants.some(
+              (p) => p?.id === input.viewerId && (p.status === 'CONFIRMED' || p.status === 'PAID'),
+            )))
+      );
+    });
+    if (!eligible.length) return output;
+    const results = await db
+      .collection<ResultRow>('lk_game_results')
+      .find(
+        {
+          tenantKey: { $type: 'null' },
+          gameId: { $in: eligible.map((game) => game.id) },
+          deleted: { $ne: true },
+        },
+        { session, projection: resultProjection, signal, maxTimeMS: 3000 },
+      )
+      .limit(maxResults + 1)
+      .toArray();
+    if (results.length > maxResults) throw new LegacyDiscoveryReadError('SOURCE_LIMIT');
+    for (const game of eligible) {
+      const confirmed = confirmedResult(
+        game,
+        results.filter(
+          (row) => row.gameId === game.id && row.tenantKey === null && row.deleted !== true,
+        ),
+      );
+      const startsAt = date(game.booking?.timeFromIso);
+      const endsAt = date(game.booking?.timeToIso);
+      const venueName = displayText(game.booking?.studioName);
+      if (
+        !confirmed ||
+        !startsAt ||
+        !endsAt ||
+        startsAt >= endsAt ||
+        Date.parse(endsAt) > input.now.getTime() ||
+        !venueName
+      )
+        continue;
+      output.set(String(game.booking?.vivaExerciseId), {
+        startsAt,
+        endsAt,
+        venueName,
+        title: displayText(game.metadata?.gameTitle) ?? 'Открытая игра',
+        subtitle: displayText(game.booking?.roomName),
+        result: confirmed.sets.map((set) => set.left + ':' + set.right).join(', '),
+      });
+    }
+    return output;
+  } finally {
+    await session.endSession().finally(() => client.close());
+  }
+}

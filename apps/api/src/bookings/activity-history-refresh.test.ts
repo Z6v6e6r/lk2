@@ -370,6 +370,153 @@ describe('ActivityHistoryRefreshCoordinator', () => {
     expect(JSON.stringify(repo.items())).not.toContain('provider-booking-secret');
   });
 
+  it.each([
+    ['UNCOVERED', 'raw', true],
+    ['NEXT_PAGE', 'hashed', true],
+    ['NEXT_PAGE', 'raw', true],
+    ['NEXT_PAGE', 'ambiguous', false],
+    ['NEXT_PAGE', 'wrong-time', false],
+    ['NEXT_PAGE', 'not-visible', false],
+    ['NEXT_PAGE', 'cancelled', false],
+  ] as const)('projects only an exact viewer game on %s (%s)', async (reason, mode, matched) => {
+    const repo = repository();
+    const exerciseRef = '21111111-1111-4111-8111-111111111111';
+    const gameId = '33333333-3333-4333-8333-333333333333';
+    const startsAt = '2026-12-10T06:00:00.000Z';
+    const game = {
+      id: gameId,
+      revision: 8,
+      displayState: mode === 'cancelled' ? 'CANCELLED' : 'COMPLETED',
+      title: 'Открытая игра',
+      startsAt: mode === 'wrong-time' ? '2026-12-11T06:00:00.000Z' : startsAt,
+      endsAt: '2026-12-10T07:00:00.000Z',
+      station: { name: 'Нагатинская' },
+      deepLink: `/games/${gameId}`,
+      resultSummary: { state: 'CONFIRMED', sets: [{ teamA: 6, teamB: 3 }] },
+    };
+    const readLocalGames = vi.fn(() => Promise.resolve(mode === 'not-visible' ? [] : [game]));
+    repo.value.getSyncState = () =>
+      Promise.resolve({
+        ...unsynced(),
+        coverageStatus: 'PARTIAL',
+        nextProviderCursor: '1',
+      });
+    repo.value.resolveVivaExerciseGameAssociations = ({ associationIds }) =>
+      Promise.resolve(
+        associationIds.flatMap((associationId) => {
+          if (associationId === exerciseRef)
+            return mode === 'hashed' ? [] : [{ associationId, gameId }];
+          if (mode === 'ambiguous')
+            return [{ associationId, gameId: '44444444-4444-4444-8444-444444444444' }];
+          return mode === 'hashed' ? [{ associationId, gameId }] : [];
+        }),
+      );
+    const coordinator = new ActivityHistoryRefreshCoordinator({
+      repository: repo.value,
+      source: {
+        readPage: ({ page: index }) =>
+          Promise.resolve({
+            ...page([
+              {
+                sourceRef: { bookingRef: 'provider-booking', exerciseRef },
+                kind: 'GAME',
+                status: 'COMPLETED',
+                title: game.title,
+                startsAt,
+                endsAt: game.endsAt,
+                venue: game.station,
+                routeHint: 'GAME_DETAILS',
+              },
+            ]),
+            page: index ?? 0,
+          }),
+      },
+      getAccessToken: () => Promise.resolve('mock'),
+      pageSize: 20,
+      freshSeconds: 300,
+      readLocalGames,
+    });
+    await coordinator.refresh({ tenantId, userId, correlationId: 'history', reason });
+    const persisted = repo.persistPage.mock.calls[0]![0];
+    if (matched) {
+      expect(persisted.items).toMatchObject([
+        { id: gameId, gameId, route: game.deepLink, details: { game } },
+      ]);
+      expect(persisted.supersededItemIds).toEqual(['11111111-1111-4111-8111-111111111111']);
+      if (reason === 'NEXT_PAGE')
+        expect(readLocalGames).toHaveBeenCalledWith({ tenantId, userId, gameIds: [gameId] });
+    } else {
+      expect(persisted.items).toMatchObject([
+        { id: '11111111-1111-4111-8111-111111111111', details: {} },
+      ]);
+      expect(persisted.items[0]).not.toHaveProperty('gameId');
+      expect(persisted.supersededItemIds).toBeUndefined();
+    }
+    expect(JSON.stringify(persisted)).not.toContain(exerciseRef);
+  });
+
+  it.each([true, false])(
+    'projects an entire LK1 archive only for the same occurrence (matches=%s)',
+    async (matches) => {
+      const repo = repository();
+      const exerciseRef = '21111111-1111-4111-8111-111111111111';
+      const startsAt = '2026-12-10T06:00:00Z';
+      const source = page([
+        {
+          kind: 'GAME',
+          status: 'COMPLETED',
+          sourceRef: { bookingRef: 'opaque-booking', exerciseRef },
+          title: 'Provider row',
+          venue: { name: 'Provider venue' },
+          startsAt,
+          routeHint: 'GAME_DETAILS',
+        },
+      ]);
+      const readArchive = vi.fn(() =>
+        Promise.resolve(
+          new Map([
+            [
+              exerciseRef,
+              {
+                title: 'Открытая игра',
+                venueName: 'Нагатинская',
+                subtitle: 'Корт 2',
+                startsAt: matches ? startsAt : '2026-12-10T06:30:00Z',
+                endsAt: '2026-12-10T07:00:00Z',
+                result: '6:4, 6:2',
+              },
+            ],
+          ]),
+        ),
+      );
+      const coordinator = new ActivityHistoryRefreshCoordinator({
+        repository: repo.value,
+        source: { readPage: () => Promise.resolve(source) },
+        getAccessToken: () => Promise.resolve('mock'),
+        pageSize: 20,
+        freshSeconds: 300,
+        readArchive,
+      });
+      await coordinator.refresh({ tenantId, userId, reason: 'STALE', correlationId: 'history' });
+      expect(readArchive).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId, userId, exerciseIds: [exerciseRef] }),
+      );
+      expect(repo.items()).toEqual([
+        expect.objectContaining(
+          matches
+            ? {
+                title: 'Открытая игра',
+                venueName: 'Нагатинская',
+                details: { lk1Archive: true, subtitle: 'Корт 2', result: '6:4, 6:2' },
+              }
+            : { title: 'Provider row', details: {} },
+        ),
+      ]);
+      expect(JSON.stringify(repo.items())).not.toContain(exerciseRef);
+      expect(repo.items()[0]).not.toHaveProperty('gameId');
+    },
+  );
+
   it('records a stable failure without turning it into empty complete coverage', async () => {
     const repo = repository();
     const recordSyncFailure = vi.fn(() => Promise.resolve(unsynced()));

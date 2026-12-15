@@ -226,7 +226,15 @@ function activityItem(
   deliveryIds: ReadonlyMap<string, string>,
   liveGame?: unknown,
 ) {
-  const game = liveGame ?? item.details.game;
+  const archived = item.kind === 'GAME' && item.details.lk1Archive === true;
+  const current = liveGame as
+    { displayState?: string; resultSummary?: { state?: string } | null } | undefined;
+  const useArchive =
+    archived &&
+    (!current ||
+      (current.displayState === 'COMPLETED' &&
+        (!current.resultSummary || current.resultSummary.state === 'AWAITING_SUBMISSION')));
+  const game = useArchive ? undefined : (liveGame ?? item.details.game);
   const tournamentResult =
     item.kind === 'TOURNAMENT' ? readTournamentResult(item.details) : undefined;
   return {
@@ -242,8 +250,10 @@ function activityItem(
     subtitle: readStringDetail(item.details, 'subtitle') ?? null,
     trainerName: readStringDetail(item.details, 'trainerName') ?? null,
     result:
-      readStringDetail(item.details, 'result') ??
-      (item.kind === 'GAME' ? readGameResultDetail(item.details) : null),
+      archived && !useArchive
+        ? null
+        : (readStringDetail(item.details, 'result') ??
+          (item.kind === 'GAME' ? readGameResultDetail(item.details) : null)),
     ...(tournamentResult
       ? {
           tournamentResult: stabilizeTournamentResultProfilePhotos(

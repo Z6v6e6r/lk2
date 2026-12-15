@@ -174,7 +174,26 @@ function TournamentHistoryCard({
 }
 
 function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): React.JSX.Element {
-  const title = item.route ? <a href={item.route}>{item.title}</a> : <strong>{item.title}</strong>;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const titleId = useId();
+  const localDetails = item.kind === 'GAME' && !item.route;
+  const title = item.route ? (
+    <a href={item.route}>{item.title}</a>
+  ) : localDetails ? (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      onClick={() => {
+        setExpanded(true);
+        dialog.current?.showModal();
+      }}
+    >
+      {item.title}
+    </button>
+  ) : (
+    <strong>{item.title}</strong>
+  );
   return (
     <article
       className={`activity-history-card activity-history-card--${item.kind.toLowerCase()}`}
@@ -210,6 +229,44 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
           </div>
         ) : null}
       </dl>
+      {localDetails ? (
+        <dialog
+          ref={dialog}
+          className="game-history-detail"
+          aria-labelledby={titleId}
+          onClose={() => setExpanded(false)}
+        >
+          <form method="dialog">
+            <button type="submit" aria-label="Закрыть игру">
+              ×
+            </button>
+          </form>
+          {expanded ? (
+            <>
+              <h2 id={titleId}>{item.title}</h2>
+              <p>
+                {eventDate(item.startsAt)}, {eventTime(item.startsAt, item.endsAt)}
+              </p>
+              <p>{item.venue}</p>
+              {item.subtitle ? <p>{item.subtitle}</p> : null}
+              {item.status === 'CANCELLED' ? (
+                <p>Отменено</p>
+              ) : item.result ? (
+                <section aria-label="Результат матча">
+                  <strong>Счёт по сетам</strong>
+                  <div className="game-score">
+                    {item.result.split(', ').map((score, index) => (
+                      <span key={index}>{score}</span>
+                    ))}
+                  </div>
+                </section>
+              ) : (
+                <p>Счёт пока недоступен.</p>
+              )}
+            </>
+          ) : null}
+        </dialog>
+      ) : null}
     </article>
   );
 }
@@ -425,6 +482,7 @@ export function ActivityHistoryModal({
     closeButtonRef.current?.focus();
 
     function handleKeyDown(event: KeyboardEvent): void {
+      if (dialogRef.current?.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
@@ -434,9 +492,12 @@ export function ActivityHistoryModal({
       const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
-      if (!focusable?.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
+      const visible = Array.from(focusable ?? []).filter(
+        (element) => !element.closest('dialog:not([open])'),
+      );
+      if (!visible.length) return;
+      const first = visible[0];
+      const last = visible[visible.length - 1];
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last?.focus();

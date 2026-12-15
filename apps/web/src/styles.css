@@ -4402,6 +4402,99 @@
   box-shadow: 0 6px 20px rgb(35 27 48 / 5%);
 }
 
+.activity-history-card--game {
+  position: relative;
+}
+
+.activity-history-card--game h3 button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.game-history-detail {
+  width: min(390px, calc(100% - 32px));
+  padding: 22px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 20px;
+  color: #28252a;
+}
+
+.game-history-detail::backdrop {
+  background: rgb(25 18 42 / 45%);
+}
+
+.game-history-detail form {
+  float: right;
+}
+
+.game-history-detail button {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: #f4f2f7;
+  font-size: 24px;
+  cursor: pointer;
+}
+
+.game-history-detail h2 {
+  margin: 8px 48px 20px 0;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.game-history-detail p {
+  margin: 6px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.game-history-detail section {
+  margin-top: 20px;
+}
+
+.game-history-detail .game-score {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+/* Extend the title link over the card without taking over profile, chat or action links. */
+.activity-history-list .game-card.is-compact .game-card__header {
+  position: static;
+}
+
+.activity-history-list .game-card.is-compact .game-card__date-badge {
+  top: 18px;
+  right: 16px;
+  pointer-events: none;
+}
+
+.activity-history-card--game h3 :is(a, button)::after,
+.activity-history-list .game-card.is-compact .activity-card-title::after {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: 18px;
+  content: '';
+}
+
+.activity-history-card--game h3 :is(a, button):focus-visible::after,
+.activity-history-list .game-card.is-compact .activity-card-title:focus-visible::after {
+  outline: 2px solid #6a4ed0;
+  outline-offset: -3px;
+}
+
+.activity-history-list .game-card.is-compact .game-card__footer :is(a, button) {
+  position: relative;
+  z-index: 2;
+}
+
 .activity-history-list .game-card.is-compact::before {
   display: none;
 }

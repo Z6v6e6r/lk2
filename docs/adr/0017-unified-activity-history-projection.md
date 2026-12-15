@@ -50,3 +50,22 @@ adapter, never client logic.
   staging browser evidence and stale/provider-outage behavior are verified.
 - Rollback disables the new read/UI flag and preserves projection rows and sync coverage for later
   reconciliation; no down migration is required.
+
+### Confirmed LK1 scores in personal game history
+
+The Bookings API owns the optional `ACTIVITY_HISTORY_LK1_RESULTS_ENABLED` reader. It defaults to
+off and does not enable game import, result submission, rating or roster writes. Enable it only
+after validating the local-padel identity binding, read-only Mongo snapshot access to
+`games.lk_games` and `games.lk_game_results`, and the producer's untagged padlhub_lk flow.
+The API uses the existing server-only `LEGACY_GAMES_MONGODB_URI` and requires
+`LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY=local-padel` and history sync. Review or retire this reader
+when historical results are owned by Games. Disable the reader to stop new archive lookups.
+Previously projected rows persist until the corresponding provider page is refreshed.
+
+A relayed exercise UUID is a filter only. The API checks the active tenant, provider binding and
+unique synchronized viewer mapping before and after the read. The archive requires that viewer
+on the roster, a unique occurrence and the current confirmed LK1 result in one snapshot.
+Only display fields and numeric set scores enter the viewer's history. A local score or review
+wins over the archive. Rows without a local game route open read-only event details. No score
+is inferred from time, title or station. A source outage emits `lk1_history_read_failed`, pauses
+archive reads for 30 seconds and allows the booking history to load without archive enrichment.

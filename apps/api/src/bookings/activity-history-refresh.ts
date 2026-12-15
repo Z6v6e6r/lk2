@@ -8,6 +8,7 @@ import type {
 } from '@phub/database';
 import {
   localVivaExerciseAssociationId,
+  type ArchivedGame,
   type LegacyTournamentResult,
   type LegacyTournamentResultSource,
 } from '@phub/legacy-games-adapter';
@@ -30,13 +31,21 @@ export interface ActivityHistoryProjectionCoordinatorOptions {
     }[];
     readonly now: Date;
   }) => Promise<unknown>;
+  readonly readArchive?: (input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly exerciseIds: readonly string[];
+    readonly now: Date;
+  }) => Promise<ReadonlyMap<string, ArchivedGame>>;
   readonly readLocalGames?: (input: {
+    readonly gameIds?: readonly string[];
     readonly tenantId: string;
     readonly userId: string;
   }) => Promise<
     readonly {
       readonly id: string;
       readonly revision: number;
+      readonly resultSummary?: { readonly state: string } | null;
       readonly displayState: string;
       readonly title: string;
       readonly startsAt: string;
@@ -146,12 +155,21 @@ function safeErrorCode(error: unknown): string {
   return /^[A-Z][A-Z0-9_]{2,127}$/.test(candidate) ? candidate : 'ACTIVITY_HISTORY_REFRESH_FAILED';
 }
 
-function exerciseAssociationId(exerciseRef: string | undefined): string | undefined {
-  if (!exerciseRef) return undefined;
+function exerciseAssociationIds(exerciseRef: string | undefined): string[] {
+  if (!exerciseRef) return [];
   try {
-    return localVivaExerciseAssociationId(exerciseRef);
+    // Imported games use a one-way key. Checkout maps the original exercise UUID.
+    const normalized = exerciseRef.trim().toLowerCase();
+    return [
+      ...new Set([
+        localVivaExerciseAssociationId(normalized),
+        normalized,
+        localVivaExerciseAssociationId(exerciseRef),
+        exerciseRef.trim(),
+      ]),
+    ];
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -366,50 +384,58 @@ export class ActivityHistoryProjectionCoordinator {
         now: fetchedAt,
       });
     }
+    const gameRecords = input.page.records.filter((record) => record.kind === 'GAME');
+    const keys = new Map(
+      gameRecords.map((record) => [record, exerciseAssociationIds(record.sourceRef.exerciseRef)]),
+    );
+    const archiveIds = [
+      ...new Set(
+        gameRecords.flatMap((record) =>
+          record.status === 'COMPLETED' && keys.get(record)?.length && record.sourceRef.exerciseRef
+            ? [record.sourceRef.exerciseRef]
+            : [],
+        ),
+      ),
+    ];
+    const archive =
+      this.options.readArchive && archiveIds.length
+        ? await this.options.readArchive({
+            tenantId: input.tenantId,
+            userId: input.userId,
+            exerciseIds: archiveIds,
+            now: fetchedAt,
+          })
+        : new Map<string, ArchivedGame>();
+    const associations = await this.options.repository.resolveVivaExerciseGameAssociations({
+      tenantId: input.tenantId,
+      associationIds: [...new Set([...keys.values()].flat())],
+    });
+    const matchedIds = new Map<(typeof gameRecords)[number], string>();
+    const ambiguous = new Set<(typeof gameRecords)[number]>();
+    for (const [record, aliases] of keys) {
+      const ids = new Set(
+        associations.filter((row) => aliases.includes(row.associationId)).map((row) => row.gameId),
+      );
+      const [id] = ids;
+      if (ids.size > 1) ambiguous.add(record);
+      if (id && ids.size === 1) matchedIds.set(record, id);
+    }
+    const continuation = input.reason === 'NEXT_PAGE';
+    // On continuation, read only games associated with this page after any backfill.
     const localGames =
-      input.reason !== 'NEXT_PAGE' && this.options.readLocalGames
+      this.options.readLocalGames && (!continuation || matchedIds.size > 0)
         ? await this.options.readLocalGames({
             tenantId: input.tenantId,
             userId: input.userId,
+            ...(continuation ? { gameIds: [...new Set(matchedIds.values())] } : {}),
           })
         : [];
-    const localGameIds = new Set(localGames.map((game) => game.id));
-    const recordAssociationIds = new Map<string, string>();
-    if (localGames.length > 0) {
-      for (const record of input.page.records) {
-        if (record.kind !== 'GAME') continue;
-        const associationId = exerciseAssociationId(record.sourceRef.exerciseRef);
-        if (associationId) recordAssociationIds.set(record.sourceRef.bookingRef, associationId);
-      }
-    }
-    const associatedGames = new Map(
-      (
-        await this.options.repository.resolveVivaExerciseGameAssociations({
-          tenantId: input.tenantId,
-          associationIds: [...recordAssociationIds.values()],
-        })
-      ).map((association) => [association.associationId, association.gameId]),
-    );
+    const archiveItems = new Map<string, PersistActivityHistoryItemInput>();
+    const viewerGames = new Map(localGames.map((game) => [game.id, game]));
+    const gamesToPersist = continuation
+      ? new Map<string, (typeof localGames)[number]>()
+      : viewerGames;
     for (const record of input.page.records) {
-      const associatedGameId = associatedGames.get(
-        recordAssociationIds.get(record.sourceRef.bookingRef) ?? '',
-      );
-      if (
-        record.kind === 'GAME' &&
-        associatedGameId !== undefined &&
-        localGameIds.has(associatedGameId)
-      ) {
-        const mapping = await this.options.repository.resolveSourceMapping({
-          tenantId: input.tenantId,
-          externalSystem: 'VIVA',
-          entityType: 'booking_history',
-          externalId: record.sourceRef.bookingRef,
-          externalVersion: sourceRevision,
-          syncedAt: fetchedAt.toISOString(),
-        });
-        supersededItemIds.add(mapping.internalId);
-        continue;
-      }
       const mapping = await this.options.repository.resolveSourceMapping({
         tenantId: input.tenantId,
         externalSystem: 'VIVA',
@@ -418,6 +444,55 @@ export class ActivityHistoryProjectionCoordinator {
         externalVersion: sourceRevision,
         syncedAt: fetchedAt.toISOString(),
       });
+      const game = viewerGames.get(matchedIds.get(record) ?? '');
+      const archived =
+        record.kind === 'GAME' &&
+        record.status === 'COMPLETED' &&
+        !ambiguous.has(record) &&
+        record.sourceRef.exerciseRef
+          ? archive.get(record.sourceRef.exerciseRef)
+          : undefined;
+      // Preserve a whole LK1 snapshot. A local result or an open review always wins.
+      const showArchive =
+        archived &&
+        Date.parse(archived.startsAt) === Date.parse(record.startsAt) &&
+        (!record.endsAt || Date.parse(archived.endsAt) === Date.parse(record.endsAt)) &&
+        (!game ||
+          (game.displayState === 'COMPLETED' &&
+            (!game.resultSummary || game.resultSummary.state === 'AWAITING_SUBMISSION') &&
+            Date.parse(game.startsAt) === Date.parse(archived.startsAt) &&
+            Date.parse(game.endsAt) === Date.parse(archived.endsAt)));
+      if (showArchive && archived) {
+        if (game) {
+          supersededItemIds.add(mapping.internalId);
+        }
+        archiveItems.set(game?.id ?? mapping.internalId, {
+          id: game?.id ?? mapping.internalId,
+          kind: 'GAME',
+          status: 'COMPLETED',
+          title: archived.title,
+          startsAt: archived.startsAt,
+          endsAt: archived.endsAt,
+          occurredAt: archived.startsAt,
+          venueName: archived.venueName,
+          ...(game
+            ? { gameId: game.id, route: game.deepLink }
+            : { integrationMappingId: mapping.mappingId }),
+          details: { lk1Archive: true, subtitle: archived.subtitle, result: archived.result },
+          sourceRevision,
+          syncedAt: fetchedAt.toISOString(),
+        });
+        continue;
+      }
+      if (
+        game &&
+        Math.abs(Date.parse(record.startsAt) - Date.parse(game.startsAt)) <= 5 * 60_000 &&
+        (game.displayState === 'CANCELLED') === (record.status === 'CANCELLED')
+      ) {
+        gamesToPersist.set(game.id, game);
+        supersededItemIds.add(mapping.internalId);
+        continue;
+      }
       const subtitle = [record.venue.room, record.venue.address].filter(Boolean).join(' · ');
       const tournamentResult = record.sourceRef.exerciseRef
         ? tournamentResults.get(record.sourceRef.exerciseRef)
@@ -445,24 +520,24 @@ export class ActivityHistoryProjectionCoordinator {
         syncedAt: fetchedAt.toISOString(),
       });
     }
-    if (input.reason !== 'NEXT_PAGE') {
-      for (const game of localGames) {
-        items.push({
-          id: game.id,
-          kind: 'GAME',
-          status: game.displayState === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
-          occurredAt: game.startsAt,
-          startsAt: game.startsAt,
-          endsAt: game.endsAt,
-          title: game.title,
-          venueName: game.station.name,
-          route: game.deepLink,
-          gameId: game.id,
-          details: { game },
-          sourceRevision: `game:${game.revision}`,
-          syncedAt: fetchedAt.toISOString(),
-        });
-      }
+    items.push(...archiveItems.values());
+    for (const game of gamesToPersist.values()) {
+      if (archiveItems.has(game.id)) continue;
+      items.push({
+        id: game.id,
+        kind: 'GAME',
+        status: game.displayState === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+        occurredAt: game.startsAt,
+        startsAt: game.startsAt,
+        endsAt: game.endsAt,
+        title: game.title,
+        venueName: game.station.name,
+        route: game.deepLink,
+        gameId: game.id,
+        details: { game },
+        sourceRevision: `game:${game.revision}`,
+        syncedAt: fetchedAt.toISOString(),
+      });
     }
     await this.options.repository.persistPage({
       tenantId: input.tenantId,
