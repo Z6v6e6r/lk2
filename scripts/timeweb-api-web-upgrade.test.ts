@@ -545,9 +545,12 @@ it('admits only the pinned CUP Support application and exact API environment con
       .map(v=>({...v,oldType:v.oldMode==='000000'?null:'blob',newType:'blob'}));
     const path='deploy/timeweb/runtime-environment.contract.json';
     const contract={path,status:'M',oldMode:'100644',newMode:'100644',oldType:'blob',newType:'blob',
-      oldOid:git('rev-parse',applicationSha+':'+path),newOid:git('hash-object',path)};
+      oldOid:git('rev-parse',applicationSha+':'+path),
+      newOid:git('rev-parse','c6d2521f509397dc396865143db32a88d36363fb:'+path)};
     const helper={...contract,path:'scripts/timeweb-api-web-upgrade.js'};
     validateCupSupportRuntimeBridge(identity,entries,[contract,helper]);
+    // The later history flag must not be admitted by the historical CUP Support bridge.
+    assert.throws(()=>validateCupSupportRuntimeBridge(identity,entries,[{...contract,newOid:git('hash-object',path)},helper]),/cup_support_runtime_bridge/);
     const openapi=entries.find(entry=>entry.path==='contracts/openapi/user/v1/openapi.yaml');
     assert.throws(()=>validateCupSupportRuntimeBridge({...identity,previousSha:applicationSha},entries,[contract]),/cup_support_runtime_bridge/);
     assert.throws(()=>validateCupSupportRuntimeBridge(identity,entries.map(e=>e===openapi?{...openapi,newMode:'120000'}:e),[contract]),/cup_support_runtime_bridge/);
