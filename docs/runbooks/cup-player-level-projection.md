@@ -12,7 +12,9 @@ model. It is a server-only boundary and is disabled by default.
 - CUP sends only the opaque Viva client ID, CUP revision/event metadata, normalized PADEL level
   code and numeric value. Phone, name, PadlHub UUID, rank, level ID and bypass flags are rejected.
 - PadlHub resolves the active user through `integration.external_entity_map` and resolves the level
-  against the active canonical scale. Unknown identities and levels fail closed without mutation.
+  against the active canonical scale. The exact Viva profile mapping must be synced with a
+  non-null sync timestamp and no sync error. Otherwise the receiver returns
+  `CUP_PLAYER_LEVEL_ACTOR_NOT_MAPPED` before writing any level and CUP can retry after linkage.
 - After the first CUP projection, self-declared and onboarding writes cannot replace that
   authoritative level.
 - CUP event provenance is preserved as `MIGRATED`, `VIVA` or `MANUAL`; arbitrary event types are

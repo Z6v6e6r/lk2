@@ -223,6 +223,7 @@ export interface UserContext {
   readonly runtimeCapabilities?: {
     readonly cupSupport?: boolean;
     readonly phoneSubjectLink: boolean;
+    readonly playerIdentityLink?: boolean;
     readonly communityDirectory: boolean;
     readonly communityReadDetail: boolean;
     readonly communityReadFeed: boolean;
@@ -511,8 +512,12 @@ export interface AuthGateway {
     readonly code: string;
     readonly acceptance: LegalAcceptance;
   }) => Promise<AuthenticatedSession>;
-  readonly startIdentitySubjectLink: (phoneE164: string) => Promise<PhoneChallenge>;
+  readonly startIdentitySubjectLink: (
+    phoneE164: string,
+    purpose?: 'PLAYER_ID',
+  ) => Promise<PhoneChallenge>;
   readonly verifyIdentitySubjectLink: (input: {
+    readonly playerPhone?: string;
     readonly challengeId: string;
     readonly code: string;
   }) => Promise<{ readonly status: 'linked' | 'unchanged' }>;
@@ -962,6 +967,9 @@ function normalizeContext(payload: ApiUserContext, tenantKey: string): UserConte
     runtimeCapabilities: {
       ...(payload.runtimeCapabilities?.cupSupport === true ? { cupSupport: true } : {}),
       phoneSubjectLink: payload.runtimeCapabilities?.phoneSubjectLink === true,
+      ...(payload.runtimeCapabilities?.playerIdentityLink === true
+        ? { playerIdentityLink: true }
+        : {}),
       communityDirectory: payload.runtimeCapabilities?.communityDirectory !== false,
       communityReadDetail: payload.runtimeCapabilities?.communityReadDetail === true,
       communityReadFeed: payload.runtimeCapabilities?.communityReadFeed === true,
@@ -2531,11 +2539,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return normalized;
     },
 
-    async startIdentitySubjectLink(phoneE164) {
-      const idempotencyKey = subjectLinkStartKeys.get(phoneE164) ?? createMessagingCommandId();
-      subjectLinkStartKeys.set(phoneE164, idempotencyKey);
+    async startIdentitySubjectLink(phoneE164, purpose) {
+      const idempotencyKey = purpose
+        ? createMessagingCommandId()
+        : (subjectLinkStartKeys.get(phoneE164) ?? createMessagingCommandId());
+      if (!purpose) subjectLinkStartKeys.set(phoneE164, idempotencyKey);
       const challenge = await client.createIdentitySubjectLinkChallenge(
-        { phone: phoneE164 },
+        { phone: phoneE164, ...(purpose ? { purpose } : {}) },
         idempotencyKey,
       );
       return {
@@ -2552,7 +2562,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       subjectLinkVerifyKeys.set(input.challengeId, idempotencyKey);
       return client.verifyIdentitySubjectLinkChallenge(
         input.challengeId,
-        { code: input.code },
+        {
+          code: input.code,
+          ...(input.playerPhone ? { purpose: 'PLAYER_ID' as const, phone: input.playerPhone } : {}),
+        },
         idempotencyKey,
       );
     },

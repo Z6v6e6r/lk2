@@ -1,5 +1,6 @@
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
+import { resolveOwnPlayer } from './player-identity-repository.js';
 import { queryOne, withTenantTransaction } from './connection.js';
 import type { CanonicalLevelView } from './level-eligibility-policy-repository.js';
 
@@ -130,12 +131,18 @@ const PLAYER_LEVEL_COLUMNS = `player.player_id, player.sport_code, player.level_
   level.code, level.title, level.rank, player.source, player.scale_version,
   player.updated_at::text as updated_at, profile.level_value as numeric_value`;
 
-export function createPlayerLevelRepository(pool: Pool): PlayerLevelRepository {
+export function createPlayerLevelRepository(
+  pool: Pool,
+  resolveLinkedPlayer = false,
+): PlayerLevelRepository {
   return {
     getState(tenantId, playerId, sportCode) {
-      return withTenantTransaction(pool, tenantId, async (client) => {
-        const levels = await client.query<LevelRow>(
-          `select id, sport_code, code, title, rank, sort_order, aliases, active, scale_version
+      return withTenantTransaction(
+        pool,
+        tenantId,
+        async (client) => {
+          const levels = await client.query<LevelRow>(
+            `select id, sport_code, code, title, rank, sort_order, aliases, active, scale_version
              from eligibility.canonical_levels
             where tenant_id = $1 and sport_code = $2 and active
               and scale_version = (
@@ -143,14 +150,14 @@ export function createPlayerLevelRepository(pool: Pool): PlayerLevelRepository {
                  where tenant_id = $1 and sport_code = $2 and active
               )
             order by sort_order, id`,
-          [tenantId, sportCode],
-        );
-        const current =
-          sportCode === 'PADEL'
-            ? await readCupLevel(client, tenantId, playerId)
-            : await queryOne<PlayerLevelRow>(
-                client,
-                `select ${PLAYER_LEVEL_COLUMNS}
+            [tenantId, sportCode],
+          );
+          const current =
+            sportCode === 'PADEL'
+              ? await readCupLevel(client, tenantId, playerId)
+              : await queryOne<PlayerLevelRow>(
+                  client,
+                  `select ${PLAYER_LEVEL_COLUMNS}
              from eligibility.player_sport_levels player
              join eligibility.canonical_levels level
                on level.tenant_id = player.tenant_id
@@ -159,17 +166,29 @@ export function createPlayerLevelRepository(pool: Pool): PlayerLevelRepository {
              join profile.user_summaries profile
                on profile.tenant_id = player.tenant_id and profile.user_id = player.player_id
             where player.tenant_id = $1 and player.player_id = $2 and player.sport_code = $3`,
-                [tenantId, playerId, sportCode],
-              );
-        const views = levels.rows.map(levelView);
-        return {
-          sportCode,
-          scaleVersion: views[0]?.scaleVersion ?? null,
-          levels: views,
-          currentLevel: current ? playerLevelView(current) : null,
-          ...(sportCode === 'PADEL' ? { projectionStatus: current ? 'PROJECTED' : 'PENDING' } : {}),
-        };
-      });
+                  [tenantId, playerId, sportCode],
+                );
+          let visible = current;
+          if (!visible && sportCode === 'PADEL' && resolveLinkedPlayer) {
+            const owner = await resolveOwnPlayer(client, tenantId, playerId);
+            if (owner) {
+              const linked = await readCupLevel(client, tenantId, owner);
+              if (linked) visible = { ...linked, player_id: playerId };
+            }
+          }
+          const views = levels.rows.map(levelView);
+          return {
+            sportCode,
+            scaleVersion: views[0]?.scaleVersion ?? null,
+            levels: views,
+            currentLevel: visible ? playerLevelView(visible) : null,
+            ...(sportCode === 'PADEL'
+              ? { projectionStatus: visible ? 'PROJECTED' : 'PENDING' }
+              : {}),
+          };
+        },
+        sportCode === 'PADEL' && resolveLinkedPlayer ? 'read-snapshot' : undefined,
+      );
     },
 
     setLevel(input) {

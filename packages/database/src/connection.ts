@@ -49,10 +49,13 @@ export async function withTenantTransaction<TResult>(
   pool: Pool,
   tenantId: string,
   operation: (client: PoolClient) => Promise<TResult>,
+  mode?: 'read-snapshot',
 ): Promise<TResult> {
   const client = await pool.connect();
   try {
-    await client.query('begin');
+    await client.query(
+      mode === 'read-snapshot' ? 'begin isolation level repeatable read read only' : 'begin',
+    );
     await client.query("select set_config('app.tenant_id', $1, true)", [tenantId]);
     const result = await operation(client);
     await client.query('commit');

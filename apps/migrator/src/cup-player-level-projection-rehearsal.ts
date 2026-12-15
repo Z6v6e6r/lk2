@@ -74,6 +74,7 @@ async function seedPlayer(
     readonly mappingId: string;
     readonly externalId: string;
     readonly displayName: string;
+    readonly synced: boolean;
   },
 ): Promise<void> {
   await client.query("select set_config('app.tenant_id', $1, true)", [fixture.tenantId]);
@@ -88,9 +89,9 @@ async function seedPlayer(
   );
   await client.query(
     `insert into integration.external_entity_map (
-       id, tenant_id, external_system, entity_type, internal_id, external_id, sync_status
-     ) values ($1, $2, 'VIVA', 'viva_profile', $3, $4, 'synced')`,
-    [fixture.mappingId, fixture.tenantId, fixture.playerId, fixture.externalId],
+       id, tenant_id, external_system, entity_type, internal_id, external_id, sync_status, last_synced_at
+     ) values ($1, $2, 'VIVA', 'viva_profile', $3, $4, 'synced', case when $5::boolean then now() end)`,
+    [fixture.mappingId, fixture.tenantId, fixture.playerId, fixture.externalId, fixture.synced],
   );
 }
 
@@ -105,6 +106,7 @@ async function seedPlayers(migratorConnectionString: string): Promise<void> {
       mappingId: fixtures.mappingA,
       externalId: fixtures.externalA,
       displayName: 'Rehearsal A',
+      synced: true,
     });
     await seedPlayer(client, {
       tenantId: fixtures.tenantB,
@@ -112,6 +114,7 @@ async function seedPlayers(migratorConnectionString: string): Promise<void> {
       mappingId: fixtures.mappingB,
       externalId: fixtures.externalB,
       displayName: 'Rehearsal B',
+      synced: false,
     });
     await client.query('commit');
   } catch (error) {
@@ -166,6 +169,12 @@ async function probe(
       occurredAt: '2026-01-01T00:00:00.000Z',
       correlationId: 'rehearsal-cup-correlation-0001',
     };
+    const unconfirmed = await repository.apply({
+      ...input,
+      tenantId: fixtures.tenantB,
+      externalClientId: fixtures.externalB,
+    });
+    if (unconfirmed.outcome !== 'actor_not_mapped') fail('CUP_PROJECTION_UNCONFIRMED_MAPPING');
     const applied = await repository.apply(input);
     if (applied.outcome !== 'applied') fail('CUP_PROJECTION_REHEARSAL_APPLY_FAILED');
     const replay = await repository.apply(input);

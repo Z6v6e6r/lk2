@@ -26,7 +26,10 @@ const config = loadConfig({
 
 const apps: FastifyInstance[] = [];
 
-function createApp(service?: PhoneSubjectLinkService): FastifyInstance {
+function createApp(
+  service?: PhoneSubjectLinkService,
+  player?: PhoneSubjectLinkService,
+): FastifyInstance {
   const app = Fastify();
   apps.push(app);
   const authenticated = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -52,6 +55,7 @@ function createApp(service?: PhoneSubjectLinkService): FastifyInstance {
     undefined,
     undefined,
     service,
+    player,
   );
   return app;
 }
@@ -70,6 +74,58 @@ afterEach(async () => {
 });
 
 describe('identity subject link routes', () => {
+  it('never sends a player challenge to the login linker or accepts a client-selected player', async () => {
+    const old = { start: vi.fn(), verify: vi.fn() };
+    const player = {
+      start: vi.fn().mockResolvedValue({ challengeId }),
+      verify: vi.fn().mockResolvedValue({ status: 'linked' }),
+    };
+    const app = createApp(old as never, player as never);
+    const url = '/user/api/v1/local-padel/auth/identity-subject-link/challenges';
+    const payload = { phone: '+79990000001', purpose: 'PLAYER_ID' };
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url,
+          headers: headers('identity-subject-link-start'),
+          payload,
+        })
+      ).statusCode,
+    ).toBe(202);
+    const verifyUrl = url + '/' + challengeId + '/verify';
+    for (const extra of [{ userId }, { playerId: userId }, { purpose: 'OTHER' }]) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: verifyUrl,
+            headers: headers('identity-subject-link-verify'),
+            payload: { ...payload, code: '1234', ...extra },
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: verifyUrl,
+          headers: headers('identity-subject-link-verify'),
+          payload: { ...payload, code: '1234' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(player.verify).toHaveBeenCalledTimes(1);
+    expect(player.verify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phone: payload.phone,
+        actor: { tenantId, tenantKey: 'local-padel', userId, sessionId, audience: 'client' },
+      }),
+    );
+    expect(old.start).not.toHaveBeenCalled();
+    expect(old.verify).not.toHaveBeenCalled();
+  });
   it('requires authentication before invoking the service', async () => {
     const start = vi.fn();
     const app = createApp({ start, verify: vi.fn() } as never);

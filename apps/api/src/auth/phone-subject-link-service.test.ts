@@ -54,6 +54,9 @@ class FakeSubjectLinkRepository implements PhoneSubjectLinkRepository {
   public session: SubjectLinkSessionContext | undefined = { familyId, phoneE164: phone };
   public completeOverride: SubjectLinkCommandResult | undefined;
   public completeCalls = 0;
+  public canStartPlayerLink() {
+    return Promise.resolve(true);
+  }
   private readonly byKey = new Map<
     string,
     { readonly identity: SubjectLinkCommandIdentity; readonly result: 'LINKED' | 'UNCHANGED' }
@@ -119,6 +122,7 @@ class FakeProvider implements IdentityProviderPort {
 function createFixture(
   input: {
     readonly enabled?: boolean;
+    readonly player?: boolean;
     readonly store?: SubjectLinkChallengeStore;
   } = {},
 ) {
@@ -129,7 +133,11 @@ function createFixture(
   } satisfies Pick<AuthRepository, 'resolveTenantAuthBinding'>;
   const store = input.store ?? new MemorySubjectLinkChallengeStore();
   const service = new PhoneSubjectLinkService({
-    config: config(input.enabled ?? true),
+    config: {
+      ...config(input.enabled ?? true),
+      PLAYER_IDENTITY_LINK_ENABLED: input.player === true && input.enabled !== false,
+    },
+    ...(input.player ? { purpose: 'PLAYER_ID' as const } : {}),
     repository,
     authRepository,
     challengeStore: store,
@@ -143,6 +151,69 @@ async function start(service: PhoneSubjectLinkService, idempotencyKey = 'start-c
   return service.start({ actor, phone, idempotencyKey, correlationId: 'correlation-start-0001' });
 }
 
+describe('Authenticated player identity', () => {
+  it('binds replay to the actor and normalized phone', async () => {
+    const { repository, service, provider, store } = createFixture({ player: true });
+    await expect(start(service)).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_UNAVAILABLE' });
+    repository.session = { familyId };
+    const { challengeId } = await start(service);
+    expect((await store.get(challengeId))?.purpose).toBe('PLAYER_ID');
+    const input = {
+      actor,
+      phone,
+      challengeId,
+      code: '1234',
+      idempotencyKey: 'verify-player-1',
+      correlationId: 'verify-player',
+    };
+    await expect(service.verify(input)).resolves.toEqual({ status: 'linked' });
+    await expect(service.verify(input)).resolves.toEqual({ status: 'linked' });
+    await expect(service.verify({ ...input, phone: '+79990000002' })).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_KEY_CONFLICT',
+    });
+    expect(provider.verifications).toBe(1);
+    expect(repository.completeCalls).toBe(1);
+    await expect(start(service, 'another-key')).rejects.toMatchObject({
+      code: 'AUTH_RATE_LIMITED',
+    });
+  });
+  it('separates purpose, actor and phone cooldowns, even after challenge deletion', async () => {
+    const { repository, service, store, provider } = createFixture({ player: true });
+    repository.session = { familyId };
+    const { challengeId } = await start(service);
+    const old = createFixture({ store });
+    const input = {
+      actor,
+      phone,
+      challengeId,
+      code: '1234',
+      idempotencyKey: 'verify-player-2',
+      correlationId: 'verify-player',
+    };
+    await expect(old.service.verify(input)).rejects.toMatchObject({ code: 'AUTH_CODE_EXPIRED' });
+    expect(old.provider.verifications).toBe(0);
+    await expect(service.verify({ ...input, phone: '+79990000002' })).rejects.toMatchObject({
+      code: 'AUTH_SUBJECT_LINK_UNAVAILABLE',
+    });
+    expect(provider.verifications).toBe(0);
+    await expect(
+      service.start({ ...input, actor: { ...actor, userId: sessionId } }),
+    ).rejects.toMatchObject({ code: 'AUTH_RATE_LIMITED' });
+    await expect(service.start({ ...input, phone: '+79990000002' })).rejects.toMatchObject({
+      code: 'AUTH_RATE_LIMITED',
+    });
+  });
+  it('does not send for an ineligible account or when disabled', async () => {
+    const { repository, service, provider } = createFixture({ player: true });
+    repository.session = { familyId };
+    repository.canStartPlayerLink = () => Promise.resolve(false);
+    await expect(start(service)).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_UNAVAILABLE' });
+    expect(provider.requests).toBe(0);
+    await expect(
+      start(createFixture({ player: true, enabled: false }).service),
+    ).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_DISABLED' });
+  });
+});
 describe('PhoneSubjectLinkService', () => {
   it('fails closed while the runtime flag is off', async () => {
     const { service, provider } = createFixture({ enabled: false });

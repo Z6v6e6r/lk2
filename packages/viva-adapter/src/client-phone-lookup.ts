@@ -7,8 +7,8 @@ import { z } from 'zod';
  * exact owner together with near matches (pinned from a redacted cabinet HAR, 2026-11-09). The
  * search result is therefore only a candidate list. The decision is made on each candidate's card
  * (`GET /api/v1/clients/{id}`) by exact comparison of its `phone` field. Exactly one active exact
- * match is `MATCHED`; zero is `NOT_FOUND`; more than one, or a candidate list that may be truncated,
- * is `AMBIGUOUS`. Every other uncertainty is an error, never `NOT_FOUND`.
+ * match is `MATCHED`. For a broad or truncated result require a complete, unique phone-filtered
+ * result as well as a matching active card. Inconclusive filters remain `AMBIGUOUS`.
  *
  * The adapter performs GET requests only and returns no phone, name or provider payload.
  */
@@ -71,6 +71,20 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const RU_E164_PATTERN = /^\+7\d{10}$/;
 
 const searchSchema = z.array(z.object({ clientId: z.string() }).passthrough());
+// Request two slots so a single result can only pass with explicit, complete pagination.
+const uniquePhonePage = z.object({
+  first: z.literal(true),
+  last: z.literal(true),
+  empty: z.literal(false),
+  number: z.literal(0),
+  size: z.literal(2),
+  numberOfElements: z.literal(1),
+  totalElements: z.literal(1),
+  totalPages: z.literal(1),
+  content: z.tuple([
+    z.object({ id: z.string().regex(UUID_PATTERN), phone: z.string(), deleted: z.literal(false) }),
+  ]),
+});
 const cardSchema = z
   .object({
     id: z.string(),
@@ -157,7 +171,6 @@ export class VivaClientPhoneLookupAdapter {
       await this.getJson(searchUrl, 'client_search', input.correlationId),
     );
     if (!rows.success) throw new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_RESPONSE_INVALID');
-    if (rows.data.length >= CLIENT_SEARCH_PAGE_LIMIT) return { kind: 'AMBIGUOUS' };
 
     // Deduplicate case-insensitively but keep the identifier exactly as Viva returned it: the other
     // `viva_profile` writers store the raw provider value and paid-flow readers match it exactly.
@@ -170,7 +183,27 @@ export class VivaClientPhoneLookupAdapter {
       if (!candidates.has(key)) candidates.set(key, row.clientId);
     }
     if (candidates.size === 0) return { kind: 'NOT_FOUND' };
-    if (candidates.size > CLIENT_SEARCH_MAX_CANDIDATES) return { kind: 'AMBIGUOUS' };
+    const needsFilter =
+      rows.data.length >= CLIENT_SEARCH_PAGE_LIMIT ||
+      candidates.size > CLIENT_SEARCH_MAX_CANDIDATES;
+    if (needsFilter) {
+      const url = new URL('/api/v1/clients', this.options.apiBaseUrl);
+      url.searchParams.set('phone', wanted);
+      url.searchParams.set('page', '0');
+      url.searchParams.set('size', '2');
+      const page = uniquePhonePage.safeParse(
+        await this.getJson(url, 'client_search', input.correlationId),
+      );
+      if (!page.success) return { kind: 'AMBIGUOUS' };
+      const [owner] = page.data.content;
+      if (
+        normalizeVivaPhone(owner.phone) !== wanted ||
+        candidates.get(owner.id.toLowerCase()) !== owner.id
+      )
+        return { kind: 'AMBIGUOUS' };
+      candidates.clear();
+      candidates.set(owner.id.toLowerCase(), owner.id);
+    }
 
     // Card reads are independent; reading them together bounds the login latency to one round.
     const cards = await Promise.all(
@@ -188,6 +221,13 @@ export class VivaClientPhoneLookupAdapter {
         return card.data;
       }),
     );
+    if (
+      needsFilter &&
+      (cards[0]?.deleted !== false ||
+        normalizeVivaPhone(cards[0].phone) !== wanted ||
+        cards[0].id !== candidates.get(cards[0].id.toLowerCase()))
+    )
+      return { kind: 'AMBIGUOUS' };
     const exact = cards
       .filter((card) => card.deleted !== true && normalizeVivaPhone(card.phone) === wanted)
       .map((card) => card.id);

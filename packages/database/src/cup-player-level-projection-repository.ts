@@ -157,6 +157,9 @@ export function createCupPlayerLevelProjectionRepository(
               and mapping.external_system = 'VIVA'
               and mapping.entity_type = 'viva_profile'
               and mapping.external_id = $2
+              and mapping.sync_status = 'synced'
+              and mapping.sync_error_code is null
+              and mapping.last_synced_at is not null
               and actor.status = 'ACTIVE'
             for update of mapping, actor`,
           [input.tenantId, input.externalClientId],

@@ -41,11 +41,14 @@ export interface PhoneSubjectLinkRepository {
     readonly actorUserId: string;
     readonly presentedSessionId: string;
   }): Promise<SubjectLinkSessionContext | undefined>;
+  canStartPlayerLink?(tenantId: string, actorUserId: string): Promise<boolean>;
   inspectCommand(input: SubjectLinkCommandIdentity): Promise<SubjectLinkCommandInspection>;
   completeCommand(
     input: SubjectLinkCommandIdentity & {
       readonly presentedSessionId: string;
       readonly phoneE164: string;
+      readonly expiresAt?: string;
+      readonly providerTenantKey?: string;
       readonly issuer: string;
       readonly subject: string;
       readonly correlationId: string;
@@ -122,7 +125,7 @@ async function inspectWithClient(
   return byChallenge ? { outcome: 'challenge_used' } : { outcome: 'missing' };
 }
 
-async function activeSessionContext(
+export async function activeSessionContext(
   client: PoolClient,
   input: {
     readonly tenantId: string;
