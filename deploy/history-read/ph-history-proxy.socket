@@ -3,7 +3,9 @@ Description=Local LK1 history reader socket
 
 [Socket]
 ListenStream=/run/ph-history/archive.sock
-SocketUser=1001
+# UID 1001 exists only inside API. systemd resolves SocketUser through the host account database.
+SocketUser=root
+ExecStartPost=/usr/bin/chown +1001:0 /run/ph-history/archive.sock
 DirectoryMode=0755
 SocketMode=0600
 Accept=yes
