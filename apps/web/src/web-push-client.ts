@@ -1,5 +1,6 @@
 import type { AuthGateway, WebPushEndpointRegistration } from './auth-gateway.js';
 
+const REGISTRATION_KEY = 'phub.webPush.confirmation';
 const INSTALLATION_STORAGE_KEY = 'phub.webPush.installationId';
 
 export type WebPushBrowserState =
@@ -116,8 +117,30 @@ export function webPushSupported(): boolean {
   );
 }
 
+function matchesServerKey(subscription: PushSubscription, key: Uint8Array): boolean {
+  const current = subscription.options?.applicationServerKey;
+  if (!current || current.byteLength !== key.length) return false;
+  const bytes = new Uint8Array(current);
+  return key.every((value, index) => bytes[index] === value);
+}
+
+// An old browser subscription can outlive the server database. Keep only a digest
+// of the last acknowledged registration, never the address or account identifiers.
+async function confirmation(
+  scope: string,
+  installationId: string,
+  subscription: PushSubscription,
+  publicKey: string,
+): Promise<string> {
+  const data = JSON.stringify([scope, installationId, subscription.endpoint, publicKey]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
 export async function getWebPushBrowserState(
   serviceWorkerUrl: string,
+  scope: string,
+  publicKey?: string,
 ): Promise<WebPushBrowserState> {
   // Checked before `webPushSupported`: a Safari tab on iOS reports no usable PushManager, and calling
   // that "unsupported" would hide the one instruction that makes push work there.
@@ -128,7 +151,17 @@ export async function getWebPushBrowserState(
   serviceWorkerScriptUrl(serviceWorkerUrl);
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration) return 'ready';
-  return (await registration.pushManager.getSubscription()) ? 'subscribed' : 'ready';
+  const subscription = await registration.pushManager.getSubscription();
+  const installationId = localStorage.getItem(INSTALLATION_STORAGE_KEY);
+  if (
+    !subscription ||
+    !publicKey ||
+    !installationId ||
+    !matchesServerKey(subscription, applicationServerKey(publicKey))
+  )
+    return 'ready';
+  const expected = await confirmation(scope, installationId, subscription, publicKey);
+  return localStorage.getItem(REGISTRATION_KEY) === expected ? 'subscribed' : 'ready';
 }
 
 async function activatedRegistration(
@@ -146,6 +179,7 @@ async function activatedRegistration(
 export async function enableWebPush(input: {
   readonly gateway: AuthGateway;
   readonly publicKey: string;
+  readonly scope: string;
   readonly serviceWorkerUrl: string;
   /** Community attribution from the LK1 hand-off; absent for the generic notifications page. */
   readonly source?: string;
@@ -164,19 +198,32 @@ export async function enableWebPush(input: {
   const registration = await activatedRegistration(
     await navigator.serviceWorker.register(scriptUrl.pathname, { scope: '/' }),
   );
-  const existing = await registration.pushManager.getSubscription();
-  const subscription =
-    existing ??
-    (await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: applicationServerKey(input.publicKey),
-    }));
-  await input.gateway.registerWebPushEndpoint(
-    registrationInput(getOrCreateInstallationId(), subscription, {
+  const key = applicationServerKey(input.publicKey);
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription && !matchesServerKey(subscription, key)) {
+    // Validate the replacement before dropping the old subscription. Only an
+    // explicit enable action may rotate or associate a device with an account.
+    await crypto.subtle.importKey('raw', key, { name: 'ECDSA', namedCurve: 'P-256' }, false, [
+      'verify',
+    ]);
+    if (!(await subscription.unsubscribe())) throw new Error('WEB_PUSH_UNSUBSCRIBE_FAILED');
+    subscription = null;
+  }
+  subscription ??= await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: key,
+  });
+  const installationId = getOrCreateInstallationId();
+  const receipt = await confirmation(input.scope, installationId, subscription, input.publicKey);
+  const acknowledged = await input.gateway.registerWebPushEndpoint(
+    registrationInput(installationId, subscription, {
       ...(input.source ? { source: input.source } : {}),
       ...(input.community ? { community: input.community } : {}),
     }),
   );
+  if (acknowledged.status !== 'ACTIVE' || acknowledged.installationId !== installationId)
+    throw new Error('WEB_PUSH_REGISTRATION_FAILED');
+  localStorage.setItem(REGISTRATION_KEY, receipt);
 }
 
 export async function disableWebPush(input: {
@@ -194,6 +241,8 @@ export async function disableWebPush(input: {
     }
   }
   serviceWorkerScriptUrl(input.serviceWorkerUrl);
+  // The server may already have revoked consent even if browser cleanup fails.
+  localStorage.removeItem(REGISTRATION_KEY);
   const registration = await navigator.serviceWorker.getRegistration();
   const subscription = await registration?.pushManager.getSubscription();
   await subscription?.unsubscribe();
