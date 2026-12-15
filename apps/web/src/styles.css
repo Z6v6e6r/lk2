@@ -4459,6 +4459,16 @@
   margin-top: 20px;
 }
 
+.game-history-detail > a {
+  display: flex;
+  min-height: 44px;
+  margin-top: 12px;
+  align-items: center;
+  justify-content: center;
+  color: #6042b3;
+  font-weight: 600;
+}
+
 .game-history-detail .game-score {
   margin-top: 10px;
   flex-wrap: wrap;

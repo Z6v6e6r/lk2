@@ -177,10 +177,10 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   const titleId = useId();
-  const localDetails = item.kind === 'GAME' && !item.route;
-  const title = item.route ? (
-    <a href={item.route}>{item.title}</a>
-  ) : localDetails ? (
+  // A linked local game can still have no score of its own. Open the archived
+  // result first and keep a separate link to the full local game in that case.
+  const localDetails = item.kind === 'GAME' && (!item.route || Boolean(item.result));
+  const title = localDetails ? (
     <button
       type="button"
       aria-haspopup="dialog"
@@ -191,6 +191,8 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
     >
       {item.title}
     </button>
+  ) : item.route ? (
+    <a href={item.route}>{item.title}</a>
   ) : (
     <strong>{item.title}</strong>
   );
@@ -263,6 +265,7 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
               ) : (
                 <p>Счёт пока недоступен.</p>
               )}
+              {item.route ? <a href={item.route}>Перейти к игре в ЛК2</a> : null}
             </>
           ) : null}
         </dialog>

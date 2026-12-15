@@ -187,34 +187,43 @@ describe('ActivityHistoryPanel', () => {
     expect(screen.getByText('6:4')).toBeVisible();
   });
 
-  it('opens the read-only game summary and all its sets without using a booking id as a game id', async () => {
-    const archived: ActivityHistoryItem = {
-      id: 'history-only',
-      kind: 'GAME',
-      status: 'COMPLETED',
-      title: 'Открытая игра',
-      occurredAt: '2026-12-10T06:00:00Z',
-      startsAt: '2026-12-10T06:00:00Z',
-      endsAt: '2026-12-10T07:00:00Z',
-      venue: 'Нагатинская',
-      subtitle: 'Корт 2',
-      result: '6:3, 6:4',
-    };
-    render(
-      <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
-    );
-    const open = await screen.findByRole('button', { name: archived.title });
-    const dialog = document.querySelector('dialog')!;
-    dialog.showModal = () => {
-      dialog.open = true;
-    };
-    fireEvent.click(open);
-    const detail = within(screen.getByRole('dialog', { name: archived.title }));
-    expect(detail.getByText('Корт 2')).toBeVisible();
-    expect(detail.getByText('6:3')).toBeVisible();
-    expect(detail.getByText('6:4')).toBeVisible();
-    expect(screen.queryByRole('link')).toBeNull();
-  });
+  it.each([true, false])(
+    'opens the archived sets and preserves only an available game link (linked=%s)',
+    async (linked) => {
+      const archived: ActivityHistoryItem = {
+        id: 'history-only',
+        ...(linked ? { route: game.deepLink } : {}),
+        kind: 'GAME',
+        status: 'COMPLETED',
+        title: 'Открытая игра',
+        occurredAt: '2026-12-10T06:00:00Z',
+        startsAt: '2026-12-10T06:00:00Z',
+        endsAt: '2026-12-10T07:00:00Z',
+        venue: 'Нагатинская',
+        subtitle: 'Корт 2',
+        result: '6:3, 6:4',
+      };
+      render(
+        <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
+      );
+      const open = await screen.findByRole('button', { name: archived.title });
+      const dialog = document.querySelector('dialog')!;
+      dialog.showModal = () => {
+        dialog.open = true;
+      };
+      fireEvent.click(open);
+      const detail = within(screen.getByRole('dialog', { name: archived.title }));
+      expect(detail.getByText('Корт 2')).toBeVisible();
+      expect(detail.getByText('6:3')).toBeVisible();
+      expect(detail.getByText('6:4')).toBeVisible();
+      if (linked)
+        expect(detail.getByRole('link', { name: 'Перейти к игре в ЛК2' })).toHaveAttribute(
+          'href',
+          game.deepLink,
+        );
+      else expect(screen.queryByRole('link')).toBeNull();
+    },
+  );
 
   it('shows the tournament name without its court and address subtitle', async () => {
     const courtAndAddress = 'Корт №1 · г Москва, ул Нижние Мнёвники, д 12а';
