@@ -8835,7 +8835,6 @@ label {
 
 .fh-hero--v2 .fh-hero-communities .fh-community-track {
   padding: 1px var(--page-padding-x);
-  scroll-padding-inline: var(--page-padding-x);
   gap: var(--communities-gap);
 }
 

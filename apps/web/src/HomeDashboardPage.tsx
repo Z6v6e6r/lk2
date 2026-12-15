@@ -57,6 +57,7 @@ interface HomeDashboardPageProps {
     limit?: number,
   ) => Promise<CommunityMembershipPage>;
   readonly communityPageSize?: number;
+  readonly communitySwitcher?: boolean;
   readonly loadBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
@@ -604,6 +605,38 @@ function mergeCommunities(
   return [...byId.values()];
 }
 
+function HomeCommunityCards({
+  items,
+}: {
+  readonly items: readonly HomeCommunity[];
+}): React.JSX.Element {
+  return (
+    <>
+      <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
+        <span aria-hidden="true">
+          <CommunitySearchIcon />
+        </span>
+      </a>
+      {items.map((community) => (
+        <div
+          className="fh-community-card"
+          key={community.id}
+          role="group"
+          aria-label={`${community.title}${
+            community.unreadChatCount > 0
+              ? `, непрочитанных сообщений: ${community.unreadChatCount}`
+              : ''
+          }`}
+        >
+          <a href={community.route} aria-label={`Открыть сообщество «${community.title}»`}>
+            <CommunityLogo community={community} />
+          </a>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function HomeClubCards({
   locations,
 }: {
@@ -642,14 +675,15 @@ function HomeCommunityCarousel({
   loadPage,
   pageSize,
 }: {
-  readonly locations: HomeBase['locations'];
+  readonly locations: HomeBase['locations'] | undefined;
   readonly initialItems: readonly HomeCommunity[];
   readonly snapshotAvailable: boolean;
   readonly loadPage:
     ((cursor?: string, limit?: number) => Promise<CommunityMembershipPage>) | undefined;
   readonly pageSize: number;
 }): React.JSX.Element {
-  const [showClubs, setShowClubs] = useState(false);
+  const [clubsSelected, setClubsSelected] = useState(false);
+  const showClubs = locations !== undefined && clubsSelected;
   const trackRef = useRef<HTMLDivElement>(null);
   const [directoryItems, setDirectoryItems] = useState<readonly HomeCommunity[] | null>(null);
   const [directoryStatus, setDirectoryStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>(
@@ -754,71 +788,59 @@ function HomeCommunityCarousel({
 
   function selectClubs(selected: boolean): void {
     if (trackRef.current) trackRef.current.scrollLeft = 0;
-    setShowClubs(selected);
+    setClubsSelected(selected);
   }
+
+  const messageClass = locations ? 'fh-directory-message' : 'fh-section-unavailable';
+  const unavailable =
+    !snapshotAvailable && directoryItems === null ? (
+      directoryStatus === 'loading' ? (
+        <p className={messageClass} role="status">
+          Загружаем сообщества…
+        </p>
+      ) : (
+        <p className={messageClass} role="alert">
+          Сообщества временно недоступны.
+        </p>
+      )
+    ) : null;
 
   return (
     <section className="fh-hero-communities" aria-label={showClubs ? 'Клубы' : 'Сообщества'}>
-      <div
-        ref={trackRef}
-        className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
-        role="region"
-        aria-label={showClubs ? 'Клубы на главной' : 'Мои сообщества'}
-        tabIndex={0}
-        onScroll={handleScroll}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={finishMouseDrag}
-        onMouseLeave={finishMouseDrag}
-        onClickCapture={handleClickCapture}
-        onDragStart={(event) => event.preventDefault()}
-      >
-        <div className="fh-directory-switch" data-clubs={showClubs}>
-          <button type="button" aria-pressed={showClubs} onClick={() => selectClubs(true)}>
-            Клубы
-          </button>
-          <button type="button" aria-pressed={!showClubs} onClick={() => selectClubs(false)}>
-            Сообщества
-          </button>
-        </div>
-        {showClubs ? (
-          <HomeClubCards locations={locations} />
-        ) : !snapshotAvailable && directoryItems === null ? (
-          directoryStatus === 'loading' ? (
-            <p className="fh-directory-message" role="status">
-              Загружаем сообщества…
-            </p>
+      {!locations && unavailable ? (
+        unavailable
+      ) : (
+        <div
+          ref={trackRef}
+          className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
+          role="region"
+          aria-label={showClubs ? 'Клубы на главной' : 'Мои сообщества'}
+          tabIndex={0}
+          onScroll={handleScroll}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={finishMouseDrag}
+          onMouseLeave={finishMouseDrag}
+          onClickCapture={handleClickCapture}
+          onDragStart={(event) => event.preventDefault()}
+        >
+          {locations && (
+            <div className="fh-directory-switch" data-clubs={showClubs}>
+              <button type="button" aria-pressed={showClubs} onClick={() => selectClubs(true)}>
+                Клубы
+              </button>
+              <button type="button" aria-pressed={!showClubs} onClick={() => selectClubs(false)}>
+                Сообщества
+              </button>
+            </div>
+          )}
+          {showClubs ? (
+            <HomeClubCards locations={locations} />
           ) : (
-            <p className="fh-directory-message" role="alert">
-              Сообщества временно недоступны.
-            </p>
-          )
-        ) : (
-          <>
-            <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
-              <span aria-hidden="true">
-                <CommunitySearchIcon />
-              </span>
-            </a>
-            {items.map((community) => (
-              <div
-                className="fh-community-card"
-                key={community.id}
-                role="group"
-                aria-label={`${community.title}${
-                  community.unreadChatCount > 0
-                    ? `, непрочитанных сообщений: ${community.unreadChatCount}`
-                    : ''
-                }`}
-              >
-                <a href={community.route} aria-label={`Открыть сообщество «${community.title}»`}>
-                  <CommunityLogo community={community} />
-                </a>
-              </div>
-            ))}
-          </>
-        )}
-      </div>
+            (unavailable ?? <HomeCommunityCards items={items} />)
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -1353,6 +1375,7 @@ export function HomeDashboardPage({
   notificationUnreadCount,
   loadCommunityPage,
   communityPageSize = 10,
+  communitySwitcher = false,
   loadBookingRecommendations = () =>
     Promise.resolve({
       version: '0'.repeat(64),
@@ -1484,7 +1507,7 @@ export function HomeDashboardPage({
     dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
   const heroCommunities = dashboard.capabilities.canViewCommunities ? (
     <HomeCommunityCarousel
-      locations={dashboard.locations}
+      locations={communitySwitcher ? dashboard.locations : undefined}
       initialItems={communities ?? []}
       snapshotAvailable={communities !== null}
       loadPage={loadCommunityPage}

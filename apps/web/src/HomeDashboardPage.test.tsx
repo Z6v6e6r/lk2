@@ -258,6 +258,7 @@ describe('Home club and community switch', () => {
             },
           ],
         }}
+        communitySwitcher
         loadCommunityPage={loadPage}
         tenantName="ПадлхАБ"
         notificationUnreadCount={0}
@@ -305,6 +306,7 @@ describe('Home club and community switch', () => {
           communities: { status: 'UNAVAILABLE' },
           capabilities: { ...homeBase.capabilities, canViewCommunities: true },
         }}
+        communitySwitcher
         loadCommunityPage={loadPage}
         tenantName="ПадлхАБ"
         notificationUnreadCount={0}
