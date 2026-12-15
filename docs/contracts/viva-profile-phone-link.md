@@ -19,7 +19,13 @@ OTP login (ADR 0023) proves the phone but carries no Viva `clientId`, so lk2 has
    phone also returns near matches (pinned from a redacted cabinet HAR, 2026-11-09). The result is
    only a candidate list.
    - 0 rows -> `NOT_FOUND`;
-   - 20 rows (a full page that may be truncated) or more than 5 distinct candidates -> `AMBIGUOUS`.
+   - 20 or more rows or more than 5 distinct candidates require an additional server-side
+     `GET /api/v1/clients?phone=<11 digits>&page=0&size=2`. Require a complete first and last
+     page with exactly one active record, exact phone and an ID present in the search. Read only
+     that card in step 4 and require the same ID, phone and explicit `deleted=false` again.
+     Incomplete pagination, duplicates or disagreement leave the account unlinked.
+     A redacted provider check on 2026-12-15 returned 20 search candidates, a single filtered
+     result with 11 digits and no results with the leading plus.
 4. `GET /api/v1/clients/{id}` for each candidate. The card `id` must equal the candidate. Deleted
    cards are ignored. A card without a `phone` field is an error; an explicit `null` is a non-match.
    Cards are read in parallel. The card `phone` (11 digits, `7…`; a leading `8` and formatting are

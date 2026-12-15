@@ -21,6 +21,7 @@ const TENANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
 
 export interface PhoneSubjectLinkServiceOptions {
   readonly config: AppConfig;
+  readonly purpose?: 'PLAYER_ID';
   readonly repository: PhoneSubjectLinkRepository;
   readonly authRepository: Pick<AuthRepository, 'resolveTenantAuthBinding'>;
   readonly challengeStore: SubjectLinkChallengeStore;
@@ -51,8 +52,15 @@ export class PhoneSubjectLinkService {
     this.now = options.now ?? (() => new Date());
   }
 
+  private get purpose() {
+    return this.options.purpose ?? SUBJECT_LINK_PURPOSE;
+  }
   private enabled(): void {
-    if (!this.options.config.AUTH_PHONE_SUBJECT_LINK_ENABLED) {
+    if (
+      !(this.options.purpose
+        ? this.options.config.PLAYER_IDENTITY_LINK_ENABLED
+        : this.options.config.AUTH_PHONE_SUBJECT_LINK_ENABLED)
+    ) {
       throw new AuthServiceError('AUTH_SUBJECT_LINK_DISABLED');
     }
     if (
@@ -93,13 +101,14 @@ export class PhoneSubjectLinkService {
   }
 
   private commandIdentity(input: {
+    readonly phoneHash?: string;
     readonly actor: PhoneSubjectLinkActor;
     readonly familyId: string;
     readonly challengeId: string;
     readonly idempotencyKey: string;
   }): SubjectLinkCommandIdentity {
     const common = [
-      SUBJECT_LINK_PURPOSE,
+      this.purpose,
       input.actor.tenantId,
       input.actor.userId,
       input.familyId,
@@ -112,7 +121,11 @@ export class PhoneSubjectLinkService {
       audience: input.actor.audience,
       challengeId: input.challengeId,
       commandKeyHash: this.hmac('auth-subject-link-command-key', [...common, input.idempotencyKey]),
-      requestHash: this.hmac('auth-subject-link-request', [...common, input.challengeId]),
+      requestHash: this.hmac('auth-subject-link-request', [
+        ...common,
+        input.challengeId,
+        ...(input.phoneHash ? [input.phoneHash] : []),
+      ]),
     };
   }
 
@@ -143,11 +156,24 @@ export class PhoneSubjectLinkService {
       }),
     ]);
     if (!session) throw new AuthServiceError('AUTH_SESSION_REVOKED');
-    if (!session.phoneE164 || session.phoneE164 !== phoneE164) {
+    if (
+      this.options.purpose
+        ? Boolean(session.phoneE164)
+        : !session.phoneE164 || session.phoneE164 !== phoneE164
+    ) {
       throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
     }
 
+    if (
+      this.options.purpose &&
+      !(await this.options.repository.canStartPlayerLink?.(
+        input.actor.tenantId,
+        input.actor.userId,
+      ))
+    )
+      throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
     const challengeId = this.uuid('auth-subject-link-challenge', [
+      ...(this.options.purpose ? [this.purpose] : []),
       input.actor.tenantId,
       input.actor.userId,
       session.familyId,
@@ -157,6 +183,7 @@ export class PhoneSubjectLinkService {
     const now = this.now();
     if (current) {
       if (
+        current.purpose !== this.purpose ||
         current.tenantId !== input.actor.tenantId ||
         current.actorUserId !== input.actor.userId ||
         current.sessionFamilyId !== session.familyId ||
@@ -177,7 +204,7 @@ export class PhoneSubjectLinkService {
 
     const challenge: SubjectLinkChallenge = {
       id: challengeId,
-      purpose: SUBJECT_LINK_PURPOSE,
+      purpose: this.purpose,
       tenantId: input.actor.tenantId,
       tenantKey: binding.tenantKey,
       actorUserId: input.actor.userId,
@@ -223,6 +250,7 @@ export class PhoneSubjectLinkService {
     readonly actor: PhoneSubjectLinkActor;
     readonly challengeId: string;
     readonly code: string;
+    readonly phone?: string;
     readonly idempotencyKey: string;
     readonly correlationId: string;
   }): Promise<{ readonly status: 'linked' | 'unchanged' }> {
@@ -234,7 +262,10 @@ export class PhoneSubjectLinkService {
       presentedSessionId: input.actor.sessionId,
     });
     if (!session) throw new AuthServiceError('AUTH_SESSION_REVOKED');
+    const candidate = this.options.purpose ? normalizePhoneE164(input.phone ?? '') : undefined;
+    if (this.options.purpose && !candidate) throw new AuthServiceError('AUTH_PHONE_INVALID');
     const command = this.commandIdentity({
+      ...(candidate ? { phoneHash: this.phoneHash(candidate) } : {}),
       actor: input.actor,
       familyId: session.familyId,
       challengeId: input.challengeId,
@@ -245,7 +276,9 @@ export class PhoneSubjectLinkService {
       return { status: receipt.result === 'LINKED' ? 'linked' : 'unchanged' };
     }
     if (receipt.outcome !== 'missing') throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
-    if (!session.phoneE164) throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
+    const phone = candidate ?? session.phoneE164;
+    if (!phone || (this.options.purpose && session.phoneE164))
+      throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
 
     const [binding, challenge] = await Promise.all([
       this.binding(input.actor),
@@ -253,7 +286,7 @@ export class PhoneSubjectLinkService {
     ]);
     if (
       !challenge ||
-      challenge.purpose !== SUBJECT_LINK_PURPOSE ||
+      challenge.purpose !== this.purpose ||
       challenge.tenantId !== input.actor.tenantId ||
       challenge.tenantKey !== input.actor.tenantKey ||
       challenge.actorUserId !== input.actor.userId ||
@@ -271,7 +304,7 @@ export class PhoneSubjectLinkService {
       await this.options.challengeStore.delete(challenge.id);
       throw new AuthServiceError('AUTH_CODE_EXPIRED');
     }
-    if (!sameDigest(challenge.phoneHash, this.phoneHash(session.phoneE164))) {
+    if (!sameDigest(challenge.phoneHash, this.phoneHash(phone))) {
       await this.options.challengeStore.delete(challenge.id);
       throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
     }
@@ -284,14 +317,14 @@ export class PhoneSubjectLinkService {
     let identity: VerifiedExternalIdentity;
     try {
       const verification = await this.options.vivaProvider.verifyPhoneCode({
-        phoneE164: session.phoneE164,
+        phoneE164: phone,
         code: input.code,
         providerTenantKey: challenge.providerTenantKey,
         correlationId: input.correlationId,
       });
       identity = 'identity' in verification ? verification.identity : verification;
       if (
-        normalizePhoneE164(identity.phoneE164 ?? '') !== session.phoneE164 ||
+        normalizePhoneE164(identity.phoneE164 ?? '') !== phone ||
         !identity.issuer ||
         !identity.subject
       ) {
@@ -311,10 +344,15 @@ export class PhoneSubjectLinkService {
       this.mapProviderError(error);
     }
 
+    if (this.options.purpose && Date.parse(challenge.expiresAt) <= this.now().getTime())
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
     const completed = await this.options.repository.completeCommand({
+      ...(this.options.purpose
+        ? { providerTenantKey: challenge.providerTenantKey, expiresAt: challenge.expiresAt }
+        : {}),
       ...command,
       presentedSessionId: input.actor.sessionId,
-      phoneE164: session.phoneE164,
+      phoneE164: phone,
       issuer: identity.issuer,
       subject: identity.subject,
       correlationId: input.correlationId,

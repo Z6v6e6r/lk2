@@ -91,6 +91,14 @@ interface ProfilePageProps {
   readonly onRemoveFriend?: () => void;
   readonly onAcceptFriendRequest?: (requestId: string) => void;
   readonly onDeclineFriendRequest?: (requestId: string) => void;
+  readonly playerLink?: {
+    readonly start: (phone: string) => Promise<{ readonly challengeId: string }>;
+    readonly verify: (input: {
+      challengeId: string;
+      code: string;
+      playerPhone: string;
+    }) => Promise<{ readonly status: 'linked' | 'unchanged' }>;
+  };
   readonly subjectLinkAvailable?: boolean;
   readonly onStartSubjectLink?: (phoneE164: string) => Promise<{ readonly challengeId: string }>;
   readonly onVerifySubjectLink?: (input: {
@@ -1994,6 +2002,106 @@ function PrivacySettingsForm({
   );
 }
 
+function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps['playerLink']> }) {
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [challenge, setChallenge] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+  const digits = phone.replace(/\D/g, '');
+  const number = digits.length === 10 ? '+7' + digits : '+' + digits.replace(/^8/, '7');
+  if (done)
+    return (
+      <p role="status">ID игрока подтверждён. Уровень появится после синхронизации с клубом.</p>
+    );
+  return (
+    <section className="profile-subject-link" aria-label="Подтверждение ID игрока">
+      <p>
+        Если ты уже входил по СМС, подтверди тот же номер. Оба входа будут показывать один уровень
+        падела. Доступ к записям, платежам и сообщениям останется раздельным.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy) return;
+          if (!/^\+7\d{10}$/.test(number)) {
+            setError('Проверь номер телефона.');
+            return;
+          }
+          setBusy(true);
+          setError('');
+          const request = challenge
+            ? link
+                .verify({ challengeId: challenge, code, playerPhone: number })
+                .then(() => setDone(true))
+            : link.start(number).then((result) => setChallenge(result.challengeId));
+          void request
+            .catch(() => {
+              setCode('');
+              setError(
+                challenge
+                  ? 'Не удалось связать ID. Проверь код и номер. Если срок кода истёк, запроси новый.'
+                  : 'Не удалось отправить код. Попробуй позже.',
+              );
+            })
+            .finally(() => setBusy(false));
+        }}
+      >
+        {challenge ? (
+          <label>
+            Код из СМС
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={code}
+              required
+              disabled={busy}
+              pattern="[0-9]{4}"
+              maxLength={4}
+              onChange={(e) => setCode(e.currentTarget.value.replace(/\D/g, ''))}
+            />
+          </label>
+        ) : (
+          <label>
+            Телефон игрока
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              maxLength={24}
+              required
+              disabled={busy}
+              onChange={(e) => setPhone(e.currentTarget.value)}
+            />
+          </label>
+        )}
+        {error ? <p role="alert">{error}</p> : null}
+        <div className="profile-privacy-save-row">
+          {challenge ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setChallenge('');
+                setCode('');
+                setError('');
+              }}
+            >
+              Ввести номер заново
+            </button>
+          ) : null}
+          <button type="submit" disabled={busy}>
+            {busy ? 'Проверяем…' : challenge ? 'Подтвердить ID' : 'Получить код'}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 function SubjectLinkSettings({
   onStart,
   onVerify,
@@ -2145,6 +2253,7 @@ export function ProfilePage({
   onRemoveFriend,
   onAcceptFriendRequest,
   onDeclineFriendRequest,
+  playerLink,
   subjectLinkAvailable = false,
   onStartSubjectLink,
   onVerifySubjectLink,
@@ -2156,7 +2265,7 @@ export function ProfilePage({
   const [qrOpen, setQrOpen] = useState(false);
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const [activeSettings, setActiveSettings] = useState<
-    'preferences' | 'visibility' | 'identity' | null
+    'preferences' | 'visibility' | 'identity' | 'player' | null
   >(null);
   const [activeSport, setActiveSport] = useState<ProfileSport>('PADEL');
   const [choices, setChoices] = useState<ProfileChoiceState>(() => ({
@@ -2497,6 +2606,14 @@ export function ProfilePage({
                   </button>
                 </div>
               ) : null}
+              {!hasLevel && playerLink ? (
+                <div className="profile-level-status">
+                  <span>Есть уровень в профиле по телефону?</span>
+                  <button type="button" onClick={() => setActiveSettings('player')}>
+                    Связать ID игрока
+                  </button>
+                </div>
+              ) : null}
               <a className="profile-history" href="/profile/level-history">
                 <svg
                   width="19"
@@ -2758,7 +2875,9 @@ export function ProfilePage({
                 ? 'Предпочтения'
                 : activeSettings === 'visibility'
                   ? 'Видимость профиля'
-                  : 'Вход в ЦУП'
+                  : activeSettings === 'player'
+                    ? 'ID игрока'
+                    : 'Вход в ЦУП'
             }
             closeLabel="Закрыть настройки"
             onClose={() => setActiveSettings(null)}
@@ -2786,6 +2905,12 @@ export function ProfilePage({
                 {...(privacyNotice !== undefined ? { notice: privacyNotice } : {})}
                 {...(onSavePrivacy ? { onSave: onSavePrivacy } : {})}
               />
+            ) : activeSettings === 'player' ? (
+              playerLink ? (
+                <PlayerLinkForm key={profile.userId} link={playerLink} />
+              ) : (
+                <p role="status">{hasLevel ? 'Уровень обновлён' : 'Проверяем уровень…'}</p>
+              )
             ) : onStartSubjectLink && onVerifySubjectLink ? (
               <SubjectLinkSettings onStart={onStartSubjectLink} onVerify={onVerifySubjectLink} />
             ) : null}

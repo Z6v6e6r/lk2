@@ -75,6 +75,22 @@ suite('subject-link challenge store on disposable CI Redis', () => {
     redis.disconnect();
   });
 
+  it('keeps both player send limits after a successful or discarded challenge', async () => {
+    const first = { ...challenge(), purpose: 'PLAYER_ID' as const };
+    const prefix = 'phub:auth:subject-link:challenge:player:' + first.tenantId;
+    ownedKeys.add(prefix + ':actor:' + first.actorUserId);
+    ownedKeys.add(prefix + ':phone:' + first.phoneHash);
+    expect(await store.put(first, 60, 30)).toBe(true);
+    expect(await store.get(first.id)).toEqual(first);
+    await store.delete(first.id);
+    expect(await store.put({ ...first, id: randomUUID(), actorUserId: randomUUID() }, 60, 30)).toBe(
+      false,
+    );
+    expect(
+      await store.put({ ...first, id: randomUUID(), phoneHash: challenge().phoneHash }, 60, 30),
+    ).toBe(false);
+  });
+
   it('keeps purpose and namespace isolated and stores no canonical phone field', async () => {
     const value = challenge();
     expect(await store.put(value, 60, 30)).toBe(true);

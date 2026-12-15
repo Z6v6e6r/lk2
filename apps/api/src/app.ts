@@ -316,6 +316,7 @@ export interface BuildAppOptions {
   readonly pool?: Pool;
   readonly authService?: AuthService;
   readonly phoneSubjectLinkService?: PhoneSubjectLinkService;
+  readonly playerIdentityService?: PhoneSubjectLinkService;
   readonly cupSupportHandoffIssuer?: CupSupportHandoffIssuer;
   readonly cupReplyReader?: CupReplyReader;
   readonly cupReplyWriter?: CupReplyWriter;
@@ -1152,6 +1153,9 @@ export async function buildApp(options: BuildAppOptions) {
       : remoteEventAvatarMedia);
 
   const userRuntimeCapabilities = {
+    ...(options.config.PLAYER_IDENTITY_LINK_ENABLED && options.playerIdentityService
+      ? { playerIdentityLink: true }
+      : {}),
     phoneSubjectLink:
       options.config.AUTH_PHONE_SUBJECT_LINK_ENABLED && Boolean(options.phoneSubjectLinkService),
     communityDirectory: Boolean(options.communityDirectory),
@@ -1308,6 +1312,7 @@ export async function buildApp(options: BuildAppOptions) {
           }
         : undefined,
       options.phoneSubjectLinkService,
+      options.playerIdentityService,
     );
   }
 

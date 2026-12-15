@@ -25,6 +25,7 @@ function json(body: unknown, status = 200): Response {
 /** Synthetic Viva double: a relevance search plus client cards, shaped after the pinned HAR. */
 function viva(input: {
   readonly search: readonly string[] | (() => Response);
+  readonly filtered?: unknown;
   readonly cards?: Record<string, Card | (() => Response)>;
 }) {
   const calls: string[] = [];
@@ -43,6 +44,7 @@ function viva(input: {
         })),
       );
     }
+    if (target.pathname === '/api/v1/clients') return json(input.filtered ?? { content: [] });
     const id = target.pathname.replace('/api/v1/clients/', '');
     const card = input.cards?.[id];
     if (!card) return json({ error: 'not found' }, 404);
@@ -166,28 +168,70 @@ describe('VivaClientPhoneLookupAdapter', () => {
     });
   });
 
-  it('is AMBIGUOUS when the search page may be truncated', async () => {
-    const ids = Array.from(
-      { length: CLIENT_SEARCH_PAGE_LIMIT },
-      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-    );
-    const double = viva({ search: ids });
+  const fullPage = Array.from(
+    { length: CLIENT_SEARCH_PAGE_LIMIT },
+    (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+  );
+  fullPage[1] = OWNER;
+  const exact = { id: OWNER, phone: '79990001122', deleted: false };
+  const page = {
+    content: [exact],
+    first: true,
+    last: true,
+    number: 0,
+    numberOfElements: 1,
+    size: 2,
+    totalElements: 1,
+    totalPages: 1,
+    empty: false,
+  };
+
+  it.each([6, CLIENT_SEARCH_PAGE_LIMIT])(
+    'verifies a complete phone filter and the owner card for %i candidates',
+    async (count) => {
+      const double = viva({
+        search: fullPage.slice(0, count),
+        filtered: page,
+        cards: { [OWNER]: exact },
+      });
+      await expect(lookup(adapter(double.fetchImplementation))).resolves.toEqual({
+        kind: 'MATCHED',
+        providerClientId: OWNER,
+      });
+      expect(double.calls).toEqual([
+        'GET /api/v2/search/clients?q=79990001122',
+        'GET /api/v1/clients?phone=79990001122&page=0&size=2',
+        `GET /api/v1/clients/${OWNER}`,
+      ]);
+    },
+  );
+
+  it.each([
+    { content: [] },
+    { ...page, last: false },
+    { ...page, totalElements: 2 },
+    { ...page, content: [exact, exact] },
+    { ...page, content: [{ ...exact, deleted: true }] },
+    { ...page, content: [{ ...exact, phone: '79990001123' }] },
+    { ...page, content: [{ ...exact, id: NEAR_A }] },
+    { ...page, content: [{ id: OWNER, phone: exact.phone }] },
+  ])('keeps an inconclusive phone filter ambiguous without reading cards %#', async (filtered) => {
+    const double = viva({ search: fullPage, filtered });
     await expect(lookup(adapter(double.fetchImplementation))).resolves.toEqual({
       kind: 'AMBIGUOUS',
     });
-    expect(double.calls).toHaveLength(1);
+    expect(double.calls).toHaveLength(2);
   });
 
-  it('is AMBIGUOUS above the candidate budget without reading cards', async () => {
-    const ids = Array.from(
-      { length: 6 },
-      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-    );
-    const double = viva({ search: ids });
+  it.each([
+    { ...exact, phone: '79990001123' },
+    { ...exact, deleted: true },
+    { id: OWNER, phone: exact.phone },
+  ])('requires an active, matching card after filtering %#', async (card) => {
+    const double = viva({ search: fullPage, filtered: page, cards: { [OWNER]: card } });
     await expect(lookup(adapter(double.fetchImplementation))).resolves.toEqual({
       kind: 'AMBIGUOUS',
     });
-    expect(double.calls).toHaveLength(1);
   });
 
   it('deduplicates repeated candidates', async () => {
