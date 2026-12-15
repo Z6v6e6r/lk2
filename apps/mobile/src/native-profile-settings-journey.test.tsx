@@ -173,3 +173,78 @@ it('iOS profile history follows the existing self-only link and rejects another 
   await screen.findByRole('alert');
   expect(screen.queryByRole('img', { name: /График/ })).toBeNull();
 });
+
+it.each(['android', 'ios'] as const)(
+  '%s shows only missing profile fields on supported sessions and submits an owner command',
+  async (platform) => {
+    const userId = auth.context.userId;
+    const sessionData = {
+      ...auth,
+      context: {
+        ...auth.context,
+        runtimeCapabilities: { ...auth.context.runtimeCapabilities, profileOnboarding: true },
+      },
+    };
+    const writes: string[] = [];
+    const data = (body?: string) => {
+      if (body) writes.push(body);
+      return {
+        userId,
+        missing: body ? [] : ['city'],
+        city: body ? 'Сочи' : null,
+        displayName: auth.context.displayName,
+        preliminaryLevel: null,
+      };
+    };
+    window.history.replaceState(null, '', '/profile');
+    if (platform === 'android') {
+      const request: AndroidSessionPlugin['request'] = (v) => {
+        const value = v.path.endsWith('/auth/session/refresh')
+          ? sessionData
+          : v.path.endsWith('/profile/onboarding')
+            ? data(v.body)
+            : v.path.endsWith('/profile')
+              ? homeDashboard.profile
+              : { items: [] };
+        return Promise.resolve({
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify(value)).toString('base64'),
+        });
+      };
+      const gateway = createBrowserAuthGateway({
+        baseUrl: config.apiBaseUrl,
+        tenantKey: config.tenantKey,
+        appVersion: 'test',
+        platform: 'android',
+        nativeSessionTransport: true,
+        fetchImplementation: createNativeApiFetch(config, {
+          request,
+          configuration: () => Promise.resolve(config),
+        }),
+      });
+      render(<App gateway={gateway} tenantKey={config.tenantKey} clientPlatform="android" />);
+    } else {
+      const { IOSAuthApp } = await import('./ios/IOSAuthApp.js');
+      const request: IOSSessionPlugin['request'] = (v) =>
+        Promise.resolve(
+          v.operation === 'refresh'
+            ? nativeResult(sessionData)
+            : v.resource === 'onboarding'
+              ? nativeResult(data(v.body))
+              : fixtureReply(v),
+        );
+      const session = syntheticSession(request);
+      await session.restore();
+      render(<IOSAuthApp session={session} />);
+    }
+    const city = await screen.findByRole('combobox', { name: 'Город' });
+    expect(screen.queryByLabelText('Фамилия')).toBeNull();
+    fireEvent.change(city, { target: { value: 'Сочи' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить и продолжить' }));
+    await waitFor(() => expect(writes).toEqual([JSON.stringify({ userId, city: 'Сочи' })]));
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Ваш город и контакты' })).toBeNull(),
+    );
+  },
+);

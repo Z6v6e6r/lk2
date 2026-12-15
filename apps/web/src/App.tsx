@@ -977,7 +977,7 @@ export function App({
     typeof window !== 'undefined' &&
     resolveProtectedRoute(window.location.pathname).kind === 'support';
   const onboarding =
-    auth.session &&
+    auth.session?.context.runtimeCapabilities?.profileOnboarding === true &&
     !checked &&
     !support &&
     !(import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1')
@@ -3160,7 +3160,11 @@ export function App({
       <ProfileOnboarding
         key={checkingSession.context.user.id}
         api={onboarding}
-        session={checkingSession}
+        userId={checkingSession.context.user.id}
+        canLink={
+          clientPlatform === 'web' &&
+          checkingSession.context.runtimeCapabilities?.playerIdentityLink === true
+        }
         gateway={gateway}
         onComplete={completeOnboarding}
         signingOut={auth.busy === 'logout'}

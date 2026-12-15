@@ -1,7 +1,6 @@
-import { publicPlayerName } from '@phub/domain';
 import { randomUUID } from 'node:crypto';
 
-import { profilePhotoDeliveryUrl } from '@phub/domain';
+import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';

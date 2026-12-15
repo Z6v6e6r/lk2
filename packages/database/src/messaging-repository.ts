@@ -1,5 +1,4 @@
-import { publicPlayerName } from '@phub/domain';
-import { profilePhotoDeliveryUrl } from '@phub/domain';
+import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';

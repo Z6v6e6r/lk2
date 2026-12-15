@@ -1,4 +1,3 @@
-import { publicPlayerName } from '@phub/domain';
 import { randomUUID } from 'node:crypto';
 
 // `profile.user_summaries (tenant_id, phone_e164)` is unique since migration 0091: a phone that a
@@ -194,7 +193,7 @@ function mapAuthUser(row: AuthUserRow): AuthUser {
   return {
     id: row.id,
     tenantId: row.tenant_id,
-    displayName: publicPlayerName(row.display_name),
+    displayName: row.display_name,
     ...(row.phone_last_4 ? { phoneLast4: row.phone_last_4 } : {}),
   };
 }
@@ -540,7 +539,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
               [
                 input.tenantId,
                 existing.id,
-                publicPlayerName(input.displayName),
+                input.displayName,
                 input.phoneE164 ?? null,
                 input.email ?? null,
                 input.photoUrl ?? null,
@@ -589,7 +588,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
             [
               input.tenantId,
               user.id,
-              publicPlayerName(input.displayName),
+              input.displayName,
               input.phoneE164 ?? null,
               input.email ?? null,
               input.photoUrl ?? null,

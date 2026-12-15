@@ -1,4 +1,7 @@
-import type { ProfileOnboardingRepository, OnboardingFields } from '@phub/database';
+import type {
+  ProfileOnboardingRepository,
+  OnboardingFields,
+} from '@phub/database/profile-onboarding';
 import { evaluatePadelLevelAssessment, personalNamePart } from '@phub/domain';
 import type { FastifyInstance, FastifyRequest, FastifyReply, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';

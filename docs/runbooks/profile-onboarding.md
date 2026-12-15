@@ -1,6 +1,11 @@
 # LK2 profile completion
 
-The authenticated user API owns onboarding fields locally. After login or session restore,
+The authenticated user API owns onboarding fields locally. Web, Android and iOS
+check the session capability `profileOnboarding`, advertised when the server has
+the repository. This supports client-first rollout against older servers. The API
+always enforces its own command gate independently of any client-provided value.
+The native clients use the fixed owner settings transport for PUT, with a random
+nonce independent of personal data. After login or session restore,
 read `GET /profile/onboarding` in the current tenant. Only the authenticated subject can
 fill missing fields with `PUT /profile/onboarding`. A stale step returns
 `ONBOARDING_CONFLICT`. Read again to recover a lost response. A repeated command returns

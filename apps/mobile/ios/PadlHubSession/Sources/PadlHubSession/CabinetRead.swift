@@ -2,7 +2,7 @@ import Foundation
 
 /// Reviewed first-party reads only. The WebView cannot choose a URL, tenant or HTTP method.
 public enum CabinetResource: String, Sendable {
-  case home, homeBase, profile, preferences, privacy, levelHistory, bookings, history, recommendations
+  case home, homeBase, profile, preferences, privacy, onboarding, levelAssessment, levelHistory, bookings, history, recommendations
   case locations, location, game, publicGames, communities, playerProfile
   case pushConfig, notifications, notificationPreferences
   case conversations, conversationMessages
@@ -45,6 +45,8 @@ public struct CabinetRead: Sendable {
       suffix = "/profiles/\(id)"
     case .preferences: suffix = "/profile/booking-preferences"
     case .privacy: suffix = "/profile/privacy"
+    case .onboarding: suffix = "/profile/onboarding"
+    case .levelAssessment: suffix = "/profile/level-assessment"
     case .levelHistory: suffix = "/profile/level-history"; allowed = ["limit"]
     case .bookings: suffix = "/bookings/upcoming"
     case .history:

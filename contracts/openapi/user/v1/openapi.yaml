@@ -8232,6 +8232,9 @@ components:
           description: Available to the current account when CUP support conversations are enabled.
         phoneSubjectLink: { type: boolean }
         playerIdentityLink: { type: boolean }
+        profileOnboarding:
+          type: boolean
+          description: The server supports mandatory profile completion before client commands.
         communityDirectory: { type: boolean }
         communityReadDetail: { type: boolean }
         communityReadFeed: { type: boolean }

@@ -4,7 +4,7 @@ import {
   type OnboardingUpdate,
   type ProfileOnboarding as Status,
 } from '@phub/api-sdk';
-import type { AuthGateway, AuthenticatedSession } from './auth-gateway.js';
+import type { AuthGateway } from './auth-gateway.js';
 import { PlayerLinkForm } from './ProfilePage.js';
 import logo from './assets/padlhub-logo.svg';
 import './ProfileOnboarding.css';
@@ -12,8 +12,9 @@ import './ProfileOnboarding.css';
 type Field = Status['missing'][number];
 type Props = {
   api: NonNullable<AuthGateway['onboarding']>;
-  gateway: AuthGateway;
-  session: AuthenticatedSession;
+  gateway?: Pick<AuthGateway, 'startIdentitySubjectLink' | 'verifyIdentitySubjectLink'>;
+  userId: string;
+  canLink?: boolean;
   onComplete: (result: Status) => void;
   onLogout: () => void;
   onPhoneLogin: () => void;
@@ -36,13 +37,13 @@ function savedCity(id: string) {
 export function ProfileOnboarding({
   api,
   gateway,
-  session,
+  userId,
+  canLink,
   onComplete,
   onLogout,
   onPhoneLogin,
   signingOut,
 }: Props) {
-  const userId = session.context.user.id;
   const [state, setState] = useState<Status>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -198,7 +199,7 @@ export function ProfileOnboarding({
               Для участия в играх и общения нужен подтверждённый номер. Войдите по СМС с номером
               вашего игрового профиля.
             </p>
-            {session.context.runtimeCapabilities?.playerIdentityLink === true ? (
+            {canLink && gateway ? (
               <PlayerLinkForm
                 link={{
                   start: (phone) => gateway.startIdentitySubjectLink(phone, 'PLAYER_ID'),

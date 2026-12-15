@@ -1,3 +1,4 @@
+import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
 import {
   registerLegacyDiscoveryRoute,
@@ -93,7 +94,6 @@ import type {
   ProfileReachabilityRepository,
   ProfileLevelHistoryRepository,
   ProfilePrivacyRepository,
-  ProfileOnboardingRepository,
   ProfileSummaryRepository,
   CupProjectedProfileLevel,
   PromotionEngagementRepository,
@@ -1164,6 +1164,7 @@ export async function buildApp(options: BuildAppOptions) {
       : remoteEventAvatarMedia);
 
   const userRuntimeCapabilities = {
+    ...(options.profileOnboardingRepository ? { profileOnboarding: true } : {}),
     ...(options.config.PLAYER_IDENTITY_LINK_ENABLED && options.playerIdentityService
       ? { playerIdentityLink: true }
       : {}),

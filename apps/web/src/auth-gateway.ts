@@ -224,6 +224,7 @@ export interface UserContext {
     readonly cupSupport?: boolean;
     readonly phoneSubjectLink: boolean;
     readonly playerIdentityLink?: boolean;
+    readonly profileOnboarding?: boolean;
     readonly communityDirectory: boolean;
     readonly communityReadDetail: boolean;
     readonly communityReadFeed: boolean;
@@ -969,6 +970,9 @@ function normalizeContext(payload: ApiUserContext, tenantKey: string): UserConte
     roles: payload.roles,
     permissions: payload.permissions,
     runtimeCapabilities: {
+      ...(payload.runtimeCapabilities?.profileOnboarding === true
+        ? { profileOnboarding: true }
+        : {}),
       ...(payload.runtimeCapabilities?.cupSupport === true ? { cupSupport: true } : {}),
       phoneSubjectLink: payload.runtimeCapabilities?.phoneSubjectLink === true,
       ...(payload.runtimeCapabilities?.playerIdentityLink === true
@@ -1147,11 +1151,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       }
       const settingsResource =
         options.platform === 'android' && (init?.method ?? 'GET') === 'PUT'
-          ? selfPath === '/profile/privacy'
-            ? 'privacy'
-            : selfPath === '/profile/booking-preferences'
-              ? 'preferences'
-              : null
+          ? selfPath === '/profile/onboarding'
+            ? 'onboarding'
+            : selfPath === '/profile/privacy'
+              ? 'privacy'
+              : selfPath === '/profile/booking-preferences'
+                ? 'preferences'
+                : null
           : null;
       const settingsCustody = settingsResource
         ? profileSettingsRequests.get(settingsResource)
@@ -2656,7 +2662,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     onboarding: {
       getProfileOnboarding: () => client.getProfileOnboarding(),
-      saveProfileOnboarding: (input) => client.saveProfileOnboarding(input),
+      saveProfileOnboarding: (input) =>
+        nativeClient
+          ? nativeProfileSettings('onboarding', input)
+          : client.saveProfileOnboarding(input),
       getOwnLevelAssessment: () => client.getOwnLevelAssessment(),
     },
     getProfilePrivacy() {

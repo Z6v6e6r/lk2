@@ -189,6 +189,7 @@ export interface UserRuntimeCapabilities {
   readonly cupSupport?: boolean;
   readonly phoneSubjectLink: boolean;
   readonly playerIdentityLink?: boolean;
+  readonly profileOnboarding?: boolean;
   readonly communityDirectory: boolean;
   readonly communityReadDetail: boolean;
   readonly communityReadFeed: boolean;

@@ -1933,7 +1933,10 @@ describe('PadlHub web authentication', () => {
     };
     const gateway = createGateway({
       onboarding,
-      restoreSession: vi.fn().mockResolvedValue(session),
+      restoreSession: vi.fn().mockResolvedValue({
+        ...session,
+        context: { ...session.context, runtimeCapabilities: { profileOnboarding: true } },
+      }),
     });
     const user = userEvent.setup();
     render(<App gateway={gateway} tenantKey="padlhub" />);
@@ -1960,14 +1963,12 @@ describe('PadlHub web authentication', () => {
   it('clears the incomplete assessment warning on correction and submits only the selected branch', async () => {
     const userId = session.context.user.id;
     const onboarding = {
-      getProfileOnboarding: vi
-        .fn()
-        .mockResolvedValue({
-          userId,
-          missing: ['level'],
-          city: 'Москва',
-          displayName: 'Анна Петрова',
-        }),
+      getProfileOnboarding: vi.fn().mockResolvedValue({
+        userId,
+        missing: ['level'],
+        city: 'Москва',
+        displayName: 'Анна Петрова',
+      }),
       saveProfileOnboarding: vi
         .fn()
         .mockResolvedValue({ userId, missing: [], city: 'Москва', displayName: 'Анна Петрова' }),
@@ -1993,7 +1994,10 @@ describe('PadlHub web authentication', () => {
     };
     const gateway = createGateway({
       onboarding,
-      restoreSession: vi.fn().mockResolvedValue(session),
+      restoreSession: vi.fn().mockResolvedValue({
+        ...session,
+        context: { ...session.context, runtimeCapabilities: { profileOnboarding: true } },
+      }),
     });
     const user = userEvent.setup();
     render(<App gateway={gateway} tenantKey="padlhub" />);
@@ -2028,7 +2032,10 @@ describe('PadlHub web authentication', () => {
     };
     const gateway = createGateway({
       onboarding,
-      restoreSession: vi.fn().mockResolvedValue(session),
+      restoreSession: vi.fn().mockResolvedValue({
+        ...session,
+        context: { ...session.context, runtimeCapabilities: { profileOnboarding: true } },
+      }),
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось проверить');

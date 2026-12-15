@@ -23,6 +23,9 @@
       "@phub/auth/viva-delegation": ["packages/auth/src/viva-delegation.ts"],
       "@phub/communities": ["packages/communities/src/index.ts"],
       "@phub/config": ["packages/config/src/index.ts"],
+      "@phub/database/profile-onboarding": [
+        "packages/database/src/profile-onboarding-repository.ts"
+      ],
       "@phub/database": ["packages/database/src/index.ts"],
       "@phub/domain": ["packages/domain/src/index.ts"],
       "@phub/games": ["packages/games/src/index.ts"],

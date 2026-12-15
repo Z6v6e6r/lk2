@@ -1,3 +1,4 @@
+import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
   createNodeRedDiscoverySource,
@@ -78,7 +79,6 @@ import {
   createNotificationPreferenceRepository,
   createParticipationCommandRepository,
   createProfilePrivacyRepository,
-  createProfileOnboardingRepository,
   createProfileFriendshipRepository,
   createProfileReachabilityRepository,
   createProfileLevelHistoryRepository,
