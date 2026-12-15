@@ -491,6 +491,71 @@ describe('activity history routes', () => {
     });
   });
 
+  it.each(['AWAITING_SUBMISSION', 'CONFIRMED', 'DISPUTED'])(
+    'selects one game result when a linked archive meets %s',
+    async (resultState) => {
+      const base = repository(state());
+      const gameId = '33333333-3333-4333-8333-333333333333';
+      const current = {
+        id: gameId,
+        displayState: resultState === 'DISPUTED' ? 'RESULT_DISPUTED' : 'COMPLETED',
+        resultSummary: { state: resultState },
+      };
+      const app = await buildApp({
+        config,
+        logger: createLogger('activity-history-test', 'silent'),
+        pool: fakePool(),
+        activityHistoryArchive: ({ items }) =>
+          Promise.resolve(
+            new Map(
+              items.map((item) => [
+                item.id,
+                { result: '6:3, 6:4', status: 'PENDING_REVIEW' as const },
+              ]),
+            ),
+          ),
+        activityHistoryGameCards: () => Promise.resolve(new Map([[gameId, current]])),
+        activityHistoryRepository: {
+          ...base,
+          list: async (input) => {
+            const stored = (await base.list(input)).items[0]!;
+            return {
+              items: [
+                {
+                  ...stored,
+                  id: gameId,
+                  gameId,
+                  kind: 'GAME',
+                  title: 'Открытая игра',
+                  route: `/games/${gameId}`,
+                  details: { occurrenceKey: 'private' },
+                },
+              ],
+            };
+          },
+        },
+      });
+      const response = await app.inject({
+        method: 'GET',
+        url: '/user/api/v1/local-padel/bookings/history?kind=GAME',
+        headers: { authorization: `Bearer ${await token()}` },
+      });
+      await app.close();
+      expect(response.statusCode).toBe(200);
+      const item = response.json<{ items: { game?: unknown; result: string | null }[] }>()
+        .items[0]!;
+      if (resultState === 'AWAITING_SUBMISSION') {
+        expect(item.result).toBe('6:3, 6:4');
+        expect(item.game).toBeUndefined();
+        expect(item).toMatchObject({ gameResultStatus: 'PENDING_REVIEW' });
+      } else {
+        expect(item.result).toBeNull();
+        expect(item.game).toMatchObject(current);
+      }
+      expect(response.body).not.toContain('private');
+    },
+  );
+
   it('keeps the stored game card when the current card read is unavailable', async () => {
     const gameId = '11111111-1111-4111-8111-111111111111';
     const base = repository(state());

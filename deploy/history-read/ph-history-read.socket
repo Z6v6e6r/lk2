@@ -1,0 +1,14 @@
+[Unit]
+Description=Local LK1 history reader socket
+
+[Socket]
+ListenStream=/run/ph-history-read.sock
+SocketUser=root
+SocketGroup=ph-history
+SocketMode=0660
+Accept=yes
+MaxConnections=6
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

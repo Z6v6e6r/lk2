@@ -958,6 +958,14 @@ describe('Timeweb deployment contract', () => {
     expect(() => validateRuntimeEnvironments(input, runtime, target)).toThrow();
   });
 
+  it.each(['true', 'false'])('admits the private history flag only on API (%s)', (value) => {
+    const input = syntheticEnvironments();
+    input.api!.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED = value;
+    expect(() => validateRuntimeEnvironments(input, runtime, target)).not.toThrow();
+    input.worker!.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED = value;
+    expect(() => validateRuntimeEnvironments(input, runtime, target)).toThrow();
+  });
+
   it('rejects unknown enabled flags, duplicate env keys, and empty required values', () => {
     const unknown = syntheticEnvironments();
     unknown.worker!.UNDECLARED_ENABLED = 'true';

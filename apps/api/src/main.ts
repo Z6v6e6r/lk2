@@ -143,6 +143,7 @@ import { createWholeCourtCheckoutRepository, withTenantTransaction } from '@phub
 import { createGameJoinConditionsContextRepository } from '../../../packages/database/src/game-join-conditions-context-repository.js';
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
+import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';
 import { RedisBookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
@@ -150,7 +151,11 @@ import { RedisProfileProviderReadJobStore } from './profile/profile-read-job-sto
 import { RedisEventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import { RedisRealtimeTicketIssuer } from './messaging/realtime-ticket-issuer.js';
 import type { EventCatalogItem } from './bookings/booking-recommendation-routes.js';
-import { getViewerGameCardBatch, listViewerGameCards } from './games/game-card-queries.js';
+import {
+  getViewerGameCardBatch,
+  listViewerGameCards,
+  type ViewerGameCard,
+} from './games/game-card-queries.js';
 import { CupLegacyLkIdentityVerifier } from './games/legacy-lk-identity-verifier.js';
 import { S3GiftCertificateMediaStore } from './gift-certificates/gift-certificate-media-store.js';
 import { createLegacyGiftCertificateSource } from './admin/gift-certificate-legacy-source.js';
@@ -684,16 +689,21 @@ const activityHistoryGameCards = gameReadRepository
       readonly tenantId: string;
       readonly userId: string;
       readonly gameIds: readonly string[];
-    }): Promise<ReadonlyMap<string, unknown>> => {
-      const cards = await getViewerGameCardBatch({
-        repository: gameReadRepository,
-        photoRepository: profileSummaryRepository,
-        tenantId: input.tenantId,
-        viewerUserId: input.userId,
-        gameIds: input.gameIds,
-        now: new Date().toISOString(),
-      });
-      return new Map([...cards].map(([gameId, entry]) => [gameId, entry.card]));
+    }) => {
+      const result = new Map<string, ViewerGameCard>();
+      const now = new Date().toISOString();
+      for (let index = 0; index < input.gameIds.length; index += 50) {
+        const cards = await getViewerGameCardBatch({
+          repository: gameReadRepository,
+          photoRepository: profileSummaryRepository,
+          tenantId: input.tenantId,
+          viewerUserId: input.userId,
+          gameIds: input.gameIds.slice(index, index + 50),
+          now,
+        });
+        for (const [id, entry] of cards) result.set(id, entry.card);
+      }
+      return result;
     }
   : undefined;
 const activityHistoryProjector =
@@ -720,7 +730,26 @@ const activityHistoryProjector =
               },
             }
           : {}),
-        ...(readAllLocalGameHistory ? { readLocalGames: readAllLocalGameHistory } : {}),
+        ...(readAllLocalGameHistory && activityHistoryGameCards
+          ? {
+              readLocalGames: async (input) => {
+                if (!input.gameIds) return readAllLocalGameHistory(input);
+                const cards = await activityHistoryGameCards({ ...input, gameIds: input.gameIds });
+                return [...cards.values()].filter(
+                  (card) =>
+                    card.viewerRelation !== 'NONE' &&
+                    card.viewerRelation !== 'ANONYMOUS' &&
+                    [
+                      'COMPLETED',
+                      'CANCELLED',
+                      'RESULT_REQUIRED',
+                      'RESULT_PENDING',
+                      'RESULT_DISPUTED',
+                    ].includes(card.displayState),
+                );
+              },
+            }
+          : {}),
         ...(tournamentResultSource && bookingScreenMappingRepository?.resolveVivaProfileIds
           ? {
               tournamentResultSource,
@@ -1500,6 +1529,13 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryRepository ? { activityHistoryRepository } : {}),
+  ...(config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
+    ? {
+        activityHistoryArchive: createLk1HistoryReader(pool, () =>
+          logger.warn({ event: 'lk1_history_read_failed' }, 'LK1 history unavailable'),
+        ),
+      }
+    : {}),
   ...(activityHistoryProjector ? { activityHistoryProjector } : {}),
   ...(activityHistoryGameCards ? { activityHistoryGameCards } : {}),
   ...(gameReadRepository ? { gameReadRepository } : {}),

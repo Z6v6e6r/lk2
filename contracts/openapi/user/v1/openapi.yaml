@@ -8703,6 +8703,9 @@ components:
         result:
           type: [string, 'null']
           maxLength: 160
+        gameResultStatus:
+          type: string
+          enum: [CONFIRMED, PENDING_REVIEW]
         tournamentResult:
           $ref: '#/components/schemas/TournamentHistoryResult'
         game:

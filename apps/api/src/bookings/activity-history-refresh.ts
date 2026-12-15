@@ -31,6 +31,7 @@ export interface ActivityHistoryProjectionCoordinatorOptions {
     readonly now: Date;
   }) => Promise<unknown>;
   readonly readLocalGames?: (input: {
+    readonly gameIds?: readonly string[];
     readonly tenantId: string;
     readonly userId: string;
   }) => Promise<
@@ -146,12 +147,21 @@ function safeErrorCode(error: unknown): string {
   return /^[A-Z][A-Z0-9_]{2,127}$/.test(candidate) ? candidate : 'ACTIVITY_HISTORY_REFRESH_FAILED';
 }
 
-function exerciseAssociationId(exerciseRef: string | undefined): string | undefined {
-  if (!exerciseRef) return undefined;
+function exerciseAssociationIds(exerciseRef: string | undefined): string[] {
+  if (!exerciseRef) return [];
   try {
-    return localVivaExerciseAssociationId(exerciseRef);
+    // Imported games use a one-way key. Checkout maps the original exercise UUID.
+    const normalized = exerciseRef.trim().toLowerCase();
+    return [
+      ...new Set([
+        localVivaExerciseAssociationId(normalized),
+        normalized,
+        localVivaExerciseAssociationId(exerciseRef),
+        exerciseRef.trim(),
+      ]),
+    ];
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -366,50 +376,39 @@ export class ActivityHistoryProjectionCoordinator {
         now: fetchedAt,
       });
     }
+    const gameRecords = input.page.records.filter((record) => record.kind === 'GAME');
+    const keys = new Map(
+      gameRecords.map((record) => [record, exerciseAssociationIds(record.sourceRef.exerciseRef)]),
+    );
+    const associations = await this.options.repository.resolveVivaExerciseGameAssociations({
+      tenantId: input.tenantId,
+      associationIds: [...new Set([...keys.values()].flat())],
+    });
+    const matchedIds = new Map<(typeof gameRecords)[number], string>();
+    const ambiguous = new Set<(typeof gameRecords)[number]>();
+    for (const [record, aliases] of keys) {
+      const ids = new Set(
+        associations.filter((row) => aliases.includes(row.associationId)).map((row) => row.gameId),
+      );
+      const [id] = ids;
+      if (ids.size > 1) ambiguous.add(record);
+      if (id && ids.size === 1) matchedIds.set(record, id);
+    }
+    const continuation = input.reason === 'NEXT_PAGE';
+    // On continuation, read only games associated with this page after any backfill.
     const localGames =
-      input.reason !== 'NEXT_PAGE' && this.options.readLocalGames
+      this.options.readLocalGames && (!continuation || matchedIds.size > 0)
         ? await this.options.readLocalGames({
             tenantId: input.tenantId,
             userId: input.userId,
+            ...(continuation ? { gameIds: [...new Set(matchedIds.values())] } : {}),
           })
         : [];
-    const localGameIds = new Set(localGames.map((game) => game.id));
-    const recordAssociationIds = new Map<string, string>();
-    if (localGames.length > 0) {
-      for (const record of input.page.records) {
-        if (record.kind !== 'GAME') continue;
-        const associationId = exerciseAssociationId(record.sourceRef.exerciseRef);
-        if (associationId) recordAssociationIds.set(record.sourceRef.bookingRef, associationId);
-      }
-    }
-    const associatedGames = new Map(
-      (
-        await this.options.repository.resolveVivaExerciseGameAssociations({
-          tenantId: input.tenantId,
-          associationIds: [...recordAssociationIds.values()],
-        })
-      ).map((association) => [association.associationId, association.gameId]),
-    );
+    const viewerGames = new Map(localGames.map((game) => [game.id, game]));
+    const gamesToPersist = continuation
+      ? new Map<string, (typeof localGames)[number]>()
+      : viewerGames;
     for (const record of input.page.records) {
-      const associatedGameId = associatedGames.get(
-        recordAssociationIds.get(record.sourceRef.bookingRef) ?? '',
-      );
-      if (
-        record.kind === 'GAME' &&
-        associatedGameId !== undefined &&
-        localGameIds.has(associatedGameId)
-      ) {
-        const mapping = await this.options.repository.resolveSourceMapping({
-          tenantId: input.tenantId,
-          externalSystem: 'VIVA',
-          entityType: 'booking_history',
-          externalId: record.sourceRef.bookingRef,
-          externalVersion: sourceRevision,
-          syncedAt: fetchedAt.toISOString(),
-        });
-        supersededItemIds.add(mapping.internalId);
-        continue;
-      }
       const mapping = await this.options.repository.resolveSourceMapping({
         tenantId: input.tenantId,
         externalSystem: 'VIVA',
@@ -418,6 +417,16 @@ export class ActivityHistoryProjectionCoordinator {
         externalVersion: sourceRevision,
         syncedAt: fetchedAt.toISOString(),
       });
+      const game = viewerGames.get(matchedIds.get(record) ?? '');
+      if (
+        game &&
+        Math.abs(Date.parse(record.startsAt) - Date.parse(game.startsAt)) <= 5 * 60_000 &&
+        (game.displayState === 'CANCELLED') === (record.status === 'CANCELLED')
+      ) {
+        gamesToPersist.set(game.id, game);
+        supersededItemIds.add(mapping.internalId);
+        continue;
+      }
       const subtitle = [record.venue.room, record.venue.address].filter(Boolean).join(' · ');
       const tournamentResult = record.sourceRef.exerciseRef
         ? tournamentResults.get(record.sourceRef.exerciseRef)
@@ -440,29 +449,36 @@ export class ActivityHistoryProjectionCoordinator {
                 tournamentResult: tournamentResult.details,
               },
             }
-          : { details: subtitle ? { subtitle } : {} }),
+          : {
+              details: {
+                ...(subtitle ? { subtitle } : {}),
+                ...(ambiguous.has(record)
+                  ? { archiveBlocked: true }
+                  : keys.get(record)?.[0]
+                    ? { occurrenceKey: keys.get(record)?.[0] }
+                    : {}),
+              },
+            }),
         sourceRevision,
         syncedAt: fetchedAt.toISOString(),
       });
     }
-    if (input.reason !== 'NEXT_PAGE') {
-      for (const game of localGames) {
-        items.push({
-          id: game.id,
-          kind: 'GAME',
-          status: game.displayState === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
-          occurredAt: game.startsAt,
-          startsAt: game.startsAt,
-          endsAt: game.endsAt,
-          title: game.title,
-          venueName: game.station.name,
-          route: game.deepLink,
-          gameId: game.id,
-          details: { game },
-          sourceRevision: `game:${game.revision}`,
-          syncedAt: fetchedAt.toISOString(),
-        });
-      }
+    for (const game of gamesToPersist.values()) {
+      items.push({
+        id: game.id,
+        kind: 'GAME',
+        status: game.displayState === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+        occurredAt: game.startsAt,
+        startsAt: game.startsAt,
+        endsAt: game.endsAt,
+        title: game.title,
+        venueName: game.station.name,
+        route: game.deepLink,
+        gameId: game.id,
+        details: { game },
+        sourceRevision: `game:${game.revision}`,
+        syncedAt: fetchedAt.toISOString(),
+      });
     }
     await this.options.repository.persistPage({
       tenantId: input.tenantId,

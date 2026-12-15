@@ -1202,6 +1202,31 @@ describe('loadConfig', () => {
     ).toThrow('Staging public legacy roster sync requires GAMES_COMMANDS_ENABLED=false');
   });
 
+  it('gates LK1 archive reads independently of legacy game writes', () => {
+    const env = {
+      ...validEnvironment,
+      APP_ENV: 'local',
+      VIVA_MODE: 'sandbox',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://lk.padlhub.test/oauth/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://lk.padlhub.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      ACTIVITY_HISTORY_ENABLED: 'true',
+      ACTIVITY_HISTORY_SYNC_ENABLED: 'true',
+    };
+    expect(loadConfig(env).ACTIVITY_HISTORY_LK1_RESULTS_ENABLED).toBe(false);
+    const active = { ...env, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: 'true' };
+    expect(loadConfig(active)).toMatchObject({
+      ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,
+      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
+    });
+    for (const delta of [{ ACTIVITY_HISTORY_SYNC_ENABLED: 'false' }]) {
+      expect(() => loadConfig({ ...active, ...delta })).toThrow(
+        'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED',
+      );
+    }
+  });
+
   it('enables activity history game backfill independently from continuous roster sync', () => {
     const configured = loadConfig({
       ...validEnvironment,

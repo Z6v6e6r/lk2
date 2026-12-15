@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest';
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -112,7 +112,8 @@ describe('ActivityHistoryPanel', () => {
       .mockResolvedValueOnce(page([], 'older'))
       .mockResolvedValueOnce(page(items.filter((item) => item.kind === 'GAME')));
     render(<ActivityHistoryPanel active initialKind="GAME" loadHistory={loadHistory} />);
-    expect(await screen.findByLabelText('Счёт по сетам')).toBeVisible();
+    expect(await screen.findByLabelText('Счёт по сетам')).toHaveTextContent('6:4');
+    expect(screen.getByRole('link', { name: game.title })).toHaveAttribute('href', game.deepLink);
     expect(loadHistory).toHaveBeenLastCalledWith({
       kind: 'GAME',
       status: 'COMPLETED',
@@ -180,10 +181,51 @@ describe('ActivityHistoryPanel', () => {
 
     expect(await screen.findByText('Открытая игра')).toBeVisible();
     expect(screen.queryByText(duplicateSubtitle)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).toBeNull();
     expect(screen.getByText('Тестовая станция')).toBeVisible();
     expect(screen.getByText('Результат')).toBeVisible();
     expect(screen.getByText('6:4')).toBeVisible();
   });
+
+  it.each([true, false])(
+    'opens the archived sets and preserves only an available game link (linked=%s)',
+    async (linked) => {
+      const archived: ActivityHistoryItem = {
+        id: 'history-only',
+        ...(linked ? { route: game.deepLink } : {}),
+        kind: 'GAME',
+        status: 'COMPLETED',
+        title: 'Открытая игра',
+        occurredAt: '2026-12-10T06:00:00Z',
+        startsAt: '2026-12-10T06:00:00Z',
+        endsAt: '2026-12-10T07:00:00Z',
+        venue: 'Нагатинская',
+        subtitle: 'Корт 2',
+        result: '6:3, 6:4',
+        gameResultStatus: 'PENDING_REVIEW',
+      };
+      render(
+        <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
+      );
+      const open = await screen.findByRole('button', { name: archived.title });
+      const dialog = document.querySelector('dialog')!;
+      dialog.showModal = () => {
+        dialog.open = true;
+      };
+      fireEvent.click(open);
+      const detail = within(screen.getByRole('dialog', { name: archived.title }));
+      expect(detail.getByText('На подтверждении')).toBeVisible();
+      expect(detail.getByText('Корт 2')).toBeVisible();
+      expect(detail.getByText('6:3')).toBeVisible();
+      expect(detail.getByText('6:4')).toBeVisible();
+      if (linked)
+        expect(detail.getByRole('link', { name: 'Перейти к игре в ЛК2' })).toHaveAttribute(
+          'href',
+          game.deepLink,
+        );
+      else expect(screen.queryByRole('link')).toBeNull();
+    },
+  );
 
   it('shows the tournament name without its court and address subtitle', async () => {
     const courtAndAddress = 'Корт №1 · г Москва, ул Нижние Мнёвники, д 12а';

@@ -1,0 +1,20 @@
+[Unit]
+Description=Read LK1 game scores
+
+[Service]
+WorkingDirectory=/opt/ph-admin-releases/ph-admin-backend-a18e61a1f1bfcdf987c31914efc3b0d8316aef57
+ExecStart=/usr/bin/python3 -I /opt/ph-history/reader.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=6s
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+UMask=0077

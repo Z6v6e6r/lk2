@@ -157,6 +157,7 @@ import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-j
 import type { EventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import {
   registerActivityHistoryRoutes,
+  type ActivityHistoryArchive,
   type ActivityHistoryProjectionService,
   type ActivityHistoryRefreshService,
 } from './bookings/activity-history-routes.js';
@@ -480,6 +481,7 @@ export interface BuildAppOptions {
   readonly upcomingBookingsRepository?: UpcomingBookingsRepository;
   readonly activityHistoryRepository?: ActivityHistoryRepository;
   readonly activityHistoryRefresher?: ActivityHistoryRefreshService;
+  readonly activityHistoryArchive?: ActivityHistoryArchive;
   readonly activityHistoryProjector?: ActivityHistoryProjectionService;
   /**
    * Current viewer game cards for history entries. History rows store the card snapshot taken at
@@ -1894,6 +1896,7 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.bookingScreenReadJobStore
       ? { clientAssistedJobStore: options.bookingScreenReadJobStore }
       : {}),
+    ...(options.activityHistoryArchive ? { readArchive: options.activityHistoryArchive } : {}),
     ...(options.activityHistoryProjector ? { projector: options.activityHistoryProjector } : {}),
     ...(options.activityHistoryGameCards
       ? { viewerGameCards: options.activityHistoryGameCards }
