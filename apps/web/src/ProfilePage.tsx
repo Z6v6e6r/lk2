@@ -866,48 +866,53 @@ function ProfileNotifications({
   );
 }
 
-function ProfileDirectorySheet({
+function ProfileDialog({
   title,
   onClose,
   children,
+  variant = 'settings',
 }: {
   readonly title: string;
   readonly onClose: () => void;
   readonly children: ReactNode;
+  readonly variant?: 'settings' | 'qr';
 }): React.JSX.Element {
   const sheet = useRef<HTMLElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const previous = document.activeElement;
-    close.current?.focus();
+    sheet.current?.querySelector('button')?.focus();
     return () => {
-      if (previous instanceof HTMLElement) previous.focus();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
     };
   }, []);
   return (
     <div
-      className="profile-settings-backdrop"
+      className={variant === 'qr' ? 'profile-qr-backdrop' : 'profile-settings-backdrop'}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
       <section
-        className="profile-settings-sheet profile-v2-directory"
+        className={
+          variant === 'qr' ? 'profile-qr-sheet' : 'profile-settings-sheet profile-v2-directory'
+        }
+        ref={sheet}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        ref={sheet}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault();
+            event.stopPropagation();
             onClose();
+            return;
           }
           if (event.key !== 'Tab') return;
-          const controls = sheet.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), a[href]',
+          const controls = event.currentTarget.querySelectorAll<HTMLElement>(
+            'button:enabled, a[href], input:enabled:not([type="hidden"]), select:enabled, textarea:enabled',
           );
-          const first = controls?.[0];
-          const last = controls?.[controls.length - 1];
+          const first = controls[0],
+            last = controls[controls.length - 1];
           if (event.shiftKey && document.activeElement === first) {
             event.preventDefault();
             last?.focus();
@@ -917,16 +922,34 @@ function ProfileDirectorySheet({
           }
         }}
       >
-        <header className="profile-settings-sheet__toolbar">
-          <button ref={close} type="button" aria-label={`Закрыть: ${title}`} onClick={onClose}>
-            ‹
-          </button>
-          <h2>{title}</h2>
-          <span aria-hidden="true" />
-        </header>
         {children}
       </section>
     </div>
+  );
+}
+
+function ProfileDirectorySheet({
+  title,
+  onClose,
+  children,
+  closeLabel,
+}: {
+  readonly title: string;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+  readonly closeLabel?: string;
+}): React.JSX.Element {
+  return (
+    <ProfileDialog title={title} onClose={onClose}>
+      <header className="profile-settings-sheet__toolbar">
+        <button type="button" aria-label={closeLabel ?? `Закрыть: ${title}`} onClick={onClose}>
+          <img src={backIcon} width={32} height={32} alt="" />
+        </button>
+        <h2>{title}</h2>
+        <span aria-hidden="true" />
+      </header>
+      {children}
+    </ProfileDialog>
   );
 }
 
@@ -1017,7 +1040,11 @@ function ProfileBalanceCard({
 }): React.JSX.Element {
   const [informationOpen, setInformationOpen] = useState(false);
   return (
-    <section className="profile-wallet" aria-labelledby="profile-balance-title">
+    <section
+      className="profile-wallet"
+      data-long-balance={balance && balance.length > 7 ? true : undefined}
+      aria-labelledby="profile-balance-title"
+    >
       <div className="profile-wallet-amount" aria-label="Данные профиля">
         <h2 id="profile-balance-title">
           Баланс
@@ -2202,6 +2229,7 @@ export function ProfilePage({
     if (!isSelf || isIndependentSport) return;
     const openDeepLinkedSettings = (): void => {
       if (window.location.hash === '#booking-preferences-title') {
+        setActiveDirectory(null);
         setActiveSettings('preferences');
       }
     };
@@ -2299,7 +2327,16 @@ export function ProfilePage({
                 <a href="/support" aria-label="Техническая поддержка">
                   <ProfileIcon name="support" />
                 </a>
-              ) : null}
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  aria-label="Техническая поддержка пока недоступна"
+                  title="Поддержка доступна в веб-версии"
+                >
+                  <ProfileIcon name="support" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="поделиться"
@@ -2407,47 +2444,35 @@ export function ProfilePage({
         </section>
 
         {qrOpen ? (
-          <div
-            className="profile-qr-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setQrOpen(false);
-            }}
-          >
-            <section
-              className="profile-qr-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="profile-qr-sheet-title"
-            >
-              <header>
-                <div>
-                  <span>Поделиться профилем</span>
-                  <h2 id="profile-qr-sheet-title">QR-код профиля</h2>
-                </div>
-                <button type="button" aria-label="Закрыть QR-код" onClick={() => setQrOpen(false)}>
-                  ×
-                </button>
-              </header>
-              <p>
-                Наведите камеру телефона — откроется профиль {profile.displayName}. После входа там
-                можно добавить игрока в друзья и написать ему.
-              </p>
-              <ProfileShareQrCode value={profileLink} />
-              <p className="profile-qr-link">{profileLink}</p>
-              <button
-                className="profile-qr-copy"
-                type="button"
-                onClick={() => void copyProfileLink()}
-              >
-                скопировать ссылку
+          <ProfileDialog variant="qr" title="QR-код профиля" onClose={() => setQrOpen(false)}>
+            <header>
+              <div>
+                <span>Поделиться профилем</span>
+                <h2 id="profile-qr-sheet-title">QR-код профиля</h2>
+              </div>
+              <button type="button" aria-label="Закрыть QR-код" onClick={() => setQrOpen(false)}>
+                ×
               </button>
-              {qrNotice ? (
-                <p className="profile-qr-notice" role="status">
-                  {qrNotice}
-                </p>
-              ) : null}
-            </section>
-          </div>
+            </header>
+            <p>
+              Наведите камеру телефона — откроется профиль {profile.displayName}. После входа там
+              можно добавить игрока в друзья и написать ему.
+            </p>
+            <ProfileShareQrCode value={profileLink} />
+            <p className="profile-qr-link">{profileLink}</p>
+            <button
+              className="profile-qr-copy"
+              type="button"
+              onClick={() => void copyProfileLink()}
+            >
+              скопировать ссылку
+            </button>
+            {qrNotice ? (
+              <p className="profile-qr-notice" role="status">
+                {qrNotice}
+              </p>
+            ) : null}
+          </ProfileDialog>
         ) : null}
 
         <div className="profile-content">
@@ -2727,64 +2752,44 @@ export function ProfilePage({
         </div>
 
         {isSelf && activeSettings ? (
-          <div
-            className="profile-settings-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setActiveSettings(null);
-            }}
+          <ProfileDirectorySheet
+            title={
+              activeSettings === 'preferences'
+                ? 'Предпочтения'
+                : activeSettings === 'visibility'
+                  ? 'Видимость профиля'
+                  : 'Вход в ЦУП'
+            }
+            closeLabel="Закрыть настройки"
+            onClose={() => setActiveSettings(null)}
           >
-            <section
-              className="profile-settings-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="profile-settings-sheet-title"
-            >
-              <header className="profile-settings-sheet__toolbar">
-                <button
-                  type="button"
-                  aria-label="Закрыть настройки"
-                  onClick={() => setActiveSettings(null)}
-                >
-                  ‹
-                </button>
-                <h2 id="profile-settings-sheet-title">
-                  {activeSettings === 'preferences'
-                    ? 'Предпочтения'
-                    : activeSettings === 'visibility'
-                      ? 'Видимость профиля'
-                      : 'Вход в ЦУП'}
-                </h2>
-                <span aria-hidden="true" />
-              </header>
-
-              {activeSettings === 'preferences' ? (
-                <BookingPreferencesSettings
-                  key={bookingPreferences?.version ?? 'loading'}
-                  {...(bookingPreferences !== undefined ? { settings: bookingPreferences } : {})}
-                  stations={stationChoices}
-                  busy={bookingPreferencesBusy}
-                  {...(bookingPreferencesError !== undefined
-                    ? { error: bookingPreferencesError }
-                    : {})}
-                  {...(bookingPreferencesNotice !== undefined
-                    ? { notice: bookingPreferencesNotice }
-                    : {})}
-                  {...(onSaveBookingPreferences ? { onSave: onSaveBookingPreferences } : {})}
-                />
-              ) : activeSettings === 'visibility' ? (
-                <PrivacySettings
-                  key={privacySettings?.version ?? 'loading'}
-                  {...(privacySettings !== undefined ? { settings: privacySettings } : {})}
-                  busy={privacyBusy}
-                  {...(privacyError !== undefined ? { error: privacyError } : {})}
-                  {...(privacyNotice !== undefined ? { notice: privacyNotice } : {})}
-                  {...(onSavePrivacy ? { onSave: onSavePrivacy } : {})}
-                />
-              ) : onStartSubjectLink && onVerifySubjectLink ? (
-                <SubjectLinkSettings onStart={onStartSubjectLink} onVerify={onVerifySubjectLink} />
-              ) : null}
-            </section>
-          </div>
+            {activeSettings === 'preferences' ? (
+              <BookingPreferencesSettings
+                key={bookingPreferences?.version ?? 'loading'}
+                {...(bookingPreferences !== undefined ? { settings: bookingPreferences } : {})}
+                stations={stationChoices}
+                busy={bookingPreferencesBusy}
+                {...(bookingPreferencesError !== undefined
+                  ? { error: bookingPreferencesError }
+                  : {})}
+                {...(bookingPreferencesNotice !== undefined
+                  ? { notice: bookingPreferencesNotice }
+                  : {})}
+                {...(onSaveBookingPreferences ? { onSave: onSaveBookingPreferences } : {})}
+              />
+            ) : activeSettings === 'visibility' ? (
+              <PrivacySettings
+                key={privacySettings?.version ?? 'loading'}
+                {...(privacySettings !== undefined ? { settings: privacySettings } : {})}
+                busy={privacyBusy}
+                {...(privacyError !== undefined ? { error: privacyError } : {})}
+                {...(privacyNotice !== undefined ? { notice: privacyNotice } : {})}
+                {...(onSavePrivacy ? { onSave: onSavePrivacy } : {})}
+              />
+            ) : onStartSubjectLink && onVerifySubjectLink ? (
+              <SubjectLinkSettings onStart={onStartSubjectLink} onVerify={onVerifySubjectLink} />
+            ) : null}
+          </ProfileDirectorySheet>
         ) : null}
 
         {openChoice === 'city' ? (

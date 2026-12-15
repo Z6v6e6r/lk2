@@ -69,6 +69,9 @@ describe('iOS cabinet with the real shared screens and one native session', () =
     fireEvent.click(screen.getByRole('link', { name: 'Профиль' }));
     await screen.findByRole('region', { name: 'Показатели игрока' });
     expect(screen.queryByRole('link', { name: 'Техническая поддержка' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: /Техническая поддержка пока недоступна/ }),
+    ).toBeDisabled();
     if (kind === 'Турниры') fireEvent.click(screen.getByRole('button', { name: /^Лиги/ }));
     fireEvent.click(
       screen.getByRole('link', { name: kind === 'Игры' ? /^Игры:/ : /^История турниров/ }),

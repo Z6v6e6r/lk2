@@ -26,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, '', '/');
   window.localStorage.clear();
   Reflect.deleteProperty(window.navigator, 'share');
   Reflect.deleteProperty(window.navigator, 'clipboard');
@@ -322,6 +323,28 @@ describe('ProfilePage', () => {
       expect(opener).toHaveFocus();
     }
   });
+
+  it.each(['Игровые предпочтения', 'Видимость профиля', 'QR-код'])(
+    'moves focus into %s from app settings',
+    (name) => {
+      render(
+        <ProfilePage profile={selfProfile('C')} logoutBusy={false} onLogout={() => undefined} />,
+      );
+      const opener = screen.getByRole('button', { name: 'Настройки приложения' });
+      opener.focus();
+      fireEvent.click(opener);
+      const next = within(screen.getByRole('dialog')).getByRole('button', { name });
+      next.focus();
+      fireEvent.click(next);
+      const sheet = screen.getByRole('dialog');
+      const close = within(sheet).getByRole('button', { name: /^Закрыть/ });
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      fireEvent.keyDown(sheet, { key: 'Escape' });
+      expect(opener).toHaveFocus();
+    },
+  );
 
   it('does not present past tournaments as leagues', () => {
     render(
