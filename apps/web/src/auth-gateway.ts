@@ -1197,7 +1197,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   let vivaProfilePhotoGrant: string | undefined;
   let vivaProfilePhotoCommandIdempotencyKey: string | undefined;
   let vivaProfilePhotoGrantExpiresAt = 0;
-  let vivaStableProfilePhoto: { readonly avatarUrl: string; readonly syncedAt: number } | undefined;
+  let vivaStableProfilePhoto:
+    | { readonly avatarUrl: string; readonly syncedAt: number; readonly confirmedAt: number }
+    | undefined;
   // The provider certifies only the browser transport for its end-user profile API, so the phone that
   // keys the viewer's legacy identity is handed to our API from here. One attempt per principal keeps
   // a repeated profile read from resending it.
@@ -1562,7 +1564,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
               profilePhotoSyncFailureCount = 0;
               profilePhotoSyncFailureSourceUrl = undefined;
             }
-            vivaStableProfilePhoto = { avatarUrl, syncedAt };
+            vivaStableProfilePhoto = { avatarUrl, syncedAt, confirmedAt: Date.now() };
           }
         }
         vivaAccessExpiresAt = Date.parse(access.expiresAt);
@@ -1892,7 +1894,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
           return directVivaRead &&
             vivaStableProfilePhoto &&
             directVivaPhotoObservation.kind !== 'ABSENT' &&
-            (directVivaPhotoObservation.kind === 'PRESENT' || stablePhotoIsFresh)
+            (directVivaPhotoObservation.kind === 'PRESENT' ||
+              stablePhotoIsFresh ||
+              (routingPlan?.directViva?.providerPhotoSync === false &&
+                Date.now() - vivaStableProfilePhoto.confirmedAt < PROFILE_PHOTO_GRANT_REUSE_MS))
             ? { ...candidate, avatarUrl: vivaStableProfilePhoto.avatarUrl }
             : candidate;
         };
@@ -2025,7 +2030,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
             if (generation !== principalGeneration || currentUserId !== userId) {
               throw new Error('AUTH_PRINCIPAL_CHANGED');
             }
-            vivaStableProfilePhoto = { avatarUrl: synchronized.avatarUrl, syncedAt: Date.now() };
+            vivaStableProfilePhoto = {
+              avatarUrl: synchronized.avatarUrl,
+              syncedAt: Date.now(),
+              confirmedAt: Date.now(),
+            };
             profilePhotoSyncRetryAfter = 0;
             profilePhotoSyncFailureCount = 0;
             resolvedProfile = { ...profile, avatarUrl: synchronized.avatarUrl };

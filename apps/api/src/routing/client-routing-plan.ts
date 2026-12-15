@@ -84,7 +84,13 @@ export function buildClientRoutingPlan(input: {
               .map((host) => host.trim().toLowerCase())
               .filter(Boolean),
             ...(input.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB'
-              ? { providerPhotoSync: false, providerPhoneSync: false }
+              ? {
+                  providerPhotoSync:
+                    input.stored.delegationReady &&
+                    input.config.LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED &&
+                    input.config.PROFILE_PHOTO_CLIENT_SYNC_ENABLED,
+                  providerPhoneSync: false,
+                }
               : { providerPhoneSync: input.config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED }),
           },
         }

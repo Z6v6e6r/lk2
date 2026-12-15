@@ -112,68 +112,123 @@ describe('profile photo media route', () => {
     },
   );
 
-  it('normalizes an authenticated client-assisted upload to WebP and returns its stable URL', async () => {
-    const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/${deliveryId}`;
-    const reserveClientAssistedPhoto = vi
-      .fn<NonNullable<ProfileSummaryRepository['reserveClientAssistedPhoto']>>()
-      .mockResolvedValue({ replayed: false });
-    const finalizeClientAssistedPhoto = vi
-      .fn<NonNullable<ProfileSummaryRepository['finalizeClientAssistedPhoto']>>()
-      .mockResolvedValue({ avatarUrl, replayed: false });
-    const stored: Buffer[] = [];
-    const put = vi.fn((input: Parameters<NonNullable<ProfilePhotoMediaStore['put']>>[0]) => {
-      stored.push(input.body);
-      return Promise.resolve();
-    });
-    const store: ProfilePhotoMediaStore = {
-      read: vi.fn(),
-      put,
-    };
-    const app = await buildApp({
-      config,
-      logger: createLogger('profile-photo-media-route-test', 'silent'),
-      pool: fakePool(),
-      profilePhotoMediaRepository: {
-        getPhotoObjectKey: vi.fn(),
-        getPhotoDeliveryIds: vi.fn(),
-        reserveClientAssistedPhoto,
-        finalizeClientAssistedPhoto,
-      },
-      profilePhotoMediaStore: store,
-    });
-    apps.push(app);
-    const png = await sharp({
-      create: { width: 1200, height: 800, channels: 3, background: '#7654d7' },
-    })
-      .png()
-      .toBuffer();
+  const scopedConfig = {
+    ...config,
+    VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB' as const,
+    VIVA_DIRECT_READ_ENABLED: true,
+    LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: true,
+  };
+  const storedPlan = {
+    mode: 'MIXED_END_USER_READS',
+    revision: '2',
+    validForSeconds: 60,
+    directOperations: ['profile.read'],
+    providerTenantKey: 'iSkq6G',
+    delegationReady: true,
+  } as const;
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/user/api/v1/local-padel/profile/photo',
-      headers: {
-        authorization: `Bearer ${await token()}`,
-        'content-type': 'image/png',
-        'idempotency-key': 'profile-photo-client-sync-0001',
-        'x-profile-photo-grant': await profilePhotoGrant(),
-      },
-      payload: png,
-    });
+  it.each(['POST', 'DELETE'] as const)(
+    'rejects %s after delegation loss, a plan change or a non-Web request',
+    async (method) => {
+      const get = vi
+        .fn()
+        .mockResolvedValueOnce({ ...storedPlan, delegationReady: false })
+        .mockResolvedValueOnce({ ...storedPlan, mode: 'PADLHUB_ONLY' })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue(storedPlan);
+      const app = await buildApp({
+        config: scopedConfig,
+        pool: fakePool(),
+        logger: createLogger('photo-scope-test', 'silent'),
+        clientRoutingPlanRepository: { get },
+      });
+      apps.push(app);
+      for (const platform of ['web', 'web', 'web', 'android']) {
+        const response = await app.inject({
+          method,
+          url: '/user/api/v1/local-padel/profile/photo',
+          headers: {
+            authorization: `Bearer ${await token()}`,
+            'idempotency-key': 'profile-photo-client-sync-0001',
+            'x-profile-photo-grant': await profilePhotoGrant(),
+            'x-app-platform': platform,
+          },
+        });
+        expect(response.statusCode).toBe(503);
+        expect(response.body).toContain('PROFILE_PHOTO_SYNC_DISABLED');
+      }
+      expect(get).toHaveBeenCalledWith(tenantId, userId);
+      expect(get).toHaveBeenCalledTimes(3);
+    },
+  );
 
-    expect(response.statusCode).toBe(201);
-    expect(response.json()).toEqual({ avatarUrl, replayed: false });
-    expect(stored).toHaveLength(1);
-    await expect(sharp(stored[0]).metadata()).resolves.toMatchObject({
-      format: 'webp',
-      width: config.PROFILE_PHOTO_MAX_DIMENSION,
-      height: 683,
-    });
-    const saved = finalizeClientAssistedPhoto.mock.calls[0]?.[0];
-    expect(saved?.tenantId).toBe(tenantId);
-    expect(saved?.userId).toBe(userId);
-    expect(saved?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(saved?.grantId).toBe('55555555-5555-4555-8555-555555555555');
-  });
+  it.each([false, true])(
+    'normalizes an authenticated client-assisted upload to WebP and returns its stable URL (scoped %s)',
+    async (scoped) => {
+      const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/${deliveryId}`;
+      const reserveClientAssistedPhoto = vi
+        .fn<NonNullable<ProfileSummaryRepository['reserveClientAssistedPhoto']>>()
+        .mockResolvedValue({ replayed: false });
+      const finalizeClientAssistedPhoto = vi
+        .fn<NonNullable<ProfileSummaryRepository['finalizeClientAssistedPhoto']>>()
+        .mockResolvedValue({ avatarUrl, replayed: false });
+      const stored: Buffer[] = [];
+      const put = vi.fn((input: Parameters<NonNullable<ProfilePhotoMediaStore['put']>>[0]) => {
+        stored.push(input.body);
+        return Promise.resolve();
+      });
+      const store: ProfilePhotoMediaStore = {
+        read: vi.fn(),
+        put,
+      };
+      const app = await buildApp({
+        config: scoped ? scopedConfig : config,
+        clientRoutingPlanRepository: { get: vi.fn().mockResolvedValue(storedPlan) },
+        logger: createLogger('profile-photo-media-route-test', 'silent'),
+        pool: fakePool(),
+        profilePhotoMediaRepository: {
+          getPhotoObjectKey: vi.fn(),
+          getPhotoDeliveryIds: vi.fn(),
+          reserveClientAssistedPhoto,
+          finalizeClientAssistedPhoto,
+        },
+        profilePhotoMediaStore: store,
+      });
+      apps.push(app);
+      const png = await sharp({
+        create: { width: 1200, height: 800, channels: 3, background: '#7654d7' },
+      })
+        .png()
+        .toBuffer();
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/user/api/v1/local-padel/profile/photo',
+        headers: {
+          authorization: `Bearer ${await token()}`,
+          'content-type': 'image/png',
+          'x-app-platform': 'web',
+          'idempotency-key': 'profile-photo-client-sync-0001',
+          'x-profile-photo-grant': await profilePhotoGrant(),
+        },
+        payload: png,
+      });
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toEqual({ avatarUrl, replayed: false });
+      expect(stored).toHaveLength(1);
+      await expect(sharp(stored[0]).metadata()).resolves.toMatchObject({
+        format: 'webp',
+        width: config.PROFILE_PHOTO_MAX_DIMENSION,
+        height: 683,
+      });
+      const saved = finalizeClientAssistedPhoto.mock.calls[0]?.[0];
+      expect(saved?.tenantId).toBe(tenantId);
+      expect(saved?.userId).toBe(userId);
+      expect(saved?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(saved?.grantId).toBe('55555555-5555-4555-8555-555555555555');
+    },
+  );
 
   it('returns an exact reservation replay without writing object storage again', async () => {
     const avatarUrl = `/public/api/v1/media/profile-photos/${tenantId}/${deliveryId}`;

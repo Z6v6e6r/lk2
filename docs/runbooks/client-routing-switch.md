@@ -85,6 +85,31 @@ For the Home booking screens, additionally verify:
 6. known exercise mappings route to `/games/{padlhubUuid}`, while unmapped records use opaque
    snapshot UUIDs;
 
+## Scoped Web profile recovery
+
+For `LOCAL_PADEL_WEB`, the API owner keeps `LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED=false`
+until the storage, worker, grant and deletion checks below pass. Activation requires a separate
+approved production configuration change with both direct reads and client photo sync enabled.
+The retired beta environment requires phone linking and is incompatible with this scope.
+Keep both CUP phone flags off. Only Web with the exact local-padel profile plan and an active
+delegation may upload or remove a photo. An explicit provider null follows the existing removal
+contract. An omitted or malformed field never removes media. To roll back, turn off the scoped
+flag. Both commands recheck the plan even for clients holding an older grant. Keep delivery
+and GC running. Review the extra switch when the scoped rollout ends and remove it with that scope.
+
+For the same signed-in synthetic player, verify a current first-party image, a changed image,
+and an unavailable source. Compare `GET /profile/level?sportCode=PADEL` with the
+[CUP delivery checks](cup-player-level-projection.md). For persistent PENDING verify the
+active tenant's VIVA/viva_profile mapping, receiver and CUP outbox status before any separately
+approved reconciliation. Never substitute history or a self-assessment for an accepted level.
+
+Check the two activity history read and sync flags, then a completed GAME filter under
+`/bookings?scope=history&kind=GAME`. A partial page can continue from its cursor.
+Check the scoped history read job and final projection separately from upcoming bookings.
+For missing game details verify the [legacy import prerequisites](games-legacy-server-migration.md)
+before authorizing any backfill. Profile counts cover up to 50 fresh completed records.
+A plus marks a lower bound. A dash means no reliable count.
+
 ## Client-assisted profile photo rollout
 
 Keep `PROFILE_PHOTO_CLIENT_SYNC_ENABLED=false` and

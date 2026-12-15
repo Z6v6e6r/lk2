@@ -1397,6 +1397,22 @@ describe('loadConfig', () => {
     },
   );
 
+  it('refuses scoped photo sync without the Web scope and both enabling gates', () => {
+    for (const overrides of [
+      {},
+      { VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB', VIVA_DIRECT_READ_ENABLED: 'true' },
+      { VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB', PROFILE_PHOTO_CLIENT_SYNC_ENABLED: 'true' },
+    ]) {
+      expect(() =>
+        loadConfig({
+          ...validEnvironment,
+          LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: 'true',
+          ...overrides,
+        }),
+      ).toThrow('LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED requires');
+    }
+  });
+
   it('keeps browser Viva reads behind both the real provider and OAuth delegation gates', () => {
     expect(() => loadConfig({ ...validEnvironment, VIVA_DIRECT_READ_ENABLED: 'true' })).toThrow(
       'VIVA_DIRECT_READ_ENABLED requires VIVA_MODE=sandbox or production',

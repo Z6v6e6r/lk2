@@ -44,6 +44,7 @@ import {
 } from './browser-auth-context.js';
 import type { HomeSectionEnvelope } from './HomeDashboardPage.js';
 import type {
+  ActivityHistoryPage,
   AuthGateway,
   AuthenticatedSession,
   BookingPreferences,
@@ -724,6 +725,17 @@ const HOME_REFRESH_INTERVAL_MS = 30_000;
 const NOTIFICATIONS_REFRESH_INTERVAL_MS = 15_000;
 const CHATS_REFRESH_INTERVAL_MS = 5_000;
 const CHAT_GAP_PAGE_LIMIT = 20;
+function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): string {
+  const count = new Set(
+    page.items
+      .filter((item) => item.kind === kind && item.status === 'COMPLETED')
+      .map((item) => item.id),
+  ).size;
+  if (page.freshness !== 'FRESH') return '—';
+  if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
+  return count ? `${count}+` : '—';
+}
+
 const CHAT_HISTORY_PAGE_SIZE = 100;
 const HOME_INITIAL_RETRY_DELAYS_MS = [
   400, 1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000,
@@ -1130,7 +1142,7 @@ export function App({
   const [profileLevelHistory, setProfileLevelHistory] = useState<ProfileLevelHistory | null>(null);
   const [profileLevelHistoryError, setProfileLevelHistoryError] = useState<string | null>(null);
   const [upcomingBookings, setUpcomingBookings] = useState<UserUpcomingBookings | null>(null);
-  const [bookingsError, setBookingsError] = useState<string | null>(null);
+  const [bookingsFailed, setBookingsFailed] = useState(false);
   const [conversations, setConversations] = useState<ConversationPage | null>(null);
   const [conversationMessages, setConversationMessages] = useState<readonly ConversationMessage[]>(
     [],
@@ -1273,25 +1285,31 @@ export function App({
           ? 'profile'
           : null
       : null;
-  const webPadelLevelReload = webPadelLevelRoute === 'home' ? homeViewerReloadToken : 0;
+  const [profileLevelReload, setProfileLevelReload] = useState(0);
+  const webPadelLevelReload =
+    webPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
   const [webPadelLevelRead, setWebPadelLevelRead] = useState<{
     readonly gateway: AuthGateway;
     readonly session: AuthenticatedSession;
     readonly route: 'home' | 'profile';
     readonly reload: number;
     readonly level: UserProfile['level'] | null;
+    readonly pending: boolean;
   } | null>(null);
-  const webPadelLevel =
+  const currentLevelRead =
     webPadelLevelRead?.gateway === gateway &&
     webPadelLevelRead.session === session &&
     webPadelLevelRead.route === webPadelLevelRoute &&
     webPadelLevelRead.reload === webPadelLevelReload
-      ? webPadelLevelRead.level
+      ? webPadelLevelRead
       : null;
+  const webPadelLevel = currentLevelRead?.level ?? null;
   useEffect(() => {
     if (!session || !viewerId || !webPadelLevelRoute || !gateway.getOwnPlayerLevel) return;
     let active = true;
-    const publish = (level: UserProfile['level'] | null) => {
+    let retry: number | undefined;
+    const readLevel = gateway.getOwnPlayerLevel.bind(gateway);
+    const publish = (level: UserProfile['level'] | null, pending: boolean) => {
       if (active)
         setWebPadelLevelRead({
           gateway,
@@ -1299,16 +1317,68 @@ export function App({
           route: webPadelLevelRoute,
           reload: webPadelLevelReload,
           level,
+          pending,
         });
     };
-    void gateway.getOwnPlayerLevel('PADEL').then(
-      (result) => publish(confirmedPadelProfileLevel(result, viewerId)),
-      () => publish(null),
-    );
+    const read = async (mayRetry: boolean): Promise<void> => {
+      try {
+        const result = await readLevel('PADEL');
+        if (!active) return;
+        const pending = result.projectionStatus === 'PENDING';
+        publish(confirmedPadelProfileLevel(result, viewerId), pending);
+        if (!pending) return;
+      } catch {
+        if (!active) return;
+        publish(null, false);
+        return;
+      }
+      // Allow one delivery interval for a CUP snapshot arriving after sign-in.
+      if (mayRetry) retry = window.setTimeout(() => void read(false), 5500);
+    };
+    void read(true);
     return () => {
       active = false;
+      window.clearTimeout(retry);
     };
   }, [gateway, session, viewerId, webPadelLevelRoute, webPadelLevelReload]);
+
+  const [profileHistory, setProfileHistory] = useState<{
+    readonly session: AuthenticatedSession;
+    readonly gateway: AuthGateway;
+    readonly games: string;
+    readonly tournaments: string;
+  } | null>(null);
+  const showingOwnProfile =
+    protectedRoute.kind === 'profile' &&
+    state.view === 'home' &&
+    viewerId &&
+    (requestedProfileUserId ?? viewerId) === viewerId &&
+    userProfile?.access.audience === 'SELF' &&
+    userProfile.profile.userId === viewerId;
+  useEffect(() => {
+    if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void gateway.getActivityHistory({ status: 'COMPLETED', limit: 50 }).then(
+        (page) => {
+          if (!active) return;
+          setProfileHistory({
+            session,
+            gateway,
+            games: historyCount(page, 'GAME'),
+            tournaments: historyCount(page, 'TOURNAMENT'),
+          });
+        },
+        () => {
+          if (active) setProfileHistory(null);
+        },
+      );
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [session, gateway, showingOwnProfile, clientPlatform]);
 
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
@@ -1708,11 +1778,11 @@ export function App({
         (bookings) => {
           if (active) {
             setUpcomingBookings(bookings);
-            setBookingsError(null);
+            setBookingsFailed(false);
           }
         },
         () => {
-          if (active) setBookingsError('Не удалось загрузить записи. Проверьте связь и повторите.');
+          if (active) setBookingsFailed(true);
         },
       );
       return () => {
@@ -2390,7 +2460,7 @@ export function App({
           setProfileSubscriptions(null);
           setProfileSubscriptionsUnavailable(false);
           setUpcomingBookings(null);
-          setBookingsError(null);
+          setBookingsFailed(false);
           setConversations(null);
           setConversationMessages([]);
           setHasEarlierChatMessages(false);
@@ -3092,6 +3162,17 @@ export function App({
         <ProfilePage
           subscriptionRenewalAvailable={clientPlatform === 'web'}
           profile={userProfile}
+          {...(showingOwnProfile &&
+          profileHistory?.session === session &&
+          profileHistory?.gateway === gateway
+            ? { historyCounts: profileHistory }
+            : {})}
+          {...(showingOwnProfile && currentLevelRead && !webPadelLevel
+            ? {
+                levelPending: currentLevelRead.pending,
+                onReloadLevel: () => setProfileLevelReload((value) => value + 1),
+              }
+            : {})}
           {...(webPadelLevelRoute === 'profile'
             ? { padelLevel: userProfile.profile.userId === viewerId ? webPadelLevel : null }
             : {})}
@@ -3141,29 +3222,11 @@ export function App({
       );
     }
     if (protectedRoute.kind === 'bookings') {
-      if (!upcomingBookings) {
-        return (
-          <main className="app-shell app-shell-loading" aria-labelledby="bookings-loading-title">
-            <Brand />
-            <section className="loading-card" aria-busy={!bookingsError}>
-              {bookingsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="bookings-loading-title">
-                {bookingsError ? 'Записи недоступны' : 'Загружаем записи'}
-              </h1>
-              {bookingsError ? (
-                <p className="error-message" role="alert">
-                  {bookingsError}
-                </p>
-              ) : (
-                <p role="status">Получаем актуальные данные ПадлхАБ…</p>
-              )}
-            </section>
-          </main>
-        );
-      }
       return (
         <BookingsPage
+          key={`${context.tenant.id}:${context.user.id}`}
           bookings={upcomingBookings}
+          bookingsFailed={bookingsFailed}
           tenantName={context.tenant.name}
           loadHistory={gateway.getActivityHistory}
           loadRecommendations={() => gateway.listBookingRecommendations({ limit: 20 })}

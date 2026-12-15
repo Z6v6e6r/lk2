@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type {
@@ -236,7 +236,6 @@ export function ActivityHistoryPanel({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSequence = useRef(0);
-  const autoLoadedFilter = useRef<string | null>(null);
 
   function query(cursor?: string): ActivityHistoryQuery {
     return {
@@ -247,11 +246,25 @@ export function ActivityHistoryPanel({
     };
   }
 
-  function loadFirstPage(): void {
+  const loadFirstPage = useCallback(() => {
     const requestId = ++requestSequence.current;
     setLoading(true);
     setError(null);
-    void loadHistory(query()).then(
+    const input: ActivityHistoryQuery = { ...(kind === 'ALL' ? {} : { kind }), status, limit: 20 };
+    // A provider page mixes activities. Look one page further for a filtered match.
+    const firstMatches = async () => {
+      const first = await loadHistory(input);
+      if (
+        !input.kind ||
+        first.items.length ||
+        !first.nextCursor ||
+        first.coverage !== 'PARTIAL' ||
+        requestSequence.current !== requestId
+      )
+        return first;
+      return loadHistory({ ...input, cursor: first.nextCursor }).catch(() => first);
+    };
+    void firstMatches().then(
       (nextPage) => {
         if (requestSequence.current !== requestId) return;
         setPage(nextPage);
@@ -263,37 +276,16 @@ export function ActivityHistoryPanel({
         setLoading(false);
       },
     );
-  }
+  }, [kind, status, loadHistory]);
 
   useEffect(() => {
     if (!active) return;
-    const filterKey = `${kind}:${status}`;
-    if (autoLoadedFilter.current === filterKey) return;
-    const timer = window.setTimeout(() => {
-      autoLoadedFilter.current = filterKey;
-      const requestId = ++requestSequence.current;
-      setLoading(true);
-      setError(null);
-      void loadHistory({
-        ...(kind === 'ALL' ? {} : { kind }),
-        status,
-        limit: 20,
-      }).then(
-        (nextPage) => {
-          if (requestSequence.current !== requestId) return;
-          setPage(nextPage);
-          setLoading(false);
-        },
-        () => {
-          if (requestSequence.current !== requestId) return;
-          setError('Не удалось загрузить историю.');
-          setLoading(false);
-        },
-      );
-    }, 0);
-    // A closed overlay keeps its current page and does not refetch on every opening.
-    return () => window.clearTimeout(timer);
-  }, [active, kind, loadHistory, status]);
+    const timer = window.setTimeout(loadFirstPage, 0);
+    return () => {
+      window.clearTimeout(timer);
+      requestSequence.current += 1;
+    };
+  }, [active, loadFirstPage]);
 
   function selectKind(nextKind: ActivityHistoryKind | 'ALL'): void {
     if (nextKind === kind) return;
@@ -381,8 +373,16 @@ export function ActivityHistoryPanel({
       ) : null}
       {!loading && page?.items.length === 0 ? (
         <div className="activity-history-empty" role="status">
-          <strong>История пока пуста</strong>
-          <p>Записи с выбранными фильтрами здесь не найдены.</p>
+          {page.nextCursor ? (
+            <strong>В загруженной части истории таких записей нет</strong>
+          ) : page.freshness === 'STALE' || page.coverage === 'PARTIAL' ? (
+            <strong>История загружена не полностью</strong>
+          ) : (
+            <>
+              <strong>История пока пуста</strong>
+              <p>Записи с выбранными фильтрами здесь не найдены.</p>
+            </>
+          )}
         </div>
       ) : null}
       {page?.items.length ? (

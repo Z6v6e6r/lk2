@@ -1311,7 +1311,9 @@ describe('PadlHub web authentication', () => {
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
     expect(await screen.findByRole('heading', { name: 'Записи' })).toBeVisible();
-    expect(screen.getByRole('alert')).toHaveTextContent('Не удалось загрузить предстоящие записи');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Не удалось загрузить предстоящие записи',
+    );
     expect(screen.queryByText('Пока нет предстоящих записей')).not.toBeInTheDocument();
   });
 
@@ -1613,6 +1615,46 @@ describe('PadlHub web authentication', () => {
     },
   );
 
+  it('refreshes a pending CUP level and counts only completed events for the viewer', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const getOwnPlayerLevel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...cupProjectedLevel,
+        projectionStatus: 'PENDING',
+        currentLevel: null,
+      })
+      .mockResolvedValue(cupProjectedLevel);
+    const getActivityHistory = vi.fn().mockResolvedValue({
+      items: [
+        { kind: 'GAME', id: 'a', status: 'COMPLETED' },
+        { kind: 'GAME', id: 'a', status: 'COMPLETED' },
+        { kind: 'GAME', id: 'b', status: 'CANCELLED' },
+        { kind: 'TRAINING', id: 'c', status: 'COMPLETED' },
+      ],
+      coverage: 'PARTIAL',
+      freshness: 'FRESH',
+      nextCursor: 'more',
+    });
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getOwnPlayerLevel,
+      getActivityHistory,
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
+    expect(await screen.findByRole('link', { name: 'Мои игры: не менее 1' })).toHaveAttribute(
+      'href',
+      '/bookings?scope=history&kind=GAME',
+    );
+    expect(screen.getByRole('link', { name: 'Турниры: число пока недоступно' })).toBeVisible();
+    expect(getActivityHistory).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить уровень' }));
+    expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
+    expect(getOwnPlayerLevel).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Уровень ещё не получен')).toBeNull();
+  });
+
   it('loads the profile route with profile details and active subscriptions', async () => {
     window.history.replaceState({}, '', '/profile');
     const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
@@ -1824,6 +1866,7 @@ describe('PadlHub web authentication', () => {
     expect(gateway.getPlayerProfile).toHaveBeenCalledWith(targetUserId);
     expect(gateway.getProfilePrivacy).not.toHaveBeenCalled();
     expect(gateway.getOwnPlayerLevel).not.toHaveBeenCalled();
+    expect(gateway.getActivityHistory).not.toHaveBeenCalled();
     expect(gateway.getHomeBase).not.toHaveBeenCalled();
     expect(gateway.getProfileFriendship).toHaveBeenCalledWith(targetUserId);
   });
@@ -1958,6 +2001,23 @@ describe('PadlHub web authentication', () => {
     }
   });
 
+  it('opens completed games even if upcoming bookings fail', async () => {
+    window.history.replaceState({}, '', '/bookings?scope=history&kind=GAME');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getUpcomingBookings: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByText('История пока пуста')).toBeVisible();
+    expect(gateway.getActivityHistory).toHaveBeenCalledWith({
+      status: 'COMPLETED',
+      kind: 'GAME',
+      limit: 20,
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Предстоящие' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Не удалось загрузить предстоящие записи');
+  });
+
   it('loads the bookings route as a separate PadlHub aggregate without requesting Home', async () => {
     window.history.replaceState({}, '', '/bookings');
     const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
@@ -1965,7 +2025,7 @@ describe('PadlHub web authentication', () => {
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
     expect(await screen.findByRole('heading', { name: 'Записи' })).toBeVisible();
-    expect(screen.getByText('Американо · уровень C')).toBeVisible();
+    expect(await screen.findByText('Американо · уровень C')).toBeVisible();
     expect(screen.getByText('Подтверждено')).toBeVisible();
     expect(gateway.getUpcomingBookings).toHaveBeenCalledOnce();
     expect(gateway.getHomeBase).not.toHaveBeenCalled();

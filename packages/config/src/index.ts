@@ -859,6 +859,7 @@ const environmentSchema = z.object({
   VIVA_API_KEY: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
+  LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: booleanFromEnvironment,
   VIVA_DIRECT_READ_SCOPE: z.enum(['STANDARD', 'LOCAL_PADEL_WEB']).default('STANDARD'),
   VIVA_AUTH_BASE_URL: z.string().url().default('https://kc.vivacrm.ru'),
   VIVA_END_USER_API_URL: z.string().url().default('https://api.vivacrm.ru/end-user/api'),
@@ -1650,6 +1651,16 @@ export function loadConfig(
   }
   if (parsed.data.APP_ENV === 'production' && !parsed.data.TRUSTED_PROXY_CIDRS.trim()) {
     throw new Error('TRUSTED_PROXY_CIDRS is required in production');
+  }
+  if (
+    parsed.data.LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED &&
+    (parsed.data.VIVA_DIRECT_READ_SCOPE !== 'LOCAL_PADEL_WEB' ||
+      !parsed.data.VIVA_DIRECT_READ_ENABLED ||
+      !parsed.data.PROFILE_PHOTO_CLIENT_SYNC_ENABLED)
+  ) {
+    throw new Error(
+      'LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED requires scoped Web reads and profile photo sync',
+    );
   }
   if (
     parsed.data.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB' &&

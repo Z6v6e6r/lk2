@@ -1736,6 +1736,43 @@ describe('browser auth gateway', () => {
     nowSpy.mockRestore();
   });
 
+  it('shows a current delivery confirmed by the API even if imported long ago and provider sync is disabled', async () => {
+    const plan = profilePhotoRoutingPlan(Date.now(), '2');
+    const avatarUrl = `/public/api/v1/media/profile-photos/${PROFILE_PHOTO_TENANT_ID}/44444444-4444-4444-8444-444444444444`;
+    const fetchImplementation = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(profilePhotoSession()))
+      .mockResolvedValueOnce(
+        Response.json({ ...plan, directViva: { ...plan.directViva, providerPhotoSync: false } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          accessToken: 'fixture',
+          expiresAt: '2099-07-11T12:10:00.000Z',
+          profilePhotoGrant: 'grant',
+          profilePhoto: { avatarUrl, syncedAt: '2026-01-01T00:00:00Z' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(directVivaProfilePhotoResponse('https://media.vivacrm.invalid/profile/anna')),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const gateway = createBrowserAuthGateway({
+      baseUrl: 'https://api.padlhub.test/',
+      tenantKey: 'local-padel',
+      appVersion: 'test',
+      fetchImplementation,
+    });
+    await gateway.restoreSession();
+    await gateway.getRoutingPlan();
+    expect((await gateway.getSelfProfile()).avatarUrl).toBe(`https://api.padlhub.test${avatarUrl}`);
+    expect(
+      fetchImplementation.mock.calls
+        .map(([url]) => requestUrl(url))
+        .some((url) => url.includes('/profile/anna') || url.endsWith('/profile/photo')),
+    ).toBe(false);
+  });
+
   it.each([undefined, null, 'https://media.vivacrm.invalid/profile/anna'])(
     'does not sync a missing or disabled provider photo (%s)',
     async (photo) => {

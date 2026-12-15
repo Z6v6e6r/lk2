@@ -104,7 +104,11 @@ export function registerProfilePhotoMediaRoutes(
     readonly webpQuality: number;
     readonly previousObjectRetentionSeconds: number;
     readonly clientSyncEnabled: boolean;
-    readonly blockLocalPadelSync?: boolean;
+    readonly scopedSyncAllowed?: (
+      tenantId: string,
+      userId: string,
+      tenantKey: string,
+    ) => Promise<boolean>;
     readonly commandHandlers: readonly preHandlerHookHandler[];
     readonly grantIssuer: string;
     readonly grantAudience: string;
@@ -112,6 +116,18 @@ export function registerProfilePhotoMediaRoutes(
   },
 ): void {
   registerImageContentTypeParsers(app, options.maxBytes);
+
+  async function syncAllowed(
+    request: FastifyRequest,
+    tenantId: string,
+    userId: string,
+  ): Promise<boolean> {
+    if (!options.clientSyncEnabled) return false;
+    if (!options.scopedSyncAllowed) return true;
+    if (request.headers['x-app-platform'] !== 'web') return false;
+    const { tenantKey } = request.params as { tenantKey: string };
+    return options.scopedSyncAllowed(tenantId, userId, tenantKey).catch(() => false);
+  }
 
   app.post(
     '/user/api/v1/:tenantKey/profile/photo',
@@ -124,11 +140,7 @@ export function registerProfilePhotoMediaRoutes(
       if (!tenantId || !userId || !sessionId) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
       }
-      if (
-        !options.clientSyncEnabled ||
-        (options.blockLocalPadelSync &&
-          (request.params as { tenantKey: string }).tenantKey === 'local-padel')
-      ) {
+      if (!(await syncAllowed(request, tenantId, userId))) {
         return sendApiError(
           request,
           reply,
@@ -305,11 +317,7 @@ export function registerProfilePhotoMediaRoutes(
       if (!tenantId || !userId || !sessionId) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
       }
-      if (
-        !options.clientSyncEnabled ||
-        (options.blockLocalPadelSync &&
-          (request.params as { tenantKey: string }).tenantKey === 'local-padel')
-      ) {
+      if (!(await syncAllowed(request, tenantId, userId))) {
         return sendApiError(
           request,
           reply,

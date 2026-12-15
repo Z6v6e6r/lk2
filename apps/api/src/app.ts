@@ -2100,7 +2100,23 @@ export async function buildApp(options: BuildAppOptions) {
       options.config.HOME_PROJECTION_MAX_STALE_SECONDS +
       60,
     clientSyncEnabled: options.config.PROFILE_PHOTO_CLIENT_SYNC_ENABLED,
-    blockLocalPadelSync: options.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB',
+    ...(options.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB'
+      ? {
+          scopedSyncAllowed: async (tenantId: string, userId: string, tenantKey: string) => {
+            if (
+              !options.config.LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED ||
+              !clientRoutingPlanRepository ||
+              tenantKey !== 'local-padel'
+            )
+              return false;
+            const stored = await clientRoutingPlanRepository.get(tenantId, userId);
+            return (
+              stored.delegationReady &&
+              canUseDirectViva({ config: options.config, stored, tenantKey, platform: 'web' })
+            );
+          },
+        }
+      : {}),
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
     grantIssuer: options.config.JWT_ISSUER,
     grantAudience: options.config.JWT_AUDIENCE,
