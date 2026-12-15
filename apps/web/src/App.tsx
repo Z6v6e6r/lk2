@@ -1277,6 +1277,7 @@ export function App({
     protectedRoute.kind === 'home-v3';
   const session = state.session;
   const viewerId = session?.context.user.id;
+  const pushScope = JSON.stringify([tenantKey, viewerId]);
   const webPadelLevelRoute =
     clientPlatform === 'web' && state.view === 'home' && viewerId && gateway.getOwnPlayerLevel
       ? isHomeRoute
@@ -2002,13 +2003,17 @@ export function App({
     if (protectedRoute.kind === 'push') {
       const serviceWorkerUrl =
         window.__PHUB_BOOTSTRAP__?.serviceWorkerUrl ?? '/phub-notification-sw.js';
-      void Promise.allSettled([
+      const pushConfig: Promise<WebPushConfiguration> =
         clientPlatform === 'android'
           ? Promise.resolve({ enabled: false })
-          : gateway.getWebPushConfiguration(),
+          : gateway.getWebPushConfiguration();
+      void Promise.allSettled([
+        pushConfig,
         clientPlatform === 'android'
           ? Promise.resolve('unsupported' as const)
-          : getWebPushBrowserState(serviceWorkerUrl),
+          : pushConfig.then((config) =>
+              getWebPushBrowserState(serviceWorkerUrl, pushScope, config.publicKey),
+            ),
       ]).then(([configurationResult, browserStateResult]) => {
         if (!active) return;
         if (configurationResult.status !== 'fulfilled') {
@@ -2087,14 +2092,18 @@ export function App({
         refreshNotifications();
       };
       loadConversations();
-      void Promise.allSettled([
-        gateway.listNotifications(),
+      const pushConfig: Promise<WebPushConfiguration> =
         clientPlatform === 'android'
           ? Promise.resolve({ enabled: false })
-          : gateway.getWebPushConfiguration(),
+          : gateway.getWebPushConfiguration();
+      void Promise.allSettled([
+        gateway.listNotifications(),
+        pushConfig,
         clientPlatform === 'android'
           ? Promise.resolve('unsupported' as const)
-          : getWebPushBrowserState(serviceWorkerUrl),
+          : pushConfig.then((config) =>
+              getWebPushBrowserState(serviceWorkerUrl, pushScope, config.publicKey),
+            ),
         gateway.listProfileFriendRequests(),
         gateway.listProfileFriendRequests(8, 'outgoing'),
         gateway.getNotificationPreferences(),
@@ -2270,6 +2279,7 @@ export function App({
     chatsReloadToken,
     clientPlatform,
     protectedRoute.kind,
+    pushScope,
     realtimeBaseUrl,
     requestedConversationId,
     requestedLocationId,
@@ -2811,6 +2821,7 @@ export function App({
     setNotificationsBusy(true);
     setNotificationsError(null);
     void enableWebPush({
+      scope: pushScope,
       gateway,
       publicKey: webPushConfiguration.publicKey,
       serviceWorkerUrl: window.__PHUB_BOOTSTRAP__?.serviceWorkerUrl ?? '/phub-notification-sw.js',
@@ -3781,6 +3792,7 @@ export function App({
     return (
       <>
         <HomePushPrompt
+          scope={pushScope}
           key={`${context.tenant.id}:${context.user.id}`}
           gateway={gateway}
           clientPlatform={clientPlatform}
