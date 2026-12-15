@@ -104,6 +104,7 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
     await withTenantTransaction(admin, tenantId, async (client) => {
       for (const table of [
         'identity.player_identity_links',
+        'profile.level_history',
         'eligibility.cup_player_level_projections',
         'eligibility.player_sport_levels',
         'eligibility.canonical_levels',
