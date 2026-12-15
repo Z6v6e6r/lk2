@@ -24,3 +24,31 @@ describe('private archive channel', () => {
     await expect(readArchivedGames(input, () => Promise.resolve(payload))).rejects.toThrow();
   });
 });
+
+it('accepts a complete score sheet only for this viewer and otherwise preserves the score', async () => {
+  const { createHash } = await import('node:crypto');
+  const photoKey = createHash('sha256')
+    .update('phub-local-public-clone-v1:player:' + input.viewerId)
+    .digest('hex');
+  const players = [photoKey, ...['a', 'b', 'c'].map((k) => k.repeat(64))].map((key) => ({
+    displayName: 'Анна',
+    photoKey: key,
+    levelValue: 3,
+  }));
+  const card = { kind: 'FRIENDLY', players, slots: [[0, 1, 2, 3]] };
+  const score = { result: '6:4', status: 'CONFIRMED' };
+  const lookup = (sheet: unknown) =>
+    readArchivedGames(input, () =>
+      Promise.resolve(JSON.stringify([{ ...score, card: sheet }])),
+    ).then((map) => map.get('viewer-item'));
+  expect((await lookup(card))?.card?.sets).toEqual([{ teamA: 6, teamB: 4, slots: [0, 1, 2, 3] }]);
+  for (const invalid of [
+    { ...card, slots: [[0, 1, 2, 2]] },
+    { ...card, slots: [] },
+    { ...card, slots: [[0, 1, 2, 4]] },
+    { ...card, players: players.map((p) => ({ ...p, displayName: '@secret' })) },
+    { ...card, players: players.map((p) => ({ ...p, phone: 'private' })) },
+    { ...card, players: [...players.slice(1), { ...players[0], photoKey: 'd'.repeat(64) }] },
+  ])
+    expect(await lookup(invalid)).toEqual(score);
+});

@@ -67,3 +67,11 @@ Local results and disputes take precedence. Pending reviews are labelled separat
 gameResultStatus accompanies the set scores. No external identifier is exposed in the response.
 Unlinked rows open read-only details. A failed lookup emits `lk1_history_read_failed` and suspends
 lookups for 30 seconds while leaving history available.
+
+The optional `gameScorecard` represents four players by their positions within a single score
+sheet. Each ordered set assigns the first two positions to team A and the next two to team B.
+The sheet requires four unique active participants, the published roster and complete pairings.
+When the lineups change, Web uses the same individual breakdown as local games. Unavailable sheets
+keep the compact score. The API returns short names and only local photo delivery URLs resolved
+from unique synced profiles. A missing photo falls back to initials. No profile link or game
+identifier is inferred from a roster slot. The sheet is never persisted in booking projections.

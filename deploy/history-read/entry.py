@@ -17,7 +17,8 @@ def main():
     if len(raw) > 16384:
         return 2
     request = json.loads(raw)
-    if (type(request) is not dict or set(request) != {"viewerId", "slots"}
+    if (type(request) is not dict or (set(request) != {"viewerId", "slots"} and
+            not (set(request) == {"viewerId", "slots", "format"} and request["format"] == "SCORECARD_V1"))
             or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", request["viewerId"])
             or type(request["slots"]) is not list or not 1 <= len(request["slots"]) <= 50
             or any(type(slot) is not dict or set(slot) != {"start", "end", "venue", "key"}
@@ -29,8 +30,8 @@ def main():
         sock.sendall(raw)
         sock.shutdown(socket.SHUT_WR)
         with sock.makefile("rb") as stream:
-            result = stream.read(8193)
-    if not result or len(result) > 8192:
+            result = stream.read(65537)
+    if not result or len(result) > 65536:
         return 3
     sys.stdout.buffer.write(result)
     return 0

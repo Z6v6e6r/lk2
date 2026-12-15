@@ -4,7 +4,10 @@ import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLk1HistoryReader } from './lk1-history.js';
 
-vi.mock('@phub/legacy-games-adapter', () => ({ readArchivedGames: vi.fn() }));
+vi.mock('@phub/legacy-games-adapter', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readArchivedGames: vi.fn(),
+}));
 const mapping = { external_id: '31111111-1111-4111-8111-111111111111', id: 'mapping' };
 const input = {
   tenantId: 'tenant',
@@ -24,7 +27,10 @@ const input = {
 };
 function harness(...responses: unknown[][]) {
   const query = vi.fn((sql: string) =>
-    Promise.resolve({ rows: sql.includes('select p.external_id') ? responses.shift() : [] }),
+    Promise.resolve({
+      rows:
+        sql.includes('select p.external_id') || sql.includes('photo_key') ? responses.shift() : [],
+    }),
   );
   const pool = { connect: () => Promise.resolve({ query, release: vi.fn() }) } as unknown as Pool;
   const onFailure = vi.fn();
@@ -37,7 +43,7 @@ describe('LK1 history viewer binding', () => {
     const { read, query } = harness([mapping], [mapping]);
     const archive = new Map<string, never>();
     vi.mocked(readArchivedGames).mockResolvedValue(archive);
-    expect(await read(input)).toBe(archive);
+    expect(await read(input)).toEqual(archive);
     expect(query).toHaveBeenCalledWith(expect.stringContaining("t.tenant_key='local-padel'"), [
       'tenant',
       'viewer',
@@ -60,9 +66,49 @@ describe('LK1 history viewer binding', () => {
     expect(readArchivedGames).not.toHaveBeenCalled();
   });
   it('discards the archive if the viewer link changes during a read', async () => {
-    const archive = new Map<string, never>();
+    const archive = new Map([['row', { status: 'CONFIRMED' as const, result: '6:4' }]]);
     vi.mocked(readArchivedGames).mockResolvedValue(archive);
-    expect(await harness([mapping], [{ ...mapping, id: 'other' }]).read(input)).not.toBe(archive);
+    expect((await harness([mapping], [{ ...mapping, id: 'other' }]).read(input)).size).toBe(0);
+  });
+  it('resolves tenant photos and strips matching keys before returning a scorecard', async () => {
+    const tenantId = 'a8df730b-6a67-41a5-8772-48bca84f73bc';
+    const delivery = 'e56e59bc-5dc0-4dd4-b121-9e5e00fc52ea';
+    const players = ['Анна', 'Ирина', 'Вера', 'Мария'].map((displayName, i) => ({
+      displayName,
+      photoKey: 'private' + i,
+      levelValue: 3.3,
+    }));
+    vi.mocked(readArchivedGames).mockResolvedValue(
+      new Map([
+        [
+          'row',
+          {
+            result: '1:6',
+            status: 'PENDING_REVIEW',
+            card: { kind: 'RATING', players, sets: [{ teamA: 1, teamB: 6, slots: [0, 1, 2, 3] }] },
+          },
+        ],
+      ]),
+    );
+    const { read, query } = harness(
+      [mapping],
+      [{ photo_key: 'private0', delivery_id: delivery }],
+      [mapping],
+    );
+    const value = (await read({ ...input, tenantId })).get('row');
+    expect(value?.card?.players[0]).toEqual({
+      displayName: 'Анна',
+      level: 'C',
+      levelValue: 3.3,
+      avatarUrl: `/public/api/v1/media/profile-photos/${tenantId}/${delivery}`,
+    });
+    expect(value?.card?.players[1]?.avatarUrl).toBeNull();
+    expect(JSON.stringify(value)).not.toContain('private');
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('p.tenant_id=$1'), [
+      tenantId,
+      players.map((p) => p.photoKey),
+    ]);
+    expect((await harness([mapping], [], []).read(input)).size).toBe(0);
   });
   it('backs off after failure and never logs the driver error', async () => {
     const { read, onFailure } = harness([mapping], [mapping]);

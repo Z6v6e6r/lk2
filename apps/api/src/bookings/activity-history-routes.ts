@@ -14,8 +14,7 @@ import {
 } from '@phub/viva-adapter';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 
-import type { ArchivedGame } from '@phub/legacy-games-adapter';
-import type { createLk1HistoryReader } from './lk1-history.js';
+import type { createLk1HistoryReader, HistoryScore } from './lk1-history.js';
 import type { BookingScreenReadJobStore } from './booking-screen-read-job-store.js';
 import { sendApiError } from '../http-errors.js';
 import {
@@ -244,7 +243,7 @@ function activityItem(
   tenantId: string,
   deliveryIds: ReadonlyMap<string, string>,
   liveGame?: unknown,
-  archive?: ArchivedGame,
+  archive?: HistoryScore,
 ) {
   const game = archive ? undefined : (liveGame ?? item.details.game);
   const tournamentResult =
@@ -266,6 +265,7 @@ function activityItem(
       readStringDetail(item.details, 'result') ??
       (item.kind === 'GAME' ? readGameResultDetail(item.details) : null),
     ...(archive ? { gameResultStatus: archive.status } : {}),
+    ...(archive?.card ? { gameScorecard: archive.card } : {}),
     ...(tournamentResult
       ? {
           tournamentResult: stabilizeTournamentResultProfilePhotos(

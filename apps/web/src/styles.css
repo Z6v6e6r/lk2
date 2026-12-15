@@ -4406,6 +4406,30 @@
   position: relative;
 }
 
+.game-card--archive .game-score {
+  flex-wrap: wrap;
+}
+
+.game-card--archive .game-card__heading > button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.game-card--archive .game-score-summary__scores {
+  flex-wrap: wrap;
+  max-width: 140px;
+}
+
+.game-card--archive .game-history-detail .game-score-summary {
+  margin-top: 12px;
+}
+
 .activity-history-card--game h3 button {
   padding: 0;
   border: 0;

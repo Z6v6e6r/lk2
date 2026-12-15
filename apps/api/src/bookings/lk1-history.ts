@@ -1,5 +1,10 @@
 import { withTenantTransaction, type ActivityHistoryItem } from '@phub/database';
-import { readArchivedGames, type ArchivedGame } from '@phub/legacy-games-adapter';
+import { profilePhotoDeliveryUrl } from '@phub/domain';
+import {
+  numericPlayerGrade,
+  readArchivedGames,
+  type ArchivedGame,
+} from '@phub/legacy-games-adapter';
 import type { Pool } from 'pg';
 
 type Viewer = { readonly tenantId: string; readonly userId: string };
@@ -26,11 +31,80 @@ async function archiveViewer(pool: Pool, viewer: Viewer) {
   });
 }
 
+type ArchiveCard = NonNullable<ArchivedGame['card']>;
+export interface HistoryScore extends Pick<ArchivedGame, 'status' | 'result'> {
+  readonly card?: Pick<ArchiveCard, 'kind' | 'sets'> & {
+    readonly players: readonly {
+      readonly displayName: string;
+      readonly levelValue: number | null;
+      readonly level: ReturnType<typeof numericPlayerGrade> | null;
+      readonly avatarUrl: string | null;
+    }[];
+  };
+}
+
+// Match only active, uniquely synced profiles within this tenant. Neither a source photo URL nor
+// a stable association key is part of the score sheet sent to the browser.
+async function archivePhotos(pool: Pool, tenantId: string, keys: string[]) {
+  return withTenantTransaction(pool, tenantId, async (client) => {
+    const { rows } = await client.query<{ photo_key: string; delivery_id: string }>(
+      `
+     select encode(sha256(convert_to('phub-local-public-clone-v1:player:'||lower(p.external_id),'UTF8')),'hex') as photo_key, s.delivery_id
+     from integration.external_entity_map p
+     join identity.users u on u.tenant_id=p.tenant_id and u.id=p.internal_id and u.status='ACTIVE'
+     join integration.user_profile_photo_sync s on s.tenant_id=p.tenant_id and s.user_id=p.internal_id
+     where p.tenant_id=$1 and p.external_system='VIVA' and p.entity_type='viva_profile'
+       and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
+       and encode(sha256(convert_to('phub-local-public-clone-v1:player:'||lower(p.external_id),'UTF8')),'hex') = any($2::text[])
+       and not exists (select 1 from integration.external_entity_map other
+         where other.tenant_id=p.tenant_id and other.external_system=p.external_system
+           and other.entity_type=p.entity_type and other.id<>p.id
+           and (other.internal_id=p.internal_id or lower(other.external_id)=lower(p.external_id)))`,
+      [tenantId, keys],
+    );
+    return new Map(
+      rows.map((r) => [r.photo_key, profilePhotoDeliveryUrl(tenantId, r.delivery_id)]),
+    );
+  });
+}
+
+async function displayScores(
+  pool: Pool,
+  tenantId: string,
+  games: ReadonlyMap<string, ArchivedGame>,
+): Promise<ReadonlyMap<string, HistoryScore>> {
+  const keys = new Set(
+    [...games.values()].flatMap(
+      (game) => game.card?.players.map((player) => player.photoKey) ?? [],
+    ),
+  );
+  if (!keys.size)
+    return new Map([...games].map(([id, { result, status }]) => [id, { result, status }]));
+  const photos = await archivePhotos(pool, tenantId, [...keys]).catch(
+    () => new Map<string, string>(),
+  );
+  const scores = new Map<string, HistoryScore>();
+  for (const [id, { result, status, card }] of games) {
+    if (!card) {
+      scores.set(id, { result, status });
+      continue;
+    }
+    const players = card.players.map(({ displayName, levelValue, photoKey }) => ({
+      displayName,
+      levelValue,
+      level: levelValue === null ? null : numericPlayerGrade(levelValue),
+      avatarUrl: photos.get(photoKey) ?? null,
+    }));
+    scores.set(id, { result, status, card: { kind: card.kind, players, sets: card.sets } });
+  }
+  return scores;
+}
+
 export function createLk1HistoryReader(pool: Pool, onFailure: () => void) {
   let retryAfter = 0;
   return async (
     input: Viewer & { readonly items: readonly ActivityHistoryItem[] },
-  ): Promise<ReadonlyMap<string, ArchivedGame>> => {
+  ): Promise<ReadonlyMap<string, HistoryScore>> => {
     if (Date.now() < retryAfter) return new Map();
     try {
       const slots = input.items.flatMap((item) => {
@@ -57,8 +131,9 @@ export function createLk1HistoryReader(pool: Pool, onFailure: () => void) {
         viewerId: viewer.external_id,
         slots,
       });
+      const scores = await displayScores(pool, input.tenantId, games);
       const current = await archiveViewer(pool, input);
-      if (current?.id === viewer.id && current.external_id === viewer.external_id) return games;
+      if (current?.id === viewer.id && current.external_id === viewer.external_id) return scores;
     } catch {
       retryAfter = Date.now() + 30_000;
       onFailure();

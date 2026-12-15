@@ -510,7 +510,23 @@ describe('activity history routes', () => {
             new Map(
               items.map((item) => [
                 item.id,
-                { result: '6:3, 6:4', status: 'PENDING_REVIEW' as const },
+                {
+                  result: '6:3, 6:4',
+                  status: 'PENDING_REVIEW' as const,
+                  card: {
+                    kind: 'RATING' as const,
+                    players: ['Анна', 'Мария', 'Ирина', 'Вера'].map((displayName) => ({
+                      displayName,
+                      level: null,
+                      levelValue: null,
+                      avatarUrl: null,
+                    })),
+                    sets: [
+                      { teamA: 6, teamB: 3, slots: [0, 1, 2, 3] },
+                      { teamA: 6, teamB: 4, slots: [0, 1, 2, 3] },
+                    ],
+                  },
+                },
               ]),
             ),
           ),
@@ -547,10 +563,22 @@ describe('activity history routes', () => {
       if (resultState === 'AWAITING_SUBMISSION') {
         expect(item.result).toBe('6:3, 6:4');
         expect(item.game).toBeUndefined();
-        expect(item).toMatchObject({ gameResultStatus: 'PENDING_REVIEW' });
+        expect(item).toMatchObject({
+          gameResultStatus: 'PENDING_REVIEW',
+          gameScorecard: {
+            kind: 'RATING',
+            players: [
+              { displayName: 'Анна' },
+              { displayName: 'Мария' },
+              { displayName: 'Ирина' },
+              { displayName: 'Вера' },
+            ],
+          },
+        });
       } else {
         expect(item.result).toBeNull();
         expect(item.game).toMatchObject(current);
+        expect(item).not.toHaveProperty('gameScorecard');
       }
       expect(response.body).not.toContain('private');
     },

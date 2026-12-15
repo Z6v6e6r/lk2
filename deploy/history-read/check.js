@@ -48,7 +48,7 @@ const slot = {
   key: null,
   venue: createHash('sha256').update('нагатинская').digest('hex'),
 };
-async function run(games, results, slots = [slot]) {
+async function run(games, results, slots = [slot], format) {
   const session = { endSession: async () => {} };
   const client = {
     startSession: (opts) => {
@@ -72,7 +72,7 @@ async function run(games, results, slots = [slot]) {
       };
     },
   };
-  return read(client, { viewerId, slots });
+  return read(client, { viewerId, slots, format });
 }
 test('confirmed participant, unique occurrence and current result', async () => {
   assert.deepEqual(await run([game], [score]), [{ status: 'CONFIRMED', result: '6:3, 6:4' }]);
@@ -131,3 +131,82 @@ for (const [label, games, results] of [
   ['LK2 mirror', [game], [{ ...score, source: 'LK2' }]],
 ])
   test('rejects ' + label, async () => assert.deepEqual(await run(games, results), [null]));
+test('scorecards require four verified players, a public roster and complete ordered pairs; old clients only get sets', async () => {
+  const roster = ['Лена', 'Женя', 'Анна', 'Глеб'].map((name, i) => ({
+    id: viewerId.replace(/^3/, String(i + 3)),
+    memberKey: ['rm_1gfqaau', 'rm_1469nht', 'rm_1z0mjqk', 'rm_1y90k2n'][i],
+    name: name + ' Фамилия',
+    ratingNumeric: 3.1,
+  }));
+  const full = {
+    ...game,
+    settings: { ratingGame: true },
+    participants: roster.map(({ id }) => ({ id, status: 'PAID' })),
+  };
+  const slots = [
+    [0, 3, 2, 1],
+    [0, 2, 1, 3],
+  ];
+  const pairings = slots.map((indices, setIndex) => ({
+    setIndex,
+    teamSlots: indices.map((i) => ({ memberKey: roster[i].memberKey })),
+  }));
+  const row = {
+    ...score,
+    resultRosterSnapshot: { members: roster.map((m) => ({ ...m, memberKey: 'id:' + m.id })) },
+    rosterSnapshot: { members: [...roster].reverse() },
+    effectiveSetPairings: pairings,
+  };
+  const basic = { status: 'CONFIRMED', result: '6:3, 6:4' };
+  assert.deepEqual(await run([full], [row]), [basic]);
+  const lookup = (r, g = full) => run([g], [r], [slot], 'SCORECARD_V1');
+  const [value] = await lookup(row);
+  assert.deepEqual(value.card.slots, slots);
+  const [large] = await lookup({
+    ...row,
+    sets: Array(10).fill({ left: 999, right: 999 }),
+    rosterSnapshot: {
+      members: roster.map((m) => ({
+        ...m,
+        name: '中'.repeat(32),
+        ratingNumeric: 1.2345678901234567e-100,
+      })),
+    },
+    effectiveSetPairings: Array.from({ length: 10 }, (_, setIndex) => ({
+      ...pairings[0],
+      setIndex,
+    })),
+  });
+  assert.equal(large.card.players.length, 4);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(Array(50).fill({ ...large, status: 'PENDING_REVIEW' }))) <=
+      65536,
+  );
+
+  assert.deepEqual(
+    value.card.players.map((p) => p.displayName),
+    ['Лена', 'Женя', 'Анна', 'Глеб'],
+  );
+  assert.equal(value.card.kind, 'RATING');
+  assert.doesNotMatch(JSON.stringify(value), /Фамилия|rm_|11111111-|memberKey/);
+  for (const invalid of [
+    { ...row, effectiveSetPairings: [pairings[0]] },
+    { ...row, effectiveSetPairings: [pairings[0], pairings[0]] },
+    {
+      ...row,
+      effectiveSetPairings: [
+        { setIndex: 0, teamSlots: Array(4).fill(pairings[0].teamSlots[0]) },
+        pairings[1],
+      ],
+    },
+    { ...row, rosterSnapshot: { members: roster.map((m) => ({ ...m, name: '123456789' })) } },
+    { ...row, resultRosterSnapshot: { members: [roster[0], roster[1], roster[1], roster[3]] } },
+  ])
+    assert.deepEqual(await lookup(invalid), [basic]);
+  assert.deepEqual(await lookup(row, { ...full, participants: full.participants.slice(0, 3) }), [
+    basic,
+  ]);
+  assert.deepEqual(await lookup(row, { ...full, participants: full.participants.slice(1) }), [
+    null,
+  ]);
+});

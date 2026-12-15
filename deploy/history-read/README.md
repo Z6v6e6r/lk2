@@ -22,3 +22,18 @@ is trusted to authenticate the requesting viewer and enforce the provider mappin
 5. Apply only the reviewed API switch. Verify history, failure logs, latency, readiness and rollback
    digests. To contain, stop the proxy and reader sockets. Revert API/Web to the prior containers
    and disable sockets on rollback. No data migration or database rollback is involved.
+
+## Score sheets
+
+Deploy the bounded Timeweb proxy first, then the LK1 reader and entry point, then the API and Web.
+The existing unversioned request returns only status and score. Only the explicit `SCORECARD_V1`
+format requests the optional sheet. Both sockets cap responses at 64 KiB. No new key, role, port,
+database query on LK1 or mount is needed. Verify old and new requests, invalid formats, unknown
+viewers and confirmed participation before switching. To roll back, restore the previous API/Web
+first. The updated reader remains compatible with its unversioned requests. Restore the original
+scripts in reverse order after checking file hashes. Do not copy secrets into the backup of code.
+
+The four verified participants are matched to the published result roster and each set by member
+key. Only short names, numeric levels, one-way photo association keys and set positions travel over
+the private channel. The API resolves existing local profile photo deliveries and removes association
+keys before responding. Never log the payload. Missing or ambiguous lineups retain the score only.
