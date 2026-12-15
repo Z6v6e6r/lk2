@@ -26,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, '', '/');
   window.localStorage.clear();
   Reflect.deleteProperty(window.navigator, 'share');
   Reflect.deleteProperty(window.navigator, 'clipboard');
@@ -75,6 +76,7 @@ describe('ProfilePage', () => {
         onLogout={() => undefined}
       />,
     );
+    fireEvent.click(screen.getByRole('button', { name: /^Подписки/ }));
     const card = screen.getByRole('region', { name: 'Подписки и абонементы' });
     expect(within(card).getByRole('img', { name: title })).toHaveAttribute('src', artwork);
     expect(within(card).getByText(/Остаток: 8 · единица не указана/)).toBeVisible();
@@ -106,6 +108,7 @@ describe('ProfilePage', () => {
           onLogout={() => undefined}
         />,
       );
+      fireEvent.click(screen.getByRole('button', { name: /^Подписки/ }));
       const card = screen.getByRole('region', { name: 'Подписки и абонементы' });
       expect(within(card).queryByRole('img')).not.toBeInTheDocument();
       expect(within(card).getByText(title)).toBeVisible();
@@ -131,6 +134,7 @@ describe('ProfilePage', () => {
         ]}
       />,
     );
+    fireEvent.click(screen.getByRole('button', { name: /^Подписки/ }));
     expect(screen.getByText('Остаток не подтверждён · срок не указан')).toBeVisible();
     expect(screen.queryByText(/закончились|посещений/)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Мои абонементы' })).toHaveAttribute(
@@ -152,6 +156,7 @@ describe('ProfilePage', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: /^Подписки/ }));
     const card = screen.getByRole('region', { name: 'Подписки и абонементы' });
     expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(card).queryByRole('status')).not.toBeInTheDocument();
@@ -185,7 +190,7 @@ describe('ProfilePage', () => {
     expect(screen.getByRole('heading', { name: 'Когда и где мне удобно' })).toBeVisible();
   });
 
-  it('shows Back and keeps notifications and support in the v2 settings menu', () => {
+  it('shows support and sharing in the toolbar and the unread count in settings', () => {
     const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => undefined);
 
     render(
@@ -203,15 +208,9 @@ describe('ProfilePage', () => {
 
     expect(toolbar).toHaveClass('profile-toolbar');
     expect(toolbar?.firstElementChild).toBe(backButton);
-    expect(toolbar?.lastElementChild).toHaveClass('profile-v2-toolbar-actions');
     expect(within(toolbar!).getByRole('button', { name: 'поделиться' })).toBeVisible();
-    fireEvent.click(screen.getByLabelText('Настройки профиля'));
-    const notificationsLink = toolbar?.querySelector(
-      'a[aria-label="Уведомления, непрочитанных: 1"]',
-    );
-    expect(notificationsLink?.nextElementSibling).toBe(
-      screen.getByRole('link', { name: 'Техническая поддержка' }),
-    );
+    expect(within(toolbar!).getByRole('button', { name: 'Настройки профиля' })).toBeVisible();
+    const notificationsLink = screen.getByRole('link', { name: 'Уведомления, непрочитанных: 1' });
     expect(screen.getByRole('link', { name: 'Техническая поддержка' })).toHaveAttribute(
       'href',
       '/support',
@@ -234,7 +233,7 @@ describe('ProfilePage', () => {
     expect(backButton).toHaveClass('profile-toolbar__back');
     expect(notificationsLink).toHaveAttribute('href', '/notifications');
     expect(notificationsLink).toHaveClass('is-unread');
-    expect(within(notificationsLink as HTMLElement).getByText('1')).toBeVisible();
+    expect(within(notificationsLink).getByText('1')).toBeVisible();
     expect(screen.getByRole('link', { name: /^История изменения уровня/ })).toHaveAttribute(
       'href',
       '/profile/level-history',
@@ -303,11 +302,71 @@ describe('ProfilePage', () => {
           onLogout={() => undefined}
         />,
       );
+      if (assessmentRequired)
+        expect(screen.getByRole('img', { name: /уровень —, прогресс 0%/ })).toBeVisible();
       expect(screen.getByRole('main')).toHaveAttribute('data-profile-level-theme', 'unrated');
     },
   );
 
-  it('keeps unavailable v2 statistics and sections explicit without invented data', () => {
+  it('opens the application settings sheet from both entry points and keeps QR available', () => {
+    render(
+      <ProfilePage profile={selfProfile('D+')} logoutBusy={false} onLogout={() => undefined} />,
+    );
+    expect(screen.getByRole('heading', { name: 'Профиль игрока' })).toBeVisible();
+    for (const name of ['Настройки профиля', 'Настройки приложения']) {
+      const opener = screen.getByRole('button', { name });
+      opener.focus();
+      fireEvent.click(opener);
+      const sheet = screen.getByRole('dialog', { name: 'Настройки приложения' });
+      expect(within(sheet).getByRole('button', { name: 'QR-код' })).toBeVisible();
+      fireEvent.keyDown(sheet, { key: 'Escape' });
+      expect(opener).toHaveFocus();
+    }
+  });
+
+  it.each(['Игровые предпочтения', 'Видимость профиля', 'QR-код'])(
+    'moves focus into %s from app settings',
+    (name) => {
+      render(
+        <ProfilePage profile={selfProfile('C')} logoutBusy={false} onLogout={() => undefined} />,
+      );
+      const opener = screen.getByRole('button', { name: 'Настройки приложения' });
+      opener.focus();
+      fireEvent.click(opener);
+      const next = within(screen.getByRole('dialog')).getByRole('button', { name });
+      next.focus();
+      fireEvent.click(next);
+      const sheet = screen.getByRole('dialog');
+      const close = within(sheet).getByRole('button', { name: /^Закрыть/ });
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      fireEvent.keyDown(sheet, { key: 'Escape' });
+      expect(opener).toHaveFocus();
+    },
+  );
+
+  it('does not present past tournaments as leagues', () => {
+    render(
+      <ProfilePage
+        profile={selfProfile('D+')}
+        historyCounts={{ games: '5+', tournaments: '3' }}
+        logoutBusy={false}
+        onLogout={() => undefined}
+      />,
+    );
+    const leagues = screen.getByRole('button', { name: /^Лиги/ });
+    expect(leagues).toHaveTextContent('—');
+    fireEvent.click(leagues);
+    const sheet = screen.getByRole('dialog', { name: 'Лиги' });
+    expect(within(sheet).getByRole('link', { name: /История турниров/ })).toHaveAttribute(
+      'href',
+      '/bookings?scope=history&kind=TOURNAMENT',
+    );
+    expect(within(sheet).getByText('Сыграно: 3')).toBeVisible();
+  });
+
+  it('keeps unavailable statistics and sections explicit without invented data', () => {
     render(
       <ProfilePage profile={selfProfile('D+')} logoutBusy={false} onLogout={() => undefined} />,
     );
@@ -324,16 +383,14 @@ describe('ProfilePage', () => {
     expect(
       screen.queryByRole('navigation', { name: 'Быстрые переходы профиля' }),
     ).not.toBeInTheDocument();
-    expect(within(metrics).getByRole('link', { name: /Турниры/ })).toHaveAttribute(
-      'href',
-      '/bookings?scope=history&kind=TOURNAMENT',
-    );
-    expect(within(metrics).getByRole('link', { name: /Мои игры/ })).toHaveAttribute(
+    expect(within(metrics).getByRole('button', { name: /Лиги/ })).toBeVisible();
+    expect(within(metrics).getByRole('link', { name: /Игры/ })).toHaveAttribute(
       'href',
       '/bookings?scope=history&kind=GAME',
     );
     expect(screen.getByRole('button', { name: 'О себе — пока недоступно' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Достижения — пока недоступно' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /^Подписки/ }));
     expect(screen.getByRole('link', { name: 'Мои абонементы' })).toHaveAttribute(
       'href',
       '/subscriptions',
@@ -514,6 +571,7 @@ describe('ProfilePage', () => {
     expect(screen.getByRole('button', { name: 'Вид спорта: Сквош' })).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Отдельный спортивный профиль' })).toBeVisible();
     expect(screen.getByRole('main').getAttribute('style')).toContain('squash-level-a.webp');
+    expect(screen.queryByRole('button', { name: /^Подписки/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Подписки и абонементы' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Сообщества' })).not.toBeInTheDocument();
   });
@@ -537,6 +595,7 @@ describe('ProfilePage', () => {
     expect(screen.queryByText('TennisHub Player')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Вид спорта: Теннис' })).toBeVisible();
     expect(screen.getByText('рекомендации по теннису', { exact: false })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Подписки/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Подписки и абонементы' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Сообщества' })).not.toBeInTheDocument();
   });
@@ -883,6 +942,9 @@ describe('ProfilePage', () => {
   it('does not show the private balance card on another player profile', () => {
     render(<ProfilePage profile={otherProfile} logoutBusy={false} onLogout={() => undefined} />);
     expect(screen.queryByRole('region', { name: 'Баланс' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Подписки/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Настройки приложения' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Показатели игрока' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Информация о балансе' })).not.toBeInTheDocument();
   });
 

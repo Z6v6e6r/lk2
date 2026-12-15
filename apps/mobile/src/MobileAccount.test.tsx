@@ -93,6 +93,7 @@ it.each([
       expect((await gateway.getPlayerProfile(viewerId)).profile.lastName).toBe('Петрова');
       render(<App gateway={gateway} tenantKey={config.tenantKey} clientPlatform="android" />);
     }
+    fireEvent.click(await screen.findByRole('button', { name: /^Подписки/ }));
     await screen.findByRole('region', { name: 'Подписки и абонементы' });
     expect(await screen.findByRole('heading', { name: profile.displayName })).toBeVisible();
     expect(

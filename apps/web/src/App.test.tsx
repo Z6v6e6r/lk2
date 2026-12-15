@@ -1643,11 +1643,11 @@ describe('PadlHub web authentication', () => {
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);
     expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
-    expect(await screen.findByRole('link', { name: 'Мои игры: не менее 1' })).toHaveAttribute(
+    expect(await screen.findByRole('link', { name: 'Игры: не менее 1' })).toHaveAttribute(
       'href',
       '/bookings?scope=history&kind=GAME',
     );
-    expect(screen.getByRole('link', { name: 'Турниры: число пока недоступно' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Лиги: число пока недоступно' })).toBeVisible();
     expect(getActivityHistory).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Обновить уровень' }));
     expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
@@ -1675,6 +1675,7 @@ describe('PadlHub web authentication', () => {
     expect(screen.getByRole('region', { name: 'Город и вид спорта' })).toBeVisible();
     expect(screen.getByText('Москва')).toBeVisible();
     expect(screen.getByText('Падел')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /^Подписки/ }));
     expect(await screen.findByRole('heading', { name: 'Подписки и абонементы' })).toBeVisible();
     expect(
       await screen.findByRole('link', { name: 'Открыть подписку: Лето · Падел · Спорт' }),
@@ -1687,6 +1688,7 @@ describe('PadlHub web authentication', () => {
       '/subscriptions',
     );
     expect(screen.queryByText('Действующих подписок пока нет.')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Закрыть: Подписки' }));
     await user.click(screen.getByRole('button', { name: /^Открыть мои сообщества/ }));
     expect(
       within(screen.getByRole('region', { name: 'Сообщества' })).getByRole('heading', {
@@ -1700,7 +1702,7 @@ describe('PadlHub web authentication', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Кто может связаться' })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^Предпочтения/ }));
+    await user.click(screen.getByRole('button', { name: /^Игровые предпочтения/ }));
     expect(screen.getByRole('dialog', { name: 'Предпочтения' })).toBeVisible();
     expect(await screen.findByRole('heading', { name: 'Когда и где мне удобно' })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Закрыть настройки' }));
@@ -1804,7 +1806,7 @@ describe('PadlHub web authentication', () => {
 
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
-    await user.click(await screen.findByRole('button', { name: /^Предпочтения/ }));
+    await user.click(await screen.findByRole('button', { name: /^Игровые предпочтения/ }));
     expect(screen.getByRole('radio', { name: /Карточками/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: /Строками/ })).not.toBeChecked();
     expect(screen.getByRole('combobox', { name: 'День для интервала 1' })).toHaveValue('ANY');
