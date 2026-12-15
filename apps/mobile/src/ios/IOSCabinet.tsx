@@ -368,6 +368,7 @@ function Profile({
           logoutBusy={false}
           onLogout={onLogout}
           navigation={<Navigation active="profile" />}
+          supportAvailable={false}
           publicProfileOrigin={origin}
           notificationsAvailable={true}
           subscriptions={dashboard.value?.subscriptions ?? null}
@@ -705,6 +706,16 @@ export function IOSCabinet({
       />
     ) : (
       <TournamentDirectoryPage gateway={tournamentGateway} />
+    );
+  } else if (
+    route === '/bookings?scope=history&kind=GAME' ||
+    route === '/bookings?scope=history&kind=TOURNAMENT'
+  ) {
+    const kind = route.endsWith('=GAME') ? 'GAME' : 'TOURNAMENT';
+    content = (
+      <Page title="История посещений" active="games">
+        <ActivityHistoryPanel key={kind} active initialKind={kind} loadHistory={data.history} />
+      </Page>
     );
   } else if (path === '/bookings') content = <Bookings data={data} />;
   else if (path === '/games') content = <Games data={data} />;

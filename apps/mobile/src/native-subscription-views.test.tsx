@@ -83,6 +83,7 @@ it.each(['android', 'ios'] as const)(
       render(<IOSCabinet session={session} auth={auth} />);
       await screen.findByRole('main', { name: 'Главная' });
       fireEvent.click(screen.getByRole('link', { name: 'Профиль' }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Подписки/ }));
       fireEvent.click(await screen.findByRole('link', { name: 'Мои абонементы' }));
     }
     await screen.findByRole('heading', { level: 1, name: 'Мои абонементы' });

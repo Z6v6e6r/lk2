@@ -61,6 +61,24 @@ afterEach(() => {
 });
 
 describe('iOS cabinet with the real shared screens and one native session', () => {
+  it.each(['Игры', 'Турниры'])('opens %s history from the player profile', async (kind) => {
+    const session = syntheticSession(async (input) => Promise.resolve(fixtureReply(input)));
+    await session.restore();
+    render(<IOSAuthApp session={session} />);
+    await screen.findByRole('main', { name: 'Главная' });
+    fireEvent.click(screen.getByRole('link', { name: 'Профиль' }));
+    await screen.findByRole('region', { name: 'Показатели игрока' });
+    expect(screen.queryByRole('link', { name: 'Техническая поддержка' })).toBeNull();
+    if (kind === 'Турниры') fireEvent.click(screen.getByRole('button', { name: /^Лиги/ }));
+    fireEvent.click(
+      screen.getByRole('link', { name: kind === 'Игры' ? /^Игры:/ : /^История турниров/ }),
+    );
+    expect(await screen.findByRole('button', { name: kind })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
   it('opens existing chats without direct-create permission and clears unread on logout', async () => {
     const fixture = chatFixture();
     const request = vi.fn<IOSSessionPlugin['request']>(
@@ -108,7 +126,7 @@ describe('iOS cabinet with the real shared screens and one native session', () =
     expect(screen.queryByRole('link', { name: 'Создать игру' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Чаты' })).toHaveAttribute('href', '/chats');
     fireEvent.click(within(nav).getByRole('link', { name: 'Профиль' }));
-    // Home and Profile share the name heading; await a region unique to the destination.
+    fireEvent.click(await screen.findByRole('button', { name: /^Подписки/ }));
     const subscriptions = await screen.findByRole('region', { name: 'Подписки и абонементы' });
     expect(window.location.pathname).toBe('/profile');
     expect(screen.getByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
@@ -121,7 +139,8 @@ describe('iOS cabinet with the real shared screens and one native session', () =
       await dashboardReply;
     });
     expect(within(subscriptions).getByText('Лето · Падел · Спорт')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Предпочтения/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть: Подписки' }));
+    fireEvent.click(screen.getByRole('button', { name: /Игровые предпочтения/ }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('button', { name: 'Сохранить' })).toBeDisabled();
     expect(

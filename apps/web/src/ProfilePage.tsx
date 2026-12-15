@@ -19,6 +19,8 @@ import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
 import { ProfilePackIcon } from './ProfilePackIcon.js';
 import { ProfileSportIcon } from './ProfileSportIcon.js';
+import backIcon from './assets/game-schedule-back.svg';
+import chevron from './assets/game-schedule-station-chevron.svg';
 import './ProfilePageV2.css';
 import { formatBalance, UNKNOWN_VALUE_PLACEHOLDER } from './profile-field-format.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
@@ -54,6 +56,7 @@ interface ProfilePageProps {
   readonly navigation?: ReactNode;
   readonly publicProfileOrigin?: string;
   readonly notificationsAvailable?: boolean;
+  readonly supportAvailable?: boolean;
   readonly friendsAvailable?: boolean;
   readonly subscriptionRenewalAvailable?: boolean;
   readonly profile: PlayerProfileView;
@@ -580,9 +583,10 @@ function ProfileIcon({
       );
     case 'settings':
       return (
-        <svg {...common} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
-          <path d="m9.5 3-.6 2.1-1.6.9-2.1-.5-2.5 4.3 1.5 1.6v1.8l-1.5 1.6 2.5 4.3 2.1-.5 1.6.9.6 2.1h5l.6-2.1 1.6-.9 2.1.5 2.5-4.3-1.5-1.6v-1.8l1.5-1.6-2.5-4.3-2.1.5-1.6-.9-.6-2.1Z" />
-          <circle cx="12" cy="12" r="3.2" />
+        <svg {...common} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M2.5 7.5h4M12 7.5h9.5M2.5 16.5H12m5.5 0h4" />
+          <circle cx="9.25" cy="7.5" r="2.75" />
+          <circle cx="14.75" cy="16.5" r="2.75" />
         </svg>
       );
     case 'calendar':
@@ -828,81 +832,37 @@ function readProfileCity(userId: string): ProfileCity {
   }
 }
 
-function ProfileV2Actions({
-  notificationsAvailable,
+function ProfileChevron(): React.JSX.Element {
+  return <img className="profile-chevron" src={chevron} width={16} height={28} alt="" />;
+}
+
+function ProfileNotifications({
   unreadCount,
-  onQr,
 }: {
-  readonly notificationsAvailable: boolean;
   readonly unreadCount: number;
-  readonly onQr: () => void;
 }): React.JSX.Element {
-  const menu = useRef<HTMLDetailsElement>(null);
   return (
-    <details
-      className="profile-v2-actions"
-      ref={menu}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          if (menu.current) {
-            menu.current.open = false;
-            menu.current.querySelector('summary')?.focus();
-          }
-        }
-      }}
+    <a
+      href="/notifications"
+      className={unreadCount > 0 ? 'is-unread' : undefined}
+      aria-label={
+        unreadCount > 0
+          ? `Уведомления, непрочитанных: ${unreadCount}`
+          : 'Уведомления, непрочитанных нет'
+      }
     >
-      <summary aria-label="Настройки профиля" title="Настройки профиля">
-        <ProfileIcon name="settings" />
-      </summary>
-      <div className="profile-v2-actions__menu">
-        <a
-          href="#profile-settings"
-          onClick={() => {
-            if (menu.current) menu.current.open = false;
-          }}
-        >
-          <ProfileIcon name="settings" />
-          Настройки
-        </a>
-        {notificationsAvailable ? (
-          <a
-            href="/notifications"
-            className={
-              unreadCount > 0 ? 'profile-v2-notifications is-unread' : 'profile-v2-notifications'
-            }
-            aria-label={
-              unreadCount > 0
-                ? `Уведомления, непрочитанных: ${unreadCount}`
-                : 'Уведомления, непрочитанных нет'
-            }
-          >
-            <ProfilePackIcon name="bell" />
-            Уведомления
-            {unreadCount > 0 ? (
-              <span className="profile-v2-unread-count" aria-hidden="true">
-                {unreadCount > 99 ? '99+' : unreadCount}
-              </span>
-            ) : null}
-          </a>
-        ) : null}
-        <a href="/support" aria-label="Техническая поддержка">
-          <ProfileIcon name="support" />
-          Поддержка
-        </a>
-        <button
-          type="button"
-          aria-label="QR-код"
-          onClick={() => {
-            onQr();
-            if (menu.current) menu.current.open = false;
-          }}
-        >
-          <ProfileIcon name="qr" />
-          QR-код
-        </button>
-      </div>
-    </details>
+      <ProfileIcon name="bell" />
+      <span>
+        <strong>Уведомления</strong>
+        <small>Push и лента оповещений</small>
+      </span>
+      {unreadCount > 0 ? (
+        <span className="profile-v2-unread-count" aria-hidden="true">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      ) : null}
+      <ProfileChevron />
+    </a>
   );
 }
 
@@ -970,7 +930,8 @@ function ProfileDirectorySheet({
   );
 }
 
-function ProfileV2Overview({
+function ProfileOverview({
+  onLeagues,
   historyCounts,
   friends,
   communities,
@@ -982,13 +943,13 @@ function ProfileV2Overview({
   readonly friends?: ProfileFriendPage | null;
   readonly communities?: CommunityMembershipPage | null;
   readonly friendsAvailable: boolean;
+  readonly onLeagues: () => void;
   readonly onFriends: () => void;
   readonly onCommunities: () => void;
 }): React.JSX.Element {
   const loadedFriends = friends?.items.length;
   const loadedCommunities = communities?.items.length;
   const games = historyCounts?.games ?? '—';
-  const tournaments = historyCounts?.tournaments ?? '—';
   const describeCount = (value: string) =>
     value === '—'
       ? 'число пока недоступно'
@@ -1008,22 +969,20 @@ function ProfileV2Overview({
       : `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`;
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a
-        href="/bookings?scope=history&amp;kind=GAME"
-        aria-label={`Мои игры: ${describeCount(games)}`}
-      >
-        <ProfileIcon name="calendar" />
+      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
         <strong>{games}</strong>
-        <span>мои игры</span>
+        <span>Игры</span>
       </a>
-      <a
-        href="/bookings?scope=history&amp;kind=TOURNAMENT"
-        aria-label={`Турниры: ${describeCount(tournaments)}`}
+      {/* Tournament history is not a league membership count. */}
+      <button
+        type="button"
+        aria-label="Лиги: число пока недоступно"
+        aria-haspopup="dialog"
+        onClick={onLeagues}
       >
-        <ProfileIcon name="trophy" />
-        <strong>{tournaments}</strong>
-        <span>турниры</span>
-      </a>
+        <strong>{UNKNOWN_VALUE_PLACEHOLDER}</strong>
+        <span>Лиги</span>
+      </button>
       <button
         type="button"
         disabled={!friendsAvailable}
@@ -1034,58 +993,76 @@ function ProfileV2Overview({
             : `Открыть друзей: загружено ${loadedFriends}, общее число неизвестно`
         }
       >
-        <ProfilePackIcon name="friends" />
         <strong>{friendCount}</strong>
-        <span>друзей</span>
+        <span>Друзья</span>
       </button>
       <button
         type="button"
         onClick={onCommunities}
         aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : communityCount}`}
       >
-        <ProfilePackIcon name="community" />
         <strong>{communityCount}</strong>
-        <span>сообщества</span>
+        <span>Сообщества</span>
       </button>
     </section>
   );
 }
 
-function ProfileBalanceCard({ balance }: { readonly balance: string | null }): React.JSX.Element {
+function ProfileBalanceCard({
+  balance,
+  onSubscriptions,
+}: {
+  readonly balance: string | null;
+  readonly onSubscriptions: () => void;
+}): React.JSX.Element {
   const [informationOpen, setInformationOpen] = useState(false);
-
   return (
-    <section className="profile-balance-card" aria-labelledby="profile-balance-title">
-      <div className="profile-balance-card__amount" aria-label="Данные профиля">
-        <span className="profile-balance-card__symbol">
-          <ProfilePackIcon name="wallet" />
-        </span>
-        <h2 id="profile-balance-title">Баланс</h2>
+    <section className="profile-wallet" aria-labelledby="profile-balance-title">
+      <div className="profile-wallet-amount" aria-label="Данные профиля">
+        <h2 id="profile-balance-title">
+          Баланс
+          <button
+            type="button"
+            aria-label="Информация о балансе"
+            aria-expanded={informationOpen}
+            aria-controls="profile-balance-information"
+            onClick={() => setInformationOpen((open) => !open)}
+          >
+            <ProfileIcon name="about" />
+          </button>
+        </h2>
         <strong>{balance ?? UNKNOWN_VALUE_PLACEHOLDER}</strong>
       </div>
       <button
-        className="profile-balance-card__topup"
+        className="profile-wallet-topup"
         type="button"
         disabled
         aria-label="Пополнить баланс — пока недоступно"
         title="Пополнение пока недоступно"
       >
-        Пополнить
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path d="M12 5v14M5 12h14" />
+        </svg>
       </button>
       <button
-        className="profile-balance-card__info"
+        className="profile-wallet-subscriptions"
         type="button"
-        aria-label="Информация о балансе"
-        aria-expanded={informationOpen}
-        aria-controls="profile-balance-information"
-        title="Информация о балансе"
-        onClick={() => setInformationOpen((open) => !open)}
+        aria-haspopup="dialog"
+        onClick={onSubscriptions}
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-          <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.7" />
-          <path d="M12 11v6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-          <circle cx="12" cy="7.5" r="1" fill="currentColor" />
-        </svg>
+        <span>
+          <strong>Подписки</strong>
+          <small>Резидентство, подписки и абонементы</small>
+        </span>
+        <ProfileChevron />
       </button>
       <p id="profile-balance-information" hidden={!informationOpen}>
         Текущий баланс вашего счёта в ПадлхАБ.
@@ -1120,14 +1097,7 @@ function ProfileFacts({
         aria-controls={openChoice === 'city' ? 'profile-city-sheet' : undefined}
         onClick={onChooseCity}
       >
-        <span className="profile-inline-icon">
-          <ProfilePackIcon name="city" />
-        </span>
-        <span>
-          <small>город</small>
-          <strong>{city}</strong>
-        </span>
-        <i aria-hidden="true">›</i>
+        {city}
       </button>
       <button
         className="profile-fact-action"
@@ -1138,14 +1108,7 @@ function ProfileFacts({
         type="button"
         onClick={onChooseSport}
       >
-        <span className="profile-inline-icon">
-          <ProfileSportIcon sport={sport.toLowerCase() as Lowercase<ProfileSport>} />
-        </span>
-        <span>
-          <small>вид спорта</small>
-          <strong>{sportLabel}</strong>
-        </span>
-        <i aria-hidden="true">›</i>
+        {sportLabel}
       </button>
     </section>
   );
@@ -2117,6 +2080,7 @@ export function ProfilePage({
   navigation,
   publicProfileOrigin,
   notificationsAvailable = true,
+  supportAvailable = true,
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
@@ -2174,9 +2138,12 @@ export function ProfilePage({
     city: isSelf ? readProfileCity(profile.userId) : 'Москва',
     open: null,
   }));
-  const [activeDirectory, setActiveDirectory] = useState<'friends' | 'communities' | null>(null);
+  const [activeDirectory, setActiveDirectory] = useState<
+    'friends' | 'communities' | 'subscriptions' | 'application' | 'leagues' | null
+  >(null);
   // Reset before committing a different profile, as the formerly keyed facts did.
   if (choices.userId !== profile.userId || choices.isSelf !== isSelf) {
+    setActiveDirectory(null);
     setChoices({
       userId: profile.userId,
       isSelf,
@@ -2202,13 +2169,12 @@ export function ProfilePage({
   const hasLevel = !isIndependentSport && level != null;
   const rating = hasLevel ? level.value : undefined;
   const levelKey = hasLevel && levelBackgrounds[level.label] ? level.label : 'A';
-  const displayLevel = isIndependentSport
-    ? '?'
-    : level
-      ? level.assessmentRequired
-        ? '?'
-        : level.label
-      : UNKNOWN_VALUE_PLACEHOLDER;
+  const displayLevel =
+    isIndependentSport || level?.assessmentRequired
+      ? isSelf
+        ? UNKNOWN_VALUE_PLACEHOLDER
+        : '?'
+      : (level?.label ?? UNKNOWN_VALUE_PLACEHOLDER);
   const background =
     activeSport === 'TENNIS'
       ? 'linear-gradient(145deg, #daefb6, #f7fbe8)'
@@ -2252,6 +2218,16 @@ export function ProfilePage({
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [qrOpen]);
+
+  const profileFacts = isSelf ? (
+    <ProfileFacts
+      city={city}
+      sport={activeSport}
+      openChoice={openChoice}
+      onChooseCity={() => setChoices((current) => ({ ...current, open: 'city' }))}
+      onChooseSport={() => setChoices((current) => ({ ...current, open: 'sport' }))}
+    />
+  ) : null;
 
   async function shareProfile(): Promise<void> {
     try {
@@ -2303,27 +2279,35 @@ export function ProfilePage({
             aria-label="Назад"
             onClick={() => window.history.back()}
           >
-            <ProfileIcon name="back" />
+            {isSelf ? (
+              <img src={backIcon} width={32} height={32} alt="" />
+            ) : (
+              <ProfileIcon name="back" />
+            )}
           </button>
           {isSelf ? (
-            <div className="profile-v2-toolbar-actions">
+            <div className="profile-toolbar-actions">
               <button
                 type="button"
-                className="profile-v2-share"
+                aria-label="Настройки профиля"
+                aria-haspopup="dialog"
+                onClick={() => setActiveDirectory('application')}
+              >
+                <ProfileIcon name="settings" />
+              </button>
+              {supportAvailable ? (
+                <a href="/support" aria-label="Техническая поддержка">
+                  <ProfileIcon name="support" />
+                </a>
+              ) : null}
+              <button
+                type="button"
                 aria-label="поделиться"
                 title="Поделиться профилем"
                 onClick={() => void shareProfile()}
               >
                 <ProfileIcon name="share" />
               </button>
-              <ProfileV2Actions
-                notificationsAvailable={notificationsAvailable}
-                unreadCount={notificationUnreadCount}
-                onQr={() => {
-                  setQrNotice(null);
-                  setQrOpen(true);
-                }}
-              />
             </div>
           ) : (
             <div className="profile-toolbar__actions">
@@ -2345,10 +2329,10 @@ export function ProfilePage({
               fallbackSeed={profile.userId}
               level={displayLevel}
               progress={levelProgress(rating, level?.assessmentRequired ?? true)}
-              size={isSelf ? 144 : 112}
+              size={isSelf ? 80 : 112}
               src={profile.avatarUrl ?? null}
             />
-            {isSelf ? (
+            {isSelf && !isIndependentSport ? (
               <a
                 className="profile-edit-link"
                 href="#profile-settings"
@@ -2361,19 +2345,11 @@ export function ProfilePage({
           </div>
 
           <div className="profile-name-row">
-            <h1 id="profile-name">{profile.displayName}</h1>
+            <h1 id="profile-name" title={isSelf ? profile.displayName : undefined}>
+              {profile.displayName}
+            </h1>
+            {isIndependentSport ? profileFacts : null}
           </div>
-
-          {isSelf ? (
-            <ProfileFacts
-              key={`facts:${profile.userId}`}
-              city={city}
-              sport={activeSport}
-              openChoice={openChoice}
-              onChooseCity={() => setChoices((current) => ({ ...current, open: 'city' }))}
-              onChooseSport={() => setChoices((current) => ({ ...current, open: 'sport' }))}
-            />
-          ) : null}
 
           {!isSelf ? (
             <div className="profile-stats" aria-label="Данные профиля">
@@ -2476,17 +2452,16 @@ export function ProfilePage({
 
         <div className="profile-content">
           {isSelf && !isIndependentSport ? (
-            <ProfileV2Overview
-              {...(historyCounts ? { historyCounts } : {})}
-              friendsAvailable={friendsAvailable}
-              {...(friends !== undefined ? { friends } : {})}
-              {...(communities !== undefined ? { communities } : {})}
-              onFriends={() => setActiveDirectory('friends')}
-              onCommunities={() => setActiveDirectory('communities')}
-            />
-          ) : null}
-          {isSelf && !isIndependentSport ? (
-            <>
+            <div className="profile-summary">
+              <ProfileOverview
+                onLeagues={() => setActiveDirectory('leagues')}
+                {...(historyCounts ? { historyCounts } : {})}
+                friendsAvailable={friendsAvailable}
+                {...(friends !== undefined ? { friends } : {})}
+                {...(communities !== undefined ? { communities } : {})}
+                onFriends={() => setActiveDirectory('friends')}
+                onCommunities={() => setActiveDirectory('communities')}
+              />
               {!hasLevel && onReloadLevel ? (
                 <div className="profile-level-status">
                   <span role="status">
@@ -2497,17 +2472,26 @@ export function ProfilePage({
                   </button>
                 </div>
               ) : null}
-              <a className="profile-level-history-link" href="/profile/level-history">
-                <span className="profile-inline-icon">
-                  <ProfilePackIcon name="history" />
-                </span>
-                <span>История изменения уровня</span>
-                <span className="profile-level-history-link__chevron" aria-hidden="true">
-                  ›
-                </span>
+              <a className="profile-history" href="/profile/level-history">
+                <svg
+                  width="19"
+                  height="19"
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="12" width="3.5" height="7" rx=".8" />
+                  <rect x="8.25" y="7" width="3.5" height="12" rx=".8" />
+                  <rect x="14.5" y="1" width="3.5" height="18" rx=".8" />
+                </svg>
+                История изменения уровня
+                <ProfileChevron />
               </a>
-              <ProfileBalanceCard balance={balance} />
-            </>
+              <ProfileBalanceCard
+                balance={balance}
+                onSubscriptions={() => setActiveDirectory('subscriptions')}
+              />
+            </div>
           ) : null}
 
           {access.audience === 'OTHER' ? (
@@ -2548,14 +2532,32 @@ export function ProfilePage({
             <IndependentSportProfileContent sport={independentSport} />
           ) : null}
 
-          {isSelf && !isIndependentSport ? (
-            <>
+          {isSelf && !isIndependentSport && activeDirectory === 'subscriptions' ? (
+            <ProfileDirectorySheet title="Подписки" onClose={() => setActiveDirectory(null)}>
               <ProfileSubscriptions
                 renewalAvailable={subscriptionRenewalAvailable}
                 {...(subscriptions !== undefined ? { subscriptions } : {})}
                 {...(subscriptionsUnavailable ? { unavailable: true } : {})}
               />
-            </>
+            </ProfileDirectorySheet>
+          ) : null}
+
+          {isSelf && !isIndependentSport && activeDirectory === 'leagues' ? (
+            <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
+              <p>Данные об участии в лигах пока недоступны.</p>
+              <div className="profile-menu">
+                <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
+                  <ProfileIcon name="trophy" />
+                  <span>
+                    <strong>История турниров</strong>
+                    <small>
+                      Сыграно: {historyCounts?.tournaments ?? UNKNOWN_VALUE_PLACEHOLDER}
+                    </small>
+                  </span>
+                  <ProfileChevron />
+                </a>
+              </div>
+            </ProfileDirectorySheet>
           ) : null}
 
           {isSelf && !isIndependentSport && friendsAvailable && activeDirectory === 'friends' ? (
@@ -2585,87 +2587,124 @@ export function ProfilePage({
             </ProfileDirectorySheet>
           ) : null}
 
-          {isSelf && !isIndependentSport ? (
-            <section
-              className="profile-settings-overview"
-              id="profile-settings"
-              aria-label="Настройки"
+          {isSelf && activeDirectory === 'application' ? (
+            <ProfileDirectorySheet
+              title="Настройки приложения"
+              onClose={() => setActiveDirectory(null)}
             >
-              <button
-                className="profile-v2-unavailable"
-                type="button"
-                disabled
-                aria-label="О себе — пока недоступно"
-              >
-                <span className="profile-inline-icon">
-                  <ProfilePackIcon name="friends" />
-                </span>
-                <span>
-                  <strong>О себе</strong>
-                  <small>Информация пока не добавлена</small>
-                </span>
-                <i aria-hidden="true">›</i>
-              </button>
-              <button
-                className="profile-v2-unavailable"
-                type="button"
-                disabled
-                aria-label="Достижения — пока недоступно"
-              >
-                <span className="profile-inline-icon">
-                  <ProfileIcon name="trophy" />
-                </span>
-                <span>
-                  <strong>Достижения</strong>
-                  <small>Пока нет данных</small>
-                </span>
-                <b className="profile-v2-achievement-count">—</b>
-              </button>
-              <button type="button" onClick={() => setActiveSettings('preferences')}>
-                <span className="profile-inline-icon">
-                  <ProfilePackIcon name="preference" />
-                </span>
-                <span>
-                  <strong>Предпочтения</strong>
-                  <small>Станции, время, рекомендации</small>
-                </span>
-                <i aria-hidden="true">›</i>
-              </button>
-              <button type="button" onClick={() => setActiveSettings('visibility')}>
-                <span className="profile-inline-icon">
-                  <ProfilePackIcon name="eye" />
-                </span>
-                <span>
-                  <strong>Видимость профиля</strong>
-                  <small>Кто может видеть профиль</small>
-                </span>
-                <i aria-hidden="true">›</i>
-              </button>
-              {subjectLinkAvailable && onStartSubjectLink && onVerifySubjectLink ? (
-                <button type="button" onClick={() => setActiveSettings('identity')}>
-                  <span className="profile-inline-icon">
-                    <ProfilePackIcon name="preference" />
-                  </span>
-                  <span>
-                    <strong>Вход в ЦУП</strong>
-                    <small>Подтвердить профиль Viva по основному телефону</small>
-                  </span>
-                  <i aria-hidden="true">›</i>
+              <div className="profile-menu">
+                {!isIndependentSport ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDirectory(null);
+                        setActiveSettings('preferences');
+                      }}
+                    >
+                      <ProfileIcon name="preference" />
+                      <strong>Игровые предпочтения</strong>
+                      <ProfileChevron />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDirectory(null);
+                        setActiveSettings('visibility');
+                      }}
+                    >
+                      <ProfileIcon name="eye" />
+                      <strong>Видимость профиля</strong>
+                      <ProfileChevron />
+                    </button>
+                  </>
+                ) : null}
+                {notificationsAvailable ? (
+                  <ProfileNotifications unreadCount={notificationUnreadCount} />
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveDirectory(null);
+                    setQrNotice(null);
+                    setQrOpen(true);
+                  }}
+                >
+                  <ProfileIcon name="qr" />
+                  <strong>QR-код</strong>
+                  <ProfileChevron />
                 </button>
-              ) : null}
-              {notificationsAvailable ? (
-                <a href="/notifications">
-                  <span className="profile-inline-icon">
-                    <ProfilePackIcon name="bell" />
-                  </span>
-                  <span>
-                    <strong>Уведомления</strong>
-                    <small>push и лента оповещений</small>
-                  </span>
-                  <i aria-hidden="true">›</i>
-                </a>
-              ) : null}
-            </section>
+              </div>
+            </ProfileDirectorySheet>
+          ) : null}
+
+          {isSelf && !isIndependentSport ? (
+            <div className="profile-sections" id="profile-settings">
+              <section aria-labelledby="player-profile-heading">
+                <h2 id="player-profile-heading">Профиль игрока</h2>
+                <div className="profile-menu">
+                  <button type="button" disabled aria-label="О себе — пока недоступно">
+                    <ProfileIcon name="friends" />
+                    <span>
+                      <strong>О себе</strong>
+                      <small>Информация пока не добавлена</small>
+                    </span>
+                    <ProfileChevron />
+                  </button>
+                  <button type="button" disabled aria-label="Достижения — пока недоступно">
+                    <ProfileIcon name="trophy" />
+                    <span>
+                      <strong>Достижения</strong>
+                      <small>Пока нет данных</small>
+                    </span>
+                    <ProfileChevron />
+                  </button>
+                  <div className="profile-preferences-row">
+                    <button type="button" onClick={() => setActiveSettings('preferences')}>
+                      <ProfileIcon name="preference" />
+                      <strong>Игровые предпочтения</strong>
+                      <ProfileChevron />
+                    </button>
+                    {profileFacts}
+                  </div>
+                </div>
+              </section>
+              <section aria-labelledby="profile-options-heading">
+                <h2 id="profile-options-heading">Настройки</h2>
+                <div className="profile-menu">
+                  <button type="button" onClick={() => setActiveSettings('visibility')}>
+                    <ProfileIcon name="eye" />
+                    <span>
+                      <strong>Видимость профиля</strong>
+                      <small>Кто может видеть профиль</small>
+                    </span>
+                    <ProfileChevron />
+                  </button>
+                  {subjectLinkAvailable && onStartSubjectLink && onVerifySubjectLink ? (
+                    <button type="button" onClick={() => setActiveSettings('identity')}>
+                      <ProfileIcon name="preference" />
+                      <span>
+                        <strong>Вход в ЦУП</strong>
+                        <small>Подтвердить профиль Viva по основному телефону</small>
+                      </span>
+                      <ProfileChevron />
+                    </button>
+                  ) : null}
+                  {notificationsAvailable ? (
+                    <ProfileNotifications unreadCount={notificationUnreadCount} />
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setActiveDirectory('application')}
+                  >
+                    <ProfileIcon name="settings" />
+                    <strong>Настройки приложения</strong>
+                    <ProfileChevron />
+                  </button>
+                </div>
+              </section>
+            </div>
           ) : null}
 
           {error ? (

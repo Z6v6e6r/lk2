@@ -134,7 +134,7 @@ it.each(['android', 'ios'] as const)(
     await waitFor(() => expect(writes).toHaveLength(3));
     expect(JSON.parse(writes[2]!.body)).toMatchObject({ expectedVersion: 2 });
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть настройки' }));
-    fireEvent.click(screen.getByRole('button', { name: /Предпочтения/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Игровые предпочтения/ }));
     const history = await screen.findByRole('checkbox', { name: /Учитывать историю игр/ });
     await waitFor(() => expect((history as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(history);
