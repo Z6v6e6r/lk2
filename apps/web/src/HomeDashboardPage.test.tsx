@@ -218,7 +218,111 @@ describe('Home return to profile', () => {
   );
 });
 
-describe('Home community search', () => {
+describe('Home club and community switch', () => {
+  it('switches the first tile to published Home clubs in order and keeps the member directory', async () => {
+    const club = {
+      id: 'a8df730b-6a67-41a5-8772-48bca84f73bc',
+      title: 'Парк',
+      route: '/locations/a8df730b-6a67-41a5-8772-48bca84f73bc',
+      courtCount: 4,
+      imageUrl: 'https://media.padlhub.test/park.webp',
+    };
+    const secondId = 'c90add71-e3ca-49b0-aa22-fc989beae762';
+    const loadPage = vi.fn().mockResolvedValue({
+      items: [
+        {
+          id: secondId,
+          title: 'Лига',
+          route: `/communities/${secondId}`,
+          logoUrl: null,
+          isVerified: true,
+          unreadChatCount: 2,
+        },
+      ],
+      nextCursor: 'another-page',
+    });
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={{
+          ...homeBase,
+          capabilities: { ...homeBase.capabilities, canViewCommunities: true },
+          locations: [
+            club,
+            {
+              ...club,
+              id: secondId,
+              title: 'Летний клуб',
+              route: `/locations/${secondId}`,
+              imageUrl: null,
+            },
+          ],
+        }}
+        loadCommunityPage={loadPage}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+
+    const track = screen.getByRole('region', { name: 'Мои сообщества' });
+    const clubs = within(track).getByRole('button', { name: 'Клубы', pressed: false });
+    const communities = within(track).getByRole('button', { name: 'Сообщества', pressed: true });
+    expect(track.firstElementChild).toContainElement(clubs);
+    expect(track.firstElementChild).toContainElement(communities);
+    expect(
+      await within(track).findByRole('link', { name: 'Открыть сообщество «Лига»' }),
+    ).toBeVisible();
+    track.scrollLeft = 30;
+    fireEvent.click(clubs);
+    expect(track.scrollLeft).toBe(0);
+    expect(clubs).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(track)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href')),
+    ).toEqual([club.route, `/locations/${secondId}`, '/locations']);
+    expect(
+      within(track).getByRole('link', { name: 'Открыть клуб «Парк»' }).querySelector('img'),
+    ).toHaveAttribute('src', club.imageUrl);
+    expect(within(track).getByText('ЛК')).toBeVisible();
+    fireEvent.scroll(track);
+    fireEvent.click(communities);
+    expect(
+      within(track).getByRole('group', { name: 'Лига, непрочитанных сообщений: 2' }),
+    ).toBeVisible();
+    expect(loadPage).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the club directory reachable without a Home selection or community response', async () => {
+    const loadPage = vi.fn().mockRejectedValue(new Error('unavailable'));
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={{
+          ...homeBase,
+          communities: { status: 'UNAVAILABLE' },
+          capabilities: { ...homeBase.capabilities, canViewCommunities: true },
+        }}
+        loadCommunityPage={loadPage}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Загружаем сообщества…')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Клубы' }));
+    expect(await screen.findByRole('link', { name: 'Все клубы' })).toHaveAttribute(
+      'href',
+      '/locations',
+    );
+    expect(screen.queryByText('Сообщества временно недоступны.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Сообщества' }));
+    expect(await screen.findByText('Сообщества временно недоступны.')).toBeVisible();
+  });
+
   it('keeps the accessible directory link and uses the Figma search icon geometry', () => {
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
     render(

@@ -8835,6 +8835,7 @@ label {
 
 .fh-hero--v2 .fh-hero-communities .fh-community-track {
   padding: 1px var(--page-padding-x);
+  scroll-padding-inline: var(--page-padding-x);
   gap: var(--communities-gap);
 }
 
@@ -9772,6 +9773,106 @@ label {
 
 .fh-community-track::-webkit-scrollbar {
   display: none;
+}
+
+.fh-directory-switch {
+  position: relative;
+  display: grid;
+  flex: 0 0 116px;
+  grid-template-rows: 1fr 1fr;
+  height: 68px;
+  padding: 3px;
+  border-radius: 17px;
+  background: #ede7ff;
+  scroll-snap-align: start;
+}
+
+.fh-directory-switch::before {
+  content: '';
+  position: absolute;
+  inset: 3px 3px 50%;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(46 20 100 / 20%);
+  pointer-events: none;
+}
+
+.fh-directory-switch[data-clubs='false']::before {
+  transform: translateY(100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fh-directory-switch::before {
+    transition: transform 160ms ease;
+  }
+}
+
+.fh-directory-switch button {
+  position: relative;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: #494459;
+  font:
+    600 13px/1.2 'RF Dewi',
+    sans-serif;
+  cursor: pointer;
+}
+
+.fh-directory-switch button[aria-pressed='true'] {
+  color: #6030c4;
+  font-weight: 800;
+}
+
+.fh-directory-switch button:focus-visible {
+  outline: 2px solid #351678;
+  outline-offset: -2px;
+}
+
+.fh-club-card,
+.fh-all-clubs {
+  display: flex;
+  flex: 0 0 64px;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: #fff;
+  font:
+    600 11px/13px 'RF Dewi',
+    sans-serif;
+  scroll-snap-align: start;
+  text-decoration: none;
+}
+
+.fh-club-card > span:last-child {
+  max-width: 100%;
+  color: #1d1036;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fh-club-card i {
+  background: #593ba4;
+}
+
+.fh-all-clubs {
+  height: 56px;
+  justify-content: center;
+  border: 1px solid rgb(255 255 255 / 40%);
+  border-radius: 18px;
+  text-align: center;
+  background: #593ba4;
+}
+
+.fh-directory-message {
+  color: #1d1036;
+  align-self: center;
+  margin: 0;
+  font-size: 13px;
+  line-height: 16px;
 }
 
 .fh-community-card {

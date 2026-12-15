@@ -604,18 +604,53 @@ function mergeCommunities(
   return [...byId.values()];
 }
 
+function HomeClubCards({
+  locations,
+}: {
+  readonly locations: HomeBase['locations'];
+}): React.JSX.Element {
+  return (
+    <>
+      {locations.map((club) => (
+        <a
+          className="fh-club-card"
+          href={club.route}
+          key={club.id}
+          aria-label={`Открыть клуб «${club.title}»`}
+        >
+          <span className="fh-community-logo" style={{ borderColor: communityAccent(club.id) }}>
+            {club.imageUrl ? (
+              <img src={club.imageUrl} alt="" />
+            ) : (
+              <i>{communityInitials(club.title)}</i>
+            )}
+          </span>
+          <span>{club.title}</span>
+        </a>
+      ))}
+      <a className="fh-all-clubs" href="/locations">
+        Все клубы
+      </a>
+    </>
+  );
+}
+
 function HomeCommunityCarousel({
+  locations,
   initialItems,
   snapshotAvailable,
   loadPage,
   pageSize,
 }: {
+  readonly locations: HomeBase['locations'];
   readonly initialItems: readonly HomeCommunity[];
   readonly snapshotAvailable: boolean;
   readonly loadPage:
     ((cursor?: string, limit?: number) => Promise<CommunityMembershipPage>) | undefined;
   readonly pageSize: number;
 }): React.JSX.Element {
+  const [showClubs, setShowClubs] = useState(false);
+  const trackRef = useRef<HTMLDivElement>(null);
   const [directoryItems, setDirectoryItems] = useState<readonly HomeCommunity[] | null>(null);
   const [directoryStatus, setDirectoryStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>(
     loadPage ? 'loading' : 'idle',
@@ -675,7 +710,7 @@ function HomeCommunityCarousel({
   function handleScroll(event: UIEvent<HTMLDivElement>): void {
     const track = event.currentTarget;
     const remainingScroll = track.scrollWidth - track.scrollLeft - track.clientWidth;
-    if (remainingScroll <= 116) loadMore();
+    if (!showClubs && remainingScroll <= 116) loadMore();
   }
 
   function finishMouseDrag(): void {
@@ -717,54 +752,74 @@ function HomeCommunityCarousel({
     event.stopPropagation();
   }
 
-  if (!snapshotAvailable && directoryItems === null) {
-    return directoryStatus === 'loading' ? (
-      <p className="fh-section-unavailable" role="status">
-        Загружаем сообщества…
-      </p>
-    ) : (
-      <p className="fh-section-unavailable" role="alert">
-        Сообщества временно недоступны.
-      </p>
-    );
+  function selectClubs(selected: boolean): void {
+    if (trackRef.current) trackRef.current.scrollLeft = 0;
+    setShowClubs(selected);
   }
 
   return (
-    <div
-      className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
-      role="region"
-      aria-label="Мои сообщества"
-      tabIndex={0}
-      onScroll={handleScroll}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={finishMouseDrag}
-      onMouseLeave={finishMouseDrag}
-      onClickCapture={handleClickCapture}
-      onDragStart={(event) => event.preventDefault()}
-    >
-      <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
-        <span aria-hidden="true">
-          <CommunitySearchIcon />
-        </span>
-      </a>
-      {items.map((community) => (
-        <div
-          className="fh-community-card"
-          key={community.id}
-          role="group"
-          aria-label={`${community.title}${
-            community.unreadChatCount > 0
-              ? `, непрочитанных сообщений: ${community.unreadChatCount}`
-              : ''
-          }`}
-        >
-          <a href={community.route} aria-label={`Открыть сообщество «${community.title}»`}>
-            <CommunityLogo community={community} />
-          </a>
+    <section className="fh-hero-communities" aria-label={showClubs ? 'Клубы' : 'Сообщества'}>
+      <div
+        ref={trackRef}
+        className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
+        role="region"
+        aria-label={showClubs ? 'Клубы на главной' : 'Мои сообщества'}
+        tabIndex={0}
+        onScroll={handleScroll}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={finishMouseDrag}
+        onMouseLeave={finishMouseDrag}
+        onClickCapture={handleClickCapture}
+        onDragStart={(event) => event.preventDefault()}
+      >
+        <div className="fh-directory-switch" data-clubs={showClubs}>
+          <button type="button" aria-pressed={showClubs} onClick={() => selectClubs(true)}>
+            Клубы
+          </button>
+          <button type="button" aria-pressed={!showClubs} onClick={() => selectClubs(false)}>
+            Сообщества
+          </button>
         </div>
-      ))}
-    </div>
+        {showClubs ? (
+          <HomeClubCards locations={locations} />
+        ) : !snapshotAvailable && directoryItems === null ? (
+          directoryStatus === 'loading' ? (
+            <p className="fh-directory-message" role="status">
+              Загружаем сообщества…
+            </p>
+          ) : (
+            <p className="fh-directory-message" role="alert">
+              Сообщества временно недоступны.
+            </p>
+          )
+        ) : (
+          <>
+            <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
+              <span aria-hidden="true">
+                <CommunitySearchIcon />
+              </span>
+            </a>
+            {items.map((community) => (
+              <div
+                className="fh-community-card"
+                key={community.id}
+                role="group"
+                aria-label={`${community.title}${
+                  community.unreadChatCount > 0
+                    ? `, непрочитанных сообщений: ${community.unreadChatCount}`
+                    : ''
+                }`}
+              >
+                <a href={community.route} aria-label={`Открыть сообщество «${community.title}»`}>
+                  <CommunityLogo community={community} />
+                </a>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1428,20 +1483,13 @@ export function HomeDashboardPage({
   const promotionSlots =
     dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
   const heroCommunities = dashboard.capabilities.canViewCommunities ? (
-    <section className="fh-hero-communities" aria-label="Сообщества">
-      {communities || loadCommunityPage ? (
-        <HomeCommunityCarousel
-          initialItems={communities ?? []}
-          snapshotAvailable={communities !== null}
-          loadPage={loadCommunityPage}
-          pageSize={communityPageSize}
-        />
-      ) : (
-        <p className="fh-section-unavailable" role="alert">
-          Сообщества временно недоступны.
-        </p>
-      )}
-    </section>
+    <HomeCommunityCarousel
+      locations={dashboard.locations}
+      initialItems={communities ?? []}
+      snapshotAvailable={communities !== null}
+      loadPage={loadCommunityPage}
+      pageSize={communityPageSize}
+    />
   ) : null;
   const heroPromotion =
     promotionSlots && promotionSlots.hero.items.length > 0 ? (
