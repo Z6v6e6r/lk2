@@ -64,6 +64,23 @@ describe('client routing plan', () => {
       mode: 'MIXED_END_USER_READS',
       directViva: { providerPhotoSync: false, providerPhoneSync: false },
     });
+    const photos = {
+      ...input,
+      config: {
+        ...config,
+        LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: true,
+        PROFILE_PHOTO_CLIENT_SYNC_ENABLED: true,
+      },
+    };
+    expect(buildClientRoutingPlan(photos).directViva).toMatchObject({
+      providerPhotoSync: true,
+      providerPhoneSync: false,
+    });
+    expect(
+      buildClientRoutingPlan({ ...photos, stored: { ...stored, delegationReady: false } })
+        .directViva?.providerPhotoSync,
+    ).toBe(false);
+    expect(buildClientRoutingPlan({ ...photos, platform: 'ios' }).directViva).toBeUndefined();
     for (const blocked of [
       { ...input, tenantKey: 'another' },
       { ...input, platform: 'ios' as const },

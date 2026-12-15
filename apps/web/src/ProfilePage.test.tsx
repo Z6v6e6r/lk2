@@ -330,7 +330,7 @@ describe('ProfilePage', () => {
     );
     expect(within(metrics).getByRole('link', { name: /Мои игры/ })).toHaveAttribute(
       'href',
-      '/bookings',
+      '/bookings?scope=history&kind=GAME',
     );
     expect(screen.getByRole('button', { name: 'О себе — пока недоступно' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Достижения — пока недоступно' })).toBeDisabled();

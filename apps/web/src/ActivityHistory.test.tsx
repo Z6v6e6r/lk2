@@ -106,6 +106,30 @@ describe('ActivityHistoryPanel', () => {
     expect(loadHistory).toHaveBeenCalledTimes(1);
   });
 
+  it('continues once when only a later provider page has a completed game', async () => {
+    const loadHistory = vi
+      .fn()
+      .mockResolvedValueOnce(page([], 'older'))
+      .mockResolvedValueOnce(page(items.filter((item) => item.kind === 'GAME')));
+    render(<ActivityHistoryPanel active initialKind="GAME" loadHistory={loadHistory} />);
+    expect(await screen.findByLabelText('Счёт по сетам')).toBeVisible();
+    expect(loadHistory).toHaveBeenLastCalledWith({
+      kind: 'GAME',
+      status: 'COMPLETED',
+      limit: 20,
+      cursor: 'older',
+    });
+  });
+
+  it('never labels a partial filtered page empty and bounds continuation', async () => {
+    const loadHistory = vi.fn().mockResolvedValue(page([], 'older'));
+    render(<ActivityHistoryPanel active initialKind="GAME" loadHistory={loadHistory} />);
+    expect(await screen.findByText('В загруженной части истории таких записей нет')).toBeVisible();
+    expect(screen.queryByText('История пока пуста')).toBeNull();
+    expect(loadHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Показать ещё' })).toBeEnabled();
+  });
+
   it('loads provider-neutral items, renders dedicated cards and applies filters', async () => {
     const loadHistory = vi.fn().mockResolvedValue(page(items, 'next-page'));
     render(<ActivityHistoryPanel active loadHistory={loadHistory} />);

@@ -368,6 +368,26 @@
   letter-spacing: 0.02em;
 }
 
+.profile-page--v2 .profile-level-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 12px;
+  font-size: 14px;
+  color: #38435b;
+}
+
+.profile-page--v2 .profile-level-status button {
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: #15509c;
+  font: inherit;
+  font-weight: 600;
+}
+
 .profile-page--v2 .profile-level-history-link {
   display: grid;
   min-height: 60px;

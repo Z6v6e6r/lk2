@@ -42,7 +42,15 @@ import squashLevelCPlusBackground from './assets/profile-sports/squash/squash-le
 import squashLevelDBackground from './assets/profile-sports/squash/squash-level-d.webp';
 import squashLevelDPlusBackground from './assets/profile-sports/squash/squash-level-d-plus.webp';
 
+interface HistoryCounts {
+  readonly games: string;
+  readonly tournaments: string;
+}
+
 interface ProfilePageProps {
+  readonly historyCounts?: HistoryCounts;
+  readonly levelPending?: boolean;
+  readonly onReloadLevel?: () => void;
   readonly navigation?: ReactNode;
   readonly publicProfileOrigin?: string;
   readonly notificationsAvailable?: boolean;
@@ -963,12 +971,14 @@ function ProfileDirectorySheet({
 }
 
 function ProfileV2Overview({
+  historyCounts,
   friends,
   communities,
   friendsAvailable,
   onFriends,
   onCommunities,
 }: {
+  readonly historyCounts?: HistoryCounts;
   readonly friends?: ProfileFriendPage | null;
   readonly communities?: CommunityMembershipPage | null;
   readonly friendsAvailable: boolean;
@@ -977,6 +987,14 @@ function ProfileV2Overview({
 }): React.JSX.Element {
   const loadedFriends = friends?.items.length;
   const loadedCommunities = communities?.items.length;
+  const games = historyCounts?.games ?? '—';
+  const tournaments = historyCounts?.tournaments ?? '—';
+  const describeCount = (value: string) =>
+    value === '—'
+      ? 'число пока недоступно'
+      : value.endsWith('+')
+        ? `не менее ${value.slice(0, -1)}`
+        : value;
   // Neither contract contains a total. A plus only reports a known lower bound.
   const friendCount =
     loadedFriends === undefined || !friendsAvailable
@@ -990,17 +1008,20 @@ function ProfileV2Overview({
       : `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`;
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a href="/bookings" aria-label="Мои игры: общее число пока недоступно">
+      <a
+        href="/bookings?scope=history&amp;kind=GAME"
+        aria-label={`Мои игры: ${describeCount(games)}`}
+      >
         <ProfileIcon name="calendar" />
-        <strong>—</strong>
+        <strong>{games}</strong>
         <span>мои игры</span>
       </a>
       <a
         href="/bookings?scope=history&amp;kind=TOURNAMENT"
-        aria-label="Турниры: общее число пока недоступно"
+        aria-label={`Турниры: ${describeCount(tournaments)}`}
       >
         <ProfileIcon name="trophy" />
-        <strong>—</strong>
+        <strong>{tournaments}</strong>
         <span>турниры</span>
       </a>
       <button
@@ -2099,6 +2120,9 @@ export function ProfilePage({
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
+  historyCounts,
+  levelPending,
+  onReloadLevel,
   padelLevel,
   logoutBusy,
   notificationUnreadCount = 0,
@@ -2453,6 +2477,7 @@ export function ProfilePage({
         <div className="profile-content">
           {isSelf && !isIndependentSport ? (
             <ProfileV2Overview
+              {...(historyCounts ? { historyCounts } : {})}
               friendsAvailable={friendsAvailable}
               {...(friends !== undefined ? { friends } : {})}
               {...(communities !== undefined ? { communities } : {})}
@@ -2462,6 +2487,16 @@ export function ProfilePage({
           ) : null}
           {isSelf && !isIndependentSport ? (
             <>
+              {!hasLevel && onReloadLevel ? (
+                <div className="profile-level-status">
+                  <span role="status">
+                    {levelPending ? 'Уровень ещё не получен' : 'Не удалось загрузить уровень'}
+                  </span>
+                  <button type="button" onClick={onReloadLevel} aria-label="Обновить уровень">
+                    Обновить
+                  </button>
+                </div>
+              ) : null}
               <a className="profile-level-history-link" href="/profile/level-history">
                 <span className="profile-inline-icon">
                   <ProfilePackIcon name="history" />

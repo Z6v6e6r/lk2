@@ -12,7 +12,8 @@ import { MainBottomNavigation } from './HomeDashboardPage.js';
 import { upcomingBookingDetailsRoute } from './upcoming-booking-route.js';
 
 interface BookingsPageProps {
-  readonly bookings: UserUpcomingBookings;
+  readonly bookings: UserUpcomingBookings | null;
+  readonly bookingsFailed?: boolean;
   readonly tenantName: string;
   readonly loadHistory: (input?: ActivityHistoryQuery) => Promise<ActivityHistoryPage>;
   readonly loadRecommendations: () => Promise<BookingRecommendationPage>;
@@ -41,6 +42,7 @@ function eventTime(value: string): string {
 
 export function BookingsPage({
   bookings,
+  bookingsFailed,
   tenantName,
   loadHistory,
   loadRecommendations,
@@ -146,7 +148,9 @@ export function BookingsPage({
 
           {scope === 'UPCOMING' ? (
             <section className="bookings-list" aria-label="Предстоящие записи">
-              {bookings.state === 'UNAVAILABLE' ? (
+              {!bookings && !bookingsFailed ? (
+                <p role="status">Загружаем предстоящие записи…</p>
+              ) : !bookings || bookings.state === 'UNAVAILABLE' ? (
                 <div className="bookings-empty bookings-unavailable" role="alert">
                   <strong>Не удалось загрузить предстоящие записи</strong>
                   <p>Раздел временно недоступен — это не значит, что записей нет.</p>
