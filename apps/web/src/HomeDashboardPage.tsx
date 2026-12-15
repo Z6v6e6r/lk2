@@ -11,7 +11,6 @@ import { upcomingBookingDetailsRoute } from './upcoming-booking-route.js';
 import type {
   ActivityHistoryPage,
   ActivityHistoryQuery,
-  AuthGateway,
   BookingRecommendationPage,
   CommunityMembershipPage,
   HomeBase,
@@ -24,7 +23,6 @@ import type {
 import { ActivityHistoryModal } from './ActivityHistory.js';
 import { ChatIcon, EventCalendarIcon, EventLocationIcon } from './ActivityCardIcons.js';
 import { BookingRecommendations } from './BookingRecommendations.js';
-import { LegacyGameDiscovery } from './LegacyGameDiscovery.js';
 import { useChatsUnreadCount } from './chats-unread.js';
 import { GameTypeBadge } from './GameTypeBadge.js';
 import locationSeligerUrl from './assets/home/location-seliger.png';
@@ -60,8 +58,6 @@ interface HomeDashboardPageProps {
   readonly loadBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
-  readonly loadLegacyGameDiscovery?: AuthGateway['listLegacyGameDiscovery'];
-  readonly legacyGameDiscoveryScope?: string;
   readonly loadActivityHistory?: (input?: ActivityHistoryQuery) => Promise<ActivityHistoryPage>;
   readonly recordPromotionEngagement?: (
     promotionId: string,
@@ -1307,8 +1303,6 @@ export function HomeDashboardPage({
       items: [],
       nextCursor: null,
     }),
-  loadLegacyGameDiscovery,
-  legacyGameDiscoveryScope,
   loadActivityHistory = () => Promise.reject(new Error('ACTIVITY_HISTORY_NOT_CONNECTED')),
   recordPromotionEngagement,
   logoutBusy,
@@ -1820,25 +1814,16 @@ export function HomeDashboardPage({
                       : {})}
                   />
                 ) : null}
-                <LegacyGameDiscovery
-                  key={legacyGameDiscoveryScope}
-                  load={loadLegacyGameDiscovery}
-                  localDate={recommendationDateKey}
-                  upcomingOnly
-                  limit={3}
-                  fallback={
-                    recommendationDateKey &&
-                    visibleRecommendations?.items.length === 0 &&
-                    !dateSearchError &&
-                    !dateSearchLoading ? (
-                      <p role="status">
-                        {visibleRecommendations?.nextCursor
-                          ? 'В загруженных событиях этой даты пока нет.'
-                          : 'На выбранную дату подходящих событий нет.'}
-                      </p>
-                    ) : null
-                  }
-                />
+                {recommendationDateKey &&
+                visibleRecommendations?.items.length === 0 &&
+                !dateSearchError &&
+                !dateSearchLoading ? (
+                  <p role="status">
+                    {visibleRecommendations.nextCursor
+                      ? 'В загруженных событиях этой даты пока нет.'
+                      : 'На выбранную дату подходящих событий нет.'}
+                  </p>
+                ) : null}
                 {recommendationDateKey && visibleRecommendations?.nextCursor && !dateSearchError ? (
                   <button
                     className="fh-date-load-more"
