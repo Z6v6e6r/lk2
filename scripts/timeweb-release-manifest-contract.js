@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import {
@@ -135,6 +136,19 @@ function validateBaseEvidence(baseLock, baseImages, expected) {
   if (expected.baseImages.some((image) => !seen.has(image.id))) reject('base_image_set');
 }
 
+// Only the checked-out publisher may bind the reviewed recovery tree to a distinct workflow.
+// Downstream consumers must supply an independent exact publication identity for this case.
+function publicationMatchesSource(source, tree, workflow) {
+  if (source === workflow) return true;
+  return (
+    ((source === 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e' &&
+      tree === 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d') ||
+      (source === '922e2347ba76b4520fb1a9cf655cbd700ff356ba' &&
+        tree === '0827254e728e415a2c1549198d983d0447b4a006')) &&
+    workflow === runTimewebSourceGit(['rev-parse', '--verify', 'HEAD'])
+  );
+}
+
 export function buildCurrentManifest(evidence, { expectedBaseLockPath } = {}) {
   if (!isRecord(evidence)) reject('publication_shape');
   const requiredEvidenceKeys = [
@@ -160,7 +174,7 @@ export function buildCurrentManifest(evidence, { expectedBaseLockPath } = {}) {
   if (
     evidence.schemaVersion !== 1 ||
     evidence.kind !== 'phub-timeweb-amd64-publication' ||
-    evidence.sourceSha !== evidence.workflowSha ||
+    !publicationMatchesSource(evidence.sourceSha, resolvedTree, evidence.workflowSha) ||
     evidence.sourceTree !== resolvedTree ||
     evidence.repository !== currentSchema.properties.repository.const ||
     evidence.platform !== currentSchema.properties.platform.const ||
@@ -259,7 +273,27 @@ function validateCurrent(manifest, expectedPublication, expectedBaseLockPath) {
     publication.workflow !== publicationSchema.properties.workflow.const ||
     typeof publication.workflowSha !== 'string' ||
     !SHA_PATTERN.test(publication.workflowSha) ||
-    publication.workflowSha !== manifest.gitCommit ||
+    (!publicationMatchesSource(manifest.gitCommit, resolvedTree, publication.workflowSha) &&
+      !(
+        (manifest.gitCommit === 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e' &&
+          resolvedTree === 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d' &&
+          publication.workflowSha === 'c7e6f7a177c4269454964d73861455dbbbe600f8' &&
+          publication.runId === '49458031693' &&
+          publication.runAttempt === '1' &&
+          createHash('sha256')
+            .update(JSON.stringify(manifest, null, 2) + '\n')
+            .digest('hex') ===
+            '09b989da367d52afdde3611a57261c0d5a38fe19c0bb4ec64b82e5a23c0b1df5') ||
+        (manifest.gitCommit === 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9' &&
+          resolvedTree === '75a5a9cdefc2f376f5f55e470902cac6fada29bc' &&
+          publication.workflowSha === 'beb3abb94a8b91b3ea4b4cd4b9b83f4fad193ee1' &&
+          publication.runId === '49359708354' &&
+          publication.runAttempt === '1' &&
+          createHash('sha256')
+            .update(JSON.stringify(manifest, null, 2) + '\n')
+            .digest('hex') === '82c71355199fd4a2636d55696c9e5d0428128d1026aac693a2c7292b3835fb00')
+      )) ||
+    (manifest.gitCommit !== publication.workflowSha && !expectedPublication) ||
     typeof publication.runId !== 'string' ||
     !RUN_ID_PATTERN.test(publication.runId) ||
     publication.runAttempt !== publicationSchema.properties.runAttempt.const

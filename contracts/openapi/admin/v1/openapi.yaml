@@ -16,7 +16,7 @@ tags:
   - name: Locations
     description: Tenant-scoped editorial profiles for PadlHub public locations.
   - name: GiftCertificates
-    description: Versioned gift certificate catalog management for authorized CUP staff.
+    description: Gift certificate catalog management and issued certificate lookup for authorized CUP staff.
   - name: Communities
     description: Bounded CUP review of canonical community JOIN and REJOIN requests.
   - name: ChatModeration
@@ -1105,6 +1105,185 @@ paths:
           $ref: '#/components/responses/ApiError'
         '422':
           $ref: '#/components/responses/ApiError'
+  /admin/api/v1/{tenantKey}/gift-certificate-purchase-attempts:
+    get:
+      tags: [GiftCertificates]
+      operationId: listAdminGiftCertificatePurchaseAttempts
+      summary: List the tenant's submitted gift certificate purchases
+      description: Requires the gift_certificates.sales.read permission on a CUP admin token.
+      parameters:
+        - $ref: '#/components/parameters/TenantKey'
+        - name: before
+          in: query
+          description: The previous page's last order UUID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Purchase attempts sorted newest first with at most 50 orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  nextCursor:
+                    type: [string, 'null']
+                    format: uuid
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GiftCertificatePurchaseAttempt'
+        '400':
+          $ref: '#/components/responses/ApiError'
+        '401':
+          $ref: '#/components/responses/ApiError'
+        '403':
+          $ref: '#/components/responses/ApiError'
+        '503':
+          $ref: '#/components/responses/ApiError'
+  /admin/api/v1/{tenantKey}/gift-certificate-purchase-attempts/{orderId}/certificate.pdf:
+    get:
+      tags: [GiftCertificates]
+      operationId: downloadAdminGiftCertificateCopy
+      summary: Download a private copy of a paid and issued gift certificate
+      description: Requires the gift_certificates.sales.copy permission on a CUP admin token.
+      parameters:
+        - $ref: '#/components/parameters/TenantKey'
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Private PDF attachment
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/ApiError'
+        '403':
+          $ref: '#/components/responses/ApiError'
+        '404':
+          $ref: '#/components/responses/ApiError'
+        '503':
+          $ref: '#/components/responses/ApiError'
+  /admin/api/v1/{tenantKey}/gift-certificate-analytics:
+    get:
+      tags: [GiftCertificates]
+      operationId: getAdminGiftCertificateAnalytics
+      summary: Report tenant certificate openings and confirmed sales by design
+      description: Requires gift_certificates.analytics.read and the CUP Admin platform.
+      parameters:
+        - $ref: '#/components/parameters/TenantKey'
+        - name: from
+          in: query
+          required: true
+          description: Inclusive starting date in Europe/Moscow.
+          schema:
+            type: string
+            format: date
+        - name: through
+          in: query
+          required: true
+          description: Inclusive final date in Europe/Moscow. The period can span up to 366 days.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Aggregates for the selected period, restricted to the current tenant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows]
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [designKey, title, openings, convertedOpenings, purchases, revenueMinor]
+                      properties:
+                        designKey:
+                          type: string
+                        title:
+                          type: string
+                        openings:
+                          type: integer
+                          minimum: 0
+                        convertedOpenings:
+                          type: integer
+                          minimum: 0
+                        purchases:
+                          type: integer
+                          minimum: 0
+                        revenueMinor:
+                          type: integer
+                          minimum: 0
+                          description: Gross confirmed sales in kopecks.
+        '400':
+          $ref: '#/components/responses/ApiError'
+        '401':
+          $ref: '#/components/responses/ApiError'
+        '403':
+          $ref: '#/components/responses/ApiError'
+        '503':
+          $ref: '#/components/responses/ApiError'
+  /admin/api/v1/{tenantKey}/gift-certificates/lookup:
+    post:
+      tags: [GiftCertificates]
+      operationId: lookupAdminIssuedGiftCertificates
+      summary: Find an issued certificate by its complete activation code
+      description: Requires the `gift_certificates.issued.read` permission and the CUP client.
+      parameters:
+        - $ref: '#/components/parameters/TenantKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  maxLength: 40
+      responses:
+        '200':
+          description: Matching certificates in the selected tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [certificates]
+                properties:
+                  certificates:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GiftCertificateAdminLookupItem'
+        '400':
+          $ref: '#/components/responses/ApiError'
+        '401':
+          $ref: '#/components/responses/ApiError'
+        '403':
+          $ref: '#/components/responses/ApiError'
+        '429':
+          $ref: '#/components/responses/ApiError'
+        '503':
+          $ref: '#/components/responses/ApiError'
   /admin/api/v1/{tenantKey}/gift-certificate-catalog:
     get:
       tags: [GiftCertificates]
@@ -1872,6 +2051,80 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
   schemas:
+    GiftCertificatePurchaseAttempt:
+      type: object
+      required:
+        - orderId
+        - orderNumber
+        - attemptedAt
+        - designTitle
+        - amountMinor
+        - provider
+        - status
+        - confirmedAt
+        - sellerLegalEntity
+        - receiptUrl
+        - certificateReady
+        - buyerPdfServedAt
+        - deliveries
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+        attemptedAt:
+          type: string
+          format: date-time
+        designTitle:
+          type: [string, 'null']
+        amountMinor:
+          type: integer
+        provider:
+          type: [string, 'null']
+          enum: [PADLHUB_SANDBOX, TBANK_TEST, ALFA_TEST, null]
+        status:
+          type: string
+          enum:
+            [
+              NOT_STARTED,
+              STARTING,
+              PENDING,
+              CONFIRMED,
+              FAILED,
+              CANCELLED,
+              DECLINED_OBSERVED,
+              CANCELLATION_OBSERVED,
+            ]
+        confirmedAt:
+          type: [string, 'null']
+          format: date-time
+        sellerLegalEntity:
+          type: [string, 'null']
+        receiptUrl:
+          type: [string, 'null']
+          format: uri
+          description: A fiscal provider's verified receipt link, when available
+        certificateReady:
+          type: boolean
+        buyerPdfServedAt:
+          type: [string, 'null']
+          format: date-time
+          description: The first time the owned-order endpoint served the PDF to the buyer
+        deliveries:
+          type: array
+          items:
+            type: object
+            required: [channel, status, deliveredAt]
+            properties:
+              channel:
+                type: string
+              status:
+                type: string
+                enum: [PENDING, SANDBOXED, DELIVERED, FAILED]
+              deliveredAt:
+                type: [string, 'null']
+                format: date-time
     UserVivaConsent:
       type: object
       additionalProperties: false
@@ -2816,6 +3069,46 @@ components:
         retentionUntil:
           type: [string, 'null']
           format: date-time
+    GiftCertificateAdminLookupItem:
+      type: object
+      required:
+        [
+          certificateNumber,
+          amountMinor,
+          buyerEmail,
+          recipientEmail,
+          validUntil,
+          activationDeadlineAt,
+          validityDays,
+          status,
+        ]
+      properties:
+        certificateNumber:
+          type: [string, 'null']
+        amountMinor:
+          type: integer
+          minimum: 1
+          description: Certificate denomination or legacy Bitrix deal amount in kopecks
+        buyerEmail:
+          type: [string, 'null']
+          format: email
+        buyerPhone:
+          type: [string, 'null']
+        recipientEmail:
+          type: [string, 'null']
+          format: email
+        validUntil:
+          type: [string, 'null']
+          format: date-time
+        activationDeadlineAt:
+          type: [string, 'null']
+          format: date-time
+        validityDays:
+          type: [integer, 'null']
+          minimum: 1
+        status:
+          type: string
+          enum: [NOT_ACTIVATED, EXPIRED, VOIDED, LEGACY_MARK_RECORDED, LEGACY_MARK_MISSING]
     GiftCertificateCatalogStatus:
       type: string
       enum: [DRAFT, PUBLISHED, ARCHIVED]

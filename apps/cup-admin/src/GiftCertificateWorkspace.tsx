@@ -115,6 +115,12 @@ export function GiftCertificateWorkspace(props: {
   const previewDesign = catalog.designs.find((design) => design.active) ?? catalog.designs[0];
   const previewDenomination =
     catalog.denominations.find((denomination) => denomination.active) ?? catalog.denominations[0];
+  const previewAmount = previewDenomination
+    ? `${new Intl.NumberFormat('ru-RU', {
+        minimumFractionDigits: previewDenomination.amountMinor % 100 === 0 ? 0 : 2,
+        maximumFractionDigits: 2,
+      }).format(previewDenomination.amountMinor / 100)}₽`
+    : '—';
 
   useEffect(() => {
     void props.client
@@ -814,13 +820,12 @@ export function GiftCertificateWorkspace(props: {
                     <span
                       className="certificate-amount-overlay"
                       style={{
-                        left: `${previewDesign.amountXPercent}%`,
-                        top: `${previewDesign.amountYPercent}%`,
+                        left: `${Math.min(previewDesign.amountXPercent, 84.5)}%`,
+                        top: `${Math.min(previewDesign.amountYPercent, 92.5)}%`,
+                        fontSize: `${Math.min(3.2, 20 / previewAmount.length)}cqw`,
                       }}
                     >
-                      {previewDenomination
-                        ? `${new Intl.NumberFormat('ru-RU').format(previewDenomination.amountMinor / 100)} ₽`
-                        : '— ₽'}
+                      {previewAmount}
                     </span>
                   </>
                 ) : null}

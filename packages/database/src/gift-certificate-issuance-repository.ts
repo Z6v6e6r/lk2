@@ -47,6 +47,34 @@ export interface GiftCertificateArtifactAccess {
   readonly objectKey: string;
 }
 
+interface GiftCertificatePurchaseAttempt {
+  readonly orderId: string;
+  readonly orderNumber: string;
+  readonly attemptedAt: string;
+  readonly designTitle: string | null;
+  readonly amountMinor: number;
+  readonly provider: 'PADLHUB_SANDBOX' | 'TBANK_TEST' | 'ALFA_TEST' | null;
+  readonly status:
+    | 'NOT_STARTED'
+    | 'STARTING'
+    | 'PENDING'
+    | 'CONFIRMED'
+    | 'FAILED'
+    | 'CANCELLED'
+    | 'DECLINED_OBSERVED'
+    | 'CANCELLATION_OBSERVED';
+  readonly confirmedAt: string | null;
+  readonly sellerLegalEntity: string | null;
+  readonly receiptUrl: string | null;
+  readonly certificateReady: boolean;
+  readonly buyerPdfServedAt: string | null;
+  readonly deliveries: readonly {
+    readonly channel: string;
+    readonly status: 'PENDING' | 'SANDBOXED' | 'DELIVERED' | 'FAILED';
+    readonly deliveredAt: string | null;
+  }[];
+}
+
 export interface GiftCertificateDeliveryJob {
   readonly id: string;
   readonly certificateId: string;
@@ -89,6 +117,26 @@ export interface GiftCertificateIssuanceRepository {
     orderId: string,
     access: GiftCertificateSaleAccess,
   ): Promise<GiftCertificateArtifactAccess | undefined>;
+  listPurchaseAttempts(
+    tenantId: string,
+    beforeOrderId: string | null,
+  ): Promise<{ items: readonly GiftCertificatePurchaseAttempt[]; nextCursor: string | null }>;
+  getArtifactForOperator(
+    tenantId: string,
+    orderId: string,
+  ): Promise<GiftCertificateArtifactAccess | undefined>;
+  recordOperatorCopy(input: {
+    tenantId: string;
+    actorUserId: string;
+    certificateId: string;
+    correlationId: string;
+  }): Promise<void>;
+  recordOwnedPdfServed(
+    tenantId: string,
+    orderId: string,
+    access: GiftCertificateSaleAccess,
+    certificateId: string,
+  ): Promise<void>;
   claimDueDelivery(input: {
     readonly tenantId: string;
     readonly lockSeconds: number;
@@ -155,6 +203,34 @@ interface DeliveryRow extends QueryResultRow {
   readonly recipient_name: string;
   readonly object_key: string;
   readonly attempt_count: number;
+}
+
+interface PurchaseAttemptRow extends QueryResultRow {
+  readonly order_id: string;
+  readonly order_number: string;
+  readonly attempted_at: Date | string;
+  readonly design_title: string | null;
+  readonly amount_minor: number | string;
+  readonly provider: GiftCertificatePurchaseAttempt['provider'];
+  readonly payment_status: GiftCertificatePurchaseAttempt['status'];
+  readonly confirmed_at: Date | string | null;
+  readonly seller_legal_entity: string | null;
+  readonly fiscal_receipt_url: string | null;
+  readonly certificate_ready: boolean;
+  readonly buyer_pdf_served_at: Date | string | null;
+  readonly deliveries: GiftCertificatePurchaseAttempt['deliveries'];
+}
+
+const PURCHASE_JOURNAL_PAGE_SIZE = 50;
+
+function receiptLink(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function timestamp(value: Date | string): string {
@@ -498,6 +574,125 @@ export function createGiftCertificateIssuanceRepository(
               objectKey: row.object_key,
             }
           : undefined;
+      });
+    },
+
+    listPurchaseAttempts(tenantId, beforeOrderId) {
+      return withTenantTransaction(pool, tenantId, async (client) => {
+        const { rows } = await client.query<PurchaseAttemptRow>(
+          `select o.id as order_id, o.order_number, o.created_at as attempted_at,
+                  o.design_snapshot->>'title' as design_title, o.amount_minor,
+                  p.provider, p.confirmed_at, p.seller_legal_entity,
+                  case when p.status = 'CONFIRMED' then p.fiscal_receipt_url end as fiscal_receipt_url,
+                  case
+                    when o.status = 'CANCELLED' then 'CANCELLED'
+                    when o.status = 'PAYMENT_FAILED' then 'FAILED'
+                    when p.id is null then 'NOT_STARTED'
+                    when p.status = 'PENDING' and p.provider <> 'PADLHUB_SANDBOX'
+                      and p.bank_payment_id is null then 'STARTING'
+                    when p.status = 'PENDING' and p.bank_last_decline is not null then p.bank_last_decline
+                    else p.status
+                  end as payment_status,
+                  (a.id is not null) as certificate_ready, a.buyer_pdf_served_at,
+                  coalesce((
+                    select jsonb_agg(jsonb_build_object(
+                      'channel', d.channel,
+                      'status', d.status,
+                      'deliveredAt', case when d.status = 'DELIVERED' then d.delivered_at end
+                    ) order by d.channel)
+                    from gift_certificates.deliveries d
+                    where d.tenant_id = c.tenant_id and d.certificate_id = c.id
+                  ), '[]'::jsonb) as deliveries
+             from gift_certificates.orders o
+             left join commerce.payment_operations p on p.tenant_id = o.tenant_id and p.order_id = o.id
+             left join gift_certificates.certificates c
+               on c.tenant_id = o.tenant_id and c.order_id = o.id and o.status = 'PAID'
+             left join gift_certificates.artifacts a
+               on a.tenant_id = c.tenant_id and a.certificate_id = c.id
+               and c.status = 'ISSUED' and a.status = 'READY'
+            where o.tenant_id = $1 and (
+              $2::uuid is null or (o.created_at, o.id) < (
+                select prior.created_at, prior.id from gift_certificates.orders prior
+                where prior.tenant_id = $1 and prior.id = $2
+              )
+            )
+            order by o.created_at desc, o.id desc
+            limit $3`,
+          [tenantId, beforeOrderId, PURCHASE_JOURNAL_PAGE_SIZE + 1],
+        );
+        const page = rows.slice(0, PURCHASE_JOURNAL_PAGE_SIZE);
+        const items = page.map((row) => ({
+          orderId: row.order_id,
+          orderNumber: row.order_number,
+          attemptedAt: timestamp(row.attempted_at),
+          designTitle: row.design_title,
+          amountMinor: Number(row.amount_minor),
+          provider: row.provider,
+          status: row.payment_status,
+          confirmedAt: nullableTimestamp(row.confirmed_at),
+          sellerLegalEntity: row.seller_legal_entity,
+          receiptUrl: receiptLink(row.fiscal_receipt_url),
+          certificateReady: row.certificate_ready,
+          buyerPdfServedAt: nullableTimestamp(row.buyer_pdf_served_at),
+          deliveries: row.deliveries.map((delivery) => ({
+            ...delivery,
+            deliveredAt: nullableTimestamp(delivery.deliveredAt),
+          })),
+        }));
+        return {
+          items,
+          nextCursor: rows.length > page.length ? (page.at(-1)?.order_id ?? null) : null,
+        };
+      });
+    },
+
+    getArtifactForOperator(tenantId, orderId) {
+      return withTenantTransaction(pool, tenantId, async (client) => {
+        const row = await queryOne<ArtifactRow>(
+          client,
+          `select c.id as certificate_id, c.certificate_number, a.object_key
+             from gift_certificates.orders o
+             join gift_certificates.certificates c
+               on c.tenant_id = o.tenant_id and c.order_id = o.id and c.status = 'ISSUED'
+             join gift_certificates.artifacts a
+               on a.tenant_id = c.tenant_id and a.certificate_id = c.id and a.status = 'READY'
+            where o.tenant_id = $1 and o.id = $2 and o.status = 'PAID'`,
+          [tenantId, orderId],
+        );
+        return (
+          row && {
+            certificateId: row.certificate_id,
+            certificateNumber: row.certificate_number,
+            objectKey: row.object_key,
+          }
+        );
+      });
+    },
+
+    async recordOperatorCopy(input) {
+      await withTenantTransaction(pool, input.tenantId, async (client) => {
+        await client.query(
+          `insert into audit.audit_log (
+             tenant_id, actor_id, action, resource_type, resource_id, result, correlation_id
+           ) values ($1, $2, 'GIFT_CERTIFICATE_OPERATOR_PDF_COPY', 'GIFT_CERTIFICATE', $3, 'SUCCESS', $4)`,
+          [input.tenantId, input.actorUserId, input.certificateId, input.correlationId],
+        );
+      });
+    },
+
+    async recordOwnedPdfServed(tenantId, orderId, access, certificateId) {
+      await withTenantTransaction(pool, tenantId, async (client) => {
+        const [buyerUserId, sessionHash] = accessParts(access);
+        await client.query(
+          `update gift_certificates.artifacts a set buyer_pdf_served_at = now()
+             from gift_certificates.certificates c
+             join gift_certificates.orders o on o.tenant_id = c.tenant_id and o.id = c.order_id
+            where o.tenant_id = $1 and o.id = $2 and ${ownedOrderPredicate()}
+              and o.status = 'PAID' and c.id = $5 and c.status = 'ISSUED'
+              and a.tenant_id = c.tenant_id and a.certificate_id = c.id
+              and a.status = 'READY' and a.buyer_pdf_served_at is null`,
+          [tenantId, orderId, buyerUserId, sessionHash, certificateId],
+        );
       });
     },
 

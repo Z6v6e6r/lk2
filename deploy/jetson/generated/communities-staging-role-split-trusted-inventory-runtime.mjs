@@ -29327,6 +29327,16 @@ init_esm_shims();
 init_esm_shims();
 init_zod();
 var uuid20 = external_exports.string().uuid();
+var giftCertificateOpeningSchema = external_exports.strictObject({
+  openingId: external_exports.uuidv4(),
+  designId: uuid20
+});
+var giftCertificateAnalyticsPeriodSchema = external_exports.strictObject({
+  from: external_exports.iso.date(),
+  through: external_exports.iso.date()
+}).refine(
+  ({ from, through }) => from >= "0001-01-01" && from <= through && Date.parse(through) - Date.parse(from) < 366 * 864e5
+);
 var dateTime12 = external_exports.string().datetime({ offset: true });
 var nullableDateTime2 = dateTime12.nullable();
 var nullableText2 = (maxLength) => external_exports.string().trim().min(1).max(maxLength).nullable();
@@ -29556,10 +29566,12 @@ var giftCertificateOrderViewSchema = external_exports.object({
   paidAt: nullableDateTime2
 }).strict();
 var giftCertificatePaymentStatusSchema = external_exports.enum(["PENDING", "CONFIRMED", "FAILED"]);
+var giftCertificateBankTestProviderSchema = external_exports.enum(["TBANK_TEST", "ALFA_TEST"]);
+var giftCertificatePaymentIntentRequestSchema = external_exports.object({ provider: giftCertificateBankTestProviderSchema.optional() }).strict();
 var giftCertificatePaymentViewSchema = external_exports.object({
   id: uuid20,
   orderId: uuid20,
-  provider: external_exports.literal("PADLHUB_SANDBOX"),
+  provider: external_exports.enum(["PADLHUB_SANDBOX", ...giftCertificateBankTestProviderSchema.options]),
   status: giftCertificatePaymentStatusSchema,
   amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
   currency: external_exports.literal("RUB"),
@@ -29643,7 +29655,15 @@ init_connection();
 init_esm_shims();
 init_connection();
 
+// ../../packages/database/src/gift-certificate-analytics-repository.ts
+init_esm_shims();
+init_connection();
+
 // ../../packages/database/src/gift-certificate-issuance-repository.ts
+init_esm_shims();
+init_connection();
+
+// ../../packages/database/src/gift-certificate-check-repository.ts
 init_esm_shims();
 init_connection();
 

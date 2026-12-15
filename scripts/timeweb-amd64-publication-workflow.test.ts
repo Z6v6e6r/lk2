@@ -269,7 +269,8 @@ describe('Timeweb amd64 publication workflow', () => {
     expect(cleanSourceIndex).toBeGreaterThan(-1);
     expect(evidenceDownloadIndex).toBeGreaterThan(cleanSourceIndex);
     expect(cleanSourceStep?.env).toEqual({
-      EXPECTED_SOURCE_SHA: '${{ inputs.expected_source_sha }}',
+      REQUEST_SHA: '${{ github.workflow_sha }}',
+      GH_TOKEN: '${{ github.token }}',
     });
     expect(cleanSourceStep?.run).toContain('test -z "$(git status --porcelain)"');
     expect(evidenceDownload?.with).toEqual({
@@ -481,6 +482,60 @@ describe('Timeweb amd64 publication workflow', () => {
       });
     expect(validateRequest(currentSourceSha).status).toBe(0);
     expect(validateRequest(supersededSourceSha).status).not.toBe(0);
+    const fixed = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
+    const fixedRequest = (changes: Record<string, string>) =>
+      spawnSync('bash', ['-c', validationScript], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ...requestEnvironment,
+          EXPECTED_SOURCE_SHA: fixed,
+          CONTENT_MAIN_CI: '12345',
+          SOURCE_CI: '',
+          ...changes,
+        },
+      }).status;
+    expect(fixedRequest({})).toBe(0);
+    const confirmation = 'PUBLISH_TIMEWEB_CONTENT_125_CFF1A3DFE5B0_' + currentSourceSha;
+    expect(fixedRequest({ OPERATION: 'publish', CONFIRMATION: confirmation })).toBe(0);
+    const games = '922e2347ba76b4520fb1a9cf655cbd700ff356ba';
+    const gamesPublish = {
+      OPERATION: 'publish',
+      EXPECTED_SOURCE_SHA: games,
+      CONFIRMATION: 'PUBLISH_TIMEWEB_GAMES_127_922E2347BA76_' + currentSourceSha,
+    };
+    expect(fixedRequest({ EXPECTED_SOURCE_SHA: games })).toBe(0);
+    expect(fixedRequest(gamesPublish)).toBe(0);
+    for (const patch of [
+      { EXPECTED_SOURCE_SHA: fixed },
+      { CONTENT_MAIN_CI: '' },
+      { SOURCE_CI: '49463380627' },
+      { CONFIRMATION: confirmation },
+      { CONFIRMATION: gamesPublish.CONFIRMATION.replace('GAMES_127', 'CONTENT_125') },
+      { CONFIRMATION: gamesPublish.CONFIRMATION.slice(0, -1) },
+      { OPERATION: 'source_check_only' },
+    ] as Record<string, string>[])
+      expect(fixedRequest({ ...gamesPublish, ...patch })).not.toBe(0);
+    for (const changes of [
+      { CONTENT_MAIN_CI: '' },
+      { CONTENT_MAIN_CI: '12x' },
+      { SOURCE_CI: '49377812520' },
+      { EXPECTED_SOURCE_SHA: supersededSourceSha },
+      { EXPECTED_WORKFLOW_SHA: fixed },
+      { REQUEST_REF: 'refs/heads/codex/test' },
+      { REQUEST_SHA: fixed },
+      { RUN_ATTEMPT: '2' },
+      { CONFIRMATION: confirmation },
+      { OPERATION: 'publish', CONFIRMATION: 'PUBLISH_TIMEWEB_AMD64_CFF1A3DFE5B0' },
+      { OPERATION: 'publish', CONFIRMATION: confirmation + '0' },
+    ] as Record<string, string>[])
+      expect(fixedRequest(changes)).not.toBe(0);
+    expect(
+      publicationWorkflow.match(
+        /gh api repos\/Z6v6e6r\/lk2\/git\/ref\/heads\/main --jq .object.sha/gu,
+      ),
+    ).toHaveLength(5);
+    expect(publicationWorkflow).toContain('node scripts/verify-timeweb-content-publication.js');
 
     const extractProgram = (workflow: string, prefix: string, suffix: string): string => {
       const start = workflow.indexOf(prefix);

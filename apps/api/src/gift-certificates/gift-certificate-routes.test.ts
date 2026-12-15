@@ -124,3 +124,41 @@ describe('public gift certificate catalog', () => {
     expect(response.json()).toMatchObject({ code: 'GIFT_CERTIFICATE_CATALOG_NOT_PUBLISHED' });
   });
 });
+
+it('accepts only anonymous opening identifiers and rate-limits the opening endpoint by IP', async () => {
+  const recordOpening = vi.fn().mockResolvedValue(undefined);
+  const app = await buildApp({
+    config,
+    logger: createLogger('gift-opening-test', 'silent'),
+    pool: fakePool(),
+    giftCertificateAnalyticsRepository: { readPeriod: vi.fn(), recordOpening },
+  });
+  apps.push(app);
+
+  const url = '/public/api/v1/local-padel/gift-certificate-openings';
+  const payload = {
+    openingId: '66666666-6666-4666-8666-666666666666',
+    designId: catalog.designs[0]!.id,
+  };
+  const invalid = await app.inject({
+    method: 'POST',
+    url,
+    payload: { ...payload, buyerEmail: 'synthetic@example.test' },
+    remoteAddress: '192.0.2.1',
+  });
+  expect(invalid.statusCode).toBe(400);
+  expect(recordOpening).not.toHaveBeenCalled();
+
+  for (let index = 0; index <= 30; index += 1) {
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      payload,
+      remoteAddress: '192.0.2.2',
+      headers: { authorization: `Bearer synthetic-${index}` },
+    });
+    expect(response.statusCode).toBe(index < 30 ? 204 : 429);
+  }
+  expect(recordOpening).toHaveBeenCalledTimes(30);
+  expect(recordOpening).toHaveBeenCalledWith(tenantId, payload.openingId, payload.designId);
+});

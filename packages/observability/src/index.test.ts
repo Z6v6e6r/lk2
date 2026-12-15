@@ -9,6 +9,8 @@ describe('telemetry URL privacy', () => {
     '/lk/communities?view=summary&phone=79990000000',
     '/lk/communities/community-id/rating?clientId=legacy-client-id',
     '/lk/support/dialogs?phone=79990000000&channel=WEB&includeClosed=1',
+    '/rest/1/test-webhook/crm.deal.get?id=42',
+    '/rest/1/test-webhook/crm.contact.get?id=12',
   ])('suppresses an auto-instrumented URL carrying legacy identity: %s', (path) => {
     expect(shouldIgnoreUndiciRequestPath(path)).toBe(true);
   });

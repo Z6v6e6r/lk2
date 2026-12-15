@@ -1,5 +1,11 @@
-import type { GiftCertificateCatalogRepository } from '@phub/database';
-import { publicGiftCertificateCatalogSchema } from '@phub/gift-certificates';
+import type {
+  GiftCertificateAnalyticsRepository,
+  GiftCertificateCatalogRepository,
+} from '@phub/database';
+import {
+  giftCertificateOpeningSchema,
+  publicGiftCertificateCatalogSchema,
+} from '@phub/gift-certificates';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 
 import { sendApiError } from '../http-errors.js';
@@ -49,10 +55,45 @@ export function registerGiftCertificateRoutes(
   app: FastifyInstance,
   options: {
     readonly repository?: GiftCertificateCatalogRepository;
+    readonly analyticsRepository?: GiftCertificateAnalyticsRepository;
     readonly publicTenantHandlers: readonly preHandlerHookHandler[];
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  app.post(
+    '/public/api/v1/:tenantKey/gift-certificate-openings',
+    {
+      preHandler: [...options.publicTenantHandlers],
+      bodyLimit: 1024,
+      config: {
+        rateLimit: {
+          max: 30,
+          timeWindow: '1 minute',
+          keyGenerator: (request: FastifyRequest) => request.ip,
+        },
+      },
+    },
+    async (request, reply) => {
+      const opening = giftCertificateOpeningSchema.safeParse(request.body);
+      if (!opening.success) {
+        return sendApiError(
+          request,
+          reply,
+          400,
+          'GIFT_OPENING_INVALID',
+          'Проверьте данные открытия.',
+        );
+      }
+      if (!request.tenantId || !options.analyticsRepository) return unavailable(request, reply);
+      await options.analyticsRepository.recordOpening(
+        request.tenantId,
+        opening.data.openingId,
+        opening.data.designId,
+      );
+      return reply.code(204).send();
+    },
+  );
+
   app.get(
     '/public/api/v1/:tenantKey/gift-certificate-catalog',
     { preHandler: [...options.publicTenantHandlers] },

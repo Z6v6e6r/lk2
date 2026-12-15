@@ -22,7 +22,7 @@ it('admits only the pinned 125 + Games range and an exact replay', () => {
   expect(planLk1GameMigrations(base, game)).toEqual(additions);
   expect(planLk1GameMigrations(game, game)).toEqual([]);
   for (const other of [
-    [...entries, { filename: 'unrelated.sql', checksum: 'a'.repeat(64) }],
+    entries,
     game.slice(0, 126),
     game.slice().reverse(),
     game.concat(game[0]!),

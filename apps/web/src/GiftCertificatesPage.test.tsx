@@ -2,6 +2,8 @@
 
 import '@testing-library/jest-dom/vitest';
 
+import { StrictMode } from 'react';
+
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,6 +83,7 @@ afterEach(() => {
 describe('GiftCertificatesPage', () => {
   it('submits only catalog selectors and recipient input, then exposes the hosted sandbox action', async () => {
     const createOrder = vi.fn().mockResolvedValue(order);
+    const recordOpening = vi.fn().mockRejectedValue(new Error('Analytics unavailable'));
     const createPayment = vi.fn().mockResolvedValue({
       payment: {
         id: '55555555-5555-4555-8555-555555555555',
@@ -100,12 +103,17 @@ describe('GiftCertificatesPage', () => {
     });
     const gateway = {
       getCatalog: vi.fn().mockResolvedValue(catalog),
+      recordOpening,
       createOrder,
       createPayment,
       getOrder: vi.fn(),
       downloadCertificate: vi.fn(),
     } satisfies GiftCertificateSaleGateway;
-    render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+    render(
+      <StrictMode>
+        <GiftCertificatesPage gateway={gateway} surface="public" />
+      </StrictMode>,
+    );
 
     const title = await screen.findByRole('heading', { name: 'Идеальный подарок без хлопот' });
     expect(screen.queryByText('Главная')).not.toBeInTheDocument();
@@ -136,7 +144,12 @@ describe('GiftCertificatesPage', () => {
       termsAccepted: true,
     });
     expect(createOrder.mock.calls[0]?.[0]).not.toHaveProperty('amountMinor');
-    expect(createPayment).toHaveBeenCalledWith(order.id);
+    expect(recordOpening).toHaveBeenCalledExactlyOnceWith(
+      catalog.designs[0]!.id,
+      expect.any(String),
+    );
+    expect(createOrder.mock.calls[0]?.[1]).toBe(recordOpening.mock.calls[0]?.[1]);
+    expect(createPayment).toHaveBeenCalledWith(order.id, undefined);
     expect(await screen.findByRole('link', { name: 'Перейти к тестовой оплате' })).toHaveAttribute(
       'href',
       '/public/api/v1/local-padel/gift-certificate-payment-sandbox/payment-id',
@@ -213,6 +226,48 @@ describe('GiftCertificatesPage', () => {
     ).toHaveAttribute('src', catalog.designs[0]!.imageUrl);
   });
 
+  it('opens the popup for the linked design without showing the storefront intro', async () => {
+    window.history.replaceState({}, '', '/giftcard?popup=1&design=classic');
+    const gateway = {
+      getCatalog: vi.fn().mockResolvedValue(catalog),
+      createOrder: vi.fn(),
+      createPayment: vi.fn(),
+      getOrder: vi.fn(),
+      downloadCertificate: vi.fn(),
+    } satisfies GiftCertificateSaleGateway;
+    const showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      value: showModal,
+      configurable: true,
+    });
+    try {
+      render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+      expect(await screen.findByRole('dialog', { name: 'Подарочный сертификат' })).toBeVisible();
+      expect(screen.queryByText('Идеальный подарок')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Ваша почта')).toBeVisible();
+      expect(showModal).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    }
+  });
+
+  it('does not silently replace a linked design that has been removed', async () => {
+    window.history.replaceState({}, '', '/giftcard?popup=1&design=retired');
+    const gateway = {
+      getCatalog: vi.fn().mockResolvedValue(catalog),
+      createOrder: vi.fn(),
+      createPayment: vi.fn(),
+      getOrder: vi.fn(),
+      downloadCertificate: vi.fn(),
+    } satisfies GiftCertificateSaleGateway;
+
+    render(<GiftCertificatesPage gateway={gateway} surface="public" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Этот дизайн больше недоступен');
+    expect(screen.queryByLabelText('Ваша почта')).not.toBeInTheDocument();
+  });
+
   it('recovers a paid order and exposes its private PDF when issuance is ready', async () => {
     window.history.replaceState({}, '', `/?orderId=${order.id}`);
     const getOrder = vi.fn().mockResolvedValue({
@@ -240,7 +295,7 @@ describe('GiftCertificatesPage', () => {
       },
     });
     const gateway = {
-      getCatalog: vi.fn().mockResolvedValue(catalog),
+      getCatalog: vi.fn(),
       createOrder: vi.fn(),
       createPayment: vi.fn(),
       getOrder,
@@ -253,5 +308,7 @@ describe('GiftCertificatesPage', () => {
     expect(screen.getByRole('button', { name: 'Скачать PDF' })).toBeEnabled();
     expect(screen.getByText(/письмо наружу не отправлялось/)).toBeInTheDocument();
     expect(getOrder).toHaveBeenCalledWith(order.id);
+    expect(gateway.getCatalog).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Ваша почта')).not.toBeInTheDocument();
   });
 });

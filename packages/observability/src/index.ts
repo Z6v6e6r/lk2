@@ -118,6 +118,8 @@ export function recordLevelEligibilityBoundaryMetric(
 
 export function shouldIgnoreUndiciRequestPath(path: string): boolean {
   if (path.includes('/sms/authentication-code')) return true;
+  // These Bitrix methods put a webhook credential in the path and CRM identifiers in the query.
+  if (/^\/rest\/\d+\/[\w-]+\/crm\.(?:deal|contact)\.get(?:\?|$)/u.test(path)) return true;
   // Legacy contours put the viewer identity in their query string. Their adapters emit safe custom
   // metrics instead of URL-bearing spans, so auto-instrumentation must not export those raw paths.
   // The rule stays scoped to those contours so unrelated outbound calls keep their traces.

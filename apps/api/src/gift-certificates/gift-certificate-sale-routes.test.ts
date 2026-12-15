@@ -126,6 +126,23 @@ describe('gift certificate sale routes', () => {
     }
     expect(createdInput.access.purchaseSessionHash).toMatch(/^[0-9a-f]{64}$/);
     expect(createdInput).not.toHaveProperty('amountMinor');
+
+    const analyticsOpeningId = '77777777-7777-4777-8777-777777777777';
+    const retry = await app.inject({
+      method: 'POST',
+      url: '/public/api/v1/local-padel/gift-certificate-orders',
+      headers: {
+        'idempotency-key': 'gift-order-public-0001',
+        'x-gift-certificate-opening': analyticsOpeningId,
+      },
+      payload: request,
+    });
+    expect(retry.statusCode).toBe(201);
+    expect(sale.createOrder.mock.calls[1]?.[0]).toMatchObject({
+      analyticsOpeningId,
+      requestHash: createdInput.requestHash,
+      order: request,
+    });
   });
 
   it('physically disables the hosted payment sandbox when the runtime flag is off', async () => {
@@ -177,6 +194,7 @@ describe('gift certificate sale routes', () => {
     } as const;
     const issuanceRepository = {
       getFulfillment: vi.fn().mockResolvedValue(fulfillment),
+      recordOwnedPdfServed: vi.fn().mockResolvedValue(undefined),
       getArtifactForOwnedOrder: vi.fn().mockResolvedValue({
         certificateId: fulfillment.certificate.id,
         certificateNumber: fulfillment.certificate.certificateNumber,
@@ -227,5 +245,6 @@ describe('gift certificate sale routes', () => {
       'attachment; filename="PH-GC-0123456789ABCDEF.pdf"',
     );
     expect(download.headers['cache-control']).toBe('private, no-store');
+    expect(issuanceRepository.recordOwnedPdfServed).toHaveBeenCalledOnce();
   });
 });

@@ -7,14 +7,18 @@ const REGULAR_FONT_URL = new URL(
   '../../web/src/assets/home/InterDisplay-Regular.woff2',
   import.meta.url,
 );
-const DISPLAY_FONT_URL = new URL(
-  '../../web/src/assets/home/rf-dewi-ultrabold.woff2',
+const AMOUNT_FONT_URL = new URL(
+  '../../web/src/assets/home/InterDisplay-Medium.woff2',
   import.meta.url,
 );
 
 interface OutlineFont {
   readonly unitsPerEm: number;
-  layout(text: string): {
+  readonly capHeight: number;
+  layout(
+    text: string,
+    features?: string[],
+  ): {
     readonly glyphs: readonly { readonly path: { toSVG(): string } }[];
     readonly positions: readonly {
       readonly xAdvance: number;
@@ -26,24 +30,23 @@ interface OutlineFont {
 }
 
 let fontsPromise:
-  Promise<{ readonly regular: OutlineFont; readonly display: OutlineFont }> | undefined;
+  Promise<{ readonly regular: OutlineFont; readonly amount: OutlineFont }> | undefined;
 
-function fonts(): Promise<{ readonly regular: OutlineFont; readonly display: OutlineFont }> {
-  fontsPromise ??= Promise.all([readFile(REGULAR_FONT_URL), readFile(DISPLAY_FONT_URL)]).then(
-    ([regular, display]) => ({
+function fonts(): Promise<{ readonly regular: OutlineFont; readonly amount: OutlineFont }> {
+  fontsPromise ??= Promise.all([readFile(REGULAR_FONT_URL), readFile(AMOUNT_FONT_URL)]).then(
+    ([regular, amount]) => ({
       regular: fontkit.create(regular) as OutlineFont,
-      display: fontkit.create(display) as OutlineFont,
+      amount: fontkit.create(amount) as OutlineFont,
     }),
   );
   return fontsPromise;
 }
 
-function rubles(amountMinor: number): string {
-  return new Intl.NumberFormat('ru-RU', {
-    style: 'currency',
-    currency: 'RUB',
-    maximumFractionDigits: 0,
-  }).format(amountMinor / 100);
+export function formatGiftCertificateArtworkAmount(amountMinor: number): string {
+  return `${new Intl.NumberFormat('ru-RU', {
+    minimumFractionDigits: amountMinor % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(amountMinor / 100)}₽`;
 }
 
 function textWidth(font: OutlineFont, text: string, size: number): number {
@@ -83,10 +86,16 @@ function drawLine(input: {
   readonly color: string;
   readonly width?: number;
   readonly align?: 'left' | 'center' | 'right';
+  readonly features?: string[];
+  readonly tilt?: number;
+  readonly spacing?: number;
 }): void {
-  const layout = input.font.layout(input.text);
+  const layout = input.font.layout(input.text, input.features);
   const scale = input.size / input.font.unitsPerEm;
-  const width = textWidth(input.font, input.text, input.size);
+  const spacing = input.spacing ?? 0;
+  const width =
+    layout.positions.reduce((total, position) => total + position.xAdvance, 0) * scale +
+    Math.max(0, layout.glyphs.length - 1) * spacing;
   const offset =
     input.align === 'center' && input.width
       ? (input.width - width) / 2
@@ -102,12 +111,52 @@ function drawLine(input: {
     input.document
       .save()
       .translate(cursor + position.xOffset * scale, input.y - position.yOffset * scale)
+      .transform(1, 0, -(input.tilt ?? 0), 1, 0, 0)
       .scale(scale, -scale)
       .path(glyph.path.toSVG())
       .fill(input.color)
       .restore();
-    cursor += position.xAdvance * scale;
+    cursor += position.xAdvance * scale + spacing;
   }
+}
+
+function drawAmount(
+  document: PDFKit.PDFDocument,
+  font: OutlineFont,
+  input: GiftCertificatePdfInput,
+  pageWidth: number,
+  pageHeight: number,
+): void {
+  const text = formatGiftCertificateArtworkAmount(input.amountMinor);
+  const width = pageWidth * 0.155;
+  const height = pageHeight * 0.075;
+  const x = Math.min((input.amountXPercent / 100) * pageWidth, pageWidth - width);
+  const y = Math.min((input.amountYPercent / 100) * pageHeight, pageHeight - height);
+  const strokeWidth = pageWidth * 0.002;
+  const size = pageWidth * Math.min(0.032, 0.2 / text.length);
+  const capHeight = (font.capHeight / font.unitsPerEm) * size;
+  const tilt = 0.22;
+
+  document
+    .save()
+    .lineWidth(strokeWidth)
+    .rect(x + strokeWidth / 2, y + strokeWidth / 2, width - strokeWidth, height - strokeWidth)
+    .stroke('#ffffff')
+    .restore();
+  drawLine({
+    document,
+    font,
+    text,
+    x: x - (capHeight * tilt) / 2,
+    y: y + (height + capHeight) / 2,
+    size,
+    color: '#ffffff',
+    width,
+    align: 'center',
+    features: ['zero'],
+    tilt,
+    spacing: size * 0.025,
+  });
 }
 
 function drawText(input: {
@@ -207,18 +256,7 @@ export async function renderGiftCertificatePdf(input: GiftCertificatePdfInput): 
       width: 390,
       maxLines: 1,
     });
-    drawText({
-      document,
-      font: loadedFonts.display,
-      text: rubles(input.amountMinor),
-      x: (input.amountXPercent / 100) * pageWidth,
-      y: (input.amountYPercent / 100) * pageHeight,
-      size: 18,
-      color: '#ffffff',
-      width: 148,
-      align: 'center',
-      maxLines: 1,
-    });
+    drawAmount(document, loadedFonts.amount, input, pageWidth, pageHeight);
 
     document.end();
   });

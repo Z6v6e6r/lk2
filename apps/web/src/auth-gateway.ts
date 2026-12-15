@@ -579,9 +579,11 @@ export interface AuthGateway {
   ) => Promise<EventCatalogPage>;
   readonly getHomeBase: () => Promise<HomeBase>;
   readonly getHomeDashboard: () => Promise<HomeDashboard>;
+  readonly recordGiftCertificateOpening?: (designId: string, openingId: string) => Promise<void>;
   readonly getPublicGiftCertificateCatalog: () => Promise<PublicGiftCertificateCatalog>;
   readonly createPublicGiftCertificateOrder: (
     input: CreateGiftCertificateOrderRequest,
+    analyticsOpeningId?: string,
   ) => Promise<GiftCertificateOrderCommandResult>;
   readonly createPublicGiftCertificatePaymentIntent: (
     orderId: string,
@@ -590,6 +592,7 @@ export interface AuthGateway {
   readonly downloadPublicGiftCertificate: (orderId: string) => Promise<Blob>;
   readonly createGiftCertificateOrder: (
     input: CreateGiftCertificateOrderRequest,
+    analyticsOpeningId?: string,
   ) => Promise<GiftCertificateOrderCommandResult>;
   readonly createGiftCertificatePaymentIntent: (
     orderId: string,
@@ -2882,13 +2885,17 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return request;
     },
 
+    recordGiftCertificateOpening(designId, openingId) {
+      return client.recordGiftCertificateOpening(designId, openingId);
+    },
+
     getPublicGiftCertificateCatalog() {
       return client.getPublicGiftCertificateCatalog();
     },
 
-    createPublicGiftCertificateOrder(input) {
+    createPublicGiftCertificateOrder(input, analyticsOpeningId) {
       if (nativeClient) return nativeUnavailable();
-      return client.createPublicGiftCertificateOrder(input);
+      return client.createPublicGiftCertificateOrder(input, analyticsOpeningId);
     },
 
     async createPublicGiftCertificatePaymentIntent(orderId) {
@@ -2904,9 +2911,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return client.downloadPublicGiftCertificate(orderId);
     },
 
-    createGiftCertificateOrder(input) {
+    createGiftCertificateOrder(input, analyticsOpeningId) {
       if (nativeClient) return nativeUnavailable();
-      return client.createGiftCertificateOrder(input);
+      return client.createGiftCertificateOrder(input, analyticsOpeningId);
     },
 
     async createGiftCertificatePaymentIntent(orderId) {
