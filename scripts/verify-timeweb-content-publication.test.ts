@@ -143,7 +143,7 @@ describe('Games #760 publication after #762', () => {
         }
         if (cmd === 'merge-base') return args[0] === source ? source : installed;
         if (ref === changed) return 'drift';
-        return refs[ref] ?? ref.split(':')[1];
+        return refs[ref] ?? ref.split(':')[1] ?? '';
       });
     expect(() => check()).not.toThrow();
     for (const ref of [
