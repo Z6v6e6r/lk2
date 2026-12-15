@@ -3,11 +3,19 @@ import { fileURLToPath } from 'node:url';
 
 // Digest of the approved five discovery settings, in canonical key order.
 export const discoveryDigest = 'b8307bcbc5b814af508cee75e57692ea23ac75304d3b595cb24286d4fc2548ab';
-const application = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
-const tree = 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d';
+const installed = 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e';
+const installedTree = 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d';
 const predecessor = '7976243a38c21951af6ae465aae58b14298063b2';
 const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
-const base = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
+const priorBase = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
+const games = '922e2347ba76b4520fb1a9cf655cbd700ff356ba';
+const gamesTree = '0827254e728e415a2c1549198d983d0447b4a006';
+function profile(source) {
+  if (source === installed)
+    return { tree: installedTree, base: priorBase, ci: '49377812520', pr: 762 };
+  if (source === games) return { tree: gamesTree, base: installed, ci: '49463380627', pr: 760 };
+  throw new Error('Content publication refused: source');
+}
 const repository = 'Z6v6e6r/lk2';
 const services = ['api', 'web', 'worker', 'realtime', 'migrator'];
 
@@ -17,18 +25,50 @@ function requireMatch(condition, reason) {
 
 // Read only trusted Git objects on the controller checkout. Never source a PR helper here.
 export function checkContentTrees(source, workflow, git) {
-  requireMatch(
-    source === application && /^[0-9a-f]{40}$/u.test(workflow) && source !== workflow,
-    'identity',
-  );
+  const { tree, base } = profile(source);
+  requireMatch(/^[0-9a-f]{40}$/u.test(workflow) && source !== workflow, 'identity');
   requireMatch(git('rev-parse', 'HEAD') === workflow, 'workflow checkout');
-  requireMatch(git('rev-parse', application + '^{tree}') === tree, 'application tree');
-  requireMatch(git('merge-base', application, workflow) === predecessor, 'common predecessor');
-  requireMatch(git('merge-base', application, base) === base, 'PR base');
-  for (const sha of [predecessor, application]) {
+  requireMatch(git('rev-parse', source + '^{tree}') === tree, 'application tree');
+  requireMatch(git('merge-base', source, workflow) === predecessor, 'common predecessor');
+  requireMatch(git('merge-base', source, base) === base, 'PR base');
+  for (const sha of [predecessor, installed]) {
     requireMatch(
       git('rev-parse', sha + ':packages/database/migrations') === migrations,
       'ledger 125',
+    );
+  }
+  if (source === games) {
+    requireMatch(
+      git('rev-parse', games + '^2') === installed &&
+        git('rev-parse', installed + '^{tree}') === installedTree,
+      'installed parent',
+    );
+    for (const ref of [installed, games]) {
+      requireMatch(
+        git('rev-parse', ref + ':package-lock.json') === 'd5dc89dd65279f4a865a74feb0fc71d7e3b235a7',
+        'package lock',
+      );
+    }
+    const dir = 'packages/database/migrations';
+    requireMatch(
+      git('rev-parse', games + ':' + dir) === '1cb81d21c757ddf2592f7893a3aad76542e437f2' &&
+        git(
+          'diff',
+          '--name-status',
+          '--no-renames',
+          '--no-ext-diff',
+          '--no-textconv',
+          installed,
+          games,
+          '--',
+          dir,
+        ) ===
+          'A\t' +
+            dir +
+            '/0125_legacy_game_quarters.sql\nA\t' +
+            dir +
+            '/0126_lk1_reservation_checkout.sql',
+      'ledger 127',
     );
   }
   for (const path of [
@@ -37,7 +77,7 @@ export function checkContentTrees(source, workflow, git) {
     ...services.map((service) => 'apps/' + service + '/Dockerfile'),
   ]) {
     requireMatch(
-      git('rev-parse', application + ':' + path) === git('rev-parse', workflow + ':' + path),
+      git('rev-parse', source + ':' + path) === git('rev-parse', workflow + ':' + path),
       'build inputs',
     );
   }
@@ -59,14 +99,14 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   if (isMain) {
     requireMatch(run.event === 'push' && run.head_branch === 'main', 'main CI');
   } else {
+    const { ci, pr: number, base } = profile(sha);
     const pr = run.pull_requests?.[0];
     requireMatch(
-      id === '49377812520' &&
-        sha === application &&
+      id === ci &&
         run.event === 'pull_request' &&
         run.pull_requests?.length === 1 &&
-        pr.number === 762 &&
-        pr.head?.sha === application &&
+        pr?.number === number &&
+        pr.head?.sha === sha &&
         pr.base?.sha === base,
       'PR CI',
     );
@@ -122,7 +162,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   requireMatch(/^[1-9][0-9]*$/u.test(mainRun ?? ''), 'main run ID');
   for (const [id, sha, isMain] of [
     [mainRun, workflow, true],
-    ['49377812520', application, false],
+    [profile(source).ci, source, false],
   ]) {
     const get = (suffix) =>
       JSON.parse(
