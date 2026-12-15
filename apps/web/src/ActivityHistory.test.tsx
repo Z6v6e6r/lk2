@@ -202,6 +202,7 @@ describe('ActivityHistoryPanel', () => {
         venue: 'Нагатинская',
         subtitle: 'Корт 2',
         result: '6:3, 6:4',
+        gameResultStatus: 'PENDING_REVIEW',
       };
       render(
         <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
@@ -213,6 +214,7 @@ describe('ActivityHistoryPanel', () => {
       };
       fireEvent.click(open);
       const detail = within(screen.getByRole('dialog', { name: archived.title }));
+      expect(detail.getByText('На подтверждении')).toBeVisible();
       expect(detail.getByText('Корт 2')).toBeVisible();
       expect(detail.getByText('6:3')).toBeVisible();
       expect(detail.getByText('6:4')).toBeVisible();

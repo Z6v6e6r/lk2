@@ -455,68 +455,6 @@ describe('ActivityHistoryRefreshCoordinator', () => {
     expect(JSON.stringify(persisted)).not.toContain(exerciseRef);
   });
 
-  it.each([true, false])(
-    'projects an entire LK1 archive only for the same occurrence (matches=%s)',
-    async (matches) => {
-      const repo = repository();
-      const exerciseRef = '21111111-1111-4111-8111-111111111111';
-      const startsAt = '2026-12-10T06:00:00Z';
-      const source = page([
-        {
-          kind: 'GAME',
-          status: 'COMPLETED',
-          sourceRef: { bookingRef: 'opaque-booking', exerciseRef },
-          title: 'Provider row',
-          venue: { name: 'Provider venue' },
-          startsAt,
-          routeHint: 'GAME_DETAILS',
-        },
-      ]);
-      const readArchive = vi.fn(() =>
-        Promise.resolve(
-          new Map([
-            [
-              exerciseRef,
-              {
-                title: 'Открытая игра',
-                venueName: 'Нагатинская',
-                subtitle: 'Корт 2',
-                startsAt: matches ? startsAt : '2026-12-10T06:30:00Z',
-                endsAt: '2026-12-10T07:00:00Z',
-                result: '6:4, 6:2',
-              },
-            ],
-          ]),
-        ),
-      );
-      const coordinator = new ActivityHistoryRefreshCoordinator({
-        repository: repo.value,
-        source: { readPage: () => Promise.resolve(source) },
-        getAccessToken: () => Promise.resolve('mock'),
-        pageSize: 20,
-        freshSeconds: 300,
-        readArchive,
-      });
-      await coordinator.refresh({ tenantId, userId, reason: 'STALE', correlationId: 'history' });
-      expect(readArchive).toHaveBeenCalledWith(
-        expect.objectContaining({ tenantId, userId, exerciseIds: [exerciseRef] }),
-      );
-      expect(repo.items()).toEqual([
-        expect.objectContaining(
-          matches
-            ? {
-                title: 'Открытая игра',
-                venueName: 'Нагатинская',
-                details: { lk1Archive: true, subtitle: 'Корт 2', result: '6:4, 6:2' },
-              }
-            : { title: 'Provider row', details: {} },
-        ),
-      ]);
-      expect(JSON.stringify(repo.items())).not.toContain(exerciseRef);
-      expect(repo.items()[0]).not.toHaveProperty('gameId');
-    },
-  );
-
   it('records a stable failure without turning it into empty complete coverage', async () => {
     const repo = repository();
     const recordSyncFailure = vi.fn(() => Promise.resolve(unsynced()));

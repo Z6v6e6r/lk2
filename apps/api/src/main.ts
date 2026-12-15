@@ -711,13 +711,6 @@ const activityHistoryProjector =
     ? new ActivityHistoryProjectionCoordinator({
         repository: activityHistoryRepository,
         freshSeconds: config.ACTIVITY_HISTORY_FRESH_SECONDS,
-        ...(config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED && config.LEGACY_GAMES_MONGODB_URI
-          ? {
-              readArchive: createLk1HistoryReader(pool, config.LEGACY_GAMES_MONGODB_URI, () =>
-                logger.warn({ event: 'lk1_history_read_failed' }, 'LK1 history unavailable'),
-              ),
-            }
-          : {}),
         ...(activityHistoryGameBackfill
           ? {
               backfillGames: async (input) => {
@@ -1536,6 +1529,13 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryRepository ? { activityHistoryRepository } : {}),
+  ...(config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
+    ? {
+        activityHistoryArchive: createLk1HistoryReader(pool, () =>
+          logger.warn({ event: 'lk1_history_read_failed' }, 'LK1 history unavailable'),
+        ),
+      }
+    : {}),
   ...(activityHistoryProjector ? { activityHistoryProjector } : {}),
   ...(activityHistoryGameCards ? { activityHistoryGameCards } : {}),
   ...(gameReadRepository ? { gameReadRepository } : {}),

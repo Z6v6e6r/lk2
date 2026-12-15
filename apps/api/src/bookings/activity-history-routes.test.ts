@@ -505,6 +505,15 @@ describe('activity history routes', () => {
         config,
         logger: createLogger('activity-history-test', 'silent'),
         pool: fakePool(),
+        activityHistoryArchive: ({ items }) =>
+          Promise.resolve(
+            new Map(
+              items.map((item) => [
+                item.id,
+                { result: '6:3, 6:4', status: 'PENDING_REVIEW' as const },
+              ]),
+            ),
+          ),
         activityHistoryGameCards: () => Promise.resolve(new Map([[gameId, current]])),
         activityHistoryRepository: {
           ...base,
@@ -519,7 +528,7 @@ describe('activity history routes', () => {
                   kind: 'GAME',
                   title: 'Открытая игра',
                   route: `/games/${gameId}`,
-                  details: { lk1Archive: true, result: '6:3, 6:4' },
+                  details: { occurrenceKey: 'private' },
                 },
               ],
             };
@@ -538,11 +547,12 @@ describe('activity history routes', () => {
       if (resultState === 'AWAITING_SUBMISSION') {
         expect(item.result).toBe('6:3, 6:4');
         expect(item.game).toBeUndefined();
+        expect(item).toMatchObject({ gameResultStatus: 'PENDING_REVIEW' });
       } else {
         expect(item.result).toBeNull();
         expect(item.game).toMatchObject(current);
       }
-      expect(response.body).not.toContain('lk1Archive');
+      expect(response.body).not.toContain('private');
     },
   );
 

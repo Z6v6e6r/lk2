@@ -1507,13 +1507,9 @@ export function loadConfig(
   }
   if (
     parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
-    (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED ||
-      !parsed.data.LEGACY_GAMES_MONGODB_URI ||
-      parsed.data.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY !== 'local-padel')
+    !parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED
   ) {
-    throw new Error(
-      'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED requires history sync and the local-padel LK1 Mongo archive',
-    );
+    throw new Error('ACTIVITY_HISTORY_LK1_RESULTS_ENABLED requires history sync');
   }
   if (parsed.data.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED) {
     if (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED) {

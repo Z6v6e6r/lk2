@@ -1213,8 +1213,6 @@ describe('loadConfig', () => {
       VIVA_DELEGATION_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       ACTIVITY_HISTORY_ENABLED: 'true',
       ACTIVITY_HISTORY_SYNC_ENABLED: 'true',
-      LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'local-padel',
-      LEGACY_GAMES_MONGODB_URI: 'mongodb://localhost',
     };
     expect(loadConfig(env).ACTIVITY_HISTORY_LK1_RESULTS_ENABLED).toBe(false);
     const active = { ...env, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: 'true' };
@@ -1222,11 +1220,7 @@ describe('loadConfig', () => {
       ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,
       ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
     });
-    for (const delta of [
-      { LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'other' },
-      { LEGACY_GAMES_MONGODB_URI: undefined },
-      { ACTIVITY_HISTORY_SYNC_ENABLED: 'false' },
-    ]) {
+    for (const delta of [{ ACTIVITY_HISTORY_SYNC_ENABLED: 'false' }]) {
       expect(() => loadConfig({ ...active, ...delta })).toThrow(
         'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED',
       );

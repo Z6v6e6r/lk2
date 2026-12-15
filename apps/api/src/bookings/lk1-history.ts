@@ -1,4 +1,4 @@
-import { withTenantTransaction } from '@phub/database';
+import { withTenantTransaction, type ActivityHistoryItem } from '@phub/database';
 import { readArchivedGames, type ArchivedGame } from '@phub/legacy-games-adapter';
 import type { Pool } from 'pg';
 
@@ -26,21 +26,36 @@ async function archiveViewer(pool: Pool, viewer: Viewer) {
   });
 }
 
-export function createLk1HistoryReader(pool: Pool, uri: string, onFailure: () => void) {
+export function createLk1HistoryReader(pool: Pool, onFailure: () => void) {
   let retryAfter = 0;
   return async (
-    input: Viewer & { readonly exerciseIds: readonly string[]; readonly now: Date },
+    input: Viewer & { readonly items: readonly ActivityHistoryItem[] },
   ): Promise<ReadonlyMap<string, ArchivedGame>> => {
     if (Date.now() < retryAfter) return new Map();
     try {
+      const slots = input.items.flatMap((item) => {
+        const start = Date.parse(item.startsAt);
+        const end = Date.parse(item.endsAt ?? '');
+        const key = item.details.occurrenceKey;
+        if (
+          item.userId !== input.userId ||
+          item.kind !== 'GAME' ||
+          item.status !== 'COMPLETED' ||
+          !item.venueName?.trim() ||
+          item.details.archiveBlocked ||
+          !(start > 0 && end > start && end <= Date.now()) ||
+          (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)))
+        )
+          return [];
+        return [{ id: item.id, start, end, venue: item.venueName, key: key ?? null }];
+      });
+      if (!slots.length || slots.length > 50) return new Map();
       const viewer = await archiveViewer(pool, input);
       if (!viewer || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(viewer.external_id))
         return new Map();
       const games = await readArchivedGames({
-        uri,
         viewerId: viewer.external_id,
-        exerciseIds: input.exerciseIds,
-        now: input.now,
+        slots,
       });
       const current = await archiveViewer(pool, input);
       if (current?.id === viewer.id && current.external_id === viewer.external_id) return games;

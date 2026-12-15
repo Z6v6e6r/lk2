@@ -51,21 +51,19 @@ adapter, never client logic.
 - Rollback disables the new read/UI flag and preserves projection rows and sync coverage for later
   reconciliation; no down migration is required.
 
-### Confirmed LK1 scores in personal game history
+### Personal LK1 scores on history reads
 
-The Bookings API owns the optional `ACTIVITY_HISTORY_LK1_RESULTS_ENABLED` reader. It defaults to
-off and does not enable game import, result submission, rating or roster writes. Enable it only
-after validating the local-padel identity binding, read-only Mongo snapshot access to
-`games.lk_games` and `games.lk_game_results`, and the producer's untagged padlhub_lk flow.
-The API uses the existing server-only `LEGACY_GAMES_MONGODB_URI` and requires
-`LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY=local-padel` and history sync. Review or retire this reader
-when historical results are owned by Games. Disable the reader to stop new archive lookups.
-Previously projected rows persist until the corresponding provider page is refreshed.
+Bookings owns the optional API-only `ACTIVITY_HISTORY_LK1_RESULTS_ENABLED` switch. It defaults
+off and requires history sync. Enable it after the private read-only channel and a linked pilot
+pass [the deployment checks](../../deploy/history-read/README.md). Review removal once Games
+owns historical results. Disabling the switch stops serving archive scores immediately. No LK1
+score is written to the projection. No roster, rating, result or identity is modified.
 
-A relayed exercise UUID is a filter only. The API checks the active tenant, provider binding and
-unique synchronized viewer mapping before and after the read. The archive requires that viewer
-on the roster, a unique occurrence and the current confirmed LK1 result in one snapshot.
-Only display fields and numeric set scores enter the viewer's history. A local score or review
-wins over the archive. Rows without a local game route open read-only event details. No score
-is inferred from time, title or station. A source outage emits `lk1_history_read_failed`, pauses
-archive reads for 30 seconds and allows the booking history to load without archive enrichment.
+Only the current authenticated viewer's unique, active, synchronized profile mapping is checked
+before and after each lookup. A relayed exercise UUID is a filter only. New booking rows retain a
+one-way occurrence key. For older rows a unique matching game requires exact times and station,
+membership in the game and result roster, and one current effective result in the same snapshot.
+Local results and disputes take precedence. Pending reviews are labelled separately. The optional
+gameResultStatus accompanies the set scores. No external identifier is exposed in the response.
+Unlinked rows open read-only details. A failed lookup emits `lk1_history_read_failed` and suspends
+lookups for 30 seconds while leaving history available.

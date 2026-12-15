@@ -8,7 +8,6 @@ import type {
 } from '@phub/database';
 import {
   localVivaExerciseAssociationId,
-  type ArchivedGame,
   type LegacyTournamentResult,
   type LegacyTournamentResultSource,
 } from '@phub/legacy-games-adapter';
@@ -31,12 +30,6 @@ export interface ActivityHistoryProjectionCoordinatorOptions {
     }[];
     readonly now: Date;
   }) => Promise<unknown>;
-  readonly readArchive?: (input: {
-    readonly tenantId: string;
-    readonly userId: string;
-    readonly exerciseIds: readonly string[];
-    readonly now: Date;
-  }) => Promise<ReadonlyMap<string, ArchivedGame>>;
   readonly readLocalGames?: (input: {
     readonly gameIds?: readonly string[];
     readonly tenantId: string;
@@ -45,7 +38,6 @@ export interface ActivityHistoryProjectionCoordinatorOptions {
     readonly {
       readonly id: string;
       readonly revision: number;
-      readonly resultSummary?: { readonly state: string } | null;
       readonly displayState: string;
       readonly title: string;
       readonly startsAt: string;
@@ -388,24 +380,6 @@ export class ActivityHistoryProjectionCoordinator {
     const keys = new Map(
       gameRecords.map((record) => [record, exerciseAssociationIds(record.sourceRef.exerciseRef)]),
     );
-    const archiveIds = [
-      ...new Set(
-        gameRecords.flatMap((record) =>
-          record.status === 'COMPLETED' && keys.get(record)?.length && record.sourceRef.exerciseRef
-            ? [record.sourceRef.exerciseRef]
-            : [],
-        ),
-      ),
-    ];
-    const archive =
-      this.options.readArchive && archiveIds.length
-        ? await this.options.readArchive({
-            tenantId: input.tenantId,
-            userId: input.userId,
-            exerciseIds: archiveIds,
-            now: fetchedAt,
-          })
-        : new Map<string, ArchivedGame>();
     const associations = await this.options.repository.resolveVivaExerciseGameAssociations({
       tenantId: input.tenantId,
       associationIds: [...new Set([...keys.values()].flat())],
@@ -430,7 +404,6 @@ export class ActivityHistoryProjectionCoordinator {
             ...(continuation ? { gameIds: [...new Set(matchedIds.values())] } : {}),
           })
         : [];
-    const archiveItems = new Map<string, PersistActivityHistoryItemInput>();
     const viewerGames = new Map(localGames.map((game) => [game.id, game]));
     const gamesToPersist = continuation
       ? new Map<string, (typeof localGames)[number]>()
@@ -445,45 +418,6 @@ export class ActivityHistoryProjectionCoordinator {
         syncedAt: fetchedAt.toISOString(),
       });
       const game = viewerGames.get(matchedIds.get(record) ?? '');
-      const archived =
-        record.kind === 'GAME' &&
-        record.status === 'COMPLETED' &&
-        !ambiguous.has(record) &&
-        record.sourceRef.exerciseRef
-          ? archive.get(record.sourceRef.exerciseRef)
-          : undefined;
-      // Preserve a whole LK1 snapshot. A local result or an open review always wins.
-      const showArchive =
-        archived &&
-        Date.parse(archived.startsAt) === Date.parse(record.startsAt) &&
-        (!record.endsAt || Date.parse(archived.endsAt) === Date.parse(record.endsAt)) &&
-        (!game ||
-          (game.displayState === 'COMPLETED' &&
-            (!game.resultSummary || game.resultSummary.state === 'AWAITING_SUBMISSION') &&
-            Date.parse(game.startsAt) === Date.parse(archived.startsAt) &&
-            Date.parse(game.endsAt) === Date.parse(archived.endsAt)));
-      if (showArchive && archived) {
-        if (game) {
-          supersededItemIds.add(mapping.internalId);
-        }
-        archiveItems.set(game?.id ?? mapping.internalId, {
-          id: game?.id ?? mapping.internalId,
-          kind: 'GAME',
-          status: 'COMPLETED',
-          title: archived.title,
-          startsAt: archived.startsAt,
-          endsAt: archived.endsAt,
-          occurredAt: archived.startsAt,
-          venueName: archived.venueName,
-          ...(game
-            ? { gameId: game.id, route: game.deepLink }
-            : { integrationMappingId: mapping.mappingId }),
-          details: { lk1Archive: true, subtitle: archived.subtitle, result: archived.result },
-          sourceRevision,
-          syncedAt: fetchedAt.toISOString(),
-        });
-        continue;
-      }
       if (
         game &&
         Math.abs(Date.parse(record.startsAt) - Date.parse(game.startsAt)) <= 5 * 60_000 &&
@@ -515,14 +449,21 @@ export class ActivityHistoryProjectionCoordinator {
                 tournamentResult: tournamentResult.details,
               },
             }
-          : { details: subtitle ? { subtitle } : {} }),
+          : {
+              details: {
+                ...(subtitle ? { subtitle } : {}),
+                ...(ambiguous.has(record)
+                  ? { archiveBlocked: true }
+                  : keys.get(record)?.[0]
+                    ? { occurrenceKey: keys.get(record)?.[0] }
+                    : {}),
+              },
+            }),
         sourceRevision,
         syncedAt: fetchedAt.toISOString(),
       });
     }
-    items.push(...archiveItems.values());
     for (const game of gamesToPersist.values()) {
-      if (archiveItems.has(game.id)) continue;
       items.push({
         id: game.id,
         kind: 'GAME',

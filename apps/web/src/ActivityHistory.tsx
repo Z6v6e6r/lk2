@@ -179,6 +179,12 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
   const titleId = useId();
   // A linked local game can still have no score of its own. Open the archived
   // result first and keep a separate link to the full local game in that case.
+  const scoreStatus =
+    item.gameResultStatus === 'PENDING_REVIEW'
+      ? 'На подтверждении'
+      : item.gameResultStatus === 'CONFIRMED'
+        ? 'Подтверждён'
+        : null;
   const localDetails = item.kind === 'GAME' && (!item.route || Boolean(item.result));
   const title = localDetails ? (
     <button
@@ -227,7 +233,10 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
         {(item.kind === 'TOURNAMENT' || item.kind === 'GAME') && item.result ? (
           <div>
             <dt>Результат</dt>
-            <dd>{item.result}</dd>
+            <dd>
+              {item.result}
+              {scoreStatus ? <div>{scoreStatus}</div> : null}
+            </dd>
           </div>
         ) : null}
       </dl>
@@ -256,6 +265,7 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
               ) : item.result ? (
                 <section aria-label="Результат матча">
                   <strong>Счёт по сетам</strong>
+                  {scoreStatus ? <p>{scoreStatus}</p> : null}
                   <div className="game-score">
                     {item.result.split(', ').map((score, index) => (
                       <span key={index}>{score}</span>

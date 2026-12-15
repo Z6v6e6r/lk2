@@ -14,6 +14,8 @@ import {
 } from '@phub/viva-adapter';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 
+import type { ArchivedGame } from '@phub/legacy-games-adapter';
+import type { createLk1HistoryReader } from './lk1-history.js';
 import type { BookingScreenReadJobStore } from './booking-screen-read-job-store.js';
 import { sendApiError } from '../http-errors.js';
 import {
@@ -220,21 +222,31 @@ function stabilizeTournamentResultProfilePhotos(
   };
 }
 
+export type ActivityHistoryArchive = ReturnType<typeof createLk1HistoryReader>;
+function canShowArchive(item: StoredActivityHistoryItem, liveGame: unknown) {
+  if (
+    item.kind !== 'GAME' ||
+    item.status !== 'COMPLETED' ||
+    item.details.result ||
+    item.details.sets
+  )
+    return false;
+  const current = (liveGame ?? item.details.game) as
+    { displayState?: string; resultSummary?: { state?: string } | null } | undefined;
+  return current
+    ? current.displayState === 'COMPLETED' &&
+        (!current.resultSummary || current.resultSummary.state === 'AWAITING_SUBMISSION')
+    : !item.gameId;
+}
+
 function activityItem(
   item: StoredActivityHistoryItem,
   tenantId: string,
   deliveryIds: ReadonlyMap<string, string>,
   liveGame?: unknown,
+  archive?: ArchivedGame,
 ) {
-  const archived = item.kind === 'GAME' && item.details.lk1Archive === true;
-  const current = liveGame as
-    { displayState?: string; resultSummary?: { state?: string } | null } | undefined;
-  const useArchive =
-    archived &&
-    (!current ||
-      (current.displayState === 'COMPLETED' &&
-        (!current.resultSummary || current.resultSummary.state === 'AWAITING_SUBMISSION')));
-  const game = useArchive ? undefined : (liveGame ?? item.details.game);
+  const game = archive ? undefined : (liveGame ?? item.details.game);
   const tournamentResult =
     item.kind === 'TOURNAMENT' ? readTournamentResult(item.details) : undefined;
   return {
@@ -250,10 +262,10 @@ function activityItem(
     subtitle: readStringDetail(item.details, 'subtitle') ?? null,
     trainerName: readStringDetail(item.details, 'trainerName') ?? null,
     result:
-      archived && !useArchive
-        ? null
-        : (readStringDetail(item.details, 'result') ??
-          (item.kind === 'GAME' ? readGameResultDetail(item.details) : null)),
+      archive?.result ??
+      readStringDetail(item.details, 'result') ??
+      (item.kind === 'GAME' ? readGameResultDetail(item.details) : null),
+    ...(archive ? { gameResultStatus: archive.status } : {}),
     ...(tournamentResult
       ? {
           tournamentResult: stabilizeTournamentResultProfilePhotos(
@@ -356,6 +368,7 @@ export function registerActivityHistoryRoutes(
     readonly repository?: ActivityHistoryRepository;
     readonly refresher?: ActivityHistoryRefreshService;
     readonly clientAssistedJobStore?: BookingScreenReadJobStore;
+    readonly readArchive?: ActivityHistoryArchive;
     readonly projector?: ActivityHistoryProjectionService;
     readonly providerPageSize?: number;
     readonly photoRepository?: Pick<ProfileSummaryRepository, 'getPhotoDeliveryIds'>;
@@ -765,6 +778,10 @@ export function registerActivityHistoryRoutes(
 
       const lastItem = page.items.at(-1);
       const liveGames = await liveViewerGames(options.viewerGameCards, current, page.items);
+      const archive = await options.readArchive?.({
+        ...current,
+        items: page.items.filter((item) => canShowArchive(item, liveGameFor(item, liveGames))),
+      });
       const deliveryIds = options.photoRepository
         ? await options.photoRepository.getPhotoDeliveryIds(
             current.tenantId,
@@ -783,7 +800,13 @@ export function registerActivityHistoryRoutes(
             : null;
       return {
         items: page.items.map((item) =>
-          activityItem(item, current.tenantId, deliveryIds, liveGameFor(item, liveGames)),
+          activityItem(
+            item,
+            current.tenantId,
+            deliveryIds,
+            liveGameFor(item, liveGames),
+            archive?.get(item.id),
+          ),
         ),
         nextCursor,
         freshness: state.freshness === 'FRESH' ? 'FRESH' : 'STALE',

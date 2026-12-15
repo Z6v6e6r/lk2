@@ -1,0 +1,24 @@
+# Private game history lookup
+
+Use only with owner approval for both hosts and the existing database credential. The fixed reader
+performs two bounded snapshot finds. The existing credential has broader privileges and stays on
+the LK1 host. The request protocol cannot select a database, query, command or field. Timeweb API
+is trusted to authenticate the requesting viewer and enforce the provider mapping.
+
+1. Run `node --test deploy/history-read/check.js`. Verify host pins, absence of conflicting names,
+   service paths, pinned Mongo driver and the UID of the API. Record the preimage and recovery path.
+2. On Timeweb install proxy.py under /opt/ph-history, root-owned. Create a locked ph-history service
+   account with nologin. Generate a dedicated Ed25519 key on that host in /etc/ph-history/reader
+   accessible only to the service and root. Pin the verified LK1 Ed25519 key in known_hosts there.
+3. On LK1 install entry.py (executable), reader.py and read.js under /opt/ph-history, root-owned.
+   Use locked ph-history-reader with nologin. Use a separate locked ph-history account with only
+   entry.py as its shell and root-owned home and authorized_keys. Restrict its dedicated public key
+   with restrict, the Timeweb source IP and forced command read-history-v1. The Unix reader socket
+   admits only that group. The launcher drops groups and privileges before processing requests.
+4. Verify and start the read socket on LK1, then the proxy socket on Timeweb. Check denied commands,
+   malformed input, unknown viewer, real linked pilot, no identifiers in output and restart behavior.
+   Enable sockets only after checks pass. Mount /run/ph-history read-only at the same path in API
+   only. Verify effective UID 1001, which must be unassigned to local host users, and socket mode 0600.
+5. Apply only the reviewed API switch. Verify history, failure logs, latency, readiness and rollback
+   digests. To contain, stop the proxy and reader sockets. Revert API/Web to the prior containers
+   and disable sockets on rollback. No data migration or database rollback is involved.
