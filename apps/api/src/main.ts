@@ -59,6 +59,7 @@ import {
   createGiftCertificateSaleRepository,
   createGiftCertificateAnalyticsRepository,
   createGameRosterRepository,
+  parseLegacyGameScope,
   createHomeBaseProjectionRepository,
   createHomeDashboardProjectionRepository,
   linkLegacyViewerPhone,
@@ -496,8 +497,10 @@ const clientResidencyService = new ClientResidencyService({
   photoRepository: profileSummaryRepository,
   onMetric: (metric) => logger.info({ metric }, 'client residency read'),
 });
+const legacyGameScope = parseLegacyGameScope(config.PADLHUB_LEGACY_ROSTER_WRITER_SCOPE);
 const gameRosterRepository = config.GAMES_COMMANDS_ENABLED
   ? createGameRosterRepository(pool, {
+      legacyGameScope,
       testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
       onEligibilityDecision: (decision) => {
         recordLevelEligibilityMetrics({
@@ -1547,7 +1550,10 @@ const app = await buildApp({
         gameRosterRepository,
         ...(config.LEGACY_GAME_COMMAND_BRIDGE_ENABLED && legacyLkIdentityVerifier
           ? {
-              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(pool),
+              legacyGameRosterBridgeRepository: createLegacyGameRosterBridgeRepository(
+                pool,
+                legacyGameScope,
+              ),
               legacyLkIdentityVerifier,
             }
           : {}),

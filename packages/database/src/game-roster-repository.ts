@@ -1,3 +1,11 @@
+import {
+  assignedGame,
+  recordGameAdmission,
+  acceptedGameEntry,
+  inspectGameAccess,
+  type LegacyGameScope,
+  type LevelReceipt,
+} from './legacy-game-admission.js';
 import { fenceStationMarker } from './station-membership-repository.js';
 import { parseStationMarker, type StationMarker } from '@phub/subscription-runtime-adapter';
 import { randomUUID } from 'node:crypto';
@@ -93,6 +101,7 @@ export type GameRosterProcessResult =
   | { readonly outcome: 'idempotency_conflict' };
 
 export interface GameRosterUserCommandInput {
+  readonly levelReceipt?: LevelReceipt;
   readonly tenantId: string;
   readonly actorUserId: string;
   readonly gameId: string;
@@ -451,6 +460,7 @@ interface ExpirableReservationRow extends QueryResultRow {
 }
 
 interface PromotableWaitlistRow extends QueryResultRow {
+  readonly scoped?: boolean;
   readonly id: string;
   readonly user_id: string;
   readonly position: string | number;
@@ -2153,6 +2163,7 @@ async function createLegacySeat(
 export async function reserveLegacySplit(
   pool: Pool,
   input: GameRosterUserCommandInput & { clientId: string },
+  scope?: LegacyGameScope,
 ): Promise<GameRosterCommandResult> {
   const commandType = 'game.join.v1';
   return withTenantTransaction(pool, input.tenantId, async (client) => {
@@ -2223,18 +2234,23 @@ export async function reserveLegacySplit(
       (await queuedPlayers(client, input.tenantId, input.gameId))
     )
       return reject('GAME_FULL');
-    const eligible = await evaluateGameParticipationEligibility(
-      client,
-      {
-        tenantId: input.tenantId,
-        gameId: input.gameId,
-        playerId: input.actorUserId,
-        action: 'JOIN',
-        correlationId: input.correlationId,
-        ...(input.invitationId ? { invitationId: input.invitationId } : {}),
-      },
-      game,
-    );
+    const owner = assignedGame(scope, input.tenantId, input.gameId);
+    if (input.levelReceipt && !owner) return reject('GAME_NOT_JOINABLE');
+    const eligible = owner
+      ? await recordGameAdmission(client, owner, input, 'JOIN')
+      : await evaluateGameParticipationEligibility(
+          client,
+          {
+            tenantId: input.tenantId,
+            gameId: input.gameId,
+            playerId: input.actorUserId,
+            action: 'JOIN',
+            correlationId: input.correlationId,
+            ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+          },
+          game,
+        );
+    if (!eligible) return reject('GAME_NOT_JOINABLE');
     if (eligible.deniedCode) return reject(eligible.deniedCode);
     const { seat, expiresAt, revision } = await createLegacySeat(
       client,
@@ -2269,6 +2285,7 @@ export async function reserveLegacySplit(
 export function createGameRosterRepository(
   pool: Pool,
   options: {
+    readonly legacyGameScope?: LegacyGameScope;
     readonly onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void;
     readonly testCourtsEnabled?: boolean;
   } = {},
@@ -2309,19 +2326,34 @@ export function createGameRosterRepository(
         );
         if (rejected) return rejected;
 
-        const eligibility = await evaluateGameParticipationEligibility(
-          client,
-          {
-            tenantId: input.tenantId,
-            gameId: input.gameId,
-            playerId: input.actorUserId,
-            ...(input.invitationId ? { invitationId: input.invitationId } : {}),
-            action: 'JOIN',
-            correlationId: input.correlationId,
-          },
-          prepared.game,
-          options.onEligibilityDecision,
-        );
+        const owner = assignedGame(options.legacyGameScope, input.tenantId, input.gameId);
+        if (input.levelReceipt && !owner)
+          return {
+            outcome: 'rejected' as const,
+            code: 'GAME_NOT_JOINABLE' as const,
+            replayed: false,
+          };
+        const eligibility = owner
+          ? await recordGameAdmission(client, owner, input, 'JOIN')
+          : await evaluateGameParticipationEligibility(
+              client,
+              {
+                tenantId: input.tenantId,
+                gameId: input.gameId,
+                playerId: input.actorUserId,
+                ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+                action: 'JOIN',
+                correlationId: input.correlationId,
+              },
+              prepared.game,
+              options.onEligibilityDecision,
+            );
+        if (!eligibility)
+          return {
+            outcome: 'rejected' as const,
+            code: 'GAME_NOT_JOINABLE' as const,
+            replayed: false,
+          };
         if (eligibility.deniedCode) {
           return storeRejected(
             client,
@@ -2409,6 +2441,13 @@ export function createGameRosterRepository(
         const game = await lockGame(client, input);
         if (!game) return { outcome: 'rejected' as const, code: 'GAME_NOT_FOUND' as const };
         const currentRevision = positiveInteger(game.revision);
+        // Scoped seats must use the authenticated LK1 reservation and its original checkout.
+        if (assignedGame(options.legacyGameScope, input.tenantId, input.gameId))
+          return {
+            outcome: 'rejected' as const,
+            code: 'GAME_NOT_JOINABLE' as const,
+            currentRevision,
+          };
         if (game.payment_mode !== 'SPLIT' && game.payment_mode !== 'SUBSCRIPTION') {
           return {
             outcome: 'rejected' as const,
@@ -3055,6 +3094,30 @@ export function createGameRosterRepository(
               true,
               currentRevision,
             );
+          const owner = assignedGame(options.legacyGameScope, input.tenantId, input.gameId);
+          const source = await queryOne<{ handoff: string; client: string }>(
+            client,
+            `select details->>'handoffId' handoff,details->>'clientId' client from eligibility.decisions
+            where tenant_id=$1 and id=$2 and activity_id=$3 and player_id=$4 and activity_type='GAME' and status='ALLOWED' and constraint_source='CUP_D04'`,
+            [input.tenantId, reservation.eligibility_decision_id, input.gameId, input.actorUserId],
+          );
+          if (source?.handoff || owner) {
+            const access = owner ? await inspectGameAccess(client, owner, input) : null;
+            if (
+              !access ||
+              !owner ||
+              source?.handoff !== owner.handoffId ||
+              source.client !== access.clientId
+            ) {
+              await settlement('REQUIRED');
+              return {
+                outcome: 'rejected' as const,
+                code: 'GAME_RECONCILIATION_REQUIRED' as const,
+                currentRevision,
+                replayed: false,
+              };
+            }
+          }
           const times = [input.evidence.paidAt];
           if (input.evidence.visit && input.evidence.operationType === 'TRANSACTION')
             times.push(input.evidence.visit.paidAt);
@@ -3116,19 +3179,22 @@ export function createGameRosterRepository(
               Date.parse(timestamp(game.join_cutoff_at ?? game.starts_at)) > Date.parse(now) &&
               !isRestrictedGameTestCourt(input.tenantId, game.court_id)
             ) {
-              const eligible = await evaluateGameParticipationEligibility(
-                client,
-                {
-                  tenantId: input.tenantId,
-                  gameId: input.gameId,
-                  playerId: input.actorUserId,
-                  action: 'JOIN',
-                  correlationId: input.correlationId,
-                },
-                game,
-                options.onEligibilityDecision,
-              );
-              canRecover = !eligible.deniedCode;
+              if (owner) canRecover = true;
+              else {
+                const eligible = await evaluateGameParticipationEligibility(
+                  client,
+                  {
+                    tenantId: input.tenantId,
+                    gameId: input.gameId,
+                    playerId: input.actorUserId,
+                    action: 'JOIN',
+                    correlationId: input.correlationId,
+                  },
+                  game,
+                  options.onEligibilityDecision,
+                );
+                canRecover = !eligible.deniedCode;
+              }
             }
           }
         }
@@ -3347,19 +3413,34 @@ export function createGameRosterRepository(
           () => assertCanJoinWaitlistFacts(commandFacts(prepared.game, prepared.facts), now),
         );
         if (rejected) return rejected;
-        const eligibility = await evaluateGameParticipationEligibility(
-          client,
-          {
-            tenantId: input.tenantId,
-            gameId: input.gameId,
-            playerId: input.actorUserId,
-            ...(input.invitationId ? { invitationId: input.invitationId } : {}),
-            action: 'JOIN_WAITLIST',
-            correlationId: input.correlationId,
-          },
-          prepared.game,
-          options.onEligibilityDecision,
-        );
+        const owner = assignedGame(options.legacyGameScope, input.tenantId, input.gameId);
+        if (input.levelReceipt && !owner)
+          return {
+            outcome: 'rejected' as const,
+            code: 'GAME_NOT_JOINABLE' as const,
+            replayed: false,
+          };
+        const eligibility = owner
+          ? await recordGameAdmission(client, owner, input, 'JOIN_WAITLIST')
+          : await evaluateGameParticipationEligibility(
+              client,
+              {
+                tenantId: input.tenantId,
+                gameId: input.gameId,
+                playerId: input.actorUserId,
+                ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+                action: 'JOIN_WAITLIST',
+                correlationId: input.correlationId,
+              },
+              prepared.game,
+              options.onEligibilityDecision,
+            );
+        if (!eligibility)
+          return {
+            outcome: 'rejected' as const,
+            code: 'GAME_NOT_JOINABLE' as const,
+            replayed: false,
+          };
         if (eligibility.deniedCode) {
           return storeRejected(
             client,
@@ -3682,7 +3763,12 @@ export function createGameRosterRepository(
               [input.tenantId, input.gameId],
             )
           ).rowCount;
-        if (!split && game.payment_mode !== 'NO_PAYMENT') {
+        const owner = assignedGame(options.legacyGameScope, input.tenantId, input.gameId);
+        if (
+          !split &&
+          game.payment_mode !== 'NO_PAYMENT' &&
+          !(owner && game.payment_mode === 'ORGANIZER_PAYS')
+        ) {
           const result = {
             outcome: 'no_op' as const,
             commandId: input.commandId,
@@ -3696,8 +3782,10 @@ export function createGameRosterRepository(
         const capacity = await loadCapacity(client, input.tenantId, input.gameId);
         const entry = await queryOne<PromotableWaitlistRow>(
           client,
-          `select id, user_id, position, state, personal_invitation_id
-             from games.waitlist_entries
+          `select id, user_id, position, state, personal_invitation_id,
+             exists(select 1 from eligibility.decisions d where d.tenant_id=$1 and d.id=e.eligibility_decision_id
+             and d.constraint_source='CUP_D04' and d.details ? 'handoffId') scoped
+             from games.waitlist_entries e
             where tenant_id = $1 and game_id = $2 and id = $3
               and position = (
                 select min(position) from games.waitlist_entries
@@ -3728,27 +3816,58 @@ export function createGameRosterRepository(
           (!options.testCourtsEnabled ||
             !isExactGameTestCourtPair(input.tenantId, game.station_id, game.court_id) ||
             !(await hasGameTestCourtAccess(client, input.tenantId, entry.user_id)));
-        const eligibility = testCourtAccessDenied
-          ? {
-              deniedCode: 'GAME_NOT_FOUND' as const,
-              decisionId: undefined,
-              validatedInvitationId: undefined,
-            }
-          : await evaluateGameParticipationEligibility(
-              client,
-              {
-                tenantId: input.tenantId,
-                gameId: input.gameId,
-                playerId: entry.user_id,
-                ...(entry.personal_invitation_id
-                  ? { invitationId: entry.personal_invitation_id }
-                  : {}),
-                action: 'PROMOTE_WAITLIST',
-                correlationId: input.correlationId,
-              },
-              game,
-              options.onEligibilityDecision,
-            );
+        if (entry.scoped && !owner) throw Error('GAME_QUEUE_ADMISSION_UNAVAILABLE');
+        if (owner) {
+          const open = await client.query(
+            'select 1 from games.games where tenant_id=$1 and id=$2 and coalesce(join_cutoff_at,starts_at)>clock_timestamp()',
+            [input.tenantId, input.gameId],
+          );
+          if (!open.rowCount) {
+            const result = {
+              outcome: 'no_op' as const,
+              commandId: input.commandId,
+              gameId: input.gameId,
+              revision: currentRevision,
+              replayed: false,
+            };
+            await storeProcessResult(client, input, commandType, result);
+            return result;
+          }
+        }
+        // Never expire an accepted entry on an unavailable or mismatched proof.
+        const accepted =
+          owner && !testCourtAccessDenied
+            ? await acceptedGameEntry(
+                client,
+                owner,
+                { ...input, actorUserId: entry.user_id },
+                entry.id,
+              )
+            : null;
+        if (owner && !accepted) throw Error('GAME_QUEUE_ADMISSION_UNAVAILABLE');
+        const eligibility =
+          accepted ??
+          (testCourtAccessDenied
+            ? {
+                deniedCode: 'GAME_NOT_FOUND' as const,
+                decisionId: undefined,
+                validatedInvitationId: undefined,
+              }
+            : await evaluateGameParticipationEligibility(
+                client,
+                {
+                  tenantId: input.tenantId,
+                  gameId: input.gameId,
+                  playerId: entry.user_id,
+                  ...(entry.personal_invitation_id
+                    ? { invitationId: entry.personal_invitation_id }
+                    : {}),
+                  action: 'PROMOTE_WAITLIST',
+                  correlationId: input.correlationId,
+                },
+                game,
+                options.onEligibilityDecision,
+              ));
         const account = split
           ? await queryOne<{ external_id: string }>(
               client,
@@ -3772,6 +3891,7 @@ export function createGameRosterRepository(
               cutoff <= Date.parse(timestamp(game.database_now)) ||
               (await pendingLegacyPayment(client, input.tenantId, input.gameId, entry.user_id))))
         ) {
+          if (owner) throw Error('GAME_QUEUE_RECONCILIATION_REQUIRED');
           await client.query(
             `update games.waitlist_entries
                 set state = 'EXPIRED', terminal_at = now(), updated_at = now(),
