@@ -8,6 +8,7 @@ export interface BookingScreenScheduleReadCommand {
   readonly commandId: string;
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface BookingScreenUpcomingReadCommand {
@@ -39,6 +40,7 @@ export interface BookingScreenReadJob {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly commands: readonly BookingScreenReadCommand[];
+  readonly directoryBinding?: string;
   readonly catalogQuery?: TrainingEventCatalogQuery | GamesEventCatalogQuery;
   readonly localDate?: string;
   readonly historyReason?: 'UNCOVERED' | 'STALE' | 'NEXT_PAGE';

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ApiClientError,
   LEGACY_GAME_DISCOVERY_MAX_AGE_MS,
@@ -81,6 +81,41 @@ interface LegacyGameDiscoveryProps {
   readonly fallback?: ReactNode;
 }
 
+// Keep the signed-in shell mounted while opening an already loaded discovery route.
+function followDiscoveryLink(event: MouseEvent<HTMLAnchorElement>): void {
+  const link = event.currentTarget;
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey ||
+    link.target ||
+    link.hasAttribute('download') ||
+    link.origin !== window.location.origin
+  )
+    return;
+  const previous = window.history.state as { fromGamesList?: boolean } | null;
+  if (link.pathname === '/games' && previous?.fromGamesList === true) {
+    event.preventDefault();
+    window.history.back();
+    return;
+  }
+  try {
+    window.history.pushState(
+      { fromGamesList: window.location.pathname === '/games' },
+      '',
+      link.href,
+    );
+  } catch {
+    // When the History API is unavailable the original href still works.
+    return;
+  }
+  event.preventDefault();
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
 export function LegacyGameDiscovery(props: LegacyGameDiscoveryProps): ReactNode {
   return props.load ? <LegacyGameDiscoveryFeed {...props} load={props.load} /> : props.fallback;
 }
@@ -90,9 +125,12 @@ export function LegacyGameDiscoveryDetail(
     readonly id: string;
   },
 ): ReactNode {
+  useEffect(() => {
+    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [props.id]);
   return (
     <main className="games-page games-page--detail legacy-game-discovery-detail">
-      <a className="legacy-game-discovery-detail__back" href="/games">
+      <a className="legacy-game-discovery-detail__back" href="/games" onClick={followDiscoveryLink}>
         К событиям
       </a>
       <LegacyGameDiscovery
@@ -299,6 +337,7 @@ function LegacyGameDiscoveryFeed({
           {!detailId ? (
             <a
               href={`/games/discovery/${encodeURIComponent(game.id)}`}
+              onClick={followDiscoveryLink}
               aria-label={`Подробнее об игре «${game.title}»`}
             >
               Подробнее

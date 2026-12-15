@@ -442,6 +442,7 @@ export interface BookingScreenScheduleReadCommand {
   readonly commandId: string;
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface BookingScreenUpcomingReadCommand {
@@ -921,6 +922,7 @@ export class PadlHubApiClient {
     const idempotencyKey = createCorrelationId();
     return this.request<VivaDelegatedAccess>('/auth/viva/access', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       auth: 'required',
       credentials: 'include',
       idempotencyKey,
@@ -1030,7 +1032,9 @@ export class PadlHubApiClient {
   }
 
   public getClientRoutingPlan(): Promise<ClientRoutingPlan> {
-    return this.request<ClientRoutingPlan>('/routing-plan');
+    return this.request<ClientRoutingPlan>('/routing-plan', {
+      signal: AbortSignal.timeout(15_000),
+    });
   }
 
   public recordDirectVivaReadMetric(input: {
@@ -1395,11 +1399,25 @@ export class PadlHubApiClient {
     });
   }
 
-  public startEventCatalogReadJob(query: EventCatalogQuery): Promise<BookingScreenReadJob> {
+  public startEventCatalogReadJob(
+    query: EventCatalogQuery,
+    trainingDirectoryVersion?: 2,
+  ): Promise<BookingScreenReadJob> {
     return this.request<BookingScreenReadJob>('/booking-screen-read-jobs', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       idempotencyKey: createCorrelationId(),
-      body: jsonRequestBody({ screen: 'EVENT_CATALOG', query }),
+      body: jsonRequestBody({
+        screen: 'EVENT_CATALOG',
+        query,
+        ...(trainingDirectoryVersion === 2 &&
+        this.options.platform === 'web' &&
+        this.options.tenantKey === 'local-padel' &&
+        query.surface === 'TRAININGS' &&
+        query.localDates.length <= 7
+          ? { trainingDirectoryVersion: 2 }
+          : {}),
+      }),
     });
   }
 
@@ -1408,6 +1426,7 @@ export class PadlHubApiClient {
     return this.requestFromRoot<EventCatalogPage>(
       this.apiV2Root,
       `/event-catalog?${query.toString()}`,
+      { signal: AbortSignal.timeout(15_000) },
     );
   }
 
@@ -1424,6 +1443,7 @@ export class PadlHubApiClient {
       `/booking-screen-read-jobs/${encodeURIComponent(jobId)}/results/${encodeURIComponent(commandId)}`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         idempotencyKey: createCorrelationId(),
         body: jsonRequestBody({ payload }),
       },
@@ -1439,6 +1459,7 @@ export class PadlHubApiClient {
       `/booking-screen-read-jobs/${encodeURIComponent(jobId)}/complete`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         idempotencyKey: createCorrelationId(),
         body: jsonRequestBody({ limit, ...(phase ? { phase } : {}) }),
       },

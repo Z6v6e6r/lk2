@@ -9,6 +9,7 @@ type JoinReadConfig = Pick<
   AppConfig,
   | 'GAMES_READ_ENABLED'
   | 'VIVA_DIRECT_READ_ENABLED'
+  | 'VIVA_DIRECT_READ_SCOPE'
   | 'VIVA_OAUTH_ENABLED'
   | 'VIVA_MODE'
   | 'VIVA_AUTH_TENANT_KEY'
@@ -51,6 +52,7 @@ export function createGameJoinConditionsRuntime(options: {
   if (
     !config.GAMES_READ_ENABLED ||
     !config.VIVA_DIRECT_READ_ENABLED ||
+    config.VIVA_DIRECT_READ_SCOPE !== 'STANDARD' ||
     !config.VIVA_OAUTH_ENABLED ||
     !['sandbox', 'production'].includes(config.VIVA_MODE) ||
     config.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||

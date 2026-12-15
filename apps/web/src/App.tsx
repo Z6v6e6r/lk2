@@ -1,3 +1,4 @@
+import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
 import { confirmedPadelProfileLevel } from './profile-padel-level.js';
 import { HomePushPrompt } from './HomePushPrompt.js';
 import { MonthlyPurchasePanel } from './MonthlyPurchasePanel.js';
@@ -127,11 +128,6 @@ const CommunityInvitePage = lazy(() =>
 );
 const GamesPage = lazy(() =>
   import('./GamesPage.js').then((module) => ({ default: module.GamesPage })),
-);
-const LegacyGameDiscoveryDetail = lazy(() =>
-  import('./LegacyGameDiscovery.js').then((module) => ({
-    default: module.LegacyGameDiscoveryDetail,
-  })),
 );
 const CreateGamePage = lazy(() =>
   import('./CreateGamePage.js').then((module) => ({ default: module.CreateGamePage })),

@@ -1384,6 +1384,19 @@ describe('loadConfig', () => {
     ).toThrow('HOME_VIVA_SYNC_ENABLED is retired');
   });
 
+  it.each(['CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED', 'CUP_IDENTITY_PROFILE_LINK_ENABLED'])(
+    'refuses %s in the scoped Web rollout',
+    (flag) => {
+      expect(() =>
+        loadConfig({
+          ...validEnvironment,
+          VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB',
+          [flag]: 'true',
+        }),
+      ).toThrow('LOCAL_PADEL_WEB requires');
+    },
+  );
+
   it('keeps browser Viva reads behind both the real provider and OAuth delegation gates', () => {
     expect(() => loadConfig({ ...validEnvironment, VIVA_DIRECT_READ_ENABLED: 'true' })).toThrow(
       'VIVA_DIRECT_READ_ENABLED requires VIVA_MODE=sandbox or production',
