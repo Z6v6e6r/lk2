@@ -47,6 +47,35 @@ function query(input: Partial<TrainingEventCatalogQuery> = {}): TrainingEventCat
 }
 
 describe('training event catalog', () => {
+  it('retains the recommendation shortlist and shows the complete dated feed only on its own route', () => {
+    const rows = [
+      'Игра+Тренер уровень D',
+      'Пробная групповая тренировка',
+      'Индивидуальная/Сплит тренировка',
+    ].map((name, i) =>
+      activity('event-' + String(i), { title: name, category: { id: groupCategory, name } }),
+    );
+    const input = {
+      activities: [...rows, activity('other', { kind: 'TOURNAMENT' })],
+      query: query(),
+      completedDates: ['2026-08-02'],
+      timezone: 'Europe/Moscow',
+    };
+    expect(buildTrainingEventCatalog(input).items).toHaveLength(0);
+    const full = buildTrainingEventCatalog({ ...input, fromCompleteTrainingDates: true });
+    expect(full.items.map(trainingCatalogKind).sort()).toEqual([
+      'COACH_GAME',
+      'GROUP_TRAINING',
+      'SPLIT',
+    ]);
+    expect(
+      buildTrainingEventCatalog({
+        ...input,
+        fromCompleteTrainingDates: true,
+        query: query({ kinds: ['SPLIT'] }),
+      }).items.map((x) => x.id),
+    ).toEqual(['event-2']);
+  });
   it('normalizes unordered filters before hashing', () => {
     const first = normalizeTrainingEventCatalogQuery({
       surface: 'TRAININGS',

@@ -26,15 +26,7 @@ export function withRecommendationCardPhotos(
       (photo) => photo.eventType === eventType,
     );
     if (!configured?.length) return item;
-    const active = configured
-      .filter((photo) => photo.isActive)
-      .sort(
-        (left, right) =>
-          left.sortOrder - right.sortOrder || left.assetId.localeCompare(right.assetId),
-      );
-    let hash = 0;
-    for (const char of eventId) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
-    const selected = active[hash % active.length];
+    const selected = selectActivePhoto(configured, eventId);
     return {
       ...item,
       // Null explicitly disables station photos; omission preserves the existing fallback.
@@ -43,4 +35,20 @@ export function withRecommendationCardPhotos(
         : null,
     };
   });
+}
+
+export function selectActivePhoto(
+  configured: readonly LocationRecommendationPhoto[],
+  eventId: string,
+) {
+  const active = configured
+    .filter((photo) => photo.isActive)
+    .sort(
+      (left, right) =>
+        left.sortOrder - right.sortOrder || left.assetId.localeCompare(right.assetId),
+    );
+  let hash = 0;
+  for (const char of eventId) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  const selected = active[hash % active.length];
+  return selected;
 }

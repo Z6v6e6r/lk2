@@ -30,6 +30,7 @@ type Config = Parameters<typeof createGameJoinConditionsRuntime>[0]['config'];
 const config: Config = {
   GAMES_READ_ENABLED: true,
   VIVA_DIRECT_READ_ENABLED: true,
+  VIVA_DIRECT_READ_SCOPE: 'STANDARD',
   VIVA_OAUTH_ENABLED: true,
   VIVA_MODE: 'production',
   VIVA_AUTH_TENANT_KEY: 'iSkq6G',
@@ -118,6 +119,7 @@ describe('existing-game advisory runtime composition', () => {
   it.each([
     { GAMES_READ_ENABLED: false },
     { VIVA_DIRECT_READ_ENABLED: false },
+    { VIVA_DIRECT_READ_SCOPE: 'LOCAL_PADEL_WEB' },
     { VIVA_OAUTH_ENABLED: false },
     { VIVA_MODE: 'mock' },
     { VIVA_AUTH_TENANT_KEY: 'synthetic-other-tenant' },

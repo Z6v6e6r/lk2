@@ -61,6 +61,7 @@ import type {
   CancelGameRequest,
   GameCard,
   GameCardPage,
+  LegacyGameDiscoveryPage,
   GameCommandResult,
   GetOrCreateGameConversationResult,
   SubmitGameResultRequest,
@@ -567,8 +568,15 @@ export interface AuthGateway {
     kind: 'IMPRESSION' | 'CLICK',
   ) => Promise<{ readonly accepted: boolean }>;
   readonly listTrainingSchedule: () => Promise<TrainingSchedulePage>;
-  readonly listEventCatalog: (query: EventCatalogQuery) => Promise<EventCatalogPage>;
-  readonly continueEventCatalog: (cursor: string, limit?: number) => Promise<EventCatalogPage>;
+  readonly listEventCatalog: (
+    query: EventCatalogQuery,
+    signal?: AbortSignal,
+  ) => Promise<EventCatalogPage>;
+  readonly continueEventCatalog: (
+    cursor: string,
+    limit?: number,
+    surface?: EventCatalogQuery['surface'],
+  ) => Promise<EventCatalogPage>;
   readonly getHomeBase: () => Promise<HomeBase>;
   readonly getHomeDashboard: () => Promise<HomeDashboard>;
   readonly recordGiftCertificateOpening?: (designId: string, openingId: string) => Promise<void>;
@@ -592,6 +600,7 @@ export interface AuthGateway {
   readonly getGiftCertificateOrder: (orderId: string) => Promise<GiftCertificateOrder>;
   readonly downloadGiftCertificate: (orderId: string) => Promise<Blob>;
   readonly listPublicGames: (input?: PublicGameFilters) => Promise<PublicGameCardPage>;
+  readonly listLegacyGameDiscovery?: () => Promise<LegacyGameDiscoveryPage>;
   readonly listPublicTournamentSummaries?: (
     input: PublicTournamentFilters,
   ) => Promise<PublicTournamentSummaryPage>;
@@ -1624,6 +1633,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       vivaReauthorizationStarted = false;
       vivaAccessPromise = undefined;
       homeDashboardPromise = undefined;
+      upcomingBookingsPromise = undefined;
       principalGeneration += 1;
     }
     currentUserId = session.context.userId;
@@ -1636,9 +1646,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return Promise.resolve(routingPlan);
     }
     if (!forceRefresh && routingPlanPromise) return routingPlanPromise;
+    const generation = principalGeneration;
     const request = client
       .getClientRoutingPlan()
       .then((result) => {
+        if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
         routingPlan = result;
         return result;
       })
@@ -1832,7 +1844,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         normalizePadlHub: normalizePadlHubUserProfile,
         normalizeViva: (payload) => {
           directVivaRead = true;
-          directVivaPhotoObservation = vivaProfilePhotoObservation(payload);
+          directVivaPhotoObservation =
+            routingPlan?.directViva?.providerPhotoSync === false
+              ? { kind: 'UNAVAILABLE' }
+              : vivaProfilePhotoObservation(payload);
           directVivaViewerPhone = vivaProfileViewerPhone(payload);
           return normalizeVivaUserProfile(payload, userId);
         },
@@ -2096,6 +2111,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   async function executeScheduleCommands(
     job: BookingScreenReadJob,
     commands: readonly BookingScreenScheduleReadCommand[],
+    signal?: AbortSignal,
   ): Promise<void> {
     const generation = principalGeneration;
     const userId = currentUserId;
@@ -2107,12 +2123,18 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         nextIndex += 1;
         if (!command) return;
         try {
+          if (signal?.aborted || generation !== principalGeneration || userId !== currentUserId)
+            return;
           const payload = await clientTransport.executeClientAssistedScheduleRead({
             operation: command.operation,
             date: command.date,
+            ...(command.directoryRegion ? { directoryRegion: command.directoryRegion } : {}),
           });
+          if (signal?.aborted || generation !== principalGeneration || userId !== currentUserId)
+            return;
           await client.submitBookingScreenReadResult(job.jobId, command.commandId, payload);
         } catch (error) {
+          if (signal?.aborted) return;
           handleDirectVivaError(error, generation, userId);
           // Completion reports PARTIAL and still returns eligible local games.
         }
@@ -2210,36 +2232,94 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
   async function loadClientAssistedEventCatalog(
     query: EventCatalogQuery,
+    signal?: AbortSignal,
   ): Promise<EventCatalogPage> {
-    const job = await client.startEventCatalogReadJob(query);
+    const generation = principalGeneration;
+    const directory =
+      query.surface === 'TRAININGS' &&
+      options.tenantKey === 'local-padel' &&
+      query.localDates.length <= 7;
+    if (directory) {
+      const plan = await loadRoutingPlan();
+      if (
+        generation !== principalGeneration ||
+        plan.mode !== 'MIXED_END_USER_READS' ||
+        !plan.directViva
+      )
+        throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+    }
+    signal?.throwIfAborted();
+    const job = await client.startEventCatalogReadJob(query, directory ? 2 : undefined);
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>
         command.operation === 'schedule.read',
     );
-    await executeScheduleCommands(job, commands);
+    if (
+      directory &&
+      (commands.length !== query.localDates.length * 2 ||
+        job.screen !== 'EVENT_CATALOG' ||
+        job.commands.length !== commands.length ||
+        !Number.isInteger(job.concurrency) ||
+        job.concurrency < 1 ||
+        job.concurrency > 3 ||
+        !(Date.parse(job.expiresAt) > Date.now()) ||
+        new Set(commands.map((c) => c.commandId)).size !== commands.length ||
+        !query.localDates.every((date) =>
+          ['default', 'spb'].every((region) =>
+            commands.some((c) => c.date === date && c.directoryRegion === region),
+          ),
+        ))
+    )
+      throw new Error('BOOKING_SCREEN_READ_JOB_MISMATCH');
+    await executeScheduleCommands(job, commands, signal);
+    signal?.throwIfAborted();
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
     const completion = await client.completeBookingScreenReadJob(job.jobId, query.limit);
+    if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
+    if (directory && completion.completedCommands === 0)
+      throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
     if (completion.screen !== 'EVENT_CATALOG') {
       throw new Error('BOOKING_SCREEN_READ_JOB_MISMATCH');
     }
     return completion.catalog;
   }
 
+  function bookingReader() {
+    const generation = principalGeneration;
+    const userId = currentUserId;
+    if (!userId) throw new Error('AUTH_REQUIRED');
+    return {
+      generation,
+      userId,
+      assertCurrent: () => {
+        if (
+          generation !== principalGeneration ||
+          userId !== currentUserId ||
+          tournamentLogoutStarted
+        )
+          throw new Error('AUTH_PRINCIPAL_CHANGED');
+      },
+    };
+  }
+
   async function loadClientAssistedUpcomingBookings(): Promise<UserUpcomingBookings> {
+    const { generation, userId, assertCurrent } = bookingReader();
     let staleProjection: UserUpcomingBookings | undefined;
     try {
       const current = await client.getUpcomingBookings();
+      assertCurrent();
       if (Date.parse(current.staleAt) > Date.now()) return current;
       staleProjection = current;
     } catch {
       // An absent projection is prepared through the client-assisted job below.
     }
     try {
+      assertCurrent();
       const job = await client.startBookingScreenReadJob('MY_BOOKINGS');
+      assertCurrent();
       const command = job.commands.find((item) => item.operation === 'bookings.read');
       if (!command) throw new Error('BOOKING_SCREEN_READ_COMMAND_MISSING');
-      const generation = principalGeneration;
-      const userId = currentUserId;
-      if (!userId) throw new Error('AUTH_REQUIRED');
       try {
         const payload = await clientTransport.executeClientAssistedUpcomingBookingsRead({
           operation: command.operation,
@@ -2247,14 +2327,20 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
           page: command.page,
           size: command.size,
         });
+        assertCurrent();
         await client.submitBookingScreenReadResult(job.jobId, command.commandId, payload);
       } catch (error) {
         handleDirectVivaError(error, generation, userId);
         // Completion keeps an existing stale projection readable when Viva is unavailable.
       }
+      assertCurrent();
       await client.completeBookingScreenReadJob(job.jobId, 50);
-      return await client.getUpcomingBookings();
+      assertCurrent();
+      const refreshed = await client.getUpcomingBookings();
+      assertCurrent();
+      return refreshed;
     } catch (error) {
+      assertCurrent();
       if (staleProjection) return staleProjection;
       throw error;
     }
@@ -2263,10 +2349,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   async function loadClientAssistedActivityHistory(
     input: ActivityHistoryQuery,
   ): Promise<ActivityHistoryPage> {
+    const { generation, userId, assertCurrent } = bookingReader();
     let staleProjection: ActivityHistoryPage | undefined;
     if (!input.cursor) {
       try {
         const current = await client.listActivityHistory(input);
+        assertCurrent();
         if (current.freshness === 'FRESH') return current;
         staleProjection = current;
       } catch {
@@ -2274,32 +2362,37 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       }
     }
     try {
+      assertCurrent();
       const job = await client.startActivityHistoryReadJob(input);
+      assertCurrent();
       const command = job.commands.find(
         (item): item is BookingScreenActivityHistoryReadCommand =>
           item.operation === 'bookings.history.read',
       );
       if (command) {
-        const generation = principalGeneration;
-        const userId = currentUserId;
-        if (!userId) throw new Error('AUTH_REQUIRED');
         try {
           const payload = await clientTransport.executeClientAssistedActivityHistoryRead({
             operation: command.operation,
             page: command.page,
             size: command.size,
           });
+          assertCurrent();
           await client.submitActivityHistoryReadResult(job.jobId, command.commandId, payload);
         } catch (error) {
           handleDirectVivaError(error, generation, userId);
           // Completion records the missing provider page and keeps stale local data readable.
         }
       }
+      assertCurrent();
       await client.completeActivityHistoryReadJob(job.jobId);
     } catch {
+      assertCurrent();
       if (staleProjection) return staleProjection;
     }
-    return client.listActivityHistory(input);
+    assertCurrent();
+    const refreshed = await client.listActivityHistory(input);
+    assertCurrent();
+    return refreshed;
   }
 
   async function restore(): Promise<AuthenticatedSession | null> {
@@ -2719,16 +2812,22 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return request;
     },
 
-    listEventCatalog(query) {
-      if (nativeClient)
+    listEventCatalog(query, signal) {
+      if (
+        nativeClient ||
+        (query.surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
+      )
         return query.surface === 'TRAININGS'
           ? client.listTrainingCatalogue(query)
           : nativeUnavailable();
-      return loadClientAssistedEventCatalog(query);
+      return loadClientAssistedEventCatalog(query, signal);
     },
 
-    continueEventCatalog(cursor, limit) {
-      return nativeClient
+    continueEventCatalog(cursor, limit, surface) {
+      return nativeClient ||
+        (surface === 'TRAININGS' &&
+          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
         ? client.continueTrainingCatalogue(cursor, limit)
         : client.continueEventCatalog(cursor, limit);
     },
@@ -2832,6 +2931,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     listPublicGames(input = {}) {
       return client.listPublicGames(input);
+    },
+
+    listLegacyGameDiscovery() {
+      return client.listLegacyGameDiscovery();
     },
 
     listPublicTournamentSummaries(input) {

@@ -205,3 +205,31 @@ it('does not renew source freshness when continuation extends Redis-style TTL', 
   expect((await app.inject({ method: 'GET', url: continuation, headers })).statusCode).toBe(410);
   expect(read).toHaveBeenCalledTimes(1);
 });
+it('accepts a distant week without expanding one provider request', async () => {
+  const { app, read, url } = await setup();
+  const dates = Array.from({ length: 8 }, (_, i) =>
+    new Date(Date.parse(today()) + (35 + i) * 86400000).toISOString().slice(0, 10),
+  );
+  const request = (n: number) =>
+    app.inject({ method: 'GET', url: url.replace(today(), dates.slice(0, n).join(',')), headers });
+  const headers = { authorization: `Bearer ${await token()}` };
+  expect((await request(7)).statusCode).toBe(200);
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ dates: dates.slice(0, 7) }));
+  expect((await request(8)).statusCode).toBe(400);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+it.each([
+  [-1, 400],
+  [363, 200],
+  [364, 400],
+])('bounds Moscow date offset %i', async (offset, status) => {
+  const { app, read, url } = await setup();
+  const date = new Date(Date.parse(today()) + Number(offset) * 86400000).toISOString().slice(0, 10);
+  const result = await app.inject({
+    method: 'GET',
+    url: url.replace(today(), date),
+    headers: { authorization: `Bearer ${await token()}` },
+  });
+  expect(result.statusCode).toBe(status);
+  expect(read).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+});

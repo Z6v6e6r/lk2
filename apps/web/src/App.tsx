@@ -1,3 +1,4 @@
+import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
 import { confirmedPadelProfileLevel } from './profile-padel-level.js';
 import { HomePushPrompt } from './HomePushPrompt.js';
 import { MonthlyPurchasePanel } from './MonthlyPurchasePanel.js';
@@ -202,6 +203,7 @@ type ProtectedRoute =
   | { readonly kind: 'location'; readonly locationId: string }
   | { readonly kind: 'games' }
   | { readonly kind: 'game-create' }
+  | { readonly kind: 'legacy-game'; readonly discoveryId: string }
   | { readonly kind: 'game'; readonly gameId: string }
   | { readonly kind: 'trainings' }
   | { readonly kind: 'tournaments' }
@@ -261,6 +263,8 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   );
   if (locationMatch?.[1]) return { kind: 'location', locationId: locationMatch[1] };
   if (normalizedPath === '/games') return { kind: 'games' };
+  const discoveryMatch = /^\/games\/discovery\/([0-9a-f]{64})$/u.exec(normalizedPath);
+  if (discoveryMatch?.[1]) return { kind: 'legacy-game', discoveryId: discoveryMatch[1] };
   if (normalizedPath === '/games/new') return { kind: 'game-create' };
   if (normalizedPath === '/trainings') return { kind: 'trainings' };
   if (normalizedPath === '/tournaments') return { kind: 'tournaments' };
@@ -1204,6 +1208,7 @@ export function App({
     'home-v3',
     'game-create',
     'game',
+    'legacy-game',
     'profile',
     'profile-level-history',
     'support',
@@ -3457,6 +3462,15 @@ export function App({
         />
       );
     }
+    if (protectedRoute.kind === 'legacy-game') {
+      return (
+        <LegacyGameDiscoveryDetail
+          key={`${context.tenant.id}:${context.user.id}:${protectedRoute.discoveryId}`}
+          id={protectedRoute.discoveryId}
+          load={realAccountPreview ? undefined : gateway.listLegacyGameDiscovery}
+        />
+      );
+    }
     if (protectedRoute.kind === 'game-create') {
       if (realAccountPreview) {
         return (
@@ -3712,6 +3726,12 @@ export function App({
           recordPromotionEngagement={(promotionId, kind) =>
             gateway.recordPromotionEngagement(promotionId, kind)
           }
+          {...(!realAccountPreview && gateway.listLegacyGameDiscovery
+            ? {
+                loadLegacyGameDiscovery: gateway.listLegacyGameDiscovery,
+                legacyGameDiscoveryScope: `${context.tenant.id}:${context.user.id}`,
+              }
+            : {})}
           loadActivityHistory={gateway.getActivityHistory}
           logoutBusy={state.busy === 'logout'}
           error={state.error}

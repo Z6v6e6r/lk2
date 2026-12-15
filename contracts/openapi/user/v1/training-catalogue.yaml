@@ -9,7 +9,8 @@ paths:
       summary: Read a tenant-bound server training catalogue
       description: |
         Authenticated PadlHub-only discovery. Initial requests require localDates, kinds and
-        availability; dates must be within today through day six in Europe/Moscow. CSV parameters
+        availability. Select up to seven dates per request, from today through day 363 inclusive
+        in Europe/Moscow. CSV parameters
         are unique and bounded. Continuation permits only cursor and the original limit.
         The original source staleAt is absolute; a cursor never renews source freshness.
         Partial days have no exact totals/facets. This does not quote price, confirm eligibility,

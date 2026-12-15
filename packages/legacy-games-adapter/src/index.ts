@@ -1,3 +1,4 @@
+import { numericPlayerGrade } from './discovery-fields.js';
 import { createHash } from 'node:crypto';
 
 import type { GameKind, GamePaymentState, GamePlayerLevel, GameVisibility } from '@phub/games';
@@ -285,18 +286,16 @@ function playerLevel(value: unknown): GamePlayerLevel | null {
   }
   const rating = numericValue(value);
   if (rating === undefined) return null;
-  if (rating < 2) return 'D';
-  if (rating < 3) return 'D+';
-  if (rating < 3.5) return 'C';
-  if (rating < 4) return 'C+';
-  if (rating < 4.7) return 'B';
-  if (rating < 5.5) return 'B+';
-  return 'A';
+  return numericPlayerGrade(rating);
 }
 
 function playerLevelValue(value: unknown): number | null {
   const rating = numericValue(value);
   return rating !== undefined && rating >= 0 && rating <= 10 ? rating : null;
+}
+
+export function localStationAssociationId(studioId: string): string {
+  return pseudonymousId('station', studioId);
 }
 
 function pseudonymousId(entityType: string, externalId: string): string {
@@ -1850,7 +1849,11 @@ export class LegacyTournamentSummaryAdapter {
   >();
   private readonly stationSources = new Map<
     string,
-    { readonly externalId: string; readonly fetchedAt: number }
+    {
+      readonly externalId: string;
+      readonly fetchedAt: number;
+      readonly studioName: string | undefined;
+    }
   >();
   private readonly participantCache = new Map<string, TournamentParticipantCacheEntry>();
   private readonly participantPending = new Map<string, Promise<TournamentParticipantRoster>>();
@@ -1952,10 +1955,11 @@ export class LegacyTournamentSummaryAdapter {
                 : undefined);
             if (stationExternalId) {
               this.stationSources.set(summary.id, {
-                externalId: pseudonymousId('station', stationExternalId),
+                externalId: localStationAssociationId(stationExternalId),
+                studioName: stringValue(sourceItem.studioName),
                 fetchedAt: now,
               });
-            }
+            } else this.stationSources.delete(summary.id);
           }
           return summary ? [summary] : [];
         })
@@ -2031,7 +2035,7 @@ export class LegacyTournamentSummaryAdapter {
   }
 
   /** Returns the one-way station association key used by the integration mapping boundary. */
-  public readStationExternalId(summaryId: string): string | undefined {
+  public readStationExternalId(summaryId: string, expectedName?: string): string | undefined {
     const source = this.stationSources.get(summaryId);
     if (!source) return undefined;
     const now = this.options.now?.() ?? Date.now();
@@ -2039,7 +2043,9 @@ export class LegacyTournamentSummaryAdapter {
       this.stationSources.delete(summaryId);
       return undefined;
     }
-    return source.externalId;
+    return expectedName === undefined || source.studioName === expectedName
+      ? source.externalId
+      : undefined;
   }
 
   /** Returns private integration metadata only to the API mapping boundary. */
@@ -2513,3 +2519,6 @@ export const testing = {
 };
 
 export { TournamentLocalOwnerClient } from './tournament-local-owner.js';
+
+export * from './discovery.js';
+export * from './node-red-discovery.js';

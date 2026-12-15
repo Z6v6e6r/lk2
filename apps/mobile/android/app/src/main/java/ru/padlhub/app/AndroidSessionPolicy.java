@@ -385,9 +385,10 @@ final class AndroidSessionPolicy {
         }
         if(publicRead) {
             if(!"GET".equals(method)||body!=null||headers.containsKey("authorization")||headers.containsKey("idempotency-key")||!(suffix.isEmpty()||suffix.matches("/"+TOURNAMENT_UUID)))throw rejected();
-            for(String key:values.keySet()) if(!(suffix.isEmpty()?Arrays.asList("dateFrom","dateTo","availability","limit"):Arrays.asList("dateFrom","dateTo")).contains(key))throw rejected();
+            for(String key:values.keySet()) if(!(suffix.isEmpty()?Arrays.asList("dateFrom","dateTo","availability","limit","cursor"):Arrays.asList("dateFrom","dateTo")).contains(key))throw rejected();
             long delta=tournamentDate(values.get("dateTo"))-tournamentDate(values.get("dateFrom"));
-            if(delta<=0||delta>15L*86400000L)throw rejected();
+            if(delta<=0||delta>16L*86400000L)throw rejected();
+            if(values.containsKey("cursor")&&!values.get("cursor").matches("[a-f0-9]{64}-[1-9][0-9]{0,8}"))throw rejected();
             if(values.containsKey("availability")&&!values.get("availability").matches("JOINABLE|INCLUDE_FULL"))throw rejected();
             if(values.containsKey("limit")&&!values.get("limit").matches("[1-9]|[1-4][0-9]|50"))throw rejected();
         } else {

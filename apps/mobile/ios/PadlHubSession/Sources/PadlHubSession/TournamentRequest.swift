@@ -33,10 +33,11 @@ public struct TournamentRequest: Sendable {
     if isPublic {
       guard operationID == nil, body == nil,
         resource == "list" ? id == nil : validID(id),
-        Set(query.keys).isSubset(of: resource == "list" ? ["dateFrom", "dateTo", "availability", "limit"] : ["dateFrom", "dateTo"])
+        Set(query.keys).isSubset(of: resource == "list" ? ["dateFrom", "dateTo", "availability", "limit", "cursor"] : ["dateFrom", "dateTo"])
       else { throw SessionFailure.request }
       let interval = try day(query["dateTo"]).timeIntervalSince(day(query["dateFrom"]))
-      guard interval > 0, interval <= 15 * 86400 else { throw SessionFailure.request }
+      guard interval > 0, interval <= 16 * 86400 else { throw SessionFailure.request }
+      if let value = query["cursor"], !matches(value, "[a-f0-9]{64}-[1-9][0-9]{0,8}") { throw SessionFailure.request }
       if let value = query["availability"], !["JOINABLE", "INCLUDE_FULL"].contains(value) { throw SessionFailure.request }
       if let value = query["limit"], !matches(value, "[1-9]|[1-4][0-9]|50") { throw SessionFailure.request }
       suffix = resource == "list" ? "" : "/" + id!; method = "GET"

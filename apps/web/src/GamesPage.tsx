@@ -8,6 +8,7 @@ import { GameDetailView, type GameDetailTab } from './GameDetailView.js';
 import { UpcomingGameDetailView } from './UpcomingGameDetailView.js';
 import { handleGameDetailBack } from './game-detail-navigation.js';
 import { GameJoinSubscriptionPicker } from './GameJoinSubscriptionPicker.js';
+import { LegacyGameDiscovery } from './LegacyGameDiscovery.js';
 import { MainBottomNavigation, type HomeUpcomingItem } from './HomeDashboardPage.js';
 import { TournamentSummaryCard } from './TournamentSummaryCard.js';
 import {
@@ -637,6 +638,18 @@ function GamesPageContent({
   );
 
   const catalogEnabled = !gameId && !eventId && tab === 'DISCOVER';
+  const loadLegacyGameDiscovery =
+    catalogEnabled &&
+    (selectedKinds.length === 0 || selectedKinds.includes('GAME')) &&
+    levelRange === 'ALL' &&
+    ownLevelFilter === null
+      ? gateway.listLegacyGameDiscovery
+      : undefined;
+  const mergeLegacyStations = useCallback(
+    (incoming: readonly { readonly id: string; readonly name: string }[]) =>
+      setStations((current) => mergeStations(current, incoming)),
+    [],
+  );
   const catalogQuery = useMemo<GamesCatalogQuery>(() => {
     const selectedRange = ownLevelFilter
       ? { from: ownLevelFilter, to: ownLevelFilter }
@@ -2612,7 +2625,7 @@ function GamesPageContent({
                 }}
               >
                 <strong>Все</strong>
-                <span>15 дней</span>
+                <span>{loadLegacyGameDiscovery ? 'даты' : '15 дней'}</span>
               </button>
               {days.map((day) => (
                 <button
@@ -2898,11 +2911,13 @@ function GamesPageContent({
         </p>
       ) : null}
 
-      {tab === 'DISCOVER' && catalogMetadata ? (
+      {tab === 'DISCOVER' &&
+      catalogMetadata &&
+      (!loadLegacyGameDiscovery || catalogItems.length > 0) ? (
         <p className="games-message" role="status">
           Показано {catalogItems.length}
           {catalogMetadata.totalMatched !== null ? ` из ${catalogMetadata.totalMatched}` : ''}{' '}
-          событий.
+          {loadLegacyGameDiscovery ? 'событий каталога.' : 'событий.'}
         </p>
       ) : null}
       <section
@@ -2915,20 +2930,31 @@ function GamesPageContent({
             Ищем подходящие игры…
           </div>
         ) : null}
-        {!(tab === 'DISCOVER' ? catalogLoading : loading) &&
-        !(tab === 'DISCOVER' && catalogError) &&
-        !(tab === 'UPCOMING' && error) &&
-        visibleEvents.length === 0 ? (
-          <div className="games-empty">
-            <span aria-hidden="true">◌</span>
-            <h2>{tab === 'DISCOVER' ? 'Подходящих событий пока нет' : 'Здесь пока пусто'}</h2>
-            <p>
-              {tab === 'DISCOVER'
-                ? 'Смените дату, тип события, уровень или покажите события без свободных мест.'
-                : 'После записи игра появится в этом разделе.'}
-            </p>
-          </div>
-        ) : null}
+        <LegacyGameDiscovery
+          key={navigationKey}
+          load={loadLegacyGameDiscovery}
+          localDate={selectedDate}
+          stationIds={selectedStationIds}
+          onStations={mergeLegacyStations}
+          startsAfter={startsAfter === 'ALL' ? undefined : startsAfter}
+          includeFull={includeFull}
+          fallback={
+            !(tab === 'DISCOVER' ? catalogLoading : loading) &&
+            !(tab === 'DISCOVER' && catalogError) &&
+            !(tab === 'UPCOMING' && error) &&
+            visibleEvents.length === 0 ? (
+              <div className="games-empty">
+                <span aria-hidden="true">◌</span>
+                <h2>{tab === 'DISCOVER' ? 'Подходящих событий пока нет' : 'Здесь пока пусто'}</h2>
+                <p>
+                  {tab === 'DISCOVER'
+                    ? 'Смените дату, тип события, уровень или покажите события без свободных мест.'
+                    : 'После записи игра появится в этом разделе.'}
+                </p>
+              </div>
+            ) : null
+          }
+        />
         {visibleEvents.map((event) =>
           event.type === 'GAME' ? (
             <GameCard

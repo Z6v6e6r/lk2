@@ -327,6 +327,8 @@ export interface AndroidPushEndpointRegistration {
 export type AndroidPushEndpointCommandResult = WebPushEndpointCommandResult;
 export type GameCard = components['schemas']['GameCardView'];
 export type GameCardPage = components['schemas']['GameCardPage'];
+export type LegacyGameDiscoveryPage = components['schemas']['LegacyGameDiscoveryPage'];
+export const LEGACY_GAME_DISCOVERY_MAX_AGE_MS = 120_000;
 export type GameCommandResult = components['schemas']['GameCommandResult'];
 export type WholeCourtCheckoutOffer = components['schemas']['WholeCourtCheckoutOffer'];
 export type CreateGameRequest = components['schemas']['CreateGameRequest'];
@@ -376,6 +378,8 @@ export interface PublicGameFilters {
 }
 
 export interface PublicTournamentFilters {
+  readonly cursor?: string;
+  readonly signal?: AbortSignal;
   readonly dateFrom: string;
   readonly dateTo: string;
   readonly availability?: 'JOINABLE' | 'INCLUDE_FULL';
@@ -440,6 +444,7 @@ export interface BookingScreenScheduleReadCommand {
   readonly commandId: string;
   readonly operation: 'schedule.read';
   readonly date: string;
+  readonly directoryRegion?: 'default' | 'spb';
 }
 
 export interface BookingScreenUpcomingReadCommand {
@@ -919,6 +924,7 @@ export class PadlHubApiClient {
     const idempotencyKey = createCorrelationId();
     return this.request<VivaDelegatedAccess>('/auth/viva/access', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       auth: 'required',
       credentials: 'include',
       idempotencyKey,
@@ -1028,7 +1034,9 @@ export class PadlHubApiClient {
   }
 
   public getClientRoutingPlan(): Promise<ClientRoutingPlan> {
-    return this.request<ClientRoutingPlan>('/routing-plan');
+    return this.request<ClientRoutingPlan>('/routing-plan', {
+      signal: AbortSignal.timeout(15_000),
+    });
   }
 
   public recordDirectVivaReadMetric(input: {
@@ -1393,11 +1401,25 @@ export class PadlHubApiClient {
     });
   }
 
-  public startEventCatalogReadJob(query: EventCatalogQuery): Promise<BookingScreenReadJob> {
+  public startEventCatalogReadJob(
+    query: EventCatalogQuery,
+    trainingDirectoryVersion?: 2,
+  ): Promise<BookingScreenReadJob> {
     return this.request<BookingScreenReadJob>('/booking-screen-read-jobs', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       idempotencyKey: createCorrelationId(),
-      body: jsonRequestBody({ screen: 'EVENT_CATALOG', query }),
+      body: jsonRequestBody({
+        screen: 'EVENT_CATALOG',
+        query,
+        ...(trainingDirectoryVersion === 2 &&
+        this.options.platform === 'web' &&
+        this.options.tenantKey === 'local-padel' &&
+        query.surface === 'TRAININGS' &&
+        query.localDates.length <= 7
+          ? { trainingDirectoryVersion: 2 }
+          : {}),
+      }),
     });
   }
 
@@ -1406,6 +1428,7 @@ export class PadlHubApiClient {
     return this.requestFromRoot<EventCatalogPage>(
       this.apiV2Root,
       `/event-catalog?${query.toString()}`,
+      { signal: AbortSignal.timeout(15_000) },
     );
   }
 
@@ -1422,6 +1445,7 @@ export class PadlHubApiClient {
       `/booking-screen-read-jobs/${encodeURIComponent(jobId)}/results/${encodeURIComponent(commandId)}`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         idempotencyKey: createCorrelationId(),
         body: jsonRequestBody({ payload }),
       },
@@ -1437,6 +1461,7 @@ export class PadlHubApiClient {
       `/booking-screen-read-jobs/${encodeURIComponent(jobId)}/complete`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         idempotencyKey: createCorrelationId(),
         body: jsonRequestBody({ limit, ...(phase ? { phase } : {}) }),
       },
@@ -1491,6 +1516,13 @@ export class PadlHubApiClient {
     };
   }
 
+  public listLegacyGameDiscovery(): Promise<LegacyGameDiscoveryPage> {
+    return this.request('/games/legacy-discovery', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
+  }
+
   public listPublicGames(input: PublicGameFilters = {}): Promise<PublicGameCardPage> {
     const query = new URLSearchParams();
     if (input.stationId) query.set('stationId', input.stationId);
@@ -1517,10 +1549,11 @@ export class PadlHubApiClient {
     });
     if (input.availability) query.set('availability', input.availability);
     if (input.limit !== undefined) query.set('limit', String(input.limit));
+    if (input.cursor) query.set('cursor', input.cursor);
     return this.requestFromRoot<PublicTournamentSummaryPage>(
       this.publicApiRoot,
       `/tournaments?${query.toString()}`,
-      { auth: 'none' },
+      { auth: 'none', ...(input.signal ? { signal: input.signal } : {}) },
     );
   }
 
@@ -2127,7 +2160,7 @@ export class PadlHubApiClient {
     }
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 
@@ -2135,7 +2168,7 @@ export class PadlHubApiClient {
     const params = new URLSearchParams({ cursor, limit: String(limit) });
     return this.request<EventCatalogPage>(`/trainings/catalog?${params.toString()}`, {
       cache: 'no-store',
-      retryOnUnauthorized: false,
+      retryOnUnauthorized: this.options.platform === 'web' && Boolean(this.authenticatedPrincipal),
     });
   }
 

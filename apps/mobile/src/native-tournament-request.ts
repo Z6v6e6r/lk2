@@ -58,12 +58,15 @@ export function nativeTournamentRequest(
     for (const k of seen.keys())
       if (
         !(
-          path === '' ? ['dateFrom', 'dateTo', 'availability', 'limit'] : ['dateFrom', 'dateTo']
+          path === ''
+            ? ['dateFrom', 'dateTo', 'availability', 'limit', 'cursor']
+            : ['dateFrom', 'dateTo']
         ).includes(k)
       )
         deny();
     const delta = date(seen.get('dateTo')) - date(seen.get('dateFrom'));
-    if (delta <= 0 || delta > 15 * 86400000) deny();
+    if (delta <= 0 || delta > 16 * 86400000) deny();
+    if (seen.has('cursor') && !/^[a-f0-9]{64}-[1-9][0-9]{0,8}$/.test(seen.get('cursor')!)) deny();
     if (
       seen.has('availability') &&
       !['JOINABLE', 'INCLUDE_FULL'].includes(seen.get('availability')!)

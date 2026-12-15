@@ -19,6 +19,81 @@ export const giftCertificateLegacyBitrixWebhookBaseSchema = z
   .string()
   .regex(/^https:\/\/[a-z\d][a-z\d-]*\.bitrix24\.ru\/rest\/\d+\/[A-Za-z0-9_-]+\/$/i);
 
+const approvedPublicGames = z
+  .array(
+    z.strictObject({
+      id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/u),
+      exerciseId: z.uuid(),
+      studioId: z.uuid(),
+      studioName: z.string().trim().min(1).max(160),
+      roomName: z.string().trim().min(1).max(160),
+      startsAt: z.iso.datetime({ offset: true }),
+      endsAt: z.iso.datetime({ offset: true }),
+      participants: z.int().min(0).max(32),
+      waitlist: z.int().nonnegative(),
+      ratingGame: z.boolean(),
+      capacity: z.int().min(1).max(32),
+      joinPrice: z.string().min(1).max(64),
+    }),
+  )
+  .min(1)
+  .max(500)
+  .refine(
+    (rows) =>
+      rows.every((row) => Date.parse(row.startsAt) < Date.parse(row.endsAt)) &&
+      new Set(rows.map((row) => row.id)).size === rows.length &&
+      new Set(rows.map((row) => row.exerciseId.toLowerCase())).size === rows.length,
+  );
+
+const nodeRedAdmission = z.union([
+  approvedPublicGames,
+  z.strictObject({
+    mode: z.literal('MAPPED_PUBLIC'),
+    studios: z
+      .array(
+        z.strictObject({
+          studioId: z.uuid(),
+          studioName: z.string().trim().min(1).max(160),
+          slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}$/u),
+        }),
+      )
+      .min(1)
+      .max(100)
+      .refine(
+        (rows) =>
+          new Set(rows.map((row) => row.studioId.toLowerCase())).size === rows.length &&
+          new Set(rows.map((row) => row.slug)).size === rows.length,
+      ),
+  }),
+]);
+
+const discoveryStationMap = z
+  .record(
+    z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,199}$/iu),
+    z.strictObject({
+      stationId: z
+        .string()
+        .uuid()
+        .transform((value) => value.toLowerCase()),
+      timeZone: z.string().refine((value) => {
+        try {
+          new Intl.DateTimeFormat('ru-RU', { timeZone: value });
+          return /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(value);
+        } catch {
+          return false;
+        }
+      }),
+    }),
+  )
+  .refine((map) => {
+    const stations = Object.values(map);
+    return (
+      stations.length > 0 &&
+      stations.length <= 100 &&
+      new Set(stations.map(({ stationId }) => stationId.toLowerCase())).size === stations.length
+    );
+  });
+
 const environmentSchema = z.object({
   APP_ENV: z.enum(['local', 'ci', 'staging', 'production']).default('local'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -215,6 +290,51 @@ const environmentSchema = z.object({
   VIVA_MODE: z.enum(['mock', 'sandbox', 'production', 'disabled']).default('mock'),
   HOME_READ_MODE: z.enum(['mock', 'projection']).default('mock'),
   GAMES_READ_ENABLED: booleanFromEnvironment,
+  LK1_DISCOVERY_ENABLED: booleanFromEnvironment,
+  LK1_DISCOVERY_NODE_RED_APPROVALS: z
+    .string()
+    .transform((value, context) => {
+      try {
+        const result = nodeRedAdmission.safeParse(JSON.parse(value));
+        if (result.success) return result.data;
+      } catch {
+        // Keep operator inputs and parse errors out of logs.
+      }
+      context.addIssue({
+        code: 'custom',
+        message: 'Expected approved public games or explicit mapped studios',
+      });
+      return z.NEVER;
+    })
+    .optional(),
+  LK1_DISCOVERY_MONGO_URI: z
+    .string()
+    .regex(/^mongodb(?:\+srv)?:\/\//u)
+    .optional(),
+  LK1_DISCOVERY_SOURCE_TENANT: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u)
+    .optional(),
+  LK1_DISCOVERY_TARGET_TENANT: z
+    .string()
+    .regex(/^[a-z0-9-]{1,60}$/u)
+    .optional(),
+  LK1_DISCOVERY_STATIONS: z
+    .string()
+    .transform((value, context) => {
+      try {
+        const result = discoveryStationMap.safeParse(JSON.parse(value));
+        if (result.success) return result.data;
+      } catch {
+        // Report only the setting name and shape.
+      }
+      context.addIssue({
+        code: 'custom',
+        message: 'Expected a station-to-LK2 UUID and IANA time zone map',
+      });
+      return z.NEVER;
+    })
+    .optional(),
   GAMES_COMMANDS_ENABLED: booleanFromEnvironment,
   GAMES_TEST_COURTS_ENABLED: booleanFromEnvironment,
   TRAINING_REGISTRATION_ENABLED: booleanFromEnvironment,
@@ -739,6 +859,7 @@ const environmentSchema = z.object({
   VIVA_API_KEY: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
+  VIVA_DIRECT_READ_SCOPE: z.enum(['STANDARD', 'LOCAL_PADEL_WEB']).default('STANDARD'),
   VIVA_AUTH_BASE_URL: z.string().url().default('https://kc.vivacrm.ru'),
   VIVA_END_USER_API_URL: z.string().url().default('https://api.vivacrm.ru/end-user/api'),
   VIVA_AUTH_REALM: z.string().min(1).default('clients'),
@@ -1296,6 +1417,36 @@ export function loadConfig(
     throw new Error(
       'TOURNAMENT_LOCAL_COMMANDS_ENABLED requires discovery and trusted actor identity',
     );
+  const approvals = parsed.data.LK1_DISCOVERY_NODE_RED_APPROVALS;
+  const stations = parsed.data.LK1_DISCOVERY_STATIONS;
+  if (
+    approvals &&
+    (parsed.data.LK1_DISCOVERY_MONGO_URI ||
+      parsed.data.LK1_DISCOVERY_SOURCE_TENANT ||
+      parsed.data.LK1_DISCOVERY_TARGET_TENANT !== 'local-padel' ||
+      !stations ||
+      (Array.isArray(approvals) ? approvals : approvals.studios).some(
+        (row) =>
+          !Object.hasOwn(stations, row.studioId) ||
+          stations[row.studioId]?.stationId === row.studioId.toLowerCase(),
+      ))
+  ) {
+    throw new Error(
+      'Node-RED discovery requires only local-padel and a complete station map without Mongo settings',
+    );
+  }
+  if (
+    parsed.data.LK1_DISCOVERY_ENABLED &&
+    (!parsed.data.GAMES_READ_ENABLED ||
+      !stations ||
+      !parsed.data.LK1_DISCOVERY_TARGET_TENANT ||
+      (!approvals &&
+        (!parsed.data.LK1_DISCOVERY_MONGO_URI || !parsed.data.LK1_DISCOVERY_SOURCE_TENANT)))
+  ) {
+    throw new Error(
+      'LK1 discovery requires one approved source, target tenant, station map and GAMES_READ_ENABLED',
+    );
+  }
   if (
     parsed.data.GAMES_RESULTS_WRITE_MODE === 'local_primary' &&
     !parsed.data.GAMES_COMMANDS_ENABLED
@@ -1499,6 +1650,13 @@ export function loadConfig(
   }
   if (parsed.data.APP_ENV === 'production' && !parsed.data.TRUSTED_PROXY_CIDRS.trim()) {
     throw new Error('TRUSTED_PROXY_CIDRS is required in production');
+  }
+  if (
+    parsed.data.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB' &&
+    (parsed.data.CUP_IDENTITY_PROFILE_LINK_ENABLED ||
+      parsed.data.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED)
+  ) {
+    throw new Error('LOCAL_PADEL_WEB requires both CUP phone link and sync to remain disabled');
   }
   if (
     parsed.data.CUP_IDENTITY_PROFILE_LINK_ENABLED &&
