@@ -102,12 +102,54 @@ phone already linked to another active account is refused by the link itself. A 
 association a recorded binding already owns is left to that stronger proof, and a request whose
 imported row resolves to its own requester settles as a self target instead of failing the sweep.
 
+## Player level history
+
+Web, Android and iOS open `/profile/level-history` only from the owner's profile. The page uses
+`GET /user/api/v1/{tenantKey}/profile/level-history/changes` with `profile.read` and an optional
+opaque `cursor`. Ten changes per page, newest first. The summary uses the latest event and the
+numeric differences of up to ten recent changes. Initial assignment has no delta. Loading older
+entries expands the chart and list while keeping this summary stable. Times are shown in Moscow.
+Games and tournaments are identified by category only. The ledger contains no reliable public
+club name or tournament format.
+
+The server resolves one active, synced, error-free Viva profile binding for the JWT subject in
+the authorized tenant. Missing binding returns UNLINKED. Read the canonical player and its
+events in one MongoDB snapshot. Ignore unchanged numeric and letter rows. Sort by descending
+occurrence time and ascending event ID on ties. Read at most eleven events for lookahead.
+When the tenth and eleventh timestamps coincide, re-read only that timestamp in ID order
+within the snapshot to resolve the split. Cursor authentication binds the tenant, user, external
+mapping value and player key. Rejected cursors require a new first page. Return only normalized
+change fields and no staff comments, identifiers or contact information. Failures do not fall
+back to the local summary history. Existing clients retain the original endpoint.
+
+### Activation and recovery
+
+The API owner supplies all three settings together after source access approval. Omission disables
+the new read (503). Keep the source private, require verified TLS and a dedicated find-only
+principal restricted to `games.player_rating_state` and `games.rating_events`. The current level
+synchronizer, player profile writes, and rating calculations are independent.
+
+- `CUP_HISTORY_TENANT_ID` pins the exact LK2 tenant UUID for the approved CUP database.
+- `CUP_HISTORY_MONGO_URI_FILE` points to the API-only connection secret for a snapshot-capable replica set.
+- `CUP_HISTORY_CURSOR_KEY_FILE` points to a separate random 32-byte key encoded as 64 hex digits,
+  shared across API instances. Rotation invalidates existing cursors.
+
+Before deployment confirm private reachability, configuration admission, mapping provenance,
+snapshot support, canonical five-digit precision and grade parity. Check query plans and latency for
+a long history, including later pages and ties. Verify the clientId and player/time indexes, no
+blocking full-history sort and bounded examined rows even with many unchanged events. Hold if
+these checks fail. Compare the first two pages to an authorized player journal, check another
+tenant is denied, and monitor route latency, errors and timeouts. Enable the API before publishing
+clients. To recover, restore the previous clients, then revert API settings or image using the
+approved release procedure. No ledger rewrite, migration or backfill is required.
+
+### Legacy history
+
 Level history is an immutable PadlHub read-model exposed only to the authenticated owner through
 `GET /{tenantKey}/profile/level-history`. `profile.level_history` stores the normalized level label,
 optional numeric value and change time under tenant RLS. Migration backfill creates one baseline
 point from the existing profile summary; it does not invent earlier dates or levels. Future
-`profile.user_summaries` level changes append a point in the same database transaction. The web
-opens `/profile/level-history` as a separate protected page and plots date on X and level on Y.
+`profile.user_summaries` level changes append a point in the same database transaction. Legacy clients may plot these points by date.
 Historical game imports may initialize a snapshot-only player summary, but they never overwrite
 `level_label` or `level_value` on an existing summary. In particular, activity-history backfill
 must not overwrite the current profile level while replaying old Games snapshots. Legacy import

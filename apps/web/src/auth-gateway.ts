@@ -91,7 +91,7 @@ import type {
   CreateGiftCertificateOrderRequest,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
-  ProfileLevelHistory,
+  ProfileLevelChanges,
   PlayerLevelState,
   PlayerSportLevel,
   LevelAssessmentDefinition,
@@ -172,7 +172,7 @@ export type {
   CreateGiftCertificateOrderRequest,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
-  ProfileLevelHistory,
+  ProfileLevelChanges,
   PlayerLevelState,
   PlayerSportLevel,
   LevelAssessmentDefinition,
@@ -806,7 +806,7 @@ export interface AuthGateway {
     inviteId: string,
     expectedInviteRevision: number,
   ) => Promise<CommunityDirectInviteState>;
-  readonly getProfileLevelHistory: () => Promise<ProfileLevelHistory>;
+  readonly getProfileLevelChanges: (cursor?: string) => Promise<ProfileLevelChanges>;
   readonly getOwnPlayerLevel?: (sportCode?: string) => Promise<PlayerLevelState>;
   readonly setOwnPlayerLevel?: (levelId: string, sportCode?: string) => Promise<PlayerSportLevel>;
   readonly getOwnLevelAssessment?: () => Promise<LevelAssessmentDefinition>;
@@ -3497,8 +3497,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return client.revokeCommunityDirectInvite(inviteId, { expectedInviteRevision });
     },
 
-    getProfileLevelHistory() {
-      return client.getProfileLevelHistory();
+    getProfileLevelChanges(cursor) {
+      return client.getProfileLevelChanges(cursor);
     },
 
     getOwnPlayerLevel(sportCode) {

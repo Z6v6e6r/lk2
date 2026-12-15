@@ -62,9 +62,9 @@ export function createCabinetData(session: IOSSession, viewerId: string) {
   return {
     profile,
     dashboard,
-    levelHistory: () =>
+    levelHistory: (cursor?: string) =>
       read(async (api) => {
-        const value = await api.getProfileLevelHistory(100);
+        const value = await api.getProfileLevelChanges(cursor);
         requireViewer(value.userId, viewerId);
         return value;
       }),

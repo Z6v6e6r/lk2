@@ -537,7 +537,7 @@ function createGateway(overrides: Partial<AuthGateway> = {}): AuthGateway {
     revokeCommunityDirectInvite: vi
       .fn()
       .mockRejectedValue(new Error('COMMUNITY_COMMAND_UNAVAILABLE')),
-    getProfileLevelHistory: vi.fn().mockResolvedValue({
+    getProfileLevelChanges: vi.fn().mockResolvedValue({
       userId: session.context.user.id,
       items: [
         {
@@ -1721,24 +1721,23 @@ describe('PadlHub web authentication', () => {
 
   it('opens profile level history as a separate protected page', async () => {
     window.history.replaceState({}, '', '/profile/level-history');
-    const getProfileLevelHistory = vi.fn().mockResolvedValue({
+    const getProfileLevelChanges = vi.fn().mockResolvedValue({
+      status: 'READY',
+      nextCursor: null,
       userId: session.context.user.id,
       items: [
-        {
-          changedAt: '2026-05-10T09:00:00.000Z',
-          levelLabel: 'D+',
-          levelValue: 2.75,
-        },
         {
           changedAt: '2026-07-20T12:00:00.000Z',
           levelLabel: 'C',
           levelValue: 3.1,
+          previousValue: 3,
+          kind: 'GAME',
         },
       ],
     });
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
-      getProfileLevelHistory,
+      getProfileLevelChanges,
     });
 
     render(<App gateway={gateway} tenantKey="padlhub" />);
@@ -1749,7 +1748,7 @@ describe('PadlHub web authentication', () => {
         name: 'График изменения уровня: дата по горизонтали, уровень по вертикали',
       }),
     ).toBeVisible();
-    expect(getProfileLevelHistory).toHaveBeenCalledOnce();
+    expect(getProfileLevelChanges).toHaveBeenCalledOnce();
     expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
   });
 

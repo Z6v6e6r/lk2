@@ -24,6 +24,21 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('requires all history inputs together and accepts only a full cursor key', () => {
+    const env = {
+      ...validEnvironment,
+      CUP_HISTORY_TENANT_ID: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+      CUP_HISTORY_MONGO_URI: 'mongodb://localhost',
+    };
+    expect(() => loadConfig(env)).toThrow('CUP_HISTORY');
+    expect(() => loadConfig({ ...env, CUP_HISTORY_CURSOR_KEY: 'bad' })).toThrow(
+      'CUP_HISTORY_CURSOR_KEY',
+    );
+    expect(
+      loadConfig({ ...env, CUP_HISTORY_CURSOR_KEY: 'a'.repeat(64) }).CUP_HISTORY_TENANT_ID,
+    ).toBe(env.CUP_HISTORY_TENANT_ID);
+  });
+
   it('requires explicit nonempty, unique Node-RED approvals for local-padel without Mongo', () => {
     const studioId = '00000000-0000-4000-8000-000000000002';
     const approval = {

@@ -1,3 +1,4 @@
+import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
@@ -1326,7 +1327,9 @@ const legacyDiscovery =
         },
       })
     : undefined;
+const levelChanges = createLevelChanges(config, pool);
 const app = await buildApp({
+  ...(levelChanges ? { levelChanges } : {}),
   ...(legacyDiscovery ? { legacyDiscovery } : {}),
   monthlyPurchase,
   ...(gameWholeCourt ? { gameWholeCourt } : {}),

@@ -67,7 +67,6 @@ import type {
   NotificationPreferencesView,
   PlayerProfileView,
   PhoneChallenge,
-  ProfileLevelHistory,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
   ProfileFriendPage,
@@ -1170,8 +1169,6 @@ export function App({
   const [profileFriendship, setProfileFriendship] = useState<ProfileFriendship | null>(null);
   const [profileFriendsBusy, setProfileFriendsBusy] = useState(false);
   const [profileFriendsError, setProfileFriendsError] = useState<string | null>(null);
-  const [profileLevelHistory, setProfileLevelHistory] = useState<ProfileLevelHistory | null>(null);
-  const [profileLevelHistoryError, setProfileLevelHistoryError] = useState<string | null>(null);
   const [upcomingBookings, setUpcomingBookings] = useState<UserUpcomingBookings | null>(null);
   const [bookingsFailed, setBookingsFailed] = useState(false);
   const [conversations, setConversations] = useState<ConversationPage | null>(null);
@@ -1632,23 +1629,6 @@ export function App({
   useEffect(() => {
     if (state.view !== 'home' || !state.session) return;
     let active = true;
-    if (protectedRoute.kind === 'profile-level-history') {
-      void gateway.getProfileLevelHistory().then(
-        (history) => {
-          if (!active) return;
-          setProfileLevelHistory(history);
-          setProfileLevelHistoryError(null);
-        },
-        () => {
-          if (!active) return;
-          setProfileLevelHistory(null);
-          setProfileLevelHistoryError('Не удалось загрузить историю уровня.');
-        },
-      );
-      return () => {
-        active = false;
-      };
-    }
     if (protectedRoute.kind === 'profile') {
       const targetUserId = requestedProfileUserId ?? state.session.context.user.id;
       const isSelfProfile = targetUserId === state.session.context.user.id;
@@ -3200,7 +3180,11 @@ export function App({
     }
     if (protectedRoute.kind === 'profile-level-history') {
       return (
-        <ProfileLevelHistoryPage history={profileLevelHistory} error={profileLevelHistoryError} />
+        <ProfileLevelHistoryPage
+          key={context.tenant.id + ':' + context.user.id}
+          userId={context.user.id}
+          load={gateway.getProfileLevelChanges}
+        />
       );
     }
     if (protectedRoute.kind === 'profile') {

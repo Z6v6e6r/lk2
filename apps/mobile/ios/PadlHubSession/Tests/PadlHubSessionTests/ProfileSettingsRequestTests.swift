@@ -6,6 +6,15 @@ final class ProfileSettingsRequestTests:XCTestCase {
   let preferences="{\"expectedVersion\":0,\"favoriteStationIds\":[],\"preferredTimeWindows\":[{\"weekday\":\"MON\",\"startsAt\":\"09:00\",\"endsAt\":\"12:00\"}],\"useHistory\":false,\"recommendFriends\":true,\"recommendationDisplay\":\"ROWS\"}"
   func config() throws -> SessionConfiguration {try SessionConfiguration(origin:"https://lk2.padlhub.su",tenant:"synthetic",appVersion:"test",appBuild:"1")}
   func headers(_ resource:String="privacy")->[String:String] {["Authorization":"Bearer synthetic-access","Idempotency-Key":"profile-settings:"+resource+":"+String(repeating:"a",count:64),"Content-Type":"application/json"]}
+  func testLevelChangesOnlyAcceptOpaqueCursor() throws {
+    for query in [[:],["cursor":String(repeating:"a",count:40)]] {
+      let url = try CabinetRead(resource:.levelChanges,query:query).url(configuration:config())
+      XCTAssertEqual(url.path,"/user/api/v1/synthetic/profile/level-history/changes")
+    }
+    for query in [["userId":"other"],["limit":"10"],["cursor":"bad"]] {
+      XCTAssertThrowsError(try CabinetRead(resource:.levelChanges,query:query).url(configuration:config()))
+    }
+  }
   func testLevelHistoryIsOwnerReadWithBoundedLimit() throws {
     let read=CabinetRead(resource:.levelHistory,query:["limit":"100"])
     let r=try SessionRequest(operation:.read,headers:["Authorization":"Bearer synthetic-access"],read:read).urlRequest(configuration:config())

@@ -815,6 +815,56 @@ describe('health endpoints', () => {
     expect(list).toHaveBeenCalledWith(tenantId, '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca', 4);
   });
 
+  it('limits rating changes to the authenticated owner and keeps a failed read private', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [], nextCursor: null })
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('private-source'));
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      levelChanges: { list, close: vi.fn() },
+    });
+    apps.push(app);
+    const url = '/user/api/v1/local-padel/profile/level-history/changes';
+    const headers = { authorization: 'Bearer ' + (await accessToken()) };
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          url,
+          headers: { authorization: 'Bearer ' + (await accessToken([tenantId], [])) },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ url, headers: { authorization: 'Bearer ' + (await accessToken([])) } }))
+        .statusCode,
+    ).not.toBe(200);
+    for (const suffix of [
+      '?limit=100',
+      '?userId=other',
+      '?cursor=abc',
+      '?cursor=' + 'a'.repeat(513),
+    ])
+      expect((await app.inject({ url: url + suffix, headers })).statusCode).toBe(400);
+    expect(list).not.toHaveBeenCalled();
+    const response = await app.inject({ url, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(list).toHaveBeenCalledWith(tenantId, '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca', undefined);
+    expect((await app.inject({ url, headers })).json()).toMatchObject({
+      status: 'UNLINKED',
+      items: [],
+      nextCursor: null,
+    });
+    const failed = await app.inject({ url, headers });
+    expect(failed.statusCode).toBe(503);
+    expect(failed.body).not.toContain('private-source');
+  });
+
   it('returns chronological level history for the authenticated profile', async () => {
     const list = vi.fn<ProfileLevelHistoryRepository['list']>().mockResolvedValue({
       userId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',

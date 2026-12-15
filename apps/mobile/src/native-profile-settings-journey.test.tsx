@@ -148,10 +148,20 @@ it('iOS profile history follows the existing self-only link and rejects another 
   let wrong = false;
   const request = vi.fn<IOSSessionPlugin['request']>((v) =>
     Promise.resolve(
-      v.operation === 'read' && v.resource === 'levelHistory'
+      v.operation === 'read' && v.resource === 'levelChanges'
         ? nativeResult({
             userId: wrong ? '22222222-2222-4222-8222-222222222222' : homeDashboard.profile.userId,
-            items: [{ changedAt: '2026-10-01T09:00:00.000Z', levelLabel: 'C', levelValue: 3.1 }],
+            status: 'READY',
+            nextCursor: null,
+            items: [
+              {
+                changedAt: '2026-10-01T09:00:00.000Z',
+                levelLabel: 'C',
+                levelValue: 3.1,
+                kind: 'GAME',
+                previousValue: 3,
+              },
+            ],
           })
         : fixtureReply(v),
     ),
@@ -164,8 +174,8 @@ it('iOS profile history follows the existing self-only link and rejects another 
   fireEvent.click(await screen.findByRole('link', { name: /История изменения уровня/ }));
   await screen.findByRole('heading', { name: 'История уровня' });
   await screen.findByRole('img', { name: /График/ });
-  const call = request.mock.calls.find(([v]) => v.resource === 'levelHistory')?.[0];
-  expect(call).toMatchObject({ operation: 'read', query: { limit: '100' } });
+  const call = request.mock.calls.find(([v]) => v.resource === 'levelChanges')?.[0];
+  expect(call).toMatchObject({ operation: 'read', query: {} });
   expect(call).not.toHaveProperty('resourceId');
   fireEvent.click(screen.getByRole('link', { name: 'Назад в профиль' }));
   wrong = true;

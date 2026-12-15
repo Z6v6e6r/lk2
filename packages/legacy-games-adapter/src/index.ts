@@ -2524,3 +2524,5 @@ export { numericPlayerGrade };
 export * from './archive.js';
 export * from './discovery.js';
 export * from './node-red-discovery.js';
+
+export * from './cup-level-history.js';

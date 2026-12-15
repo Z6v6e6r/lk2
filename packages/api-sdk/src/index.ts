@@ -203,6 +203,7 @@ export type ProfileFriendSummary = components['schemas']['ProfileFriendSummary']
 export type ProfileFriendPage = components['schemas']['ProfileFriendPage'];
 export type ProfileFriendRequestSummary = components['schemas']['ProfileFriendRequestSummary'];
 export type ProfileFriendRequestPage = components['schemas']['ProfileFriendRequestPage'];
+export type ProfileLevelChanges = components['schemas']['ProfileLevelChanges'];
 export type ProfileLevelHistory = components['schemas']['ProfileLevelHistory'];
 export type ProfileLevelHistoryPoint = components['schemas']['ProfileLevelHistoryPoint'];
 export interface CanonicalProfileLevel {
@@ -1226,6 +1227,12 @@ export class PadlHubApiClient {
         `/profile/friend-requests/${encodeURIComponent(requestId)}/decline`,
         { method: 'POST', idempotencyKey },
       ),
+    );
+  }
+
+  public getProfileLevelChanges(cursor?: string): Promise<ProfileLevelChanges> {
+    return this.request<ProfileLevelChanges>(
+      '/profile/level-history/changes' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
     );
   }
 

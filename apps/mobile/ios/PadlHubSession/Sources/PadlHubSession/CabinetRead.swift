@@ -2,7 +2,7 @@ import Foundation
 
 /// Reviewed first-party reads only. The WebView cannot choose a URL, tenant or HTTP method.
 public enum CabinetResource: String, Sendable {
-  case home, homeBase, profile, preferences, privacy, onboarding, levelAssessment, levelHistory, bookings, history, recommendations
+  case home, homeBase, profile, preferences, privacy, onboarding, levelAssessment, levelHistory, levelChanges, bookings, history, recommendations
   case locations, location, game, publicGames, communities, playerProfile
   case pushConfig, notifications, notificationPreferences
   case conversations, conversationMessages
@@ -47,6 +47,7 @@ public struct CabinetRead: Sendable {
     case .privacy: suffix = "/profile/privacy"
     case .onboarding: suffix = "/profile/onboarding"
     case .levelAssessment: suffix = "/profile/level-assessment"
+    case .levelChanges: suffix = "/profile/level-history/changes"; allowed = ["cursor"]
     case .levelHistory: suffix = "/profile/level-history"; allowed = ["limit"]
     case .bookings: suffix = "/bookings/upcoming"
     case .history:
@@ -85,6 +86,9 @@ public struct CabinetRead: Sendable {
           let limit = Int(value), limit <= (resource == .recommendations ? 20 : (resource == .conversations || resource == .conversationMessages || resource == .levelHistory) ? 100 : 50)
         else { throw SessionFailure.request }
       case "cursor":
+        if resource == .levelChanges && value.range(of: "^[A-Za-z0-9_-]{40,512}$", options: .regularExpression) == nil {
+          throw SessionFailure.request
+        }
         guard (16...512).contains(value.count) else { throw SessionFailure.request }
       case "stationId":
         guard UUID(uuidString: value) != nil else { throw SessionFailure.request }
