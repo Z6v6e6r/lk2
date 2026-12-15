@@ -83,6 +83,7 @@ import {
   createProfileLevelHistoryRepository,
   createProfileSummaryRepository,
   createPhoneSubjectLinkRepository,
+  createPlayerIdentityRepository,
   createPromotionEngagementRepository,
   createRealtimeAuthorizationRepository,
   createTrainerAvatarRepository,
@@ -1314,6 +1315,18 @@ const app = await buildApp({
       }
     : {}),
   phoneSubjectLinkService,
+  ...(config.PLAYER_IDENTITY_LINK_ENABLED
+    ? {
+        playerIdentityService: new PhoneSubjectLinkService({
+          config,
+          purpose: 'PLAYER_ID',
+          repository: createPlayerIdentityRepository(pool),
+          authRepository,
+          challengeStore: new RedisSubjectLinkChallengeStore(redis),
+          vivaProvider: vivaIdentityProvider,
+        }),
+      }
+    : {}),
   ...(subscriptionPolicyRegistryClient ? { subscriptionPolicyRegistryClient } : {}),
   ...(gameJoinConditionsOwner ? { gameJoinConditionsOwner } : {}),
   ...(gameCreateScheduleRead ? { gameCreateScheduleRead } : {}),
@@ -1409,7 +1422,7 @@ const app = await buildApp({
   ...(stationSupportMediaStore ? { stationSupportMediaStore } : {}),
   ...(stationSupportMediaAllowedHosts.length > 0 ? { stationSupportMediaAllowedHosts } : {}),
   levelEligibilityPolicyRepository: createLevelEligibilityPolicyRepository(pool),
-  playerLevelRepository: createPlayerLevelRepository(pool),
+  playerLevelRepository: createPlayerLevelRepository(pool, config.PLAYER_IDENTITY_LINK_ENABLED),
   cupPlayerLevelProjectionRepository: createCupPlayerLevelProjectionRepository(pool),
   ...(organizerProfileLookup ? { organizerProfileLookup } : {}),
   participationCommandRepository,

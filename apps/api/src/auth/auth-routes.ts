@@ -67,8 +67,19 @@ const paramsSchema = z.object({
   tenantKey: z.string(),
 });
 const verifyParamsSchema = paramsSchema.extend({ challengeId: z.string().uuid() });
-const subjectLinkStartBodySchema = z.object({ phone: z.string().min(5).max(32) }).strict();
-const subjectLinkVerifyBodySchema = z.object({ code: z.string().regex(/^\d{4}$/) }).strict();
+const playerLinkFields = {
+  purpose: z.literal('PLAYER_ID'),
+  phone: z.string().regex(/^\+7\d{10}$/),
+};
+const subjectLinkStartBodySchema = z.union([
+  z.object({ phone: z.string().min(5).max(32) }).strict(),
+  z.object(playerLinkFields).strict(),
+]);
+const subjectLinkCode = z.object({ code: z.string().regex(/^\d{4}$/) }).strict();
+const subjectLinkVerifyBodySchema = z.union([
+  subjectLinkCode,
+  subjectLinkCode.extend(playerLinkFields),
+]);
 
 function protectedRateKey(
   request: FastifyRequest,
@@ -177,6 +188,7 @@ function handleAuthError(
 export interface UserRuntimeCapabilities {
   readonly cupSupport?: boolean;
   readonly phoneSubjectLink: boolean;
+  readonly playerIdentityLink?: boolean;
   readonly communityDirectory: boolean;
   readonly communityReadDetail: boolean;
   readonly communityReadFeed: boolean;
@@ -326,6 +338,7 @@ export function registerAuthRoutes(
     userId: string,
   ) => Promise<{ readonly avatarUrl: string; readonly syncedAt: string } | undefined>,
   phoneSubjectLinkService?: PhoneSubjectLinkService,
+  playerIdentityService?: PhoneSubjectLinkService,
 ): void {
   const resolveRuntimeCapabilities = async (
     session: AuthSessionResult,
@@ -650,9 +663,10 @@ export function registerAuthRoutes(
         if (!tenantId || !userId || !sessionId) {
           return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
         }
-        if (!phoneSubjectLinkService) throw new AuthServiceError('AUTH_SUBJECT_LINK_DISABLED');
+        const service = 'purpose' in body ? playerIdentityService : phoneSubjectLinkService;
+        if (!service) throw new AuthServiceError('AUTH_SUBJECT_LINK_DISABLED');
         return reply.status(202).send(
-          await phoneSubjectLinkService.start({
+          await service.start({
             actor: { tenantId, tenantKey, userId, sessionId, audience: 'client' },
             phone: body.phone,
             idempotencyKey: idempotencyKey(request),
@@ -702,9 +716,11 @@ export function registerAuthRoutes(
         if (!tenantId || !userId || !sessionId) {
           return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
         }
-        if (!phoneSubjectLinkService) throw new AuthServiceError('AUTH_SUBJECT_LINK_DISABLED');
+        const service = 'purpose' in body ? playerIdentityService : phoneSubjectLinkService;
+        if (!service) throw new AuthServiceError('AUTH_SUBJECT_LINK_DISABLED');
         return reply.send(
-          await phoneSubjectLinkService.verify({
+          await service.verify({
+            ...('purpose' in body ? { phone: body.phone } : {}),
             actor: { tenantId, tenantKey, userId, sessionId, audience: 'client' },
             challengeId,
             code: body.code,

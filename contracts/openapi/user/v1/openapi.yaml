@@ -1441,7 +1441,8 @@ paths:
       summary: Verify the signed-in account's canonical phone before linking its Viva subject
       description: |
         Requires an active PadlHub client session and an exact allowed browser Origin. The phone
-        must equal the account's current canonical phone; it is never used to find another account.
+        must equal the current account phone for login subject linking. The optional PLAYER_ID
+        purpose sends a fresh challenge for the player's phone and grants no login rights.
         The server derives tenant, actor, session family, audience and provider tenant. This
         default-disabled operation sends one Viva OTP and never creates a user or a session.
       requestBody:
@@ -1482,7 +1483,9 @@ paths:
       operationId: verifyIdentitySubjectLinkChallenge
       summary: Add one freshly verified missing Viva subject to the same signed-in account
       description: |
-        Verifies the OTP, revalidates the active session family and canonical phone, and may add
+        With PLAYER_ID, the verified phone subject identifies an existing active player. Only
+        the own level is shared. No login, profile, delegation or access permission is transferred.
+        Without this purpose, verifies the OTP, revalidates the active session family and canonical phone, and may add
         only the missing issuer and subject mapping to the authenticated account. It never merges,
         transfers or looks up a target by phone and never changes profile, phone, roles, sessions,
         legal acceptances or delegation. A durable identifier-only receipt makes a lost response
@@ -7858,7 +7861,8 @@ components:
         phone:
           type: string
           pattern: '^\+7[0-9]{10}$'
-          description: Must exactly match the authenticated account's canonical phone.
+          description: Canonical phone for login linking or player phone for PLAYER_ID.
+        purpose: { type: string, enum: [PLAYER_ID] }
     IdentitySubjectLinkVerifyRequest:
       type: object
       additionalProperties: false
@@ -7868,6 +7872,11 @@ components:
           type: string
           pattern: '^[0-9]{4}$'
           writeOnly: true
+        purpose: { type: string, enum: [PLAYER_ID] }
+        phone: { type: string, pattern: '^\+7[0-9]{10}$', writeOnly: true }
+      dependentRequired:
+        purpose: [phone]
+        phone: [purpose]
     IdentitySubjectLinkResult:
       type: object
       additionalProperties: false
@@ -8111,6 +8120,7 @@ components:
           type: boolean
           description: Available to the current account when CUP support conversations are enabled.
         phoneSubjectLink: { type: boolean }
+        playerIdentityLink: { type: boolean }
         communityDirectory: { type: boolean }
         communityReadDetail: { type: boolean }
         communityReadFeed: { type: boolean }

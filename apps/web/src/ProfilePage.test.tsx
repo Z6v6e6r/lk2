@@ -53,6 +53,35 @@ function selfProfile(level: string): PlayerProfileView {
 }
 
 describe('ProfilePage', () => {
+  it('shares only the level after explicit player confirmation', async () => {
+    const start = vi.fn().mockResolvedValue({ challengeId: 'synthetic' });
+    const verify = vi.fn().mockResolvedValue({ status: 'linked' });
+    render(
+      <ProfilePage
+        profile={selfProfile('D+')}
+        padelLevel={null}
+        levelPending
+        playerLink={{ start, verify }}
+        logoutBusy={false}
+        onLogout={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Связать ID игрока' }));
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Телефон игрока'), {
+      target: { value: '8 (999) 000-00-01' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+    fireEvent.change(await screen.findByLabelText('Код из СМС'), { target: { value: '1234' } });
+    expect(start).toHaveBeenCalledWith('+79990000001');
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить ID' }));
+    expect(await screen.findByText(/ID игрока подтверждён/)).toBeInTheDocument();
+    expect(verify).toHaveBeenCalledWith({
+      challengeId: 'synthetic',
+      playerPhone: '+79990000001',
+      code: '1234',
+    });
+  });
   it.each([
     ['Дружба', friendshipArtwork],
     ['РА', raArtwork],

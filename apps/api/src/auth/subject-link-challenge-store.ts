@@ -4,7 +4,7 @@ export const SUBJECT_LINK_PURPOSE = 'SUBJECT_LINK' as const;
 
 export interface SubjectLinkChallenge {
   readonly id: string;
-  readonly purpose: typeof SUBJECT_LINK_PURPOSE;
+  readonly purpose: typeof SUBJECT_LINK_PURPOSE | 'PLAYER_ID';
   readonly tenantId: string;
   readonly tenantKey: string;
   readonly actorUserId: string;
@@ -46,11 +46,18 @@ function cooldownKey(challenge: SubjectLinkChallenge): string {
   return `${KEY_PREFIX}cooldown:${challenge.tenantId}:${challenge.actorUserId}:${challenge.phoneHash}`;
 }
 
+function playerLimits(challenge: SubjectLinkChallenge) {
+  const tenant = KEY_PREFIX + 'player:' + challenge.tenantId;
+  return [
+    tenant + ':actor:' + challenge.actorUserId,
+    tenant + ':phone:' + challenge.phoneHash,
+  ] as const;
+}
 function parseChallenge(value: Record<string, string>): SubjectLinkChallenge | undefined {
   const attempts = Number(value.attempts);
   if (
     !value.id ||
-    value.purpose !== SUBJECT_LINK_PURPOSE ||
+    (value.purpose !== SUBJECT_LINK_PURPOSE && value.purpose !== 'PLAYER_ID') ||
     !value.tenantId ||
     !value.tenantKey ||
     !value.actorUserId ||
@@ -68,7 +75,7 @@ function parseChallenge(value: Record<string, string>): SubjectLinkChallenge | u
   }
   return {
     id: value.id,
-    purpose: SUBJECT_LINK_PURPOSE,
+    purpose: value.purpose,
     tenantId: value.tenantId,
     tenantKey: value.tenantKey,
     actorUserId: value.actorUserId,
@@ -92,6 +99,17 @@ export class RedisSubjectLinkChallengeStore implements SubjectLinkChallengeStore
     cooldownSeconds: number,
   ): Promise<boolean> {
     const cooldown = cooldownKey(challenge);
+    if (challenge.purpose === 'PLAYER_ID') {
+      const [actor, phone] = playerLimits(challenge);
+      const ok = await this.redis.eval(
+        "if redis.call('exists', KEYS[1], KEYS[2]) > 0 then return 0 end redis.call('setex',KEYS[1],ARGV[1],1) redis.call('setex',KEYS[2],ARGV[1],1) return 1",
+        2,
+        actor,
+        phone,
+        Math.max(cooldownSeconds, 60),
+      );
+      if (ok !== 1) return false;
+    }
     const reserved = await this.redis.set(cooldown, challenge.id, 'EX', cooldownSeconds, 'NX');
     if (reserved !== 'OK') return false;
     try {
@@ -169,6 +187,13 @@ export class MemorySubjectLinkChallengeStore implements SubjectLinkChallengeStor
   ): Promise<boolean> {
     const cooldown = cooldownKey(challenge);
     if ((this.cooldowns.get(cooldown) ?? 0) > Date.now()) return Promise.resolve(false);
+    if (challenge.purpose === 'PLAYER_ID') {
+      const limits = playerLimits(challenge);
+      if (limits.some((key) => (this.cooldowns.get(key) ?? 0) > Date.now()))
+        return Promise.resolve(false);
+      for (const key of limits)
+        this.cooldowns.set(key, Date.now() + Math.max(cooldownSeconds, 60) * 1000);
+    }
     this.cooldowns.set(cooldown, Date.now() + cooldownSeconds * 1000);
     this.values.set(challenge.id, challenge);
     return Promise.resolve(true);

@@ -278,6 +278,7 @@ const environmentSchema = z.object({
   CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED: booleanFromEnvironment,
   /** Authenticated self-service Viva subject linking. Default-off until schema and runtime gates pass. */
   AUTH_PHONE_SUBJECT_LINK_ENABLED: booleanFromEnvironment,
+  PLAYER_IDENTITY_LINK_ENABLED: booleanFromEnvironment,
   CUP_DEV_AUTH_ENABLED: booleanFromEnvironment,
   CUP_DEV_AUTH_PHONE_E164: z
     .string()
@@ -1690,10 +1691,14 @@ export function loadConfig(
     );
   }
   if (
-    parsed.data.AUTH_PHONE_SUBJECT_LINK_ENABLED &&
+    (parsed.data.AUTH_PHONE_SUBJECT_LINK_ENABLED || parsed.data.PLAYER_IDENTITY_LINK_ENABLED) &&
     (parsed.data.VIVA_MODE === 'mock' || parsed.data.VIVA_MODE === 'disabled')
   ) {
-    throw new Error('AUTH_PHONE_SUBJECT_LINK_ENABLED requires VIVA_MODE=sandbox or production');
+    throw new Error(
+      (parsed.data.PLAYER_IDENTITY_LINK_ENABLED
+        ? 'PLAYER_IDENTITY_LINK_ENABLED'
+        : 'AUTH_PHONE_SUBJECT_LINK_ENABLED') + ' requires VIVA_MODE=sandbox or production',
+    );
   }
   if (parsed.data.CUP_DEV_AUTH_ENABLED) {
     if (parsed.data.APP_ENV !== 'local') {

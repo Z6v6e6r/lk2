@@ -1286,6 +1286,7 @@ export function App({
           : null
       : null;
   const [profileLevelReload, setProfileLevelReload] = useState(0);
+  const [confirmedPlayerViewer, setConfirmedPlayerViewer] = useState<string | null>(null);
   const webPadelLevelReload =
     webPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
   const [webPadelLevelRead, setWebPadelLevelRead] = useState<{
@@ -3200,6 +3201,28 @@ export function App({
           friendRequestsError={friendRequestsError}
           friendRequestBusyId={friendRequestBusyId}
           error={state.error}
+          {...(showingOwnProfile &&
+          clientPlatform === 'web' &&
+          !realAccountPreview &&
+          context.runtimeCapabilities?.playerIdentityLink === true &&
+          (currentLevelRead?.pending || (confirmedPlayerViewer === viewerId && !webPadelLevel)) &&
+          !/\d{4}$/.test(context.user.phoneMasked ?? '')
+            ? {
+                playerLink: {
+                  start: (phone: string) => gateway.startIdentitySubjectLink(phone, 'PLAYER_ID'),
+                  verify: async (input: {
+                    challengeId: string;
+                    code: string;
+                    playerPhone: string;
+                  }) => {
+                    const result = await gateway.verifyIdentitySubjectLink(input);
+                    setConfirmedPlayerViewer(viewerId);
+                    setProfileLevelReload((v) => v + 1);
+                    return result;
+                  },
+                },
+              }
+            : {})}
           subjectLinkAvailable={
             !realAccountPreview && context.runtimeCapabilities?.phoneSubjectLink === true
           }

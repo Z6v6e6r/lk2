@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { externalSubjectAdvisoryKey } from './auth-repository.js';
 import { withTenantTransaction } from './connection.js';
+import { createPlayerIdentityRepository } from './player-identity-repository.js';
+import { createPlayerLevelRepository } from './player-level-repository.js';
 import { createPhoneSubjectLinkRepository } from './phone-subject-link-repository.js';
 
 // Only the migrated disposable GitHub Actions PostgreSQL service. Never adopt ambient/local DBs.
@@ -100,6 +102,16 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
   afterAll(async () => {
     if (runtime) await runtime.end();
     await withTenantTransaction(admin, tenantId, async (client) => {
+      for (const table of [
+        'identity.player_identity_links',
+        'eligibility.cup_player_level_projections',
+        'eligibility.player_sport_levels',
+        'eligibility.canonical_levels',
+        'integration.external_entity_map',
+        'integration.identity_provider_bindings',
+      ]) {
+        await client.query('delete from ' + table + ' where tenant_id=$1', [tenantId]);
+      }
       await client.query('delete from audit.audit_log where tenant_id = $1', [tenantId]);
       await client.query(
         'delete from identity.external_subject_link_commands where tenant_id = $1',
@@ -346,6 +358,134 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
       ),
     );
     expect(unchanged.rows).toEqual([{ provider: 'LOCAL', receipts: 0 }]);
+  });
+
+  it('keeps one PadlHub player and one CUP projection for two verified logins', async () => {
+    const actor = randomUUID(),
+      owner = randomUUID(),
+      sid = randomUUID(),
+      mapping = randomUUID(),
+      level = randomUUID();
+    const providerTenantKey = 'fixture';
+    const number = '+79990000003';
+    await admin.query(`grant usage on schema eligibility to ${role};
+    grant select on integration.identity_provider_bindings,eligibility.cup_player_level_projections,eligibility.player_sport_levels,eligibility.canonical_levels to ${role};
+    grant select,update(last_synced_at) on integration.external_entity_map to ${role};
+    grant select,insert on identity.player_identity_links to ${role}`);
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query(
+        "insert into integration.identity_provider_bindings (tenant_id,provider,provider_tenant_key) values($1,'VIVA',$2)",
+        [tenantId, providerTenantKey],
+      );
+      await c.query('insert into identity.users(tenant_id,id) values($1,$2),($1,$3)', [
+        tenantId,
+        actor,
+        owner,
+      ]);
+      await c.query(
+        "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164,level_label,level_value) values($1,$2,'A',null,null,null),($1,$3,'B',$4,'D+',2.75)",
+        [tenantId, actor, owner, number],
+      );
+      await c.query(
+        "insert into integration.external_identity_map(tenant_id,user_id,provider,issuer,subject) values($1,$2,'VIVA',$4,'social'),($1,$3,'VIVA',$4,'otp')",
+        [tenantId, actor, owner, issuer],
+      );
+      await c.query(
+        "insert into identity.refresh_sessions(tenant_id,id,user_id,family_id,token_hash,expires_at) values($1,$2,$3,$2,$4,now()+interval '1 hour')",
+        [tenantId, sid, actor, digest()],
+      );
+      await c.query(
+        "insert into integration.external_entity_map(tenant_id,id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values($1,$2,'VIVA','viva_profile',$3,$4,'synced',now())",
+        [tenantId, mapping, owner, randomUUID()],
+      );
+      await c.query(
+        "insert into eligibility.canonical_levels(tenant_id,id,sport_code,code,title,rank,sort_order,scale_version) values($1,$2,'PADEL','D+','D+',2,2,1)",
+        [tenantId, level],
+      );
+      await c.query(
+        "insert into eligibility.player_sport_levels(tenant_id,player_id,sport_code,level_id,source,scale_version) values($1,$2,'PADEL',$3,'MANUAL',1)",
+        [tenantId, owner, level],
+      );
+      await c.query(
+        "insert into eligibility.cup_player_level_projections(tenant_id,player_id,sport_code,external_mapping_id,source_revision,source_event_id,request_hash,level_id,source_event_type,formula_version,occurred_at) values($1,$2,'PADEL',$3,0,'synthetic-event',$4,$5,'RATING_MANUALLY_CHANGED','padel-rating-grade-v1',now())",
+        [tenantId, owner, mapping, digest(), level],
+      );
+    });
+    const repo = createPlayerIdentityRepository(runtime);
+    const input = {
+      ...command(),
+      actorUserId: actor,
+      sessionFamilyId: sid,
+      presentedSessionId: sid,
+      issuer,
+      subject: 'otp',
+      providerTenantKey,
+      phoneE164: number,
+      expiresAt: new Date(Date.now() + 300000).toISOString(),
+      correlationId: 'synthetic-player',
+    };
+    const read = () =>
+      createPlayerLevelRepository(runtime, true).getState(tenantId, actor, 'PADEL');
+    expect((await read()).currentLevel).toBeNull();
+    expect(await repo.canStartPlayerLink?.(tenantId, actor)).toBe(true);
+    for (const override of [
+      { providerTenantKey: 'other' },
+      { phoneE164 },
+      { subject: 'social' },
+      { expiresAt: new Date(0).toISOString() },
+    ]) {
+      expect((await repo.completeCommand({ ...input, ...override })).outcome).toBe(
+        'foreign_subject',
+      );
+    }
+    const outcomes = await Promise.all([repo.completeCommand(input), repo.completeCommand(input)]);
+    expect(outcomes.map((x) => x.outcome).sort()).toEqual(['completed', 'replayed']);
+    expect(await repo.canStartPlayerLink?.(tenantId, actor)).toBe(false);
+    expect((await read()).currentLevel).toMatchObject({
+      playerId: actor,
+      code: 'D+',
+      numericValue: 2.75,
+    });
+    expect(
+      (await createPlayerLevelRepository(runtime).getState(tenantId, actor, 'PADEL')).currentLevel,
+    ).toBeNull();
+    expect(
+      (await createPlayerLevelRepository(runtime).getState(tenantId, owner, 'PADEL')).currentLevel
+        ?.playerId,
+    ).toBe(owner);
+    expect(
+      (
+        await withTenantTransaction(runtime, randomUUID(), (c) =>
+          c.query('select 1 from identity.player_identity_links'),
+        )
+      ).rowCount,
+    ).toBe(0);
+    await withTenantTransaction(admin, tenantId, (c) =>
+      c.query(
+        "update integration.identity_provider_bindings set provider_tenant_key='different' where tenant_id=$1",
+        [tenantId],
+      ),
+    );
+    expect((await read()).currentLevel).toBeNull();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query(
+        'update integration.identity_provider_bindings set provider_tenant_key=$2 where tenant_id=$1',
+        [tenantId, providerTenantKey],
+      );
+      await c.query(
+        'update identity.player_identity_links set revoked_at=now() where tenant_id=$1',
+        [tenantId],
+      );
+      expect(
+        (
+          await c.query(
+            "select 1 from integration.external_identity_map where tenant_id=$1 and user_id=$2 and subject='social'",
+            [tenantId, actor],
+          )
+        ).rowCount,
+      ).toBe(1);
+    });
+    expect((await read()).currentLevel).toBeNull();
   });
 
   it('waits on the same subject advisory lock used by ordinary login before linking', async () => {
