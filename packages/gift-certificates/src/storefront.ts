@@ -3,6 +3,10 @@ import { z } from 'zod';
 export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
 const amount = z.number().int().min(500000).max(100000000);
 
+// A private catalogue may add this fixed denomination. Custom amounts retain their floor.
+export const controlDenomination = 10000;
+const saleAmount = z.union([amount, z.literal(controlDenomination)]);
+
 export function parseGiftAmount(value: string) {
   const match = /^(\d{1,7})(?:[,.](\d{1,2}))?$/.exec(value.trim());
   if (!match) return undefined;
@@ -86,13 +90,16 @@ export const storefrontCatalog = z
       .min(1)
       .max(20),
     denominations: z
-      .array(z.strictObject({ id: uuid, amountMinor: amount, currency: z.literal('RUB') }))
-      .length(6),
+      .array(z.strictObject({ id: uuid, amountMinor: saleAmount, currency: z.literal('RUB') }))
+      .min(6)
+      .max(7),
   })
   .refine(
     (v) =>
       storefrontAmounts.every((n) => v.denominations.some((d) => d.amountMinor === n)) &&
-      new Set(v.denominations.map((d) => d.id)).size === 6 &&
+      new Set(v.denominations.map((d) => d.id)).size === v.denominations.length &&
+      (v.denominations.length === 6 ||
+        v.denominations.some((d) => d.amountMinor === controlDenomination)) &&
       new Set(v.designs.map((d) => d.id)).size === v.designs.length &&
       new Set(v.designs.map((d) => d.key)).size === v.designs.length,
   );
@@ -111,7 +118,7 @@ const alfaForm = z
       ].some((prefix) => formUrl === prefix + orderId),
   );
 
-const base = { id: uuid, amountMinor: amount, currency: z.literal('RUB') };
+const base = { id: uuid, amountMinor: saleAmount, currency: z.literal('RUB') };
 export const storefrontStatus = z.discriminatedUnion('status', [
   z.strictObject({ ...base, status: z.literal('PENDING'), form: alfaForm.nullable() }),
   z.strictObject({ ...base, status: z.enum(['CANCELLED', 'FAILED', 'HELD']) }),

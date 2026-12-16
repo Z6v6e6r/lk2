@@ -9,6 +9,7 @@ export const uuid = z
   .uuid()
   .refine((v) => v === v.toLowerCase());
 export const amount = z.number().int().min(500000).max(100000000);
+export const ownerAmount = z.union([amount, z.literal(10000)]);
 type Method = 'register.do' | 'getOrderStatusExtended.do';
 export type Bank = (method: Method, fields: URLSearchParams) => Promise<unknown>;
 
@@ -234,8 +235,14 @@ export const itemName = 'Подарочный сертификат PadlHub';
 const fiscalInputs = z
   .object({ inn: z.string().regex(/^\d{12}$/), email: z.string().email().max(254) })
   .strict();
-export function income(s: Shop, order: string, values: unknown, amountMinor: number) {
-  const value = amount.parse(amountMinor) / 100;
+export function income(
+  s: Shop,
+  order: string,
+  values: unknown,
+  amountMinor: number,
+  ownerControl = false,
+) {
+  const value = (ownerControl ? ownerAmount : amount).parse(amountMinor) / 100;
   const { inn, email } = fiscalInputs.parse(values);
   if (hash(inn) !== s.profile.innSha) throw new Error('SELLER_MISMATCH');
   return {

@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID }
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import {
+  controlDenomination,
   storefrontOrder,
   storefrontCatalog,
   type StorefrontStatus,
@@ -113,6 +114,8 @@ export function storefront(
     throw Error('CONFIG');
   const allowed = () => rt.enabled() && canRegister(c.route);
   const control = c.route.bankFiscalization === 'DISABLED' ? null : c.route;
+  const small = catalog.denominations.find((d) => d.amountMinor === controlDenomination);
+  if (small && !control) throw Error('CONTROL_ONLY');
   function seal(aad: string, data: Buffer) {
     const iv = randomBytes(12);
     const enc = createCipheriv('aes-256-gcm', key, iv);
@@ -168,6 +171,15 @@ export function storefront(
   }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
+    if (
+      sale.amount < 500000 &&
+      (!control ||
+        !small ||
+        sale.amount !== controlDenomination ||
+        sale.order.denominationId !== small.id ||
+        sale.order.customAmountMinor !== undefined)
+    )
+      throw Error('INVALID_DENOMINATION');
     const order = randomUUID();
     const inserted = await tx(async (db) => {
       const result = await db.query(
