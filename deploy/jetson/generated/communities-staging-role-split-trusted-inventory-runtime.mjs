@@ -29379,7 +29379,7 @@ var giftCertificateDesignViewSchema = giftCertificateDesignInputSchema.extend({
   id: uuid20
 });
 var giftCertificateDenominationInputSchema = external_exports.object({
-  amountMinor: external_exports.number().int().min(1e4).max(1e8),
+  amountMinor: external_exports.number().int().min(1e3).max(1e8),
   currency: external_exports.literal("RUB"),
   active: external_exports.boolean(),
   sortOrder: external_exports.number().int().min(0).max(999)
@@ -29545,6 +29545,7 @@ var createGiftCertificateOrderRequestSchema = external_exports.object({
     });
   }
 });
+var sandboxAmount = external_exports.number().int().min(1e4).max(1e8);
 var giftCertificateOrderViewSchema = external_exports.object({
   id: uuid20,
   orderNumber: external_exports.string().regex(/^GC-[A-Z0-9]{12}$/),
@@ -29559,7 +29560,7 @@ var giftCertificateOrderViewSchema = external_exports.object({
     imageUrl: giftCertificateDesignInputSchema.shape.imageUrl,
     alt: giftCertificateDesignInputSchema.shape.alt
   }).strict(),
-  amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+  amountMinor: sandboxAmount,
   currency: external_exports.literal("RUB"),
   policy: giftCertificatePolicySchema,
   buyerEmailMasked: external_exports.string().min(3).max(320),
@@ -29578,7 +29579,7 @@ var giftCertificatePaymentViewSchema = external_exports.object({
   orderId: uuid20,
   provider: external_exports.enum(["PADLHUB_SANDBOX", ...giftCertificateBankTestProviderSchema.options]),
   status: giftCertificatePaymentStatusSchema,
-  amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+  amountMinor: sandboxAmount,
   currency: external_exports.literal("RUB"),
   createdAt: dateTime12,
   confirmedAt: nullableDateTime2
@@ -29608,7 +29609,7 @@ var giftCertificateFulfillmentViewSchema = external_exports.object({
     id: uuid20,
     certificateNumber: external_exports.string().regex(/^PH-GC-[A-Z0-9]{16}$/),
     status: giftCertificateIssuanceStatusSchema,
-    amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+    amountMinor: sandboxAmount,
     currency: external_exports.literal("RUB"),
     issuedAt: nullableDateTime2,
     validFrom: nullableDateTime2,
