@@ -1,4 +1,4 @@
-import { bankReturn, fiscalRoute } from '../gift04/route.js';
+import { compatibleRoutes, previousRoute, bankReturn, fiscalRoute } from '../gift04/route.js';
 import { createHash, createHmac } from 'node:crypto';
 import { chmodSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -18,22 +18,25 @@ function credential(name: string): unknown {
   return JSON.parse(readFileSync(root + '/' + name, 'utf8')) as unknown;
 }
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
-const profile = z.object({
-  tenantId: z.uuid(),
-  shop: z.object({
-    site: z.string().regex(/^[0-9]{1,32}$/),
-    publicIdSha: hex,
-    device: z.string(),
-    fn: z.string(),
-    reg: z.string(),
-    registeredPlaceSha: hex,
-    profile: z.strictObject({ innSha: hex }),
-  }),
-  returnUrl: z.literal(bankReturn),
-  encryptionKey: hex,
-  lookupKey: hex,
-  route: fiscalRoute.refine((r) => r.merchant === 'ffc'),
-});
+const profile = z
+  .object({
+    tenantId: z.uuid(),
+    shop: z.object({
+      site: z.string().regex(/^[0-9]{1,32}$/),
+      publicIdSha: hex,
+      device: z.string(),
+      fn: z.string(),
+      reg: z.string(),
+      registeredPlaceSha: hex,
+      profile: z.strictObject({ innSha: hex }),
+    }),
+    returnUrl: z.literal(bankReturn),
+    encryptionKey: hex,
+    lookupKey: hex,
+    route: fiscalRoute.refine((r) => r.merchant === 'ffc'),
+    previousRoute,
+  })
+  .refine(compatibleRoutes);
 const release = z.strictObject({
   catalog: storefrontCatalog,
   artwork: z.array(
@@ -190,6 +193,7 @@ export async function runStorefront() {
       config.tenantId,
       config.shop,
       config.route,
+      ...(config.previousRoute ? [config.previousRoute] : []),
       cfg.catalog,
       cfg.artwork,
       cfg.validityDays,

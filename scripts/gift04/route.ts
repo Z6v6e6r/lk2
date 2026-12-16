@@ -54,3 +54,20 @@ export function controlScope(route: FiscalRoute) {
         route.evidenceSha,
       ];
 }
+
+// A closed checkout can retain issued certificates after the switch to public sales.
+// The original scope is needed only for reading sealed fields and reconciling payment.
+export const previousRoute = fiscalRoute
+  .refine((route) => route.bankFiscalization === 'OWNER_ACCEPTED_UNVERIFIED')
+  .optional();
+export function compatibleRoutes(c: {
+  route: FiscalRoute;
+  previousRoute?: FiscalRoute | undefined;
+}) {
+  return (
+    !c.previousRoute ||
+    (c.route.bankFiscalization === 'DISABLED' &&
+      c.previousRoute.bankFiscalization === 'OWNER_ACCEPTED_UNVERIFIED' &&
+      c.previousRoute.merchant === c.route.merchant)
+  );
+}
