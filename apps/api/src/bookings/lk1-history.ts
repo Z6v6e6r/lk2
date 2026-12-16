@@ -5,14 +5,19 @@ import {
   readArchivedGames,
   type ArchivedGame,
 } from '@phub/legacy-games-adapter';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 type Viewer = { readonly tenantId: string; readonly userId: string };
 
-export async function archiveViewer(pool: Pool, viewer: Viewer) {
-  return withTenantTransaction(pool, viewer.tenantId, async (client) => {
-    const { rows } = await client.query<{ external_id: string; id: string }>(
-      `
+function archiveViewer(pool: Pool, viewer: Viewer) {
+  return withTenantTransaction(pool, viewer.tenantId, (client) =>
+    findArchiveMapping(client, viewer),
+  );
+}
+
+export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
+  const { rows } = await client.query<{ external_id: string; id: string }>(
+    `
       select p.external_id, p.id from integration.external_entity_map p
       join identity.tenants t on t.id=p.tenant_id and t.active and t.tenant_key='local-padel'
       join identity.users u on u.tenant_id=p.tenant_id and u.id=p.internal_id and u.status='ACTIVE'
@@ -25,10 +30,9 @@ export async function archiveViewer(pool: Pool, viewer: Viewer) {
             and other.entity_type=p.entity_type and other.id<>p.id
             and (other.internal_id=p.internal_id or lower(other.external_id)=lower(p.external_id)))
       limit 2`,
-      [viewer.tenantId, viewer.userId],
-    );
-    return rows.length === 1 ? rows[0] : undefined;
-  });
+    [viewer.tenantId, viewer.userId],
+  );
+  return rows.length === 1 ? rows[0] : undefined;
 }
 
 type ArchiveCard = NonNullable<ArchivedGame['card']>;

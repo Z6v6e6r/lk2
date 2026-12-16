@@ -277,7 +277,9 @@ export function ProfileLevelHistoryPage({ load, userId }: Props) {
         if (!active) return;
         if (data.userId !== userId) throw new Error('Unexpected viewer');
         if (request.cursor && data.status !== 'READY') {
-          setError('refresh');
+          setPage(data);
+          open(undefined);
+          select(0);
           return;
         }
         if (!request.cursor) {
@@ -409,7 +411,7 @@ export function ProfileLevelHistoryPage({ load, userId }: Props) {
         ) : page ? (
           <p className="message" role="status">
             {page.status === 'UNLINKED'
-              ? 'Для просмотра истории свяжите ID игрока в профиле.'
+              ? 'История уровня пока недоступна.'
               : 'Изменений уровня пока нет.'}
           </p>
         ) : null}
@@ -425,9 +427,9 @@ export function ProfileLevelHistoryPage({ load, userId }: Props) {
               : 'Не удалось загрузить историю уровня.'}
           </p>
         )}
-        {(page?.nextCursor || error) && (
+        {(page?.nextCursor || page?.status === 'UNLINKED' || error) && (
           <button type="button" className="primary" disabled={busy} onClick={more}>
-            {error === 'refresh'
+            {error === 'refresh' || page?.status === 'UNLINKED'
               ? 'Обновить историю'
               : error
                 ? 'Повторить загрузку'

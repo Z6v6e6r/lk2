@@ -91,9 +91,24 @@ describe('ProfileLevelHistoryPage', () => {
     render(<ProfileLevelHistoryPage userId={userId} load={load} />);
     fireEvent.click(await screen.findByText(/Показать ещё/));
     fireEvent.click(await screen.findByText('Обновить историю'));
-    expect(await screen.findByText(/свяжите ID игрока/)).toBeVisible();
+    expect(await screen.findByText('История уровня пока недоступна.')).toBeVisible();
+    expect(screen.queryByText(/свяжите ID/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('listitem')).toBeNull();
     expect(load.mock.calls).toEqual([[undefined], ['stale'], [undefined]]);
+  });
+  it('clears prior rows on a lost binding and reloads from the start without manual linking', async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(page(0, 10, 'next'))
+      .mockResolvedValueOnce({ ...page(0, 0), status: 'UNLINKED' })
+      .mockResolvedValueOnce(page(0, 1));
+    render(<ProfileLevelHistoryPage userId={userId} load={load} />);
+    fireEvent.click(await screen.findByText(/Показать ещё/));
+    expect(await screen.findByText('История уровня пока недоступна.')).toBeVisible();
+    expect(screen.queryByRole('listitem')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+    expect(await screen.findByRole('listitem')).toBeVisible();
+    expect(load.mock.calls).toEqual([[undefined], ['next'], [undefined]]);
   });
   it('keeps a foreign response out and distinguishes empty history', async () => {
     const load = vi

@@ -112,8 +112,14 @@ entries expands the chart and list while keeping this summary stable. Times are 
 Games and tournaments are identified by category only. The ledger contains no reliable public
 club name or tournament format.
 
-The server resolves one active, synced, error-free Viva profile binding for the JWT subject in
-the authorized tenant. Missing binding returns UNLINKED. Read the canonical player and its
+The server first checks the JWT subject’s own active, synced, unique Viva profile in the
+authorized tenant. With PLAYER_IDENTITY_LINK_ENABLED, a viewer without a direct profile can
+read their own PADEL history through the verified player link used by the current level.
+Resolve the proof and unique owner mapping in one read-only snapshot before each page and
+recheck in a fresh snapshot after reading. Keep the signed-in user in the response and bind
+continuation to that user, the resolved player and the mapping. This does not grant access
+to linked game records. Missing proof or mapping returns UNLINKED without a manual ID prompt.
+Read the canonical player and its
 events in one MongoDB snapshot. Ignore unchanged numeric and letter rows. Sort by descending
 occurrence time and ascending event ID on ties. Read at most eleven events for lookahead.
 When the tenth and eleventh timestamps coincide, re-read only that timestamp in ID order
