@@ -1,4 +1,10 @@
-import { bankReturn, canRegister, controlScope, type FiscalRoute } from '../gift04/route.js';
+import {
+  compatibleRoutes,
+  bankReturn,
+  canRegister,
+  controlScope,
+  type FiscalRoute,
+} from '../gift04/route.js';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -20,6 +26,7 @@ export interface Integration {
     encryptionKey: string;
     lookupKey: string;
     route: FiscalRoute;
+    previousRoute?: FiscalRoute | undefined;
   };
   start: (command: unknown) => Promise<string | null>;
   checkoutKey: Buffer;
@@ -89,17 +96,21 @@ export function storefront(
   const c = rt.config;
   const tenant = z.uuid().parse(c.tenantId);
   const catalog = storefrontCatalog.parse(rt.catalog);
-  const fingerprint = hash(
-    JSON.stringify([
-      tenant,
-      c.shop,
-      c.route.merchant,
-      c.returnUrl,
-      hash(c.encryptionKey),
-      hash(c.lookupKey),
-      ...controlScope(c.route),
-    ]),
-  );
+  if (!compatibleRoutes(c)) throw Error('PROFILE_MISMATCH');
+  const profileFor = (route: FiscalRoute) =>
+    hash(
+      JSON.stringify([
+        tenant,
+        c.shop,
+        c.route.merchant,
+        c.returnUrl,
+        hash(c.encryptionKey),
+        hash(c.lookupKey),
+        ...controlScope(route),
+      ]),
+    );
+  const fingerprint = profileFor(c.route);
+  const previous = c.previousRoute && profileFor(c.previousRoute);
   const key = rt.checkoutKey;
   const financialKey = Buffer.from(c.encryptionKey, 'hex');
   const lookup = Buffer.from(c.lookupKey, 'hex');
@@ -138,7 +149,7 @@ export function storefront(
       db.release();
     }
   }
-  const binding = (sale: Omit<Sale, 'order'>, order: string) =>
+  const binding = (sale: Omit<Sale, 'order'>, order: string, route = c.route) =>
     JSON.stringify([
       'gift06',
       tenant,
@@ -147,23 +158,32 @@ export function storefront(
       sale.operation,
       sale.amount,
       order,
-      ...controlScope(c.route),
+      ...controlScope(route),
     ]);
-  function getSale(row: RecordRow) {
+  function readRoute(row: RecordRow) {
+    return c.previousRoute &&
+      row.profile_sha === previous &&
+      row.certificate_id &&
+      row.receipt_status === 'VERIFIED'
+      ? c.previousRoute
+      : c.route;
+  }
+  function getSale(row: RecordRow, route = c.route) {
+    const expected = profileFor(route);
     const core = {
       id: row.id,
       owner: row.owner_hash,
       operation: row.operation,
       amount: row.amount_minor,
     };
-    const raw = decrypt(key, binding(core, row.order_id), row.sealed_input);
+    const raw = decrypt(key, binding(core, row.order_id, route), row.sealed_input);
     const sale = { ...core, order: storefrontOrder.parse(JSON.parse(raw.toString())) };
     if (
       row.profile_sha !== null &&
-      (row.profile_sha !== fingerprint ||
+      (row.profile_sha !== expected ||
         row.total !== sale.amount ||
         row.currency !== 'RUB' ||
-        decrypt(financialKey, fingerprint + row.order_id + 'email', row.sealed_email).toString() !==
+        decrypt(financialKey, expected + row.order_id + 'email', row.sealed_email).toString() !==
           sale.order.buyerEmail)
     )
       throw Error('SALE_CONFLICT');
@@ -223,13 +243,16 @@ export function storefront(
         email: sale.order.buyerEmail,
       });
   }
-  async function read(id: string, owner: string) {
+  async function read(id: string, owner: string, delivery = false) {
     return tx(
       async (db) =>
         (
           await db.query<RecordRow>(
-            fields + ' left join ' + join + 'where x.tenant_id=$1 and x.id=$2 and x.owner_hash=$3',
-            [tenant, id, owner],
+            fields +
+              ' left join ' +
+              join +
+              "where x.tenant_id=$1 and x.id=$2 and x.owner_hash=$3 and ($4::boolean or x.created_at > clock_timestamp()-interval '24 hours')",
+            [tenant, id, owner, delivery],
           )
         ).rows[0],
     );
@@ -237,7 +260,7 @@ export function storefront(
   function readCode(r: RecordRow) {
     const code = decrypt(
       financialKey,
-      fingerprint + r.order_id + 'code' + r.cert,
+      profileFor(readRoute(r)) + r.order_id + 'code' + r.cert,
       r.sealed_code,
     ).toString();
     if (
@@ -254,7 +277,8 @@ export function storefront(
   ): Promise<StorefrontStatus | undefined> {
     const row = await read(id, owner);
     if (!row) return;
-    const sale = getSale(row);
+    const route = readRoute(row);
+    const sale = getSale(row, route);
     const base = { id, currency: 'RUB' as const, amountMinor: sale.amount };
     if (row.refund_hold || row.refunded_minor || row.redemption_reserved)
       return { ...base, status: 'HELD' };
@@ -305,6 +329,7 @@ export function storefront(
     }
     // GIFT-04 stores the form due immediately. Only the REGISTERED bank observation schedules +30s.
     const form =
+      route === c.route &&
       allowed() &&
       row.payment_status === 'PENDING' &&
       row.reason === 'REGISTERED' &&
@@ -322,12 +347,16 @@ export function storefront(
         : null;
     return { ...base, status: 'PENDING', form, ...(design ? { design } : {}) };
   }
-  async function download(id: string, owner: string) {
-    const r = await read(id, owner);
+  async function readPdf(id: string, owner: string, delivery: boolean) {
+    const r = await read(id, owner, delivery);
     if (!r || !eligible(r) || r.certificate_id !== r.cert || !r.sealed_pdf) return;
-    return decrypt(key, binding(getSale(r), r.order_id) + r.cert, r.sealed_pdf);
+    const route = readRoute(r);
+    return decrypt(key, binding(getSale(r, route), r.order_id, route) + r.cert, r.sealed_pdf);
   }
 
+  function download(id: string, owner: string) {
+    return readPdf(id, owner, false);
+  }
   async function recover() {
     if (!allowed()) return;
     // Retry only a missing handoff to GIFT-04, never a bank operation. Same private order UUID.
@@ -382,12 +411,12 @@ export function storefront(
           fields +
             ' join ' +
             join +
-            `where x.tenant_id=$1 and ($2::text is null or o.profile_sha=$2) and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
+            `where x.tenant_id=$1 and o.profile_sha=$2 and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
         and o.payment_status='PAID' and o.issuance_status='ISSUED'
         and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0
         and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'
         order by x.created_at limit 1 for update of x skip locked`,
-          [tenant, control ? fingerprint : null],
+          [tenant, fingerprint],
         )
       ).rows[0];
       if (!r || !eligible(r)) return;
@@ -418,7 +447,7 @@ export function storefront(
     if (job === 'RENDER_FAILED') return job;
     const { sale, cert } = job;
     // The durable claim is never replayed, including after SMTP timeout or a lost commit response.
-    const pdf = await download(sale.id, sale.owner);
+    const pdf = await readPdf(sale.id, sale.owner, true);
     const targets = [{ id: cert, address: sale.order.buyerEmail }];
     if (hasRecipient(sale))
       targets.push({ id: cert + '-recipient', address: sale.order.recipientEmail });

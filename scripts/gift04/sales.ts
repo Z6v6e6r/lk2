@@ -1,4 +1,11 @@
-import { bankReturn, canRegister, controlScope, fiscalRoute } from './route.js';
+import {
+  compatibleRoutes,
+  previousRoute,
+  bankReturn,
+  canRegister,
+  controlScope,
+  fiscalRoute,
+} from './route.js';
 import {
   createCipheriv,
   createDecipheriv,
@@ -36,7 +43,9 @@ export const configSchema = z
     lookupKey: hex,
     // Independent evidence is provisioned offline. Never take this from an order.
     route: fiscalRoute,
+    previousRoute,
   })
+  .refine(compatibleRoutes)
   .refine(
     (c) =>
       hash(c.inn) === c.shop.profile.innSha &&
@@ -80,17 +89,20 @@ export function sales(
   const c = configSchema.parse(config);
   const key = Buffer.from(c.encryptionKey, 'hex');
   const tenant = c.tenantId;
-  const profile = hash(
-    JSON.stringify([
-      tenant,
-      c.shop,
-      c.route.merchant,
-      c.returnUrl,
-      hash(c.encryptionKey),
-      hash(c.lookupKey),
-      ...controlScope(c.route),
-    ]),
-  );
+  const fingerprint = (route: typeof c.route) =>
+    hash(
+      JSON.stringify([
+        tenant,
+        c.shop,
+        c.route.merchant,
+        c.returnUrl,
+        hash(c.encryptionKey),
+        hash(c.lookupKey),
+        ...controlScope(route),
+      ]),
+    );
+  const profile = fingerprint(c.route);
+  const previous = c.previousRoute && fingerprint(c.previousRoute);
   const allowed = () => Date.parse(c.route.validUntil) > Date.now();
   function seal(aad: string, value: string) {
     const iv = randomBytes(12);
@@ -250,7 +262,12 @@ export function sales(
       );
     }
     async function processOrder() {
-      if (row.profile_sha !== profile) return wait('PROFILE_MISMATCH', true, true);
+      const historical =
+        row.profile_sha === previous &&
+        row.certificate_id !== null &&
+        row.receipt_status === 'VERIFIED' &&
+        row.bank_id !== null;
+      if (row.profile_sha !== profile && !historical) return wait('PROFILE_MISMATCH', true, true);
       const lookup = (fields: Record<string, string>) =>
         bank('getOrderStatusExtended.do', new URLSearchParams(fields)).catch(() => null);
       const raw = await lookup(
@@ -312,6 +329,8 @@ export function sales(
         if (row.refund_hold) return wait('REFUND_HOLD', false);
         if (row.certificate_id && row.receipt_status === 'VERIFIED') return { reason: 'SETTLED' };
       }
+      // No new issue, fiscal request or registration under the previous profile.
+      if (historical) return wait('PROFILE_MISMATCH', true, true);
       let basket;
       try {
         basket = income(
