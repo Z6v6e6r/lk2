@@ -462,3 +462,23 @@ it('pins both browser returns and keeps an accepted risk separate from a disable
   ])
     expect(configSchema.safeParse({ ...config, returnUrl, route }).success).toBe(false);
 });
+
+it('permits only the exact additional control denomination and prices the receipt in RUB', async () => {
+  const input = { inn, email };
+  for (const n of [1000, 9999, 10001, 499999, 10000.1])
+    expect(() => income(shop, orderId, input, n, true)).toThrow();
+  expect(() => income(shop, orderId, input, 10000)).toThrow();
+  const receipt = income(shop, orderId, input, 10000, true);
+  expect(receipt.CustomerReceipt.Items[0]).toMatchObject({ Amount: 100, Price: 100 });
+  expect(receipt.CustomerReceipt.Amounts.Electronic).toBe(100);
+  const ordinary = sales(
+    {} as Pool,
+    config,
+    () => Promise.resolve(null),
+    () => Promise.resolve(null),
+    secret,
+  );
+  await expect(ordinary.start({ ...command, amountMinor: 10000 })).rejects.toMatchObject({
+    name: 'ZodError',
+  });
+});

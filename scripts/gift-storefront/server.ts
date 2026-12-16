@@ -5,6 +5,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
 import {
+  controlDenomination,
   storefrontOrder,
   storefrontStatus,
 } from '../../packages/gift-certificates/src/storefront.js';
@@ -34,6 +35,8 @@ function verified({ key, ownerSha }: Gate, req: FastifyRequest) {
   );
 }
 export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
+  if (!gatewayKey && rt.catalog.denominations.some((d) => d.amountMinor === controlDenomination))
+    throw Error('OWNER_GATE_REQUIRED');
   // Unix socket only. The edge must overwrite X-Real-IP with the client IP.
   const app = fastify({
     logger: false,

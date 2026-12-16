@@ -254,3 +254,42 @@ it('requires a fresh path-specific owner grant even on the private socket', asyn
     await app.close();
   }
 });
+
+it('allows exactly one additional private preset without changing custom input or accepting bad prices', async () => {
+  const extra = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
+  const controlled = storefrontCatalog.parse({
+    ...catalog,
+    denominations: [extra, ...catalog.denominations],
+  });
+  expect(parseGiftAmount('100')).toBeUndefined();
+  expect(storefrontOrder.safeParse({ ...order, customAmountMinor: 10000 }).success).toBe(false);
+  expect(
+    storefrontStatus.safeParse({
+      id: randomUUID(),
+      amountMinor: 10000,
+      currency: 'RUB',
+      status: 'PAID',
+      receipt: 'PENDING',
+    }).success,
+  ).toBe(true);
+  for (const d of [
+    { ...extra, amountMinor: 1000 },
+    { ...extra, amountMinor: 10001 },
+    { ...extra, amountMinor: 500000 },
+    { ...extra, id: catalog.denominations[0]!.id },
+  ]) {
+    expect(
+      storefrontCatalog.safeParse({ ...catalog, denominations: [...catalog.denominations, d] })
+        .success,
+    ).toBe(false);
+  }
+  await expect(
+    storefrontServer({
+      catalog: controlled,
+      allowed: () => true,
+      start: async () => {},
+      status: () => Promise.resolve(undefined),
+      download: () => Promise.resolve(undefined),
+    }),
+  ).rejects.toThrow('OWNER_GATE_REQUIRED');
+});
