@@ -1,3 +1,4 @@
+import { campaignCode } from '../../packages/gift-certificates/src/mailCampaign.js';
 import { isIP } from 'node:net';
 import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
@@ -14,7 +15,11 @@ import { hash, site, type Shop, type Sale } from './checkout.js';
 
 const buyerCookie = '__Host-gift-buyer';
 const prefix = '/giftcard/api/v1';
-const command = z.strictObject({ orderId: z.uuidv4(), order: storefrontOrder });
+const command = z.strictObject({
+  orderId: z.uuidv4(),
+  order: storefrontOrder,
+  campaign: z.unknown().optional(),
+});
 // The local CUP authorizer signs only after a fresh owner and role check.
 // The storefront never receives an administrator cookie.
 type Gate = { key: Buffer; ownerSha: string };
@@ -108,7 +113,15 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
       )
         return reply.code(422).send({ code: 'NOT_CREATED' });
       const owner = hash(session);
-      const row: Sale = { id, owner, order, amount, operation: operation.data };
+      const campaign = campaignCode(parsed.data.campaign);
+      const row: Sale = {
+        id,
+        owner,
+        order,
+        amount,
+        operation: operation.data,
+        ...(campaign ? { campaign } : {}),
+      };
       reply.setCookie(buyerCookie, session, {
         httpOnly: true,
         secure: true,

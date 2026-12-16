@@ -11,6 +11,22 @@ import { storefrontServer } from './server.js';
 import { hash, type Sale } from './checkout.js';
 import { message, signedRequest } from './runtime.js';
 
+import { giftMailCampaign } from '../../packages/gift-certificates/src/mailCampaign.js';
+
+it('accepts only campaign fragments on the initial gift storefront', () => {
+  const link =
+    'https://padlhub.su/giftcard/#utm_source=unisender&utm_medium=email&utm_campaign=ph_202612_gifts&utm_content=gift_cup';
+  expect(giftMailCampaign(new URL(link))).toBe('ph_202612_gifts');
+  for (const bad of [
+    link + '&utm_medium=email',
+    link.replace('gift_cup', 'gift_bitrix'),
+    link.replace('gifts', 'customer1'),
+    link.replace('#', '?orderId=x#'),
+    link.replace('.su', '.ru'),
+  ])
+    expect(giftMailCampaign(new URL(bad))).toBeUndefined();
+});
+
 const catalog = storefrontCatalog.parse({
   id: randomUUID(),
   documents: {
@@ -157,6 +173,13 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     }
     const orderId = randomUUID();
     expect((await post({ orderId, order })).statusCode).toBe(200);
+    expect(rows.get(orderId)?.campaign).toBeUndefined();
+    for (const campaign of ['ph_202612_gifts', 'ph_202613_gifts', { url: 'invalid' }]) {
+      const other = randomUUID();
+      expect((await post({ orderId: other, order, campaign })).statusCode).toBe(200);
+      expect(rows.get(other)?.campaign).toBe(campaign === 'ph_202612_gifts' ? campaign : undefined);
+      expect(rows.get(other)?.amount).toBe(order.customAmountMinor);
+    }
     expect(rows.get(orderId)?.owner).toBe(hash(cookie.split('=')[1]!));
     for (const patch of [
       { customAmountMinor: 1 },
@@ -170,7 +193,7 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     expect((await post({ orderId, order }, 'https://example.test')).statusCode).toBe(422);
     active = false;
     expect((await post({ orderId, order })).statusCode).toBe(422);
-    expect(start).toHaveBeenCalledTimes(7);
+    expect(start).toHaveBeenCalledTimes(10);
     expect((await app.inject({ url: url + '/catalog' })).statusCode).toBe(503);
     const path = url + '/orders/' + orderId;
     expect((await app.inject({ url: path })).statusCode).toBe(404);
