@@ -1,0 +1,185 @@
+import { randomBytes, randomUUID, createHmac } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import {
+  parseGiftAmount,
+  storefrontAmounts,
+  storefrontCatalog,
+  storefrontOrder,
+  storefrontStatus,
+} from '@phub/gift-certificates';
+import { storefrontServer } from './server.js';
+import { hash, type Sale } from './checkout.js';
+import { message, signedRequest } from './runtime.js';
+
+const catalog = storefrontCatalog.parse({
+  id: randomUUID(),
+  documents: {
+    seller: 'Пример',
+    offerUrl: 'https://padlhub.ru/example-offer',
+    offerVersion: 'v1',
+    privacyUrl: 'https://padlhub.ru/example-privacy',
+    privacyVersion: 'v2',
+  },
+  designs: [
+    {
+      id: randomUUID(),
+      key: 'sample',
+      title: 'Пример',
+      alt: 'Корт',
+      imageUrl: '/public/api/v1/padel/gift-certificate-media/' + randomUUID(),
+      amountXPercent: 60,
+      amountYPercent: 90,
+    },
+  ],
+  denominations: storefrontAmounts.map((amountMinor) => ({
+    amountMinor,
+    id: randomUUID(),
+    currency: 'RUB',
+  })),
+});
+const order = {
+  catalogId: catalog.id,
+  designId: catalog.designs[0]!.id,
+  customAmountMinor: 555555,
+  buyerEmail: 'buyer@example.test',
+  recipientEmail: 'gift@example.test',
+  senderName: 'Пример',
+  recipientName: 'Получатель',
+  senderPhone: '+70000000000',
+  message: '',
+  publicOfferAccepted: true,
+  personalDataPolicyAccepted: true,
+  documents: catalog.documents,
+};
+it('validates minor units and does not round invalid text', () => {
+  expect(['5000', '5000.01', '5123,45', '1000000'].map(parseGiftAmount)).toEqual([
+    500000, 500001, 512345, 100000000,
+  ]);
+  for (const value of ['4999.99', '1e4', '-5000', '5000.001', '1000000.01', '10', ''])
+    expect(parseGiftAmount(value)).toBeUndefined();
+  expect(
+    storefrontCatalog.safeParse({ ...catalog, denominations: catalog.denominations.slice(1) })
+      .success,
+  ).toBe(false);
+  for (const change of [
+    { senderPhone: '+7000' },
+    { senderName: ' ' },
+    { recipientName: '1' },
+    { recipientEmail: 'a@' },
+    { buyerEmail: 'x' },
+    { publicOfferAccepted: false },
+    { personalDataPolicyAccepted: false },
+    { customAmountMinor: 1000 },
+    { customAmountMinor: 500000.1 },
+    { denominationId: randomUUID() },
+    { provider: 'ALFA_TEST' },
+  ])
+    expect(storefrontOrder.safeParse({ ...order, ...change }).success).toBe(false);
+});
+it('pins exact Alfa forms, receipt proof and private mail envelope', () => {
+  const orderId = randomUUID();
+  const formUrl =
+    'https://paysecurepayment.com/payment/merchants/ecom2/payment_ru.html?mdOrder=' + orderId;
+  const base = { id: randomUUID(), amountMinor: 500000, currency: 'RUB', status: 'PENDING' };
+  expect(storefrontStatus.safeParse({ ...base, form: { orderId, formUrl } }).success).toBe(true);
+  for (const url of [
+    formUrl + '&redirect=1',
+    formUrl.replace('https', 'http'),
+    formUrl.replace(orderId, randomUUID()),
+    formUrl.replace('.com', '.com.example.test'),
+  ])
+    expect(storefrontStatus.safeParse({ ...base, form: { orderId, formUrl: url } }).success).toBe(
+      false,
+    );
+  expect(
+    storefrontStatus.safeParse({ ...base, status: 'READY', receipt: 'PENDING', delivery: 'SENT' })
+      .success,
+  ).toBe(false);
+  const key = randomBytes(32);
+  const signed = signedRequest({ sample: true }, key);
+  expect(signed.headers['X-Gift-Signature']).toBe(
+    createHmac('sha256', key)
+      .update(signed.headers['X-Gift-Time'] + '.' + signed.body)
+      .digest('base64'),
+  );
+  const mail = message('from@example.test', orderId, order.buyerEmail, Buffer.from('demo'), '');
+  expect(mail.envelope.to).toEqual([order.buyerEmail]);
+  expect(mail.attachments[0]?.contentType).toBe('application/pdf');
+});
+it('prices all six options server-side, fails closed, keeps owned reads in drain mode', async () => {
+  let active = true;
+  const rows = new Map<string, Sale>();
+  const start = vi.fn((row: Sale) => {
+    rows.set(row.id, row);
+    return Promise.resolve();
+  });
+  const app = await storefrontServer({
+    catalog,
+    allowed: () => active,
+    start,
+    status: (id, owner) => {
+      const row = rows.get(id);
+      return Promise.resolve(
+        row?.owner === owner
+          ? { id, amountMinor: row.amount, currency: 'RUB', status: 'PAID', receipt: 'PENDING' }
+          : undefined,
+      );
+    },
+    download: () => Promise.resolve(undefined),
+  });
+  try {
+    const url = '/giftcard/api/v1';
+    const res = await app.inject({ url: url + '/catalog' });
+    expect(res.headers['set-cookie']).toMatch(/HttpOnly; Secure; SameSite=Lax/);
+    const cookie = String(res.headers['set-cookie']).split(';')[0]!;
+    let i = 0;
+    const post = (payload: unknown, origin = 'https://padlhub.su') =>
+      app.inject({
+        method: 'POST',
+        url: url + '/orders',
+        headers: {
+          'content-type': 'application/json',
+          origin,
+          cookie,
+          'idempotency-key': randomUUID(),
+          'x-real-ip': '192.0.2.' + ++i,
+        },
+        payload: JSON.stringify(payload),
+      });
+    for (const d of catalog.denominations) {
+      const orderId = randomUUID();
+      const response = await post({
+        orderId,
+        order: { ...order, customAmountMinor: undefined, denominationId: d.id },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(rows.get(orderId)?.amount).toBe(d.amountMinor);
+    }
+    const orderId = randomUUID();
+    expect((await post({ orderId, order })).statusCode).toBe(200);
+    expect(rows.get(orderId)?.owner).toBe(hash(cookie.split('=')[1]!));
+    for (const patch of [
+      { customAmountMinor: 1 },
+      { documents: { ...catalog.documents, offerVersion: 'v0' } },
+      { designId: randomUUID() },
+      { personalDataPolicyAccepted: false },
+      { publicOfferAccepted: false },
+    ]) {
+      expect((await post({ orderId, order: { ...order, ...patch } })).statusCode).toBe(422);
+    }
+    expect((await post({ orderId, order }, 'https://example.test')).statusCode).toBe(422);
+    active = false;
+    expect((await post({ orderId, order })).statusCode).toBe(422);
+    expect(start).toHaveBeenCalledTimes(7);
+    expect((await app.inject({ url: url + '/catalog' })).statusCode).toBe(503);
+    const path = url + '/orders/' + orderId;
+    expect((await app.inject({ url: path })).statusCode).toBe(404);
+    const status = await app.inject({ url: path, headers: { cookie } });
+    expect(status.statusCode).toBe(200);
+    expect(status.body).not.toContain('example.test');
+    expect(status.headers['cache-control']).toContain('no-store');
+    expect((await app.inject({ url: path + '/pdf', headers: { cookie } })).statusCode).toBe(404);
+  } finally {
+    await app.close();
+  }
+});

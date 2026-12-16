@@ -527,3 +527,4 @@ export const GIFT_CERTIFICATE_ORDER_CREATED_EVENT = 'gift.order.created.v1';
 export const GIFT_CERTIFICATE_PAYMENT_CONFIRMED_EVENT = 'commerce.payment.confirmed.v1';
 export const GIFT_CERTIFICATE_MEDIA_READY_EVENT = 'gift.design_media.ready.v1';
 export const GIFT_CERTIFICATE_ISSUED_EVENT = 'gift.certificate.issued.v1';
+export * from './storefront.js';

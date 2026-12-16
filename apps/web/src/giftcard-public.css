@@ -1,0 +1,5 @@
+@media (max-width: 700px) {
+  .gift-sale-dialog:has(.gift-sale-form[data-v4='true']) {
+    max-width: 100vw;
+  }
+}

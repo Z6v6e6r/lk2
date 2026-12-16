@@ -1,0 +1,372 @@
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
+import { storefrontOrder, storefrontCatalog, type StorefrontStatus } from '@phub/gift-certificates';
+import { hash, type Shop, type Sale } from './checkout.js';
+
+// Compose inside the private GIFT-04 boundary. No direct grants to the public Web app.
+export interface Integration {
+  pool: Pool;
+  config: {
+    tenantId: string;
+    shop: unknown;
+    returnUrl: string;
+    encryptionKey: string;
+    lookupKey: string;
+    route: { merchant: string; validUntil: string };
+  };
+  start: (command: unknown) => Promise<string | null>;
+  checkoutKey: Buffer;
+  catalog: unknown;
+  enabled: () => boolean;
+  render: (sale: Sale, certificate: string, code: string) => Promise<Buffer>;
+  mail: (id: string, buyer: string, pdf: Buffer, message: string) => Promise<boolean>;
+}
+interface RecordRow {
+  id: string;
+  owner_hash: string;
+  operation: string;
+  amount_minor: number;
+  order_id: string;
+  sealed_input: Buffer;
+  certificate_id: string | null;
+  sealed_pdf: Buffer | null;
+  delivery: string;
+  stale: boolean;
+  profile_sha: string | null;
+  bank_id: string | null;
+  sealed_form: Buffer | null;
+  sealed_email: Buffer;
+  payment_status: string;
+  receipt_status: string;
+  issuance_status: string;
+  refund_hold: boolean;
+  refunded_minor: number;
+  redemption_reserved: boolean;
+  fresh: boolean;
+  reason: string;
+  observed: boolean;
+  cert: string;
+  code_hmac: string;
+  sealed_code: Buffer;
+  total: number;
+  currency: string;
+}
+const fields = `select x.*,x.claimed_at<clock_timestamp()-interval '2 minutes' as stale,
+ o.profile_sha,o.bank_id,o.sealed_form,o.sealed_email,o.payment_status,o.receipt_status,o.issuance_status,
+ o.refund_hold,o.refunded_minor,o.redemption_reserved,o.reason,(o.due_at>clock_timestamp() and o.due_at<=clock_timestamp()+interval '30 seconds') as observed,o.amount_minor as total,o.currency,
+ clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds' as fresh,
+ c.certificate_id as cert,c.code_hmac,c.sealed_code from gift06.checkout x`;
+const join = ` gift04.orders o on o.tenant_id=x.tenant_id and o.order_id=x.order_id
+ left join gift04.certificates c on c.tenant_id=o.tenant_id and c.order_id=o.order_id and c.certificate_id=o.certificate_id `;
+function eligible(r: RecordRow) {
+  return (
+    r.payment_status === 'PAID' &&
+    r.receipt_status === 'VERIFIED' &&
+    r.issuance_status === 'ISSUED' &&
+    r.cert &&
+    !r.refund_hold &&
+    !r.redemption_reserved &&
+    !r.refunded_minor &&
+    r.fresh
+  );
+}
+function decrypt(key: Buffer, aad: string, data: Buffer) {
+  const dec = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+  dec.setAAD(Buffer.from(aad));
+  dec.setAuthTag(data.subarray(-16));
+  return Buffer.concat([dec.update(data.subarray(12, -16)), dec.final()]);
+}
+export function storefront(
+  rt: Integration,
+): Shop & { recover: () => Promise<void>; deliver: () => Promise<string> } {
+  const c = rt.config;
+  const tenant = z.uuid().parse(c.tenantId);
+  const catalog = storefrontCatalog.parse(rt.catalog);
+  const fingerprint = hash(
+    JSON.stringify([
+      tenant,
+      c.shop,
+      c.route.merchant,
+      c.returnUrl,
+      hash(c.encryptionKey),
+      hash(c.lookupKey),
+    ]),
+  );
+  const key = rt.checkoutKey;
+  const financialKey = Buffer.from(c.encryptionKey, 'hex');
+  const lookup = Buffer.from(c.lookupKey, 'hex');
+  if (
+    key.length !== 32 ||
+    financialKey.length !== 32 ||
+    lookup.length !== 32 ||
+    key.equals(financialKey) ||
+    key.equals(lookup) ||
+    c.returnUrl !== 'https://padlhub.ru/giftcard/return'
+  )
+    throw Error('CONFIG');
+  const allowed = () => rt.enabled() && Date.parse(c.route.validUntil) > Date.now();
+  function seal(aad: string, data: Buffer) {
+    const iv = randomBytes(12);
+    const enc = createCipheriv('aes-256-gcm', key, iv);
+    enc.setAAD(Buffer.from(aad));
+    return Buffer.concat([iv, enc.update(data), enc.final(), enc.getAuthTag()]);
+  }
+  async function tx<T>(fn: (db: PoolClient) => Promise<T>) {
+    const db = await rt.pool.connect();
+    try {
+      await db.query('begin');
+      await db.query('set local synchronous_commit=on');
+      await db.query("select set_config('gift04.tenant',$1,true)", [tenant]);
+      const result = await fn(db);
+      await db.query('commit');
+      return result;
+    } catch (error) {
+      await db.query('rollback').catch(() => undefined);
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+  const binding = (sale: Omit<Sale, 'order'>, order: string) =>
+    JSON.stringify(['gift06', tenant, sale.id, sale.owner, sale.operation, sale.amount, order]);
+  function getSale(row: RecordRow) {
+    const core = {
+      id: row.id,
+      owner: row.owner_hash,
+      operation: row.operation,
+      amount: row.amount_minor,
+    };
+    const raw = decrypt(key, binding(core, row.order_id), row.sealed_input);
+    const sale = { ...core, order: storefrontOrder.parse(JSON.parse(raw.toString())) };
+    if (
+      row.profile_sha !== null &&
+      (row.profile_sha !== fingerprint ||
+        row.total !== sale.amount ||
+        row.currency !== 'RUB' ||
+        decrypt(financialKey, fingerprint + row.order_id + 'email', row.sealed_email).toString() !==
+          sale.order.buyerEmail)
+    )
+      throw Error('SALE_CONFLICT');
+    return sale;
+  }
+  async function start(sale: Sale) {
+    if (!allowed()) throw Error('PAUSED');
+    const order = randomUUID();
+    const inserted = await tx(async (db) => {
+      const result = await db.query(
+        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input)
+        values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+        [
+          tenant,
+          sale.id,
+          sale.owner,
+          sale.operation,
+          order,
+          sale.amount,
+          seal(binding(sale, order), Buffer.from(JSON.stringify(sale.order))),
+        ],
+      );
+      if (result.rowCount === 1) return true;
+      const previous = (
+        await db.query<RecordRow>(
+          fields +
+            ' left join ' +
+            join +
+            'where x.tenant_id=$1 and x.id=$2 and x.owner_hash=$3 and x.operation=$4',
+          [tenant, sale.id, sale.owner, sale.operation],
+        )
+      ).rows[0];
+      if (
+        !previous ||
+        previous.amount_minor !== sale.amount ||
+        JSON.stringify(getSale(previous).order) !==
+          JSON.stringify(storefrontOrder.parse(sale.order))
+      )
+        throw Error('CONFLICT');
+      return false;
+    });
+    if (inserted && allowed())
+      await rt.start({
+        tenantId: tenant,
+        orderId: order,
+        amountMinor: sale.amount,
+        currency: 'RUB',
+        email: sale.order.buyerEmail,
+      });
+  }
+  async function read(id: string, owner: string) {
+    return tx(
+      async (db) =>
+        (
+          await db.query<RecordRow>(
+            fields + ' left join ' + join + 'where x.tenant_id=$1 and x.id=$2 and x.owner_hash=$3',
+            [tenant, id, owner],
+          )
+        ).rows[0],
+    );
+  }
+  async function status(id: string, owner: string): Promise<StorefrontStatus | undefined> {
+    const row = await read(id, owner);
+    if (!row) return;
+    const sale = getSale(row);
+    const base = { id, currency: 'RUB' as const, amountMinor: sale.amount };
+    if (row.refund_hold || row.refunded_minor || row.redemption_reserved)
+      return { ...base, status: 'HELD' };
+    if (row.payment_status === 'DECLINED') return { ...base, status: 'FAILED' };
+    if (row.payment_status === 'CANCELLED') return { ...base, status: 'CANCELLED' };
+    if (row.issuance_status === 'HOLD') return { ...base, status: 'HELD' };
+    if (row.payment_status === 'PAID') {
+      if (eligible(row) && row.sealed_pdf && row.cert === row.certificate_id)
+        return {
+          ...base,
+          status: 'READY',
+          receipt: 'VERIFIED',
+          delivery:
+            row.delivery === 'SENT'
+              ? 'SENT'
+              : row.delivery === 'UNKNOWN' || row.stale
+                ? 'UNKNOWN'
+                : 'PENDING',
+        };
+      return {
+        ...base,
+        status: 'PAID',
+        receipt: row.receipt_status === 'VERIFIED' ? 'VERIFIED' : 'PENDING',
+      };
+    }
+    // GIFT-04 stores the form due immediately. Only the REGISTERED bank observation schedules +30s.
+    const form =
+      allowed() &&
+      row.payment_status === 'PENDING' &&
+      row.reason === 'REGISTERED' &&
+      row.observed &&
+      row.bank_id &&
+      row.sealed_form
+        ? {
+            orderId: row.bank_id,
+            formUrl: decrypt(
+              financialKey,
+              fingerprint + row.order_id + 'form',
+              row.sealed_form,
+            ).toString(),
+          }
+        : null;
+    return { ...base, status: 'PENDING', form };
+  }
+  async function download(id: string, owner: string) {
+    const r = await read(id, owner);
+    if (!r || !eligible(r) || r.certificate_id !== r.cert || !r.sealed_pdf) return;
+    return decrypt(key, binding(getSale(r), r.order_id) + r.cert, r.sealed_pdf);
+  }
+
+  async function recover() {
+    if (!allowed()) return;
+    // Retry only a missing handoff to GIFT-04, never a bank operation. Same private order UUID.
+    const orphan = await tx(
+      async (db) =>
+        (
+          await db.query<RecordRow>(
+            fields +
+              ' left join ' +
+              join +
+              `where x.tenant_id=$1 and o.order_id is null and x.dispatches<4 and x.dispatch_at<=clock_timestamp()
+      and x.created_at>clock_timestamp()-interval '10 minutes' order by x.created_at limit 1 for update of x skip locked`,
+            [tenant],
+          )
+        ).rows[0],
+    );
+    if (!orphan) return;
+    const claim = await tx((db) =>
+      db.query(
+        `update gift06.checkout set dispatches=dispatches+1,dispatch_at=clock_timestamp()+interval '45 seconds'
+     where tenant_id=$1 and id=$2 and dispatch_at<=clock_timestamp() and dispatches<4
+     and not exists(select 1 from gift04.orders where tenant_id=$1 and order_id=$3)`,
+        [tenant, orphan.id, orphan.order_id],
+      ),
+    );
+    if (!claim.rowCount || !allowed()) return;
+    const sale = getSale(orphan);
+    if (
+      sale.order.catalogId !== catalog.id ||
+      JSON.stringify(sale.order.documents) !== JSON.stringify(catalog.documents)
+    )
+      return;
+    await rt.start({
+      tenantId: tenant,
+      orderId: orphan.order_id,
+      amountMinor: sale.amount,
+      currency: 'RUB',
+      email: sale.order.buyerEmail,
+    });
+  }
+
+  async function deliver() {
+    // Claim one checkout and check the payment again before committing the PDF.
+    const job = await tx(async (db) => {
+      const r = (
+        await db.query<RecordRow>(
+          fields +
+            ' join ' +
+            join +
+            `where x.tenant_id=$1 and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
+        and o.payment_status='PAID' and o.receipt_status='VERIFIED' and o.issuance_status='ISSUED'
+        and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0
+        and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'
+        order by x.created_at limit 1 for update of x skip locked`,
+          [tenant],
+        )
+      ).rows[0];
+      if (!r || !eligible(r)) return;
+      await db.query('savepoint render_pdf');
+      try {
+        const sale = getSale(r);
+        const code = decrypt(
+          financialKey,
+          fingerprint + r.order_id + 'code' + r.cert,
+          r.sealed_code,
+        ).toString();
+        if (
+          !/^PhuL02-[A-Z0-9]{6}$/.test(code) ||
+          createHmac('sha256', lookup).update(code).digest('hex') !== r.code_hmac
+        )
+          throw Error('CODE_MISMATCH');
+        const pdf = await rt.render(sale, r.cert, code);
+        if (pdf.length < 4096 || pdf.length > 2000000 || pdf.subarray(0, 5).toString() !== '%PDF-')
+          throw Error('PDF_INVALID');
+        const claimed = await db.query(
+          `update gift06.checkout x set certificate_id=$3,sealed_pdf=$4,delivery='CLAIMED',claimed_at=clock_timestamp()
+        from gift04.orders o where x.tenant_id=$1 and x.id=$2 and x.delivery='PENDING' and o.tenant_id=x.tenant_id
+        and o.order_id=x.order_id and o.certificate_id=$3 and o.payment_status='PAID' and o.issuance_status='ISSUED' and not o.refund_hold and not o.redemption_reserved and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'`,
+          [tenant, r.id, r.cert, seal(binding(sale, r.order_id) + r.cert, pdf)],
+        );
+        if (claimed.rowCount === 1) return { sale, cert: r.cert };
+      } catch {
+        await db.query('rollback to savepoint render_pdf');
+        await db.query(
+          `update gift06.checkout set attempts=attempts+1,retry_at=clock_timestamp()+interval '1 minute'*(1<<attempts) where tenant_id=$1 and id=$2`,
+          [tenant, r.id],
+        );
+        return 'RENDER_FAILED' as const;
+      }
+    });
+    if (!job) return 'IDLE';
+    if (job === 'RENDER_FAILED') return job;
+    const { sale, cert } = job;
+    // The durable claim is never replayed, including after SMTP timeout or a lost commit response.
+    const pdf = await download(sale.id, sale.owner);
+    const sent =
+      pdf &&
+      (await rt.mail(cert, sale.order.buyerEmail, pdf, sale.order.message).catch(() => false));
+    const result = sent ? 'SENT' : 'UNKNOWN';
+    await tx((db) =>
+      db.query(
+        `update gift06.checkout set delivery=$3,finished_at=clock_timestamp()
+      where tenant_id=$1 and id=$2 and delivery='CLAIMED'`,
+        [tenant, sale.id, result],
+      ),
+    );
+    return result;
+  }
+  return { catalog, allowed, start, status, download, deliver, recover };
+}
