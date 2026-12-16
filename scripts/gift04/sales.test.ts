@@ -503,12 +503,12 @@ it('pins both browser returns and keeps an accepted risk separate from a disable
 
 it('accepts signed CUP presets only for ffc and prices receipts in RUB', async () => {
   const input = { inn, email };
-  for (const n of [100, 1000, 10001, 499999]) {
+  for (const n of [1000, 1001, 10001, 499999]) {
     const priced = income(shop, orderId, input, n, true).CustomerReceipt;
     expect(priced.Items[0]?.Amount).toBe(n / 100);
     expect(priced.Amounts.Electronic).toBe(n / 100);
   }
-  for (const n of [0, 100 - 1, 10000.1, 100000001])
+  for (const n of [0, 999, 10000.1, 100000001])
     expect(() => income(shop, orderId, input, n, true)).toThrow();
   expect(() => income(shop, orderId, input, 10000)).toThrow();
   const receipt = income(shop, orderId, input, 10000, true);

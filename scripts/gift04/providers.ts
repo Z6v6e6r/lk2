@@ -9,7 +9,7 @@ export const uuid = z
   .uuid()
   .refine((v) => v === v.toLowerCase());
 export const amount = z.number().int().min(500000).max(100000000);
-export const saleAmount = z.number().int().min(100).max(100000000);
+export const saleAmount = z.number().int().min(1000).max(100000000);
 type Method = 'register.do' | 'getOrderStatusExtended.do';
 export type Bank = (method: Method, fields: URLSearchParams) => Promise<unknown>;
 

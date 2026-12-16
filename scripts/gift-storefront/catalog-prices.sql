@@ -21,5 +21,5 @@ begin
   end if;
 end $$;
 alter table gift_certificates.denominations drop constraint denominations_amount_minor_check,
-  add constraint denominations_amount_minor_check check(amount_minor between 100 and 100000000);
+  add constraint denominations_amount_minor_check check(amount_minor between 1000 and 100000000);
 commit;

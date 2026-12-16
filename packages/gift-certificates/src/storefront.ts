@@ -5,7 +5,7 @@ const amount = z.number().int().min(500000).max(100000000);
 
 // Retained for the static checkout. Only a published preset may go below the custom floor.
 export const controlDenomination = 10000;
-const saleAmount = z.number().int().min(100).max(100000000);
+const saleAmount = z.number().int().min(1000).max(100000000);
 
 export function parseGiftAmount(value: string) {
   const match = /^(\d{1,7})(?:[,.](\d{1,2}))?$/.exec(value.trim());

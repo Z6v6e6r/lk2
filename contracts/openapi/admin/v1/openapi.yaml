@@ -3219,7 +3219,7 @@ components:
       properties:
         amountMinor:
           type: integer
-          minimum: 100
+          minimum: 1000
           maximum: 100000000
         currency:
           type: string

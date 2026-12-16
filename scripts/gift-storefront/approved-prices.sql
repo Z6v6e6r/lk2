@@ -22,9 +22,9 @@ begin
   end if;
 end $$;
 alter table gift04.orders drop constraint orders_amount_minor_check,
-  add constraint orders_amount_minor_check check(amount_minor between 100 and 100000000);
+  add constraint orders_amount_minor_check check(amount_minor between 1000 and 100000000);
 alter table gift06.checkout drop constraint checkout_amount_minor_check,
-  add constraint checkout_amount_minor_check check(amount_minor between 100 and 100000000);
+  add constraint checkout_amount_minor_check check(amount_minor between 1000 and 100000000);
 alter table gift04.operator_actions drop constraint operator_actions_amount_minor_check,
-  add constraint operator_actions_amount_minor_check check(amount_minor between 100 and 100000000);
+  add constraint operator_actions_amount_minor_check check(amount_minor between 1000 and 100000000);
 commit;

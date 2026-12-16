@@ -77,7 +77,7 @@ export type GiftCertificateDesignView = z.infer<typeof giftCertificateDesignView
 
 export const giftCertificateDenominationInputSchema = z
   .object({
-    amountMinor: z.number().int().min(100).max(100_000_000),
+    amountMinor: z.number().int().min(1000).max(100_000_000),
     currency: z.literal('RUB'),
     active: z.boolean(),
     sortOrder: z.number().int().min(0).max(999),
