@@ -501,9 +501,14 @@ it('pins both browser returns and keeps an accepted risk separate from a disable
     expect(configSchema.safeParse({ ...config, returnUrl, route }).success).toBe(false);
 });
 
-it('permits only the exact additional control denomination and prices the receipt in RUB', async () => {
+it('accepts signed CUP presets only for ffc and prices receipts in RUB', async () => {
   const input = { inn, email };
-  for (const n of [1000, 9999, 10001, 499999, 10000.1])
+  for (const n of [1000, 1001, 10001, 499999]) {
+    const priced = income(shop, orderId, input, n, true).CustomerReceipt;
+    expect(priced.Items[0]?.Amount).toBe(n / 100);
+    expect(priced.Amounts.Electronic).toBe(n / 100);
+  }
+  for (const n of [0, 999, 10000.1, 100000001])
     expect(() => income(shop, orderId, input, n, true)).toThrow();
   expect(() => income(shop, orderId, input, 10000)).toThrow();
   const receipt = income(shop, orderId, input, 10000, true);
@@ -515,6 +520,22 @@ it('permits only the exact additional control denomination and prices the receip
     () => Promise.resolve(null),
     () => Promise.resolve(null),
     secret,
+  );
+  await expect(
+    ordinary.start({ ...command, amountMinor: 1000, fixedDenominationId: randomUUID() }),
+  ).rejects.toThrow('INVALID_DENOMINATION');
+  const ffc = sales(
+    {} as Pool,
+    { ...config, route: { ...config.route, merchant: 'ffc' } },
+    () => Promise.resolve(null),
+    () => Promise.resolve(null),
+    secret,
+  );
+  await expect(ffc.start({ ...command, amountMinor: 1000 })).rejects.toMatchObject({
+    name: 'ZodError',
+  });
+  await expect(ffc.start({ ...command, amountMinor: 1000, fixedHundred: true })).rejects.toThrow(
+    'INVALID_DENOMINATION',
   );
   await expect(
     ordinary.start({ ...command, amountMinor: 10000, fixedHundred: true }),

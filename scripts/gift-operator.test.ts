@@ -64,14 +64,21 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
       await db.query('grant select on gift04.registry,gift04.events to gift04registry');
       await db.query(await readFile('deploy/gift04/operator-readers.sql', 'utf8'));
       const handle = giftOperator(operator, tenant, lookup, phones);
-      async function issue(code: string) {
+      await db.query(await readFile('scripts/gift-storefront/journal.sql', 'utf8'));
+      for (const path of ['control-100', 'approved-prices']) {
+        const upgrade = (
+          await readFile('scripts/gift-storefront/' + path + '.sql', 'utf8')
+        ).replace("current_database() <> 'gift04'", "current_database() <> '" + database + "'");
+        await db.query(upgrade);
+      }
+      async function issue(code: string, price = 500000) {
         const order = randomUUID(),
           certificateId = randomUUID();
         const digest = createHmac('sha256', lookup).update(code).digest('hex');
         await db.query(
           `insert into gift04.orders(tenant_id,order_id,amount_minor,profile_sha,sealed_email)
- values($1,$2,500000,$3,'test')`,
-          [tenant, order, 'c'.repeat(64)],
+ values($1,$2,$4,$3,'test')`,
+          [tenant, order, 'c'.repeat(64), price],
         );
         await db.query(
           "insert into gift04.certificates(tenant_id,order_id,certificate_id,code_hmac,sealed_code) values($1,$2,$3,$4,'test')",
@@ -98,6 +105,9 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
         });
         return { call, order };
       }
+      const low = await issue('PhuL02-ABC999', 1000);
+      const small = await low.call('reserve');
+      expect(small).toMatchObject({ result: 'SUCCESS', certificate: { amountMinor: 1000 } });
       const { call, order } = await issue('PhuL02-ABC123');
       expect(
         await giftOperator(

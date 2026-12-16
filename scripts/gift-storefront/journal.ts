@@ -192,17 +192,52 @@ export function storefront(
       throw Error('SALE_CONFLICT');
     return sale;
   }
+  // The client chooses an ID. Only the authenticated GIFT-06 handoff supplies money.
+  function priced(sale: Sale, version: Shop['catalog'], recovering = false) {
+    if (
+      version.id !== sale.order.catalogId ||
+      !version.designs.some((d) => d.id === sale.order.designId) ||
+      JSON.stringify(version.documents) !== JSON.stringify(sale.order.documents)
+    )
+      return false;
+    const { customAmountMinor, denominationId } = sale.order;
+    if (customAmountMinor !== undefined)
+      return !denominationId && customAmountMinor === sale.amount && customAmountMinor >= 500000;
+    const preset = version.denominations.find((d) => d.id === denominationId);
+    // Only a sealed in-flight order may reference the pinned 100 RUB item from
+    // the previous release, which was absent from the archived CUP catalogue.
+    if (!preset)
+      return (
+        recovering &&
+        publicHundred &&
+        sale.amount === controlDenomination &&
+        denominationId === small?.id
+      );
+    if (preset.amountMinor !== sale.amount) return false;
+    if (sale.amount >= 500000) return true;
+    if (control) return sale.amount === controlDenomination && preset.id === small?.id;
+    return (
+      c.route.merchant === 'ffc' &&
+      (Boolean(rt.published) || (publicHundred && preset.id === small?.id))
+    );
+  }
+  function dispatch(sale: Sale, orderId: string) {
+    return rt.start({
+      tenantId: tenant,
+      orderId,
+      amountMinor: sale.amount,
+      ...(!control && sale.amount < 500000
+        ? { fixedDenominationId: sale.order.denominationId }
+        : {}),
+      currency: 'RUB',
+      email: sale.order.buyerEmail,
+    });
+  }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
     const current = rt.published ? rt.published() : catalog;
     if (!current || current.id !== sale.order.catalogId) throw Error('CATALOG_CHANGED');
-    const preset = current.denominations.find((d) => d.id === sale.order.denominationId);
-    if (
-      (sale.order.customAmountMinor ?? preset?.amountMinor) !== sale.amount ||
-      (sale.amount < 500000 &&
-        (!small || preset?.id !== small.id || sale.order.customAmountMinor !== undefined))
-    )
-      throw Error('INVALID_DENOMINATION');
+    if (!priced(sale, current)) throw Error('INVALID_DENOMINATION');
     const order = randomUUID();
     const inserted = await tx(async (db) => {
       const result = await db.query(
@@ -237,15 +272,7 @@ export function storefront(
         throw Error('CONFLICT');
       return false;
     });
-    if (inserted && allowed())
-      await rt.start({
-        tenantId: tenant,
-        orderId: order,
-        amountMinor: sale.amount,
-        ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
-        currency: 'RUB',
-        email: sale.order.buyerEmail,
-      });
+    if (inserted && allowed()) await dispatch(sale, order);
   }
   async function read(id: string, owner: string, delivery = false) {
     return tx(
@@ -394,27 +421,8 @@ export function storefront(
     if (!claim.rowCount || !allowed()) return;
     const sale = getSale(orphan);
     const accepted = rt.historical?.(sale.order.catalogId).catalog ?? catalog;
-    if (
-      sale.order.catalogId !== accepted.id ||
-      JSON.stringify(sale.order.documents) !== JSON.stringify(accepted.documents)
-    )
-      return;
-    if (
-      sale.amount < 500000 &&
-      (!small ||
-        sale.amount !== small.amountMinor ||
-        sale.order.denominationId !== small.id ||
-        sale.order.customAmountMinor !== undefined)
-    )
-      return;
-    await rt.start({
-      tenantId: tenant,
-      orderId: orphan.order_id,
-      ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
-      amountMinor: sale.amount,
-      currency: 'RUB',
-      email: sale.order.buyerEmail,
-    });
+    if (!priced(sale, accepted, true)) return;
+    await dispatch(sale, orphan.order_id);
   }
 
   // The promise made on older checkouts was buyer-only.

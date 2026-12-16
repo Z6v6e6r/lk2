@@ -60,7 +60,7 @@ function blocked(row: Sale) {
   if (
     row.currency !== 'RUB' ||
     !Number.isSafeInteger(Number(row.amount_minor)) ||
-    Number(row.amount_minor) <= 1000
+    Number(row.amount_minor) < 1000
   )
     return 'INELIGIBLE';
   if (
@@ -255,7 +255,7 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
         return await finish({ error: 'NOT_FOUND' });
       if (c.action === 'lookup')
         return await finish({ certificate: await present(db, tenant, row, c.actorRef) });
-      if (Number(row.amount_minor) <= 1000) return await finish({ error: 'INELIGIBLE' });
+      if (Number(row.amount_minor) < 1000) return await finish({ error: 'INELIGIBLE' });
       const clientRef = hmac(phoneKey, c.phone);
       if (c.action === 'resume') {
         const s = await actions(db, tenant, row);
