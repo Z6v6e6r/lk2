@@ -127,3 +127,90 @@ describe('lookup of old certificates from the registry', () => {
     ).toBe(false);
   });
 });
+
+describe('operator verification of historical issues', () => {
+  function history(sameDeal = false) {
+    const calls: string[] = [];
+    const request = vi.fn<typeof fetch>((input, init) => {
+      const url = fetchUrl(input);
+      calls.push(url.pathname.split('/').pop() ?? '');
+      if (url.hostname === 'oauth2.googleapis.com')
+        return respond({ access_token: 'synthetic', expires_in: 3600 });
+      if (url.hostname === 'sheets.googleapis.com')
+        return respond({
+          valueRanges: [
+            {
+              values: [
+                [1, code, 11],
+                [2, 'OTHER-OLD', sameDeal ? 11 : 12, '', '80000000000'],
+                [3, 'PhuL02-ABC123'],
+              ],
+            },
+            ...Array.from({ length: 9 }, () => ({})),
+          ],
+        });
+      expect(url.href).not.toContain('70000000000');
+      if (url.pathname.endsWith('crm.duplicate.findbycomm')) {
+        expect(init?.method).toBe('POST');
+        return respond({ result: { CONTACT: ['21', '22'] } });
+      }
+      if (url.pathname.endsWith('crm.contact.get')) {
+        const id = url.searchParams.get('id');
+        return respond({
+          result: { ID: id, PHONE: [{ VALUE: id === '21' ? '+70000000000' : '+70000000001' }] },
+        });
+      }
+      if (url.pathname.endsWith('crm.deal.list')) {
+        expect(String(init?.body)).toContain('"21"');
+        return respond({ result: [{ ID: '11', CONTACT_ID: '21', CATEGORY_ID: '9' }] });
+      }
+      expect(url.pathname.endsWith('crm.deal.get')).toBe(true);
+      return respond({
+        result: {
+          ID: url.searchParams.get('id'),
+          CONTACT_ID: '21',
+          CATEGORY_ID: '9',
+          CURRENCY_ID: 'RUB',
+          OPPORTUNITY: '5000.00',
+          UF_CRM_PAID: 'Y',
+          UF_CRM_DATE: '2026-01-02T03:04:05+03:00',
+        },
+      });
+    });
+    const source = createLegacyGiftCertificateSource({
+      tenantId,
+      spreadsheetId: 'synthetic-spreadsheet',
+      serviceAccountFile: '/unused',
+      bitrixWebhookBase: 'https://example.bitrix24.ru/rest/1/synthetic/',
+      bitrixCategoryIds: ['9'],
+      fields: { paid: 'UF_CRM_PAID', issuedAt: 'UF_CRM_DATE' },
+      loadServiceAccount: () =>
+        Promise.resolve({ client_email: 'sheets@example.test', private_key: privateKey }),
+      fetch: request,
+    });
+    return { source, calls };
+  }
+  it('joins exact CRM and sheet phone matches without exposing identifiers or claiming activation', async () => {
+    const { source, calls } = history();
+    const records = await source.verify(tenantId, { phone: '+70000000000' });
+    expect(records).toHaveLength(2);
+    expect(records?.[0]).toMatchObject({
+      amountMinor: 500000,
+      source: 'BITRIX',
+      issuedAt: '2026-01-02T00:04:05.000Z',
+      paymentStatus: 'PAID',
+      bindingStatus: 'UNKNOWN',
+      refundStatus: 'UNKNOWN',
+      activationStatus: 'UNKNOWN',
+    });
+    expect(records?.[1]?.status).toBe('LEGACY_MARK_RECORDED');
+    expect(JSON.stringify(records)).not.toMatch(/70000000000|DEMO-OLD|OTHER-OLD|CONTACT/);
+    expect(calls.filter((v) => v === 'crm.deal.list')).toHaveLength(1);
+    expect(await source.verify(tenantId, { code })).toHaveLength(1);
+    expect(await source.verify(tenantId, { code: 'PHUL02-ABC123' })).toEqual([]);
+    expect(await source.shortNamespaceFree(tenantId)).toBe(false);
+  });
+  it('never counts a full deal twice for different certificates', async () => {
+    expect(await history(true).source.verify(tenantId, { code })).toBeNull();
+  });
+});

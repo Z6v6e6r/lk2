@@ -171,3 +171,45 @@ leave the nullable attribution column and opening rows in place. The anonymous e
 uses a bounded payload and rate limit. Financial aggregates require the dedicated
 `gift_certificates.analytics.read` admin permission. The CUP preview bridge delegates
 only this permission for the report and requires an active CUP SUPER_ADMIN session.
+
+## GIFT-02 private verification
+
+The CUP bridge owns session checks, throttling and the operator pseudonym. The private
+`scripts/gift-verification-server.ts` process accepts only POST /lookup on a systemd
+Unix stream socket. Use Accept=no, FileDescriptorName=gift-verification, SocketMode=0600
+and SocketUser set to the bridge identity. No TCP listener or proxy route. Keep one
+tenant per service, no request-selected tenant. Process credentials are read-only.
+
+- The lowercase `GIFT106_TENANT_ID` must match the pinned gift106 installation. The
+  separate peer role giftcheck106 needs CONNECT only plus the narrow function grants in
+  `deploy/gift-payment-147/verification.sql`. It must have no access to base tables.
+  Rehearse up, negative role and actor checks, down and up on an isolated copy. Apply
+  only under separate DBA approval. Roll back the bridge before removing the function
+  with verification-down.sql. No pilot rows are changed. Monitor aggregate 429/503
+  counts and latency. Never log inputs, raw errors, responses or credential values.
+- The pilot uses an existing 20-character SHA-256 lookup. For its one closed order,
+  `pilotPhoneIndex` runs offline with the verified original phone and v1 key. Compare
+  stored with the original phone HMAC before provisioning the protected JSON index
+  `GIFT106_PHONE_INDEX_FILE`. Keep the original key offline. This index uses the
+  separate phone search key. It is not evidence of activation or a bound account.
+- GIFT-04 owns issuing PhuL02 plus a hyphen and six uppercase alphanumerics. Use the
+  sales schema with UNIQUE(code_hmac), one immutable certificate per order and bounded
+  retry only on a code conflict. Keep the lookup key stable. Never retain a second
+  short-code issuer or reissue on a lost response. Reserve the prefix outside Bitrix.
+  Confirm shortNamespaceFree against all tabs, including unused stock, before sales.
+  Verification repeats this check before the first short lookup per process. A
+  collision or unavailable history blocks that lookup. Existing numbers stay intact.
+- Use `GIFT04_SOCKET_DIR` for the separate gift04 database. Configure peer mapping
+  and CONNECT for giftcheck04. Grant schema usage and only SELECT on the columns used
+  in `scripts/gift-sales-lookup.ts` and GIFT-03 operator_status. Enforce RLS. Use raw
+  32-byte credentials `GIFT04_LOOKUP_KEY_FILE` and `GIFT04_PHONE_KEY_FILE`, decoded
+  from issuer/operator keys, with separate known-answer checks. A stale paid sale
+  reports UNKNOWN. A refund is shown separately from the original payment. A command
+  must revalidate current payment, receipt, refund and usage under its own order lock.
+- The read-only historical adapter uses GIFT_CERTIFICATE_LEGACY_TENANT_ID, SHEET_ID,
+  GOOGLE_ACCOUNT_FILE and BITRIX_CATEGORY_IDS (each with the GIFT_CERTIFICATE_LEGACY_
+  prefix). Supply the webhook base via GIFT_BITRIX_BASE_FILE. Limit CRM access to
+  duplicate search, deal list/get and contact get in the approved funnels. Configure
+  GIFT_BITRIX_FIELDS as a JSON mapping of issuedAt, paid, activated, refunded and bound
+  to verified UF_CRM fields. Unknown or absent facts remain null/UNKNOWN. One deal
+  spanning multiple codes cannot provide an unambiguous nominal. No bulk import.
