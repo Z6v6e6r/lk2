@@ -1,0 +1,22 @@
+[Unit]
+Description=Manual gift service in the sales database
+Requires=padlhub-gift-operator.socket
+After=padlhub-gift-operator.socket
+
+[Service]
+User=giftoperator
+EnvironmentFile=/etc/padlhub-gift04/operator.conf
+LoadCredentialEncrypted=lookup:/etc/credstore.encrypted/gift04-lookup
+LoadCredentialEncrypted=phone:/etc/credstore.encrypted/gift04-phone
+Environment=GIFT04_LOOKUP_KEY_FILE=%d/lookup
+Environment=GIFT04_PHONE_KEY_FILE=%d/phone
+ExecStart=/usr/local/bin/node /opt/padlhub-gift04/operator.cjs
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+UnsetEnvironment=NODE_OPTIONS NODE_PATH NODE_DEBUG PGOPTIONS PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGPASSWORD PGSERVICE
