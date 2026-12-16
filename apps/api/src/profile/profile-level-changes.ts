@@ -1,4 +1,5 @@
-import { archiveViewer } from '../bookings/lk1-history.js';
+import { resolveOwnPlayer, withTenantTransaction } from '@phub/database';
+import { findArchiveMapping } from '../bookings/lk1-history.js';
 import { createCupLevelHistorySource, InvalidHistoryCursor } from '@phub/legacy-games-adapter';
 import type { AppConfig } from '@phub/config';
 import type { Pool } from 'pg';
@@ -18,19 +19,41 @@ const querySchema = z
   .strict();
 
 export function createLevelChanges(
-  config: Pick<AppConfig, 'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED'>,
+  config: Pick<AppConfig, 'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED' | 'PLAYER_IDENTITY_LINK_ENABLED'>,
   pool: Pool,
 ) {
   if (!config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED) return undefined;
   const source = createCupLevelHistorySource();
+  // Only personal PADEL history may follow the same verified link as the current level.
+  // Keep the link proof and the owner's unique mapping in one read-only snapshot.
+  function resolveViewer(tenantId: string, userId: string) {
+    return withTenantTransaction(
+      pool,
+      tenantId,
+      async (client) => {
+        const direct = await findArchiveMapping(client, { tenantId, userId });
+        if (direct) return { ...direct, playerId: userId };
+        if (!config.PLAYER_IDENTITY_LINK_ENABLED) return;
+        const playerId = await resolveOwnPlayer(client, tenantId, userId);
+        if (!playerId) return;
+        const linked = await findArchiveMapping(client, { tenantId, userId: playerId });
+        return linked && { ...linked, playerId };
+      },
+      'read-snapshot',
+    );
+  }
   return {
     async list(tenantId: string, userId: string, cursor?: string) {
-      const viewer = { tenantId, userId };
-      const mapping = await archiveViewer(pool, viewer);
+      const mapping = await resolveViewer(tenantId, userId);
       if (!mapping) return null;
-      const result = await source.list(tenantId, userId, mapping.id, mapping.external_id, cursor);
-      const current = await archiveViewer(pool, viewer);
-      if (current?.id !== mapping.id || current.external_id !== mapping.external_id)
+      const scope = mapping.playerId === userId ? mapping.id : mapping.playerId + ':' + mapping.id;
+      const result = await source.list(tenantId, userId, scope, mapping.external_id, cursor);
+      const current = await resolveViewer(tenantId, userId);
+      if (
+        current?.playerId !== mapping.playerId ||
+        current.id !== mapping.id ||
+        current.external_id !== mapping.external_id
+      )
         throw new Error('HISTORY_OWNER_CHANGED');
       return result;
     },

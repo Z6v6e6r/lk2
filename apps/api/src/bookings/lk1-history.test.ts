@@ -44,9 +44,15 @@ describe('LK1 history viewer binding', () => {
   it('checks canonical ownership before and after the private rating read', async () => {
     const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
     vi.mocked(createCupLevelHistorySource).mockReturnValue({ list });
-    const config = { ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true };
+    const config = {
+      ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,
+      PLAYER_IDENTITY_LINK_ENABLED: true,
+    };
     expect(
-      createLevelChanges({ ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: false }, harness().pool),
+      createLevelChanges(
+        { ...config, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: false },
+        harness().pool,
+      ),
     ).toBeUndefined();
     await expect(
       createLevelChanges(config, harness([]).pool)!.list('tenant', 'viewer'),
