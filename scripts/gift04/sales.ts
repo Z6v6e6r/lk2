@@ -194,7 +194,8 @@ export function sales(
       const inserted = await db.query(
         `insert into gift04.certificates(tenant_id,order_id,certificate_id,code_hmac,sealed_code)
  select tenant_id,order_id,$3,$4,$5 from gift04.orders where tenant_id=$1 and order_id=$2
- and receipt_status='VERIFIED' and payment_status='PAID' and not refund_hold and refunded_minor=0
+ and certificate_id is null and issuance_status='PENDING' and payment_status='PAID'
+ and not refund_hold and not redemption_reserved and refunded_minor=0
  and clock_timestamp() between checked_at and checked_at+interval '60 seconds'
  on conflict(code_hmac) do nothing`,
         [tenant, row.order_id, cert, mac, seal(row.order_id + 'code' + cert, code)],
@@ -202,7 +203,7 @@ export function sales(
       if (inserted.rowCount === 1) {
         await db.query(
           `update gift04.orders set certificate_id=$3,issuance_status='ISSUED',reason='CERTIFICATE_ISSUED',
- failures=0,due_at=clock_timestamp()+interval '30 seconds' where tenant_id=$1 and order_id=$2`,
+ failures=0,due_at=clock_timestamp() where tenant_id=$1 and order_id=$2`,
           [tenant, row.order_id, cert],
         );
         return;
@@ -229,7 +230,7 @@ export function sales(
     async function wait(reason: string, failure = true, clear = false) {
       await db.query(
         `update gift04.orders set reason=$3, failures=case when $4 then least(failures+1,8) else 0 end,
- due_at=clock_timestamp()+make_interval(secs=>case when $4 then least(600,5*(1<<failures)) else 30 end),
+ due_at=clock_timestamp()+make_interval(secs=>case when $4 then least(case when certificate_id is not null and payment_status='PAID' and not $5 then 30 else 600 end,5*(1<<failures)) else 30 end),
  checked_at=case when $5 then null else checked_at end where tenant_id=$1 and order_id=$2`,
         [...params, reason, failure, clear],
       );
@@ -286,16 +287,21 @@ export function sales(
               : paid.state === 'DECLINE_OBSERVED'
                 ? 'DECLINED'
                 : 'CANCELLED';
+        const reason =
+          payment === 'REFUNDED' && row.certificate_id && row.receipt_status === 'PENDING'
+            ? 'REFUND_BEFORE_INCOME_REVIEW'
+            : paid.state;
         await db.query(
           `update gift04.orders set payment_status=$3,bank_id=$4,refunded_minor=$5,checked_at=null,
  issuance_status=case when $3='PENDING' then issuance_status else 'HOLD' end,
- reason=$6,failures=0,due_at=case when $3='PENDING' then clock_timestamp()+interval '30 seconds'
- when $3='REFUNDED' and ($5<amount_minor or receipt_status in ('QUEUED','UNKNOWN')) then clock_timestamp()+interval '10 minutes' else 'infinity' end
+ reason=$6,failures=0,due_at=case when $3='PENDING' then clock_timestamp()+
+ case when created_at > clock_timestamp()-interval '5 minutes' then interval '3 seconds' else interval '30 seconds' end
+ when $3='REFUNDED' and ($5<amount_minor or receipt_status in ('QUEUED','UNKNOWN') or $6='REFUND_BEFORE_INCOME_REVIEW') then clock_timestamp()+interval '10 minutes' else 'infinity' end
  where tenant_id=$1 and order_id=$2`,
-          [...params, payment, paid.bank, paid.refund, paid.state],
+          [...params, payment, paid.bank, paid.refund, reason],
         );
         if (payment !== 'REFUNDED' || !row.receipt_id || row.receipt_status === 'VERIFIED')
-          return { reason: paid.state };
+          return { reason };
       } else {
         await db.query(
           `update gift04.orders set payment_status='PAID',bank_id=$3,checked_at=clock_timestamp(),
@@ -304,7 +310,7 @@ export function sales(
           [...params, paid.bank],
         );
         if (row.refund_hold) return wait('REFUND_HOLD', false);
-        if (row.certificate_id) return { reason: 'SETTLED' };
+        if (row.certificate_id && row.receipt_status === 'VERIFIED') return { reason: 'SETTLED' };
       }
       let basket;
       try {
@@ -317,6 +323,26 @@ export function sales(
         );
       } catch {
         return wait('BASKET_INVALID');
+      }
+      if (paid.state === 'WAITING_FOR_RECEIPT' && !row.certificate_id) {
+        // Commit the code before any call to the fiscal provider. The next due tick
+        // reconciles the receipt independently, including after a worker restart.
+        if (allowed()) {
+          await db.query('savepoint issuance');
+          try {
+            await issue(db, row);
+            return { reason: 'CERTIFICATE_ISSUED' };
+          } catch {
+            await db.query('rollback to savepoint issuance');
+            // A code collision or schema problem must not suppress the income receipt.
+            await db.query(
+              "update gift04.orders set reason='ISSUE_FAILED' where tenant_id=$1 and order_id=$2",
+              params,
+            );
+          }
+        }
+        if (row.receipt_status === 'VERIFIED')
+          return wait(allowed() ? 'ISSUE_FAILED' : 'ROUTE_CLOSED');
       }
       if (!row.receipt_id) {
         if (!allowed()) return wait('ROUTE_CLOSED');
@@ -362,15 +388,9 @@ export function sales(
         );
       }
       if (paid.state === 'REFUND_OBSERVED') return { reason: 'REFUND_OBSERVED' };
-      if (!allowed()) return wait('ROUTE_CLOSED');
-      await db.query('savepoint issuance');
-      try {
-        await issue(db, row);
-      } catch {
-        await db.query('rollback to savepoint issuance');
-        return wait('ISSUE_FAILED');
-      }
-      return { reason: 'CERTIFICATE_ISSUED' };
+      return row.certificate_id
+        ? { reason: 'DOCUMENT_VERIFIED' }
+        : wait(allowed() ? 'ISSUE_FAILED' : 'ROUTE_CLOSED');
     }
   }
 

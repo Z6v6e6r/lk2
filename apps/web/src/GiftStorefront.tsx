@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   controlDenomination,
   normalizeSenderPhone,
+  previewMediaType,
   storefrontCatalog,
   storefrontOrder,
   storefrontStatus,
@@ -46,10 +47,106 @@ async function request(path: string, options?: RequestInit) {
   return res.json() as Promise<unknown>;
 }
 
+type Preview = NonNullable<Extract<StorefrontStatus, { status: 'READY' }>['preview']>;
+function GiftCard({
+  design,
+  amount,
+  preview,
+}: {
+  design: Pick<Preview, 'id' | 'amountXPercent' | 'amountYPercent'> & { alt?: string };
+  amount: string;
+  preview?: Preview | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed)
+    return (
+      <p role="status">
+        {preview ? 'Код сертификата ' + preview.code : 'Изображение временно недоступно'}
+      </p>
+    );
+  return (
+    <div className="gift-sale-popup-card">
+      <img
+        src={'/giftcard/artwork/' + design.id}
+        alt={design.alt ?? 'Подарочный сертификат PadlHub'}
+        onError={() => setFailed(true)}
+      />
+      {preview && (
+        <span className="gift-order-code" style={{ left: preview.x + '%', top: preview.y + '%' }}>
+          {preview.code}
+        </span>
+      )}
+      <span
+        className="gift-sale-popup-card-amount"
+        style={{
+          left: Math.min(design.amountXPercent, 84.5) + '%',
+          top: Math.min(design.amountYPercent, 92.5) + '%',
+          fontSize: Math.min(3.2, 20 / amount.length) + 'cqw',
+        }}
+      >
+        {amount}
+      </span>
+    </div>
+  );
+}
+
+function orderText(result: StorefrontStatus | undefined, stopped: boolean) {
+  switch (result?.status) {
+    case 'READY':
+      return {
+        title: 'Сертификат готов',
+        text:
+          result.delivery === 'SENT'
+            ? result.bothAddresses
+              ? 'Сертификат отправлен на указанные адреса электронной почты.'
+              : 'Сертификат отправлен на вашу почту.'
+            : result.delivery === 'PENDING'
+              ? 'Отправляем сертификат по электронной почте. PDF уже можно скачать.'
+              : 'Отправку по почте не удалось подтвердить. Скачайте сертификат здесь.',
+      };
+    case 'PAID':
+      return {
+        title: 'Готовим сертификат',
+        text: stopped
+          ? 'Оплата подтверждена. Повторно платить не нужно.'
+          : 'Оплата подтверждена. Сертификат появится здесь автоматически.',
+      };
+    case 'PENDING':
+      return {
+        title: 'Проверяем оплату',
+        text: 'Ждём подтверждения от банка. Если вы уже оплатили заказ, повторно платить не нужно.',
+      };
+    case 'HELD':
+      return {
+        title: 'Выдача приостановлена',
+        text: 'Обратитесь в поддержку PadlHub. Не оплачивайте заказ повторно.',
+      };
+    case 'FAILED':
+    case 'CANCELLED':
+      return {
+        title: result.status === 'FAILED' ? 'Оплата отклонена' : 'Оплата отменена',
+        text: 'Если банк списал деньги, не платите повторно. Проверьте статус позже.',
+      };
+    default:
+      return stopped
+        ? {
+            title: 'Статус недоступен',
+            text: 'Откройте заказ в браузере, где оформляли сертификат. Если вы уже заплатили, проверьте почту.',
+          }
+        : { title: 'Проверяем заказ', text: 'Получаем информацию об оплате.' };
+  }
+}
+
 function Status({ id }: { id: string }) {
+  const [returned] = useState(
+    () =>
+      location.pathname === '/giftcard/return' ||
+      (window.history.state as { returned?: boolean } | null)?.returned,
+  );
   const saved = remembered();
   const expected =
     saved?.id === id ? saved.amount : (window.history.state as { amount?: number } | null)?.amount;
+  const [open, setOpen] = useState(true);
   const [result, setResult] = useState<StorefrontStatus>();
   const [stopped, setStopped] = useState(false);
   const [round, refresh] = useState(0);
@@ -80,6 +177,7 @@ function Status({ id }: { id: string }) {
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch {
+      setResult(undefined);
       setDownloadError(true);
       refresh((v) => v + 1);
     } finally {
@@ -87,13 +185,16 @@ function Status({ id }: { id: string }) {
     }
   }
   useEffect(() => {
+    if (!open) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let count = 0;
     async function read() {
       count++;
       try {
-        const data = storefrontStatus.parse(await request('/orders/' + id));
+        const data = storefrontStatus.parse(
+          await request('/orders/' + id, { headers: { Accept: previewMediaType } }),
+        );
         if (!active) return;
         if (data.id !== id || (expected !== undefined && data.amountMinor !== expected))
           throw new Error('Different order');
@@ -112,7 +213,7 @@ function Status({ id }: { id: string }) {
           return;
         }
       }
-      if (count < 60) timer = setTimeout(() => void read(), count < 10 ? 2000 : 5000);
+      if (count < 60) timer = setTimeout(() => void read(), count < 10 ? 1000 : 5000);
       else setStopped(true);
     }
     function restore(event: PageTransitionEvent) {
@@ -130,99 +231,98 @@ function Status({ id }: { id: string }) {
       clearTimeout(timer);
       window.removeEventListener('pageshow', restore);
     };
-  }, [id, round, expected]);
-  const status = result?.status;
+  }, [id, round, expected, open]);
+  const { title, text } = orderText(result, stopped);
+  const ready = result?.status === 'READY';
+  const pending = result?.status === 'PENDING';
+  const waiting = !stopped && (!result || pending || result.status === 'PAID');
+  const preview = ready ? result.preview : undefined;
+  const design = pending || result?.status === 'PAID' ? result.design : preview;
+  const amount = result && rubles(result.amountMinor);
   return (
-    <main className="gift-sale-shell gift-sale-state">
-      <h1>Ваш сертификат</h1>
-      <section className="gift-sale-ready gift-sale-fulfillment" role="status">
-        <div>
-          {result && <small>Номинал {rubles(result.amountMinor)}</small>}
-          <strong>
-            {status === 'READY'
-              ? 'Оплата подтверждена. Сертификат готов'
-              : status === 'PAID'
-                ? 'Оплата подтверждена'
-                : status === 'CANCELLED'
-                  ? 'Оплата отменена'
-                  : status === 'FAILED'
-                    ? 'Оплата отклонена'
-                    : status === 'HELD'
-                      ? 'Выдача приостановлена'
-                      : status === 'PENDING'
-                        ? 'Ожидаем подтверждение оплаты'
-                        : stopped
-                          ? 'Статус пока недоступен'
-                          : 'Проверяем статус заказа…'}
-          </strong>
-          {result?.status === 'PAID' && (
-            <span>
-              {result.receipt === 'VERIFIED'
-                ? 'Чек сформирован. Готовим PDF.'
-                : 'Ждём подтверждения чека. Повторно платить не нужно.'}
-            </span>
-          )}
-          {result?.status === 'READY' && (
-            <span>
-              Чек сформирован.{' '}
-              {result.delivery === 'SENT'
-                ? 'Сертификат отправлен на почту покупателя.'
-                : result.delivery === 'PENDING'
-                  ? 'Отправляем сертификат на почту покупателя.'
-                  : 'Отправка письма не подтверждена. Скачайте PDF здесь.'}
-            </span>
-          )}
-          {status === 'HELD' && (
-            <span>Обратитесь в поддержку PadlHub. Не оплачивайте заказ повторно.</span>
-          )}
-          {downloadError && (
-            <span role="alert">
-              Файл пока недоступен. Проверьте статус и повторите скачивание. Платить заново не
-              нужно.
-            </span>
-          )}
-          {stopped && (
-            <span>
-              Откройте ссылку в браузере, где оформляли заказ. Если вы уже оплатили, не платите
-              повторно. Проверьте почту покупателя.
-            </span>
+    <main className="gift-sale-shell" data-popup="true">
+      <GiftCheckoutDialog
+        orderStatus
+        onOpenChange={(visible) => {
+          setOpen(visible);
+          if (!visible) {
+            setResult(undefined);
+            setStopped(false);
+            setDownloadError(false);
+          }
+        }}
+      >
+        <div className="gift-sale-form gift-order" data-v4="true">
+          <div className="gift-sale-popup-scroll">
+            {design && amount && (
+              <section className="gift-sale-popup-preview" aria-label="Ваш сертификат">
+                <GiftCard key={design.id} design={design} amount={amount} preview={preview} />
+              </section>
+            )}
+            <section className="gift-sale-checkout" role="status" aria-atomic="true">
+              <div className="gift-sale-section-title">
+                <span aria-hidden="true" className={waiting ? 'gift-order-progress' : undefined}>
+                  {waiting ? '' : ready ? '✓' : '!'}
+                </span>
+                <div>
+                  <h2>{title}</h2>
+                  <p>{text}</p>
+                  {stopped && result && (
+                    <p>Автоматическое обновление остановлено. Проверьте статус ещё раз.</p>
+                  )}
+                </div>
+              </div>
+            </section>
+            {downloadError && (
+              <p className="gift-sale-error" role="alert">
+                Не удалось скачать файл. Проверьте статус и повторите скачивание. Платить заново не
+                нужно.
+              </p>
+            )}
+          </div>
+          {(amount || stopped) && (
+            <footer className="gift-sale-popup-footer">
+              {amount && (
+                <div className="gift-sale-popup-total">
+                  <small>Номинал</small>
+                  <strong>{amount}</strong>
+                </div>
+              )}
+              {ready && (
+                <button type="button" disabled={downloadBusy} onClick={() => void download()}>
+                  {downloadBusy ? 'Скачиваем…' : 'Скачать PDF'}
+                </button>
+              )}
+              {pending && !returned && !stopped && result.form && (
+                <a
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem(returnKey, id + ':' + result.amountMinor);
+                    } catch {
+                      /* Original URL remains available. */
+                    }
+                  }}
+                  href={result.form.formUrl}
+                  rel="noreferrer"
+                >
+                  Продолжить оплату
+                </a>
+              )}
+              {stopped && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStopped(false);
+                    refresh((v) => v + 1);
+                  }}
+                >
+                  Обновить статус
+                </button>
+              )}
+            </footer>
           )}
         </div>
-        {status === 'READY' && (
-          <button type="button" disabled={downloadBusy} onClick={() => void download()}>
-            {downloadBusy ? 'Готовим файл…' : 'Скачать PDF'}
-          </button>
-        )}
-        {result?.status === 'PENDING' && !stopped && result.form && (
-          <a
-            onClick={() => {
-              try {
-                sessionStorage.setItem(returnKey, id + ':' + result.amountMinor);
-              } catch {
-                /* Original URL remains available. */
-              }
-            }}
-            href={result.form.formUrl}
-            rel="noreferrer"
-          >
-            Продолжить оплату
-          </a>
-        )}
-        {(status === 'CANCELLED' || status === 'FAILED') && (
-          <span>Если банк списал деньги, не платите повторно. Проверьте статус позже.</span>
-        )}
-        {stopped && (
-          <button
-            type="button"
-            onClick={() => {
-              setStopped(false);
-              refresh((v) => v + 1);
-            }}
-          >
-            Обновить статус
-          </button>
-        )}
-      </section>
+      </GiftCheckoutDialog>
     </main>
   );
 }
@@ -245,7 +345,11 @@ export function GiftStorefront() {
     if (id !== null) {
       const current = remembered();
       if (location.pathname === '/giftcard/return' && current?.id === id) {
-        window.history.replaceState({ amount: current.amount }, '', '/giftcard/?orderId=' + id);
+        window.history.replaceState(
+          { amount: current.amount, returned: true },
+          '',
+          '/giftcard/?orderId=' + id,
+        );
       }
       return;
     }
@@ -314,6 +418,7 @@ export function GiftStorefront() {
       buyerEmail: values.get('buyerEmail'),
       recipientName: values.get('recipientName'),
       recipientEmail: values.get('recipientEmail'),
+      sendToRecipient: true,
       message: values.get('message'),
       publicOfferAccepted: offer,
       personalDataPolicyAccepted: privacy,
@@ -387,19 +492,7 @@ export function GiftStorefront() {
         >
           <div className="gift-sale-popup-scroll" inert={busy}>
             <section className="gift-sale-popup-preview" aria-label="Выбранный дизайн">
-              <div className="gift-sale-popup-card">
-                <img src={'/giftcard/artwork/' + design.id} alt={design.alt} />
-                <span
-                  className="gift-sale-popup-card-amount"
-                  style={{
-                    left: Math.min(design.amountXPercent, 84.5) + '%',
-                    top: Math.min(design.amountYPercent, 92.5) + '%',
-                    fontSize: Math.min(3.2, 20 / amount.length) + 'cqw',
-                  }}
-                >
-                  {amount}
-                </span>
-              </div>
+              <GiftCard key={design.id} design={design} amount={amount} />
               {!query.has('design') && catalog.designs.length > 1 && (
                 <label className="gift-sale-popup-design">
                   Дизайн сертификата
@@ -434,8 +527,8 @@ export function GiftStorefront() {
                   <small>Финальный шаг</small>
                   <h2>Оформление карты</h2>
                   <p>
-                    PDF и чек придут на почту покупателя. Вы сможете сами передать подарок
-                    получателю.
+                    После оплаты отправим сертификат вам и получателю. Чек придёт отдельно на вашу
+                    почту.
                   </p>
                 </div>
               </div>

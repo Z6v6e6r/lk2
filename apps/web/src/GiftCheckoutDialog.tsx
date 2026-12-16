@@ -1,6 +1,8 @@
 import { useId, useRef, useEffect } from 'react';
 
 export function GiftCheckoutDialog(props: {
+  readonly orderStatus?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
   readonly children: React.ReactNode;
 }): React.JSX.Element {
   const titleId = useId();
@@ -16,15 +18,27 @@ export function GiftCheckoutDialog(props: {
 
   return (
     <>
-      <button type="button" className="gift-sale-open-checkout" onClick={openCheckout}>
-        Открыть оформление
+      <button
+        type="button"
+        className="gift-sale-open-checkout"
+        onClick={() => {
+          props.onOpenChange?.(true);
+          openCheckout();
+        }}
+      >
+        {props.orderStatus ? 'Открыть заказ' : 'Открыть оформление'}
       </button>
-      <dialog ref={dialog} className="gift-sale-dialog" aria-labelledby={titleId}>
+      <dialog
+        onClose={() => props.onOpenChange?.(false)}
+        ref={dialog}
+        className="gift-sale-dialog"
+        aria-labelledby={titleId}
+      >
         <header className="gift-sale-dialog-header">
           <h1 id={titleId}>Подарочный сертификат</h1>
           <button
             type="button"
-            aria-label="Закрыть оформление"
+            aria-label={props.orderStatus ? 'Закрыть заказ' : 'Закрыть оформление'}
             onClick={() => dialog.current?.close()}
           >
             ×
