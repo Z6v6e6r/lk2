@@ -197,7 +197,7 @@ tenant per service, no request-selected tenant. Process credentials are read-onl
   retry only on a code conflict. Keep the lookup key stable. Never retain a second
   short-code issuer or reissue on a lost response. Reserve the prefix outside Bitrix.
   Confirm shortNamespaceFree against all tabs, including unused stock, before sales.
-  Verification repeats this check before the first short lookup per process. A
+  Verification checks column B on all tabs on the first short lookup and at most 60 seconds after a cached success on subsequent lookups. Missing or empty monetary tabs block the check. A
   collision or unavailable history blocks that lookup. Existing numbers stay intact.
 - Use `GIFT04_SOCKET_DIR` for the separate gift04 database. Configure peer mapping
   and CONNECT for giftcheck04. Grant schema usage and only SELECT on the columns used

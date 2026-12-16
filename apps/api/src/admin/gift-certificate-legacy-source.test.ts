@@ -129,13 +129,41 @@ describe('lookup of old certificates from the registry', () => {
 });
 
 describe('operator verification of historical issues', () => {
-  function history(sameDeal = false) {
+  function history(sameDeal = false, stock = 'PhuL02-ABC123') {
     const calls: string[] = [];
     const request = vi.fn<typeof fetch>((input, init) => {
       const url = fetchUrl(input);
       calls.push(url.pathname.split('/').pop() ?? '');
       if (url.hostname === 'oauth2.googleapis.com')
         return respond({ access_token: 'synthetic', expires_in: 3600 });
+      if (url.hostname === 'sheets.googleapis.com' && !url.pathname.endsWith('/values:batchGet')) {
+        const titles = [
+          '1-3k',
+          '5k',
+          '5k old',
+          '6k',
+          '10k',
+          '15k',
+          '20k',
+          '30k',
+          '50k',
+          'Кастомные',
+          "new's",
+        ];
+        return respond({ sheets: titles.map((title) => ({ properties: { title } })) });
+      }
+      if (
+        url.hostname === 'sheets.googleapis.com' &&
+        url.searchParams.getAll('ranges').some((r) => r.endsWith('!B1:B'))
+      ) {
+        const ranges = url.searchParams.getAll('ranges');
+        expect(ranges.at(-1)).toBe("'new''s'!B1:B");
+        return respond({
+          valueRanges: ranges.map((_, i) =>
+            stock ? { values: [[i === 10 ? stock : 'DEMO-OLD']] } : {},
+          ),
+        });
+      }
       if (url.hostname === 'sheets.googleapis.com')
         return respond({
           valueRanges: [
@@ -209,6 +237,10 @@ describe('operator verification of historical issues', () => {
     expect(await source.verify(tenantId, { code })).toHaveLength(1);
     expect(await source.verify(tenantId, { code: 'PHUL02-ABC123' })).toEqual([]);
     expect(await source.shortNamespaceFree(tenantId)).toBe(false);
+  });
+  it('checks extra stock and refuses empty monetary tabs', async () => {
+    expect(await history(false, '').source.shortNamespaceFree(tenantId)).toBe(false);
+    expect(await history(false, 'OLD-ABC').source.shortNamespaceFree(tenantId)).toBe(true);
   });
   it('never counts a full deal twice for different certificates', async () => {
     expect(await history(true).source.verify(tenantId, { code })).toBeNull();

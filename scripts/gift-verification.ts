@@ -26,7 +26,7 @@ const query = z.union([
     code: z
       .string()
       .trim()
-      .regex(/^[A-Za-z0-9][A-Za-z0-9*_.-]{4,39}$/)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9*_.!@#$%^&()-]{4,39}$/)
       .transform((v) => v.toUpperCase()),
   }),
   z.strictObject({ phone: z.string().max(32).transform(normalizeGiftPhone).pipe(z.string()) }),
@@ -55,16 +55,25 @@ export function verifier(options: {
   >;
 }) {
   // A positive preflight is reusable only while the legacy producer reserves this prefix.
-  let reserved = false;
+  let reservedUntil = 0;
+  let checking: Promise<void> | undefined;
+  async function checkNamespace() {
+    if ((await options.legacy?.shortNamespaceFree(options.tenant)) !== true)
+      throw new Error('CODE_NAMESPACE_UNVERIFIED');
+    reservedUntil = Date.now() + 60_000;
+  }
   return async (actor: string, input: VerificationQuery) => {
     const code = 'code' in input ? input.code : null;
     const short = code && /^PHUL02-[A-Z0-9]{6}$/.test(code);
+    if (code?.startsWith('PHUL02-') && !short) throw new Error('INVALID_SHORT_CODE');
     const long = code && /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{20}$/.test(code);
     const certificates = [];
     if ((short || !code) && !options.sales) throw new Error('SALES_UNAVAILABLE');
-    if (short && !reserved) {
-      reserved = (await options.legacy?.shortNamespaceFree(options.tenant)) === true;
-      if (!reserved) throw new Error('CODE_NAMESPACE_UNVERIFIED');
+    if (short && Date.now() >= reservedUntil) {
+      checking ??= checkNamespace().finally(() => {
+        checking = undefined;
+      });
+      await checking;
     }
     if (options.sales && (short || !code)) {
       certificates.push(...(await options.sales(options.tenant, input)));
