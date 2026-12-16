@@ -7711,10 +7711,6 @@ label {
   font-weight: 750;
 }
 
-.ios-auth-guidance--phone {
-  margin: -12px 0 26px;
-}
-
 .viva-login-options {
   width: 100%;
   gap: 20px;
@@ -7812,10 +7808,6 @@ label {
     padding: 14px 16px;
     border-radius: 16px;
     font-size: 14px;
-  }
-
-  .ios-auth-guidance--phone {
-    margin-top: -14px;
   }
 
   .viva-login-button {

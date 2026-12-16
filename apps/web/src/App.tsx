@@ -1100,6 +1100,7 @@ export function App({
   const localPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_LOCAL_PREVIEW === '1';
   const realAccountPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1';
   const nativeYandexLogin = clientPlatform === 'android' && androidYandexLogin;
+  const iosWeb = clientPlatform === 'web' && iosBrowser;
   const entryView =
     // A community invitation is a transient bearer fragment. Keep it in this tab across SMS sign-in.
     localPreview || realAccountPreview || communityInviteToken
@@ -3910,29 +3911,36 @@ export function App({
                 Войти в личный кабинет
               </h1>
 
-              {clientPlatform === 'web' && iosBrowser ? (
+              {iosWeb ? (
                 <div id="ios-oauth-guidance" className="ios-auth-guidance" role="note">
-                  <strong>На iPhone откройте сайт в Safari</strong>
+                  <strong>Если вы открыли сайт в Telegram</strong>
                   <span>
-                    Во встроенном браузере Telegram вход через Yandex может потерять сессию. Нажмите
-                    ••• → «Открыть в Safari» и начните вход с исходной страницы.
+                    Войдите по СМС. Для входа через Яндекс нажмите ••• → «Открыть в Safari».
                   </span>
                 </div>
               ) : null}
 
-              <div className="viva-login-options" aria-label="Способ входа через Viva">
+              <div className="viva-login-options" aria-label="Способ входа">
                 <button
                   className="viva-login-button"
                   type="button"
-                  aria-describedby={
-                    clientPlatform === 'web' && iosBrowser ? 'ios-oauth-guidance' : undefined
-                  }
+                  aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
                   disabled={isStartingViva}
                   onClick={() => startVivaOAuth('yandex')}
                 >
                   <VivaProviderIcon provider="yandex" />
                   <span>{nativeYandexLogin ? 'Войти с Яндекс ID' : 'Yandex'}</span>
                 </button>
+                {iosWeb ? (
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    disabled={isStartingViva}
+                    onClick={() => dispatch({ type: 'edit-phone' })}
+                  >
+                    Войти по СМС
+                  </button>
+                ) : null}
               </div>
 
               <div className="legal-acceptances">
@@ -3975,7 +3983,7 @@ export function App({
                   {state.error}
                 </p>
               ) : null}
-              {!iosBrowser || nativeYandexLogin ? (
+              {!iosWeb ? (
                 <button
                   className="text-button auth-alternative"
                   type="button"
@@ -3995,16 +4003,6 @@ export function App({
                   ? 'Локальный тестовый вход. СМС не отправляется.'
                   : 'Мы отправим короткий код для подтверждения.'}
               </p>
-
-              {clientPlatform === 'web' && iosBrowser && !localPreview && !realAccountPreview ? (
-                <div className="ios-auth-guidance ios-auth-guidance--phone" role="note">
-                  <strong>Для iPhone выбран надёжный способ входа</strong>
-                  <span>
-                    Вход по номеру работает внутри Telegram. Для VK ID или Yandex откройте исходную
-                    страницу в Safari.
-                  </span>
-                </div>
-              ) : null}
 
               <form
                 onSubmit={handlePhoneSubmit}
