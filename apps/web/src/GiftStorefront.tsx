@@ -1,3 +1,4 @@
+import { giftMailCampaign } from '../../../packages/gift-certificates/src/mailCampaign.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   controlDenomination,
@@ -228,6 +229,7 @@ function Status({ id }: { id: string }) {
 }
 
 export function GiftStorefront() {
+  const [campaign] = useState(() => giftMailCampaign(new URL(location.href)));
   const [query] = useState(() => new URLSearchParams(location.search));
   const [id, setId] = useState(() =>
     location.pathname === '/giftcard/return' ? (remembered()?.id ?? '') : query.get('orderId'),
@@ -349,7 +351,7 @@ export function GiftStorefront() {
         await request('/orders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-          body: JSON.stringify({ orderId, order: input.data }),
+          body: JSON.stringify({ orderId, order: input.data, campaign }),
         }),
       );
       if (

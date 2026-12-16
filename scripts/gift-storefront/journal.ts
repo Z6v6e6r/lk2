@@ -183,8 +183,8 @@ export function storefront(
     const order = randomUUID();
     const inserted = await tx(async (db) => {
       const result = await db.query(
-        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input)
-        values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input${sale.campaign ? ',utm_campaign' : ''})
+        values($1,$2,$3,$4,$5,$6,$7${sale.campaign ? ',$8' : ''}) on conflict do nothing`,
         [
           tenant,
           sale.id,
@@ -193,6 +193,7 @@ export function storefront(
           order,
           sale.amount,
           seal(binding(sale, order), Buffer.from(JSON.stringify(sale.order))),
+          ...(sale.campaign ? [sale.campaign] : []),
         ],
       );
       if (result.rowCount === 1) return true;

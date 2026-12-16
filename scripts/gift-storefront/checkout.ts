@@ -13,6 +13,7 @@ export interface Sale {
   operation: string;
   amount: number;
   order: StorefrontOrder;
+  campaign?: string;
 }
 export interface Shop {
   catalog: StorefrontCatalog;
