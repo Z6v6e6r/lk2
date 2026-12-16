@@ -126,7 +126,8 @@ export function storefront(
   const allowed = () => rt.enabled() && canRegister(c.route);
   const control = c.route.bankFiscalization === 'DISABLED' ? null : c.route;
   const small = catalog.denominations.find((d) => d.amountMinor === controlDenomination);
-  if (small && !control) throw Error('CONTROL_ONLY');
+  const publicHundred = Boolean(small && !control && c.route.merchant === 'ffc');
+  if (small && !control && !publicHundred) throw Error('INVALID_DENOMINATION');
   function seal(aad: string, data: Buffer) {
     const iv = randomBytes(12);
     const enc = createCipheriv('aes-256-gcm', key, iv);
@@ -191,13 +192,11 @@ export function storefront(
   }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
+    const preset = catalog.denominations.find((d) => d.id === sale.order.denominationId);
     if (
-      sale.amount < 500000 &&
-      (!control ||
-        !small ||
-        sale.amount !== controlDenomination ||
-        sale.order.denominationId !== small.id ||
-        sale.order.customAmountMinor !== undefined)
+      (sale.order.customAmountMinor ?? preset?.amountMinor) !== sale.amount ||
+      (sale.amount < 500000 &&
+        (!small || preset !== small || sale.order.customAmountMinor !== undefined))
     )
       throw Error('INVALID_DENOMINATION');
     const order = randomUUID();
@@ -239,6 +238,7 @@ export function storefront(
         tenantId: tenant,
         orderId: order,
         amountMinor: sale.amount,
+        ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
         currency: 'RUB',
         email: sale.order.buyerEmail,
       });
@@ -389,9 +389,18 @@ export function storefront(
       JSON.stringify(sale.order.documents) !== JSON.stringify(catalog.documents)
     )
       return;
+    if (
+      sale.amount < 500000 &&
+      (!small ||
+        sale.amount !== small.amountMinor ||
+        sale.order.denominationId !== small.id ||
+        sale.order.customAmountMinor !== undefined)
+    )
+      return;
     await rt.start({
       tenantId: tenant,
       orderId: orphan.order_id,
+      ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
       amountMinor: sale.amount,
       currency: 'RUB',
       email: sale.order.buyerEmail,
@@ -468,5 +477,5 @@ export function storefront(
     );
     return result;
   }
-  return { catalog, allowed, start, status, download, deliver, recover };
+  return { catalog, publicHundred, allowed, start, status, download, deliver, recover };
 }

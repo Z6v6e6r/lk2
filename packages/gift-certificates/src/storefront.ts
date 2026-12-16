@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
 const amount = z.number().int().min(500000).max(100000000);
 
-// A private catalogue may add this fixed denomination. Custom amounts retain their floor.
+// The catalogue may add one fixed 100 RUB denomination. Custom amounts retain their floor.
 export const controlDenomination = 10000;
 const saleAmount = z.union([amount, z.literal(controlDenomination)]);
 

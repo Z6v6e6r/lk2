@@ -261,7 +261,7 @@ it('requires a fresh path-specific owner grant even on the private socket', asyn
   }
 });
 
-it('allows exactly one additional private preset without changing custom input or accepting bad prices', async () => {
+it('allows exactly one additional explicitly enabled preset without changing custom input or accepting bad prices', async () => {
   const extra = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
   const controlled = storefrontCatalog.parse({
     ...catalog,
@@ -301,7 +301,7 @@ it('allows exactly one additional private preset without changing custom input o
 });
 
 const host = process.env.GIFT04_TEST_SOCKET;
-it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
+it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
   'Postgres: protected preview and PDF precede fiscal and SMTP completion (%s)',
   async (scenario) => {
     if (!host || !/^\/tmp\/gift04\.[a-zA-Z0-9]{8}$/.test(host)) throw Error('test socket');
@@ -322,6 +322,15 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
         'grants',
       ])
         await owner.query(readFileSync(new URL(file + '.sql', import.meta.url), 'utf8'));
+      if (scenario === 'hundred') {
+        const migration = readFileSync(new URL('control-100.sql', import.meta.url), 'utf8');
+        await owner.query(
+          migration.replace(
+            "current_database() <> 'gift04'",
+            "current_database() <> '" + database + "'",
+          ),
+        );
+      }
       const inn = '0'.repeat(12);
       const config = configSchema.parse({
         tenantId: randomUUID(),
@@ -347,7 +356,12 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
           validUntil: '2099-01-01T00:00:00Z',
         },
       });
-      const amount = order.customAmountMinor,
+      const hundred = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
+      const activeCatalog =
+        scenario === 'hundred'
+          ? { ...catalog, denominations: [hundred, ...catalog.denominations] }
+          : catalog;
+      const amount = scenario === 'hundred' ? 10000 : order.customAmountMinor,
         bankId = randomUUID();
       let number = '';
       const fiscal = vi.fn(() => Promise.reject(Error('offline')));
@@ -393,7 +407,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
       const render = vi.fn(
         await makeRenderer(
           {
-            catalog,
+            catalog: activeCatalog,
             artwork,
             checkoutKey: checkoutKey.toString('hex'),
             validityDays: 365,
@@ -419,7 +433,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
         config,
         pool,
         start: worker.start,
-        catalog,
+        catalog: activeCatalog,
         artwork,
         checkoutKey,
         render,
@@ -433,6 +447,9 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
         operation: randomUUID(),
         order: storefrontOrder.parse({
           ...order,
+          ...(scenario === 'hundred'
+            ? { customAmountMinor: undefined, denominationId: hundred.id }
+            : {}),
           sendToRecipient: scenario === 'legacy' ? undefined : true,
           recipientEmail:
             scenario === 'same' ? order.buyerEmail.toUpperCase() : order.recipientEmail,
@@ -441,6 +458,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
       expect(await shop.deliver()).toBe('IDLE');
       expect(await worker.tick()).toBe('CERTIFICATE_ISSUED');
       expect(fiscal).not.toHaveBeenCalled();
+      if (scenario === 'hundred') expect(await worker.tick()).toBe('KKT_UNAVAILABLE');
       expect(await shop.status(id, buyer, true)).toMatchObject({ status: 'PAID' });
       const outcome = scenario === 'partial' ? 'UNKNOWN' : 'SENT';
       expect((await Promise.all([shop.deliver(), shop.deliver()])).sort()).toEqual([
@@ -448,7 +466,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial'])(
         outcome,
       ]);
       expect(render).toHaveBeenCalledTimes(1);
-      const both = scenario === 'both' || scenario === 'partial';
+      const both = scenario === 'both' || scenario === 'partial' || scenario === 'hundred';
       expect(mail.mock.calls.map((c) => c[1])).toEqual(
         both ? [order.buyerEmail, order.recipientEmail] : [order.buyerEmail],
       );

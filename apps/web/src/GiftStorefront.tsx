@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  controlDenomination,
   normalizeSenderPhone,
   previewMediaType,
   storefrontCatalog,
@@ -366,12 +365,7 @@ export function GiftStorefront() {
           return;
         }
         selectDesign(design.id);
-        selectPreset(
-          (
-            data.denominations.find((d) => d.amountMinor === controlDenomination) ??
-            data.denominations.find((d) => d.amountMinor === 500000)!
-          ).id,
-        );
+        selectPreset(data.denominations.find((d) => d.amountMinor === 500000)!.id);
         setCatalog(data);
       })
       .catch(() => {

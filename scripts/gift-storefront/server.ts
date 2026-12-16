@@ -36,7 +36,11 @@ function verified({ key, ownerSha }: Gate, req: FastifyRequest) {
   );
 }
 export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
-  if (!gatewayKey && rt.catalog.denominations.some((d) => d.amountMinor === controlDenomination))
+  if (
+    !gatewayKey &&
+    !rt.publicHundred &&
+    rt.catalog.denominations.some((d) => d.amountMinor === controlDenomination)
+  )
     throw Error('OWNER_GATE_REQUIRED');
   // Unix socket only. The edge must overwrite X-Real-IP with the client IP.
   const app = fastify({

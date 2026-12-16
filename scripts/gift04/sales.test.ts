@@ -516,6 +516,9 @@ it('permits only the exact additional control denomination and prices the receip
     () => Promise.resolve(null),
     secret,
   );
+  await expect(
+    ordinary.start({ ...command, amountMinor: 10000, fixedHundred: true }),
+  ).rejects.toThrow('INVALID_DENOMINATION');
   await expect(ordinary.start({ ...command, amountMinor: 10000 })).rejects.toMatchObject({
     name: 'ZodError',
   });

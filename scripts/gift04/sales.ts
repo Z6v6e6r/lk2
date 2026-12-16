@@ -22,7 +22,7 @@ import { acceptedAlfaForm } from './form.js';
 import {
   accepted,
   amount,
-  ownerAmount,
+  saleAmount,
   type Bank,
   compareDocument,
   id,
@@ -55,7 +55,8 @@ export const configSchema = z
 const command = z.strictObject({
   tenantId: uuid,
   orderId: uuid,
-  amountMinor: ownerAmount,
+  amountMinor: saleAmount,
+  fixedHundred: z.literal(true).optional(),
   currency: z.literal('RUB'),
   email: z.string().email().max(254),
 });
@@ -134,7 +135,10 @@ export function sales(
   }
   async function start(raw: unknown) {
     const v = command.parse(raw);
-    if (c.route.bankFiscalization === 'DISABLED') amount.parse(v.amountMinor);
+    // The public exception is one server-priced preset on the ffc terminal.
+    if (v.fixedHundred && (v.amountMinor !== 10000 || c.route.merchant !== 'ffc'))
+      throw Error('INVALID_DENOMINATION');
+    if (c.route.bankFiscalization === 'DISABLED' && !v.fixedHundred) amount.parse(v.amountMinor);
     if (v.tenantId !== tenant || !canRegister(c.route)) throw Error('ROUTE_CLOSED');
     const order = v.orderId;
     const first = await tx(async (db) => {
@@ -338,7 +342,7 @@ export function sales(
           order,
           { email: open(order + 'email', row.sealed_email), inn: c.inn },
           row.amount_minor,
-          c.route.bankFiscalization === 'OWNER_ACCEPTED_UNVERIFIED',
+          c.route.merchant === 'ffc',
         );
       } catch {
         return wait('BASKET_INVALID');
