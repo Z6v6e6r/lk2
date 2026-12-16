@@ -64,6 +64,7 @@ it('rejects a second fiscal route, pilot amount and mismatched bank identities',
     { amount: 1000 },
     { currency: 840 },
     { chargeback: true },
+    { refunds: [{ actionCode: '000', amount: amountMinor }] },
     { orderStatus: 6 },
   ]) {
     expect(
@@ -79,6 +80,79 @@ it('rejects a second fiscal route, pilot amount and mismatched bank identities',
         amountMinor,
       ),
     ).toBeNull();
+  }
+});
+
+it('recognizes full net and gross Alfa refunds and rejects incomplete or conflicting evidence', () => {
+  const prior = {
+    order_id: orderId,
+    attempt_id: orderId,
+    bank_id: bankId,
+    state: 'WAITING_FOR_RECEIPT',
+    refunded_minor: 0,
+  };
+  const info = {
+    paymentState: 'REFUNDED',
+    approvedAmount: amountMinor,
+    totalAmount: amountMinor,
+    depositedAmount: 0,
+    refundedAmount: amountMinor,
+  };
+  const full = {
+    ...bankState,
+    orderStatus: 4,
+    paymentAmountInfo: info,
+    refunds: [{ amount: amountMinor, actionCode: '000' }],
+  };
+  const expected = { state: 'REFUND_OBSERVED', bank: bankId, refund: amountMinor };
+  expect(observation(prior, full, amountMinor)).toEqual(expected);
+  expect(
+    observation(
+      prior,
+      { ...full, paymentAmountInfo: { ...info, depositedAmount: amountMinor } },
+      amountMinor,
+    ),
+  ).toEqual(expected);
+  expect(
+    observation(
+      prior,
+      {
+        ...full,
+        refunds: [{ amount: amountMinor, actionCode: '001' }],
+        paymentAmountInfo: { ...info, depositedAmount: amountMinor },
+      },
+      amountMinor,
+    ),
+  ).toBeNull();
+  expect(
+    observation(
+      prior,
+      { ...full, refunds: undefined, paymentAmountInfo: { ...info, depositedAmount: amountMinor } },
+      amountMinor,
+    ),
+  ).toEqual(expected);
+  for (const delta of [
+    { approvedAmount: 0 },
+    { totalAmount: undefined },
+    { refundedAmount: amountMinor - 1 },
+    { depositedAmount: 1 },
+    { paymentState: 'DEPOSITED' },
+  ]) {
+    expect(
+      observation(prior, { ...full, paymentAmountInfo: { ...info, ...delta } }, amountMinor),
+    ).toBeNull();
+  }
+  for (const delta of [
+    { orderId: randomUUID() },
+    { orderStatus: 2 },
+    { actionCode: 1 },
+    { refunds: undefined },
+    { refunds: [] },
+    { refunds: [{ amount: amountMinor, actionCode: 1 }] },
+    { refunds: [{ amount: amountMinor - 1, actionCode: 0 }] },
+    { refunds: [...full.refunds, ...full.refunds] },
+  ]) {
+    expect(observation(prior, { ...full, ...delta }, amountMinor)).toBeNull();
   }
 });
 
@@ -136,9 +210,12 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
               return {
                 ...bankState,
                 orderStatus: 4,
+                refunds: [{ actionCode: '000', amount: amountMinor }],
                 paymentAmountInfo: {
                   paymentState: 'REFUNDED',
-                  depositedAmount: amountMinor,
+                  approvedAmount: amountMinor,
+                  totalAmount: amountMinor,
+                  depositedAmount: scenario === 'callback' ? 0 : amountMinor,
                   refundedAmount: amountMinor,
                 },
               };

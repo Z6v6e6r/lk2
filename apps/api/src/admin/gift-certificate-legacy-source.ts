@@ -195,15 +195,15 @@ export function createLegacyGiftCertificateSource(options: {
       .parse(await json(response, 128_000)).result;
   }
 
-  async function registry() {
-    const response = await request(sheetUrl, {
+  async function registry(url = sheetUrl, expected = sheetTabs.length) {
+    const response = await request(url, {
       headers: { Authorization: `Bearer ${await googleToken()}` },
       redirect: 'error',
       signal: AbortSignal.timeout(4000),
     });
     if (response.status === 401) token = undefined;
     const ranges = sheetResponse.parse(await json(response, 3_000_000)).valueRanges;
-    if (ranges.length !== sheetTabs.length) throw new Error('LEGACY_GIFT_REGISTRY_INCOMPLETE');
+    if (ranges.length !== expected) throw new Error('LEGACY_GIFT_REGISTRY_INCOMPLETE');
 
     return ranges;
   }
@@ -272,13 +272,42 @@ export function createLegacyGiftCertificateSource(options: {
   return {
     // Includes unassigned stock. The legacy producer must reserve the entire new namespace.
     async shortNamespaceFree(tenant: string) {
-      return guarded(
-        tenant,
-        async () =>
-          !(await registry()).some(({ values }) =>
-            values?.some(([, code]) => /^PHUL02-[A-Z0-9]{6}$/i.test(String(code).trim())),
-          ),
-      );
+      return guarded(tenant, async () => {
+        const metadata = new URL(sheetUrl);
+        metadata.pathname = metadata.pathname.replace('/values:batchGet', '');
+        metadata.search = '?fields=sheets(properties(title))';
+        const response = await request(metadata, {
+          headers: { Authorization: `Bearer ${await googleToken()}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(3000),
+        });
+        if (response.status === 401) token = undefined;
+        const titles = z
+          .object({
+            sheets: z
+              .array(z.object({ properties: z.object({ title: z.string().min(1) }) }))
+              .max(64),
+          })
+          .parse(await json(response, 64000))
+          .sheets.map((s) => s.properties.title);
+        if (!sheetTabs.every((t) => titles.includes(t)) || new Set(titles).size !== titles.length)
+          throw new Error('LEGACY_GIFT_REGISTRY_INCOMPLETE');
+        // Scan only the code column, including unused stock and non-monetary tabs.
+        const stock = new URL(sheetUrl);
+        stock.searchParams.delete('ranges');
+        for (const t of titles)
+          stock.searchParams.append('ranges', `'${t.replaceAll("'", "''")}'!B1:B`);
+        const ranges = await registry(stock, titles.length);
+        return ranges.every(({ values = [] }, i) => {
+          const numbers = values.map(([value]) => String(value ?? '').trim()).filter(Boolean);
+          if (
+            sheetTabs.includes(titles[i] ?? '') &&
+            !numbers.some((n) => /^[a-z0-9][a-z0-9*_.!@#$%^&()-]{4,39}$/i.test(n))
+          )
+            return false;
+          return !numbers.some((number) => /^PHUL02-[A-Z0-9]{6}$/i.test(number));
+        });
+      });
     },
     async verify(tenant: string, query: VerificationQuery) {
       return guarded(tenant, async () => {

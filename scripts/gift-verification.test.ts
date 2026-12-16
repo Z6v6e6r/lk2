@@ -105,7 +105,8 @@ it('rejects partial, forged and ambiguous queries; fails closed when any require
       tenant,
       pool: { query: vi.fn() },
       legacy: {
-        verify: () => Promise.resolve(null),
+        verify: (_, input) =>
+          Promise.resolve('code' in input && input.code === 'OLD-!@#$%^&()*' ? [] : null),
         shortNamespaceFree: () => Promise.resolve(true),
       },
       sales,
@@ -133,6 +134,9 @@ it('rejects partial, forged and ambiguous queries; fails closed when any require
     expect(sales).toHaveBeenCalledWith(tenant, { code: 'PHUL02-ABC123' });
     await check({ phone }, 503);
     await check({ code: 'OLD-123' }, 503);
+    await check({ code: 'old-!@#$%^&()*' }, 200);
+    await check({ code: 'OLD-?id=1' }, 400);
+    await check({ code: 'PhuL02-ABC!23' }, 503);
   } finally {
     server.close();
   }
@@ -155,4 +159,25 @@ it('refuses short codes if historical stock is ambiguous or unavailable', async 
     );
   }
   expect(sales).not.toHaveBeenCalled();
+});
+
+it('rechecks stock before trusting a previously free prefix after a minute', async () => {
+  vi.useFakeTimers();
+  try {
+    const free = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const lookup = verifier({
+      tenant,
+      pool: { query: vi.fn() },
+      sales: () => Promise.resolve([]),
+      legacy: { verify: () => Promise.resolve([]), shortNamespaceFree: free },
+    });
+    const input = { code: 'PHUL02-ABC123' };
+    await Promise.all([lookup(actor, input), lookup(actor, input)]);
+    await lookup(actor, input);
+    expect(free).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60000);
+    await expect(lookup(actor, input)).rejects.toThrow('CODE_NAMESPACE_UNVERIFIED');
+  } finally {
+    vi.useRealTimers();
+  }
 });

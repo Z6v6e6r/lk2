@@ -97,7 +97,17 @@ export const processing = z
     transactionAttributes: emptyMetadata,
   })
   .strict();
+const refundOperations = z
+  .array(
+    z.object({
+      actionCode: z.union([zero, z.literal('000')]),
+      amount: minor.refine((value) => value > 0),
+    }),
+  )
+  .min(1)
+  .max(128);
 const status = z.object({
+  refunds: z.unknown().optional(),
   errorCode: zero,
   orderId: uuid.optional(),
   attributes: z
@@ -148,6 +158,12 @@ export function observation(row: Row, raw: unknown, amountMinor: number) {
     return null;
   const details = s.paymentAmountInfo;
   if (details?.totalAmount !== undefined && details.totalAmount !== amountMinor) return null;
+  if (
+    details?.refundedAmount === 0 &&
+    s.refunds !== undefined &&
+    (!Array.isArray(s.refunds) || s.refunds.length !== 0)
+  )
+    return null;
   if (s.orderStatus === 0) {
     if (
       !['UNKNOWN', 'REGISTERING', 'REGISTERED'].includes(row.state) ||
@@ -163,11 +179,28 @@ export function observation(row: Row, raw: unknown, amountMinor: number) {
     return { state: 'REGISTERED', bank, refund: 0 };
   }
   if (details && details.refundedAmount > 0) {
+    // Alfa can report a zero remaining deposit after a single full refund.
+    // Require the matching successful operation in addition to the totals.
+    const operations = refundOperations.safeParse(s.refunds);
+    if (
+      s.refunds !== undefined &&
+      (!operations.success ||
+        operations.data.reduce((sum, operation) => sum + operation.amount, 0) !==
+          details.refundedAmount)
+    )
+      return null;
+    const confirmedNetRefund =
+      details.depositedAmount === 0 &&
+      details.refundedAmount === amountMinor &&
+      details.approvedAmount === amountMinor &&
+      details.totalAmount === amountMinor &&
+      operations.success &&
+      operations.data.length === 1;
     if (
       s.orderStatus === 4 &&
       (s.actionCode === 0 || s.actionCode === '0') &&
       details.paymentState === 'REFUNDED' &&
-      details.depositedAmount === amountMinor &&
+      (details.depositedAmount === amountMinor || confirmedNetRefund) &&
       details.refundedAmount <= amountMinor &&
       details.refundedAmount >= row.refunded_minor
     )
