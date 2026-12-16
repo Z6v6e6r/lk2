@@ -1,0 +1,15 @@
+[Unit]
+Description=Private CUP manual gift operations
+BindsTo=padlhub-gift-preview-cup-admin.service
+PartOf=padlhub-gift-preview-cup-admin.service
+After=padlhub-gift-preview-cup-admin.service
+
+[Socket]
+ListenStream=/run/padlhub-gift-operator.sock
+SocketUser=padlhub-gift-cup-bridge
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=padlhub-gift-preview-cup-admin.service
