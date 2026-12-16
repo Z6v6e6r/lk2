@@ -4184,7 +4184,7 @@ describe('PadlHub web authentication', () => {
     expect(screen.getByRole('heading', { name: 'Войти в личный кабинет' })).toBeVisible();
   });
 
-  it('keeps iPhone browsers on regular OAuth and does not offer SMS login', async () => {
+  it('offers SMS alongside Yandex on iPhone and requires both consents before sending a code', async () => {
     vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.5 Mobile/23F77 Safari/604.1',
     );
@@ -4192,15 +4192,30 @@ describe('PadlHub web authentication', () => {
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
     expect(await screen.findByRole('heading', { name: 'Войти в личный кабинет' })).toBeVisible();
-    expect(screen.getByRole('note')).toHaveTextContent('На iPhone откройте сайт в Safari');
-    expect(
-      screen.queryByRole('button', { name: 'Войти по номеру телефона' }),
-    ).not.toBeInTheDocument();
-    expect(gateway.startVivaOAuth).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    expect(screen.getByRole('note')).toHaveTextContent('Для входа через Яндекс');
     expect(screen.getByRole('button', { name: 'Yandex' })).toHaveAttribute(
       'aria-describedby',
       'ios-oauth-guidance',
     );
+
+    await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
+    await user.click(screen.getByRole('button', { name: 'Войти по СМС' }));
+    const phone = screen.getByRole('textbox', { name: 'Номер телефона' });
+    expect(phone).toHaveFocus();
+    expect(gateway.requestCode).not.toHaveBeenCalled();
+    await user.clear(phone);
+    await user.type(phone, '+7 999 000-00-01');
+    await user.click(screen.getByRole('button', { name: 'Получить код' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Подтвердите публичную оферту');
+    expect(gateway.requestCode).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
+    await user.click(screen.getByRole('button', { name: 'Получить код' }));
+    expect(gateway.requestCode).toHaveBeenCalledTimes(1);
+    expect(gateway.requestCode).toHaveBeenCalledWith('+79990000001');
+    expect(await screen.findByRole('textbox', { name: 'Код из СМС' })).toHaveFocus();
+    expect(gateway.startVivaOAuth).not.toHaveBeenCalled();
   });
 
   it('requires both legal acceptances before beginning Viva OAuth', async () => {
