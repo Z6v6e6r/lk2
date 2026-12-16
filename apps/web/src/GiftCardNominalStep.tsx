@@ -102,7 +102,8 @@ function formatRubles(amountMinor: number): string {
   return new Intl.NumberFormat('ru-RU', {
     style: 'currency',
     currency: 'RUB',
-    maximumFractionDigits: 0,
+    minimumFractionDigits: amountMinor % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
   }).format(amountMinor / 100);
 }
 

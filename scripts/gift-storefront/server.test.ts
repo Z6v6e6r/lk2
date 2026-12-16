@@ -66,7 +66,8 @@ it('validates minor units and does not round invalid text', () => {
   expect(
     storefrontCatalog.safeParse({ ...catalog, denominations: catalog.denominations.slice(1) })
       .success,
-  ).toBe(false);
+  ).toBe(true);
+  expect(storefrontCatalog.safeParse({ ...catalog, denominations: [] }).success).toBe(false);
   for (const change of [
     { senderPhone: '+7000' },
     { senderName: ' ' },

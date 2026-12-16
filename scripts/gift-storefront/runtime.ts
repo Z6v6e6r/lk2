@@ -1,6 +1,6 @@
 import { compatibleRoutes, previousRoute, bankReturn, fiscalRoute } from '../gift04/route.js';
 import { createHash, createHmac } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Pool } from 'pg';
@@ -13,6 +13,7 @@ import { storefront, type Integration } from './journal.js';
 import { storefrontServer } from './server.js';
 import { hash } from './checkout.js';
 
+import { directory, publications, imageBytes, activeSale } from './catalog.js';
 const root = '/run/credentials/padlhub-gift06.service';
 function credential(name: string): unknown {
   return JSON.parse(readFileSync(root + '/' + name, 'utf8')) as unknown;
@@ -201,17 +202,51 @@ export async function runStorefront() {
       cfg.activationDeadlineDays,
     ]),
   );
+  const auto = process.env.GIFT_CATALOG_MODE === 'approved';
+  if (auto && config.route.bankFiscalization !== 'DISABLED') throw Error('PROFILE_MISMATCH');
+  const feed = publications(directory, cfg.catalog.documents);
+  const published = () =>
+    activeSale(feed.current()?.catalog, cfg.catalog, process.env.GIFT_CATALOG_FIXED === 'profile');
   const shop = storefront({
+    ...(auto
+      ? {
+          published,
+          historical: (id: string) => (id === cfg.catalog.id ? cfg : feed.historical(id)),
+        }
+      : {}),
     config,
     pool,
     start: (command) => registerOrder(command, Buffer.from(orderKey, 'hex')),
     catalog: cfg.catalog,
     artwork: cfg.artwork,
     checkoutKey: Buffer.from(cfg.checkoutKey, 'hex'),
-    render,
+    render: auto
+      ? async (sale, certificate, code) => {
+          if (sale.order.catalogId === cfg.catalog.id) return render(sale, certificate, code);
+          const view = feed.historical(sale.order.catalogId);
+          const artwork = view.artwork.filter((a) => a.id === sale.order.designId);
+          const designs = view.catalog.designs.filter((d) => d.id === sale.order.designId);
+          const pinned = await makeRenderer(
+            {
+              ...view,
+              artwork,
+              catalog: { ...view.catalog, designs },
+              checkoutKey: cfg.checkoutKey,
+            },
+            (id) => imageBytes(directory, view.catalog.id, id, artwork[0]!.sha),
+          );
+          return pinned(sale, certificate, code);
+        }
+      : render,
     enabled: () => {
       try {
-        return readFileSync('/run/padlhub-gift06-control/open', 'utf8').trim() === digest;
+        if (auto && !statSync('/run/padlhub-gift04/orders.sock').isSocket()) return false;
+        return (
+          readFileSync(
+            auto ? '/etc/padlhub-gift06/catalog.open' : '/run/padlhub-gift06-control/open',
+            'utf8',
+          ).trim() === digest
+        );
       } catch {
         return false;
       }
@@ -244,6 +279,10 @@ export async function runStorefront() {
       }
     },
   });
+  if (auto) {
+    shop.published = published;
+    shop.artwork = feed.artwork;
+  }
   const route = config.route;
   const gate =
     route.bankFiscalization === 'DISABLED' ? undefined : readFileSync(root + '/gateway-key');

@@ -73,13 +73,14 @@ const uuid = z.uuid();
 export const storefrontCatalog = z
   .strictObject({
     id: uuid,
+    title: z.string().trim().min(1).max(160).optional(),
     documents: storefrontDocuments,
     designs: z
       .array(
         z.strictObject({
           id: uuid,
           key: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
-          title: version,
+          title: z.string().trim().min(1).max(120),
           alt: z.string().min(1).max(180),
           imageUrl: z
             .string()
@@ -92,17 +93,17 @@ export const storefrontCatalog = z
       .max(20),
     denominations: z
       .array(z.strictObject({ id: uuid, amountMinor: saleAmount, currency: z.literal('RUB') }))
-      .min(6)
-      .max(7),
+      .min(1)
+      .max(21),
   })
   .refine(
     (v) =>
-      storefrontAmounts.every((n) => v.denominations.some((d) => d.amountMinor === n)) &&
-      new Set(v.denominations.map((d) => d.id)).size === v.denominations.length &&
-      (v.denominations.length === 6 ||
-        v.denominations.some((d) => d.amountMinor === controlDenomination)) &&
       new Set(v.designs.map((d) => d.id)).size === v.designs.length &&
-      new Set(v.designs.map((d) => d.key)).size === v.designs.length,
+      new Set(v.designs.map((d) => d.key)).size === v.designs.length &&
+      new Set(v.denominations.map((d) => d.id)).size === v.denominations.length &&
+      new Set(v.denominations.map((d) => d.amountMinor)).size === v.denominations.length &&
+      v.denominations.some((d) => d.amountMinor !== controlDenomination) &&
+      v.denominations.filter((d) => d.amountMinor !== controlDenomination).length <= 20,
   );
 export type StorefrontCatalog = z.infer<typeof storefrontCatalog>;
 

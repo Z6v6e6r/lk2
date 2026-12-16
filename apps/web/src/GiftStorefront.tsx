@@ -365,7 +365,9 @@ export function GiftStorefront() {
           return;
         }
         selectDesign(design.id);
-        selectPreset(data.denominations.find((d) => d.amountMinor === 500000)!.id);
+        selectPreset(
+          (data.denominations.find((d) => d.amountMinor === 500000) ?? data.denominations[0]!).id,
+        );
         setCatalog(data);
       })
       .catch(() => {
@@ -474,7 +476,7 @@ export function GiftStorefront() {
   }
   return (
     <main className="gift-sale-shell" data-popup="true">
-      <GiftCheckoutDialog>
+      <GiftCheckoutDialog title={catalog.title}>
         <form
           onInput={(e) => {
             if (e.target instanceof HTMLInputElement) e.target.setCustomValidity('');
@@ -487,18 +489,6 @@ export function GiftStorefront() {
           <div className="gift-sale-popup-scroll" inert={busy}>
             <section className="gift-sale-popup-preview" aria-label="Выбранный дизайн">
               <GiftCard key={design.id} design={design} amount={amount} />
-              {!query.has('design') && catalog.designs.length > 1 && (
-                <label className="gift-sale-popup-design">
-                  Дизайн сертификата
-                  <select value={designId} onChange={(e) => selectDesign(e.currentTarget.value)}>
-                    {catalog.designs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
             </section>
             <GiftPopupNominalStep
               denominations={catalog.denominations}
@@ -584,7 +574,7 @@ export function GiftStorefront() {
                 <a href={docs.offerUrl} target="_blank" rel="noreferrer">
                   публичную оферту
                 </a>{' '}
-                продавца {docs.seller}
+                продавца {docs.seller.replace(/\s*\(приём оплаты — [^()]+\)$/u, '')}
               </span>
             </label>
             <label className="gift-sale-terms">

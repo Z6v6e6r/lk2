@@ -52,3 +52,48 @@ it('does not expose the code or download while preparing the certificate', async
   expect(await screen.findByText('Готовим сертификат')).toBeInTheDocument();
   expect(screen.queryByText(/скачать|чек|PhuL02/i)).toBeNull();
 });
+
+it.each([
+  ['', 'winter'],
+  ['?design=summer', 'summer'],
+  ['?design=gone', null],
+])('pins the linked gift and never substitutes deleted artwork %s', async (query, expected) => {
+  history.replaceState(null, '', '/giftcard/' + query);
+  const designs = ['winter', 'summer'].map((key) => ({
+    ...design,
+    id: crypto.randomUUID(),
+    key,
+    title: key,
+    alt: key,
+    imageUrl: '/public/api/v1/local-padel/gift-certificate-media/' + crypto.randomUUID(),
+  }));
+  const catalog = {
+    id,
+    title: 'Сертификаты клуба',
+    designs,
+    documents: {
+      seller: 'Клуб (приём оплаты — Организация)',
+      offerUrl: 'https://padlhub.ru/docs',
+      privacyUrl: 'https://padlhub.ru/privacy',
+      offerVersion: 'a',
+      privacyVersion: 'b',
+    },
+    denominations: [{ id: crypto.randomUUID(), amountMinor: 750050, currency: 'RUB' }],
+  };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => catalog }));
+  render(<GiftStorefront />);
+  if (expected) {
+    const d = designs.find((x) => x.key === expected)!;
+    expect(await screen.findByAltText(expected)).toHaveAttribute(
+      'src',
+      '/giftcard/artwork/' + d.id,
+    );
+    expect(document.body).toHaveTextContent('продавца Клуб');
+    expect(document.body).not.toHaveTextContent('приём оплаты');
+    expect(document.body).toHaveTextContent('7 500,50');
+  } else {
+    expect(await screen.findByRole('alert')).toHaveTextContent('Этот дизайн больше недоступен');
+    expect(document.querySelector('form')).toBeNull();
+  }
+  expect(document.querySelector('select')).toBeNull();
+});
