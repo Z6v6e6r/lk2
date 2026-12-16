@@ -280,20 +280,6 @@ function OtherProfile({
   );
 }
 
-function LevelHistory({ data }: { readonly data: CabinetData }): React.JSX.Element {
-  const history = useQuery(data.levelHistory);
-  return (
-    <>
-      <ProfileLevelHistoryPage history={history.value} error={history.error} />
-      {history.error ? (
-        <button type="button" onClick={history.retry}>
-          Повторить загрузку
-        </button>
-      ) : null}
-    </>
-  );
-}
-
 function Profile({
   session,
   data,
@@ -654,7 +640,14 @@ export function IOSCabinet({
         {...(chat ? { conversationId: chat[1]! } : {})}
       />
     );
-  else if (route === '/profile/level-history') content = <LevelHistory data={data} />;
+  else if (route === '/profile/level-history')
+    content = (
+      <ProfileLevelHistoryPage
+        key={auth.context.tenantId + ':' + auth.user.id}
+        userId={auth.user.id}
+        load={data.levelHistory}
+      />
+    );
   else if (path === '/profile' || path === `/profile/${auth.user.id}`)
     content = (
       <Profile

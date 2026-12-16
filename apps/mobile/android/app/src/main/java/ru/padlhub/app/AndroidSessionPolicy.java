@@ -110,6 +110,8 @@ final class AndroidSessionPolicy {
         boolean gameReconcile = "POST".equals(method) && relativePath.matches("/game-operations/" + gameUuid + "/reconcile");
         boolean gameRecovery = "GET".equals(method) && relativePath.matches("/games/" + gameUuid + "/join-operation");
 
+        if (relativePath.equals("/profile/level-history/changes") && uri.getRawQuery() != null
+            && !uri.getRawQuery().matches("cursor=[A-Za-z0-9_-]{40,512}")) throw rejected();
         Operation operation;
         if (cleanPath.equals(authRoot + "/challenges") && "POST".equals(method)) operation = Operation.CHALLENGE;
         else if (cleanPath.matches(java.util.regex.Pattern.quote(authRoot) + "/challenges/[a-fA-F0-9-]{36}/verify") && "POST".equals(method)) {
@@ -182,7 +184,7 @@ final class AndroidSessionPolicy {
     private boolean allowedRead(String path) {
         // Only reviewed PadlHub routes; media and provider handoffs remain separate capabilities.
         if (Arrays.asList("/context", "/routing-plan", "/profile", "/profile/privacy",
-            "/profile/friends", "/profile/friend-requests", "/profile/level-history",
+            "/profile/friends", "/profile/friend-requests", "/profile/level-history", "/profile/level-history/changes",
             "/profile/level", "/profile/onboarding", "/profile/level-assessment", "/profile/booking-preferences",
             "/bookings/upcoming", "/bookings/history", "/recommendations/bookings",
             "/home", "/home/base", "/locations", "/communities/mine", "/conversations",

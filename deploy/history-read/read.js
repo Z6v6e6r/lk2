@@ -105,7 +105,195 @@ function latestScore(game, rows, viewerId, withCard) {
   };
 }
 
-async function read(client, { viewerId, slots, format }) {
+function validLevel(value) {
+  return (
+    Number.isFinite(value) && Math.round(value * 1e5) / 1e5 === value && value >= 1 && value <= 7
+  );
+}
+function category(row) {
+  const type = row.eventType;
+  if (row.change.before === null) return 'INITIAL';
+  if (
+    /CORRECTION|REVERTED|ANNULLED|MANUALLY_CHANGED|RECONCIL|START_RATING_CHANGED/.test(type) ||
+    row.source?.kind === 'ADMIN_MANUAL'
+  )
+    return 'CORRECTION';
+  if (
+    type.startsWith('TOURNAMENT_') ||
+    row.source?.kind === 'TOURNAMENT' ||
+    row.source?.domain?.startsWith('TOURNAMENT')
+  )
+    return 'TOURNAMENT';
+  if (
+    type.startsWith('GAME_RESULT_') ||
+    row.source?.kind === 'GAME' ||
+    row.source?.domain?.startsWith('GAME_RESULT')
+  )
+    return 'GAME';
+  return 'OTHER';
+}
+const pageSize = 10;
+async function readLevels(client, input) {
+  const { viewerId: clientId, after: pos } = input;
+  if (
+    Object.keys(input).sort().join(',') !== 'after,format,viewerId' ||
+    typeof clientId !== 'string' ||
+    !uuid.test(clientId) ||
+    (pos !== null &&
+      (!pos ||
+        typeof pos !== 'object' ||
+        Object.keys(pos).sort().join(',') !== 'at,binding,id' ||
+        typeof pos.at !== 'string' ||
+        new Date(pos.at).toISOString() !== pos.at ||
+        typeof pos.id !== 'string' ||
+        !/^[A-Za-z0-9._:~-]{1,256}$/.test(pos.id) ||
+        typeof pos.binding !== 'string' ||
+        !/^[0-9a-f]{32}$/.test(pos.binding)))
+  )
+    throw Error('request');
+  const session = client.startSession({ snapshot: true });
+  const options = { session, signal: AbortSignal.timeout(5500), maxTimeMS: 2000 };
+  try {
+    const db = client.db('games');
+    const states = await db
+      .collection('player_rating_state')
+      .find(
+        { clientId },
+        { ...options, projection: { _id: 0, clientId: 1, playerKey: 1, ownership: 1 } },
+      )
+      .limit(2)
+      .toArray();
+    const state = states[0];
+    if (!state && !pos) return { items: [], next: null };
+    if (
+      !state ||
+      states.length !== 1 ||
+      state.ownership !== 'CUP_CANONICAL' ||
+      state.clientId !== clientId ||
+      typeof state.playerKey !== 'string' ||
+      !state.playerKey
+    )
+      throw new Error('HISTORY_IDENTITY_UNAVAILABLE');
+    const binding = digest('cup-level-history-v1:' + clientId + ':' + state.playerKey).slice(0, 32);
+    if (pos && binding !== pos.binding) throw Error('binding');
+
+    // The CUP index orders a player's events by time. Only sort a timestamp
+    // bucket on Mongo when it straddles the page boundary.
+    const events = db.collection('rating_events');
+    const filter = {
+      'player.key': state.playerKey,
+      $expr: {
+        $or: [
+          { $ne: ['$change.before', '$change.after'] },
+          { $ne: ['$change.gradeBefore', '$change.gradeAfter'] },
+        ],
+      },
+    };
+    const fields = {
+      ...options,
+      projection: {
+        _id: 0,
+        id: 1,
+        occurredAt: 1,
+        eventType: 1,
+        'player.key': 1,
+        'player.clientId': 1,
+        'change.before': 1,
+        'change.after': 1,
+        'change.gradeAfter': 1,
+        'formula.version': 1,
+        'source.kind': 1,
+        'source.domain': 1,
+      },
+    };
+    const rows = await events
+      .find(
+        {
+          ...filter,
+          ...(pos
+            ? {
+                occurredAt: { $lte: pos.at },
+                $or: [{ occurredAt: { $lt: pos.at } }, { occurredAt: pos.at, id: { $gt: pos.id } }],
+              }
+            : {}),
+        },
+        fields,
+      )
+      .sort({ occurredAt: -1 })
+      .limit(pageSize + 1)
+      .toArray();
+    const boundary = rows[pageSize]?.occurredAt;
+    let page = rows.slice(0, pageSize);
+    if (typeof boundary === 'string' && page.at(-1)?.occurredAt === boundary) {
+      const newer = page.filter((row) => row.occurredAt !== boundary);
+      const tied = await events
+        .find(
+          {
+            ...filter,
+            occurredAt: boundary,
+            ...(pos?.at === boundary ? { id: { $gt: pos.id } } : {}),
+          },
+          fields,
+        )
+        .sort({ id: 1 })
+        .limit(pageSize - newer.length)
+        .toArray();
+      page = [...newer, ...tied];
+      if (page.length !== pageSize) throw new Error('HISTORY_PAGE_INVALID');
+    }
+    page.sort((a, b) =>
+      a.occurredAt === b.occurredAt
+        ? a.id === b.id
+          ? 0
+          : a.id < b.id
+            ? -1
+            : 1
+        : a.occurredAt > b.occurredAt
+          ? -1
+          : 1,
+    );
+    const items = page.map((row) => {
+      const { before, after, gradeAfter } = row.change;
+      if (
+        row.player.key !== state.playerKey ||
+        (row.player.clientId != null && row.player.clientId !== clientId) ||
+        typeof row.id !== 'string' ||
+        !/^[A-Za-z0-9._:~-]{1,256}$/.test(row.id) ||
+        typeof row.occurredAt !== 'string' ||
+        new Date(row.occurredAt).toISOString() !== row.occurredAt ||
+        !validLevel(after) ||
+        (before !== null && !validLevel(before)) ||
+        !['D', 'D+', 'C', 'C+', 'B', 'B+', 'A'].includes(gradeAfter)
+      )
+        throw new Error('HISTORY_EVENT_INVALID');
+      return {
+        changedAt: row.occurredAt,
+        levelLabel: gradeAfter,
+        legacyTournament:
+          (row.source?.domain === 'TOURNAMENT' &&
+            row.formula?.version === 'tournament-rating-v1' &&
+            row.eventType.startsWith('TOURNAMENT_RATING_')) ||
+          (row.eventType === 'RATING_BOOTSTRAPPED_FROM_TOURNAMENT' &&
+            row.source?.domain === 'TOURNAMENT_BOOTSTRAP' &&
+            row.formula?.version == null),
+        levelValue: after,
+        previousValue: before,
+        kind: category(row),
+      };
+    });
+    const last = page.at(-1);
+    return {
+      items,
+      next: rows.length > pageSize && last ? { at: last.occurredAt, id: last.id, binding } : null,
+    };
+  } finally {
+    await session.endSession();
+  }
+}
+
+async function read(client, input) {
+  if (input?.format === 'LEVEL_CHANGES_V1') return readLevels(client, input);
+  const { viewerId, slots, format } = input;
   const withCard = format === 'SCORECARD_V1';
   if (
     typeof viewerId !== 'string' ||

@@ -82,7 +82,7 @@ export interface ArchiveSlot {
   readonly key: string | null;
 }
 
-function request(payload: string): Promise<string> {
+export function requestArchivePage(payload: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = createConnection('/run/ph-history/archive.sock');
     const chunks: Buffer[] = [];
@@ -105,7 +105,7 @@ function request(payload: string): Promise<string> {
 
 export async function readArchivedGames(
   input: { readonly viewerId: string; readonly slots: readonly ArchiveSlot[] },
-  transport = request,
+  transport = requestArchivePage,
 ): Promise<ReadonlyMap<string, ArchivedGame>> {
   const slots = input.slots.map(({ start, end, venue, key }) => ({
     start,

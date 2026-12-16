@@ -14,6 +14,8 @@ describe('iOS cabinet request boundary', () => {
     ['/profile', 'profile'],
     [`/profiles/${viewerId}`, 'playerProfile'],
     ['/profile/privacy', 'privacy'],
+    ['/profile/level-history/changes', 'levelChanges'],
+    ['/profile/level-history/changes?cursor=' + 'a'.repeat(40), 'levelChanges'],
     ['/profile/level-history?limit=100', 'levelHistory'],
     ['/profile/booking-preferences', 'preferences'],
     ['/bookings/upcoming', 'bookings'],
@@ -42,6 +44,9 @@ describe('iOS cabinet request boundary', () => {
   it.each([
     ['/home', 'POST'],
     ['/profile', 'PATCH'],
+    ['/profile/level-history/changes?userId=other', 'GET'],
+    ['/profile/level-history/changes?cursor=abc', 'GET'],
+    ['/profile/level-history/changes', 'POST'],
     ['/profile/level-history?limit=101', 'GET'],
     ['/profile/level-history?limit=100&userId=other', 'GET'],
     ['/profile/level-history?limit=100', 'PUT'],

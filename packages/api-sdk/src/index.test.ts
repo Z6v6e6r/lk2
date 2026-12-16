@@ -69,6 +69,27 @@ function createClient(
 }
 
 describe('PadlHubApiClient authentication boundary', () => {
+  it('requests only the owner level page with an optional cursor', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          items: [],
+          status: 'READY',
+          userId: userContext.userId,
+          nextCursor: null,
+        }),
+      ),
+    );
+    const client = createClient(fetcher);
+    client.setAccessToken(authenticatedSession.accessToken);
+    await client.getProfileLevelChanges();
+    await client.getProfileLevelChanges('a'.repeat(40));
+    const root = 'https://api.padlhub.test/user/api/v1/local-padel/profile/level-history/changes';
+    expect(fetcher.mock.calls.map(([url]) => requestUrl(url))).toEqual([
+      root,
+      root + '?cursor=' + 'a'.repeat(40),
+    ]);
+  });
   it('requests a CUP STAGING proof with the current bearer and without session cookies', async () => {
     const draft = '67a945d8-a42b-4ae2-935a-327c371ec2e4';
     const fetchImplementation = vi.fn<typeof fetch>((input, init) => {

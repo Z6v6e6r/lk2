@@ -9,6 +9,15 @@ public class AndroidProfileSettingsSessionTest {
   static final String ROOT="/user/api/v1/local-padel";
   static final String BODY="{\"expectedVersion\":0,\"contactPolicy\":\"NOBODY\",\"chatPolicy\":\"AUTHORIZED\"}";
   static Map<String,String> headers(){Map<String,String> h=AndroidGameJoinSessionTest.headers();h.put("idempotency-key","profile-settings:privacy:"+String.join("",Collections.nCopies(64,"a")));h.put("content-type","application/json");return h;}
+  @Test public void levelHistoryAllowsOnlyOwnerReadsWithOptionalCursor() throws Exception {
+    AndroidSessionPolicy policy=AndroidGameJoinSessionTest.policy();
+    String path=ROOT+"/profile/level-history/changes";
+    for(String suffix:new String[]{"","?cursor="+String.join("",Collections.nCopies(40,"a"))})
+      assertEquals(path+suffix,policy.request(path+suffix,"GET",AndroidGameJoinSessionTest.headers(),null).path);
+    for(String suffix:new String[]{"?userId=other","?limit=10","?cursor=bad"})
+      AndroidGameJoinSessionTest.rejected(()->policy.request(path+suffix,"GET",AndroidGameJoinSessionTest.headers(),null));
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path,"POST",headers(),BODY));
+  }
   @Test public void exactOwnerPutNeverReplaysHttpFailure() throws Exception {
     for(int status:new int[]{200,401,409,503}) {
       List<Request> sent=new ArrayList<>();

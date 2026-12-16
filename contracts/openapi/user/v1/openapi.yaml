@@ -2572,6 +2572,43 @@ paths:
           $ref: '#/components/responses/CommandConflict'
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/level-history/changes:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileLevelChanges
+      summary: Read the signed-in player's ten latest rating changes, newest first
+      parameters:
+        - name: cursor
+          in: query
+          description: Opaque continuation from the preceding response, scoped to this player.
+          schema:
+            type: string
+            minLength: 40
+            maxLength: 512
+            pattern: '^[A-Za-z0-9_-]+$'
+      responses:
+        '200':
+          description: Up to ten changes. UNLINKED means no confirmed profile binding.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileLevelChanges'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/profile/level-history:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -7718,6 +7755,45 @@ components:
           maxItems: 24
           items:
             $ref: '#/components/schemas/ProfileFriendSummary'
+    ProfileLevelChanges:
+      type: object
+      additionalProperties: false
+      required: [userId, status, items, nextCursor]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [READY, UNLINKED]
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 512
+        items:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [changedAt, levelLabel, levelValue, previousValue, kind]
+            properties:
+              changedAt:
+                type: string
+                format: date-time
+              levelLabel:
+                type: string
+                enum: [D, D+, C, C+, B, B+, A]
+              levelValue:
+                type: number
+                minimum: 1
+                maximum: 7
+              previousValue:
+                type: [number, 'null']
+                minimum: 1
+                maximum: 7
+              kind:
+                type: string
+                enum: [INITIAL, TOURNAMENT, GAME, CORRECTION, OTHER]
     ProfileLevelHistoryPoint:
       type: object
       additionalProperties: false

@@ -20,6 +20,7 @@ const reads: Readonly<Record<string, readonly [string, readonly string[]]>> = {
   '/profile/level-assessment': ['levelAssessment', []],
   '/profile/booking-preferences': ['preferences', []],
   '/profile/privacy': ['privacy', []],
+  '/profile/level-history/changes': ['levelChanges', ['cursor']],
   '/profile/level-history': ['levelHistory', ['limit']],
   '/bookings/upcoming': ['bookings', []],
   '/bookings/history': ['history', ['kind', 'status', 'cursor', 'limit']],
@@ -119,6 +120,7 @@ export function cabinetReadRequest(
       (!/^(0|[1-9][0-9]*)$/.test(entry) || !Number.isSafeInteger(Number(entry)))
     )
       reject();
+    if (resource === 'levelChanges' && !/^[a-zA-Z0-9_-]{40,512}$/.test(entry)) reject();
     if (key === 'cursor' && (entry.length < 16 || entry.length > 512)) reject();
     seen.add(key);
   }

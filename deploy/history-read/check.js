@@ -210,3 +210,19 @@ test('scorecards require four verified players, a public roster and complete ord
     null,
   ]);
 });
+
+test('level requests cannot choose a collection, inject operators or request more rows', async () => {
+  const base = { format: 'LEVEL_CHANGES_V1', viewerId, after: null };
+  const after = { at: '2026-10-11T00:00:00.000Z', id: 'rating_evt:123', binding: 'a'.repeat(32) };
+  for (const mutation of [
+    { viewerId: { $in: [viewerId] } },
+    { collection: 'members' },
+    { limit: 100 },
+    { slots: [] },
+    { after: { ...after, id: { $ne: '' } } },
+    { after: { ...after, at: 'invalid' } },
+    { after: { ...after, binding: 'bad' } },
+  ]) {
+    await assert.rejects(read({}, { ...base, ...mutation }));
+  }
+});

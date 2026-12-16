@@ -235,6 +235,7 @@ import {
 } from './profile/profile-onboarding-routes.js';
 import { registerProfilePrivacyRoutes } from './profile/profile-privacy-routes.js';
 import { registerProfileFriendshipRoutes } from './profile/profile-friendship-routes.js';
+import { registerLevelChanges, type LevelChanges } from './profile/profile-level-changes.js';
 import { registerProfileLevelHistoryRoutes } from './profile/profile-level-history-routes.js';
 import { registerProfileLevelRoutes } from './profile/profile-level-routes.js';
 import { registerCupPlayerLevelProjectionRoutes } from './profile/cup-player-level-projection-routes.js';
@@ -435,6 +436,7 @@ export interface BuildAppOptions {
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
   readonly profileReachabilityRepository?: ProfileReachabilityRepository;
+  readonly levelChanges?: LevelChanges;
   readonly profileLevelHistoryRepository?: ProfileLevelHistoryRepository;
   readonly profileProviderObservationRepository?: ProfileProviderObservationRepository;
   readonly profileSummaryRepository?: Pick<ProfileSummaryRepository, 'get'> &
@@ -2235,6 +2237,11 @@ export async function buildApp(options: BuildAppOptions) {
     authenticatedTenantHandlers: [authenticate, resolveTenant],
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
+  registerLevelChanges(
+    app as unknown as FastifyInstance,
+    [authenticate, resolveTenant],
+    options.levelChanges,
+  );
   registerProfileLevelHistoryRoutes(app as unknown as FastifyInstance, {
     ...(options.profileLevelHistoryRepository
       ? { repository: options.profileLevelHistoryRepository }

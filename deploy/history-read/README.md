@@ -37,3 +37,23 @@ The four verified participants are matched to the published result roster and ea
 key. Only short names, numeric levels, one-way photo association keys and set positions travel over
 the private channel. The API resolves existing local profile photo deliveries and removes association
 keys before responding. Never log the payload. Missing or ambiguous lineups retain the score only.
+
+## Player level pages
+
+The additional `LEVEL_CHANGES_V1` request is limited to one server-resolved viewer UUID and
+a validated continuation position or null. It uses the same restricted SSH command, UID,
+read-only socket mount and existing database connection on 147. Only the fixed find queries on
+`games.player_rating_state` and `games.rating_events` are possible through that request.
+The underlying local credential has broader rights and never leaves 147. The LK2 API verifies
+the viewer mapping before and after the request and encrypts the continuation for the client.
+The client cannot choose a query, tenant, player, collection, operator, page size or projection.
+
+Verify scope and both hosts before enabling. Compare the source DB and active CUP ledger, check
+snapshot and explain evidence for first and later pages. Expect the player/time index and no
+full-history sort. The extra ID sort is limited to one timestamp when it splits the page.
+Run `node --test deploy/history-read/check.js` and the level adapter tests. Preserve exact original
+hashes, file ownership and mode. Install reviewed read.js before entry.py, checking old requests
+at both steps. No proxy, key, permission, port, user, mount or service restart is needed.
+Verify a malformed request is denied, an unknown viewer yields no data and an approved player
+matches the source. Never log inputs or replies. Check latency, socket failures and readiness.
+After API and Web rollback restore entry.py before read.js with the captured original hashes.
