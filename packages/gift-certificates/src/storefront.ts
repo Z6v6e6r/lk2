@@ -1,0 +1,126 @@
+import { z } from 'zod';
+
+export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
+const amount = z.number().int().min(500000).max(100000000);
+
+export function parseGiftAmount(value: string) {
+  const match = /^(\d{1,7})(?:[,.](\d{1,2}))?$/.exec(value.trim());
+  if (!match) return undefined;
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return amount.safeParse(minor).data;
+}
+
+export function normalizeSenderPhone(value: string) {
+  const phone = value.replace(/[ ()-]/g, '');
+  if (/^[78]\d{10}$/.test(phone)) return '+7' + phone.slice(1);
+  return phone;
+}
+
+const documentUrl = z
+  .string()
+  .max(512)
+  .regex(/^https:\/\/padlhub\.ru\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*(?:\.pdf)?\/?$/);
+const version = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine((v) => !/^pending$/i.test(v));
+export const storefrontDocuments = z
+  .strictObject({
+    seller: version,
+    offerUrl: documentUrl,
+    privacyUrl: documentUrl,
+    offerVersion: version,
+    privacyVersion: version,
+  })
+  .refine((v) => v.offerUrl.replace(/\/$/, '') !== v.privacyUrl.replace(/\/$/, ''));
+
+const name = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/\p{L}/u)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v));
+const email = z.string().trim().toLowerCase().email().max(254);
+export const storefrontOrder = z
+  .strictObject({
+    catalogId: z.uuid(),
+    designId: z.uuid(),
+    denominationId: z.uuid().optional(),
+    customAmountMinor: amount.optional(),
+    buyerEmail: email,
+    senderName: name,
+    senderPhone: z.string().regex(/^\+7\d{10}$/),
+    recipientName: name,
+    recipientEmail: email,
+    message: z.string().trim().max(500),
+    documents: storefrontDocuments,
+    publicOfferAccepted: z.literal(true),
+    personalDataPolicyAccepted: z.literal(true),
+  })
+  .refine((v) => (v.denominationId === undefined) !== (v.customAmountMinor === undefined));
+
+export type StorefrontOrder = z.infer<typeof storefrontOrder>;
+
+const uuid = z.uuid();
+export const storefrontCatalog = z
+  .strictObject({
+    id: uuid,
+    documents: storefrontDocuments,
+    designs: z
+      .array(
+        z.strictObject({
+          id: uuid,
+          key: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
+          title: version,
+          alt: z.string().min(1).max(180),
+          imageUrl: z
+            .string()
+            .regex(/^\/public\/api\/v1\/[a-z0-9-]+\/gift-certificate-media\/[0-9a-f-]{36}$/),
+          amountXPercent: z.number().min(0).max(100),
+          amountYPercent: z.number().min(0).max(100),
+        }),
+      )
+      .min(1)
+      .max(20),
+    denominations: z
+      .array(z.strictObject({ id: uuid, amountMinor: amount, currency: z.literal('RUB') }))
+      .length(6),
+  })
+  .refine(
+    (v) =>
+      storefrontAmounts.every((n) => v.denominations.some((d) => d.amountMinor === n)) &&
+      new Set(v.denominations.map((d) => d.id)).size === 6 &&
+      new Set(v.designs.map((d) => d.id)).size === v.designs.length &&
+      new Set(v.designs.map((d) => d.key)).size === v.designs.length,
+  );
+export type StorefrontCatalog = z.infer<typeof storefrontCatalog>;
+
+// Exact destinations used by the ffc terminal. No normalization or extra parameters.
+const alfaForm = z
+  .strictObject({ orderId: uuid, formUrl: z.string().max(1500) })
+  .refine(
+    ({ orderId, formUrl }) =>
+      orderId === orderId.toLowerCase() &&
+      [
+        'https://pay.alfabank.ru/payment/merchants/ffc/pay.html?mdOrder=',
+        'https://pay.alfabank.ru/payment/merchants/ffc/payment_ru.html?mdOrder=',
+        'https://paysecurepayment.com/payment/merchants/ecom2/payment_ru.html?mdOrder=',
+      ].some((prefix) => formUrl === prefix + orderId),
+  );
+
+const base = { id: uuid, amountMinor: amount, currency: z.literal('RUB') };
+export const storefrontStatus = z.discriminatedUnion('status', [
+  z.strictObject({ ...base, status: z.literal('PENDING'), form: alfaForm.nullable() }),
+  z.strictObject({ ...base, status: z.enum(['CANCELLED', 'FAILED', 'HELD']) }),
+  z.strictObject({ ...base, status: z.literal('PAID'), receipt: z.enum(['PENDING', 'VERIFIED']) }),
+  z.strictObject({
+    ...base,
+    status: z.literal('READY'),
+    receipt: z.literal('VERIFIED'),
+    delivery: z.enum(['PENDING', 'SENT', 'FAILED', 'UNKNOWN']),
+  }),
+]);
+export type StorefrontStatus = z.infer<typeof storefrontStatus>;
