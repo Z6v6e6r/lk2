@@ -210,7 +210,10 @@ export function createLegacyGiftCertificateSource(options: {
 
   // Verify exact contact membership again after Bitrix's fuzzy duplicate search.
   async function buyerDeals(phone: string) {
-    async function search(method: 'crm.duplicate.findbycomm' | 'crm.deal.list', payload: object) {
+    async function search(
+      method: 'crm.duplicate.findbycomm' | 'crm.contact.list' | 'crm.deal.list',
+      payload: object,
+    ) {
       const result = await request(new URL(method, bitrixBase), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -219,42 +222,103 @@ export function createLegacyGiftCertificateSource(options: {
         signal: AbortSignal.timeout(3000),
       });
       return z
-        .object({ result: z.unknown(), next: z.never().optional() })
-        .parse(await json(result, 128000)).result;
+        .object({
+          result: z.unknown(),
+          next: z.number().int().positive().optional(),
+          total: z.number().int().nonnegative().optional(),
+        })
+        .parse(await json(result, 128000));
     }
-    const matches = await search('crm.duplicate.findbycomm', {
+    async function list(
+      method: 'crm.contact.list' | 'crm.deal.list',
+      filter: object,
+      select: string[],
+    ) {
+      const rows: unknown[] = [];
+      let expected: number | undefined;
+      for (let page = 0; page < 4; page++) {
+        const data = await search(method, {
+          filter,
+          select,
+          order: { ID: 'ASC' },
+          start: rows.length,
+        });
+        const values = z.array(z.unknown()).max(50).parse(data.result);
+        rows.push(...values);
+        expected ??= data.total;
+        if (data.total !== undefined && data.total !== expected) throw new Error('CRM_CHANGED');
+        if (data.next === undefined) {
+          if (expected !== undefined && expected !== rows.length) throw new Error('CRM_PARTIAL');
+          return rows;
+        }
+        if (!values.length || data.next !== rows.length) throw new Error('CRM_PAGE');
+      }
+      throw new Error('CRM_LIMIT');
+    }
+    const duplicate = await search('crm.duplicate.findbycomm', {
       entity_type: 'CONTACT',
       type: 'PHONE',
       values: [phone],
     });
+    if (duplicate.next !== undefined) throw new Error('CRM_PARTIAL');
+    const matches = duplicate.result;
     if (Array.isArray(matches) && matches.length === 0) return new Map<string, string>();
     const contacts =
-      z.object({ CONTACT: z.array(crmId).max(5).optional() }).parse(matches).CONTACT ?? [];
+      z.object({ CONTACT: z.array(crmId).max(50).optional() }).parse(matches).CONTACT ?? [];
     const orders = new Map<string, string>();
-    await Promise.all(
-      contacts.map(async (id) => {
-        const buyer = contact.parse(await bitrix('crm.contact.get', id));
-        if (buyer.ID !== id || !buyer.PHONE?.some((p) => normalizeGiftPhone(p.VALUE) === phone))
-          return;
-        const deals = await search('crm.deal.list', {
-          filter: { '=CONTACT_ID': id, '@CATEGORY_ID': options.bitrixCategoryIds },
-          select: ['ID', 'CONTACT_ID', 'CATEGORY_ID'],
-        });
-        for (const row of z
-          .array(
-            z.object({
-              ID: crmId,
-              CONTACT_ID: crmId,
-              CATEGORY_ID: z.union([z.string(), z.number()]),
-            }),
-          )
-          .max(50)
-          .parse(deals)) {
-          if (row.CONTACT_ID === id && options.bitrixCategoryIds.includes(String(row.CATEGORY_ID)))
-            orders.set(row.ID, id);
-        }
-      }),
+    if (!contacts.length) return orders;
+    const exact = new Set<string>();
+    const buyer = z.object({ ID: crmId, PHONE: contact.shape.PHONE });
+    // Duplicate search can stop at twenty. Include paginated matches and check
+    // normalized contact membership before querying the certificate funnel.
+    const checkContacts = (rows: unknown[], ids?: string[]) => {
+      const seen = new Set<string>();
+      for (const raw of rows) {
+        const row = buyer.parse(raw);
+        if (seen.has(row.ID) || (ids && !ids.includes(row.ID))) throw new Error('CONTACT_SCOPE');
+        seen.add(row.ID);
+        if (row.PHONE?.some((p) => normalizeGiftPhone(p.VALUE) === phone)) exact.add(row.ID);
+      }
+      if (ids && seen.size !== new Set(ids).size) throw new Error('CRM_PARTIAL');
+    };
+    checkContacts(await list('crm.contact.list', { '@ID': contacts }, ['ID', 'PHONE']), contacts);
+    if (contacts.length >= 20) {
+      checkContacts(await list('crm.contact.list', { PHONE: phone }, ['ID', 'PHONE']));
+    }
+    if (!exact.size) return orders;
+    const rows = await list(
+      'crm.deal.list',
+      { '@CONTACT_ID': [...exact], '@CATEGORY_ID': options.bitrixCategoryIds },
+      ['ID', 'CONTACT_ID', 'CATEGORY_ID', 'STAGE_SEMANTIC_ID', 'CURRENCY_ID', 'OPPORTUNITY'],
     );
+    const dealRef = z.object({
+      ID: crmId,
+      CONTACT_ID: crmId,
+      CATEGORY_ID: z.union([z.string(), z.number()]),
+      STAGE_SEMANTIC_ID: z.string().optional(),
+      CURRENCY_ID: z.string().optional(),
+      OPPORTUNITY: z.string().optional(),
+    });
+    const seenDeals = new Set<string>();
+    for (const value of rows) {
+      const row = dealRef.parse(value);
+      if (
+        !exact.has(row.CONTACT_ID) ||
+        !options.bitrixCategoryIds.includes(String(row.CATEGORY_ID)) ||
+        seenDeals.has(row.ID)
+      )
+        throw new Error('DEAL_SCOPE');
+      seenDeals.add(row.ID);
+      // A pending draft without a monetary value is not a buyer purchase.
+      // Direct sheet matches still require independent verification below.
+      if (
+        row.STAGE_SEMANTIC_ID === 'P' &&
+        row.CURRENCY_ID === 'RUB' &&
+        /^0(?:[.]0+)?$/.test(row.OPPORTUNITY ?? '')
+      )
+        continue;
+      orders.set(row.ID, row.CONTACT_ID);
+    }
     return orders;
   }
 
@@ -327,7 +391,8 @@ export function createLegacyGiftCertificateSource(options: {
             const direct =
               'code' in query ? code === query.code : normalizeGiftPhone(phone) === query.phone;
             if (!direct && !buyers.has(id)) continue;
-            const key = id + '|' + code;
+            // The phone view shows one deal total, never an inferred per-code value.
+            const key = 'phone' in query ? id : id + '|' + code;
             const prev = found.get(key);
             found.set(key, {
               id,
@@ -337,7 +402,7 @@ export function createLegacyGiftCertificateSource(options: {
             if (found.size > maxMatches) throw new Error('AMBIGUOUS');
           }
         }
-        if ([...found.values()].some(({ id }) => !codes.get(id)))
+        if ('code' in query && [...found.values()].some(({ id }) => !codes.get(id)))
           throw new Error('AMBIGUOUS_NOMINAL');
         const fields = options.fields ?? {};
         return Promise.all(
@@ -348,11 +413,12 @@ export function createLegacyGiftCertificateSource(options: {
               purchase.ID !== id ||
               !options.bitrixCategoryIds.includes(purchase.CATEGORY_ID) ||
               amountMinor <= 0 ||
-              (!direct && crmId.safeParse(purchase.CONTACT_ID).data !== buyers.get(id))
+              ((!direct || !codes.get(id)) &&
+                (!buyers.has(id) || crmId.safeParse(purchase.CONTACT_ID).data !== buyers.get(id)))
             )
               throw new Error('MISMATCH');
             const field = (name: keyof typeof fields) =>
-              fields[name] ? purchase[fields[name]] : undefined;
+              codes.get(id) && fields[name] ? purchase[fields[name]] : undefined;
             const issued = z.iso.datetime({ offset: true }).safeParse(field('issuedAt')).data;
             return {
               source: 'BITRIX',
@@ -364,7 +430,11 @@ export function createLegacyGiftCertificateSource(options: {
               activationStatus: flag(field('activated'), 'ACTIVATED', 'NOT_ACTIVATED'),
               refundStatus: flag(field('refunded'), 'REFUNDED', 'NONE'),
               bindingStatus: flag(field('bound'), 'BOUND', 'UNBOUND'),
-              status: marked ? 'LEGACY_MARK_RECORDED' : 'LEGACY_MARK_MISSING',
+              status: !codes.get(id)
+                ? 'UNKNOWN'
+                : marked
+                  ? 'LEGACY_MARK_RECORDED'
+                  : 'LEGACY_MARK_MISSING',
             };
           }),
         );
