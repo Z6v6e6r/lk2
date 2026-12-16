@@ -1,3 +1,4 @@
+import { bankReturn, canRegister, controlScope, type FiscalRoute } from '../gift04/route.js';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -17,7 +18,7 @@ export interface Integration {
     returnUrl: string;
     encryptionKey: string;
     lookupKey: string;
-    route: { merchant: string; validUntil: string };
+    route: FiscalRoute;
   };
   start: (command: unknown) => Promise<string | null>;
   checkoutKey: Buffer;
@@ -95,6 +96,7 @@ export function storefront(
       c.returnUrl,
       hash(c.encryptionKey),
       hash(c.lookupKey),
+      ...controlScope(c.route),
     ]),
   );
   const key = rt.checkoutKey;
@@ -106,10 +108,11 @@ export function storefront(
     lookup.length !== 32 ||
     key.equals(financialKey) ||
     key.equals(lookup) ||
-    c.returnUrl !== 'https://padlhub.ru/giftcard/return'
+    c.returnUrl !== bankReturn
   )
     throw Error('CONFIG');
-  const allowed = () => rt.enabled() && Date.parse(c.route.validUntil) > Date.now();
+  const allowed = () => rt.enabled() && canRegister(c.route);
+  const control = c.route.bankFiscalization === 'DISABLED' ? null : c.route;
   function seal(aad: string, data: Buffer) {
     const iv = randomBytes(12);
     const enc = createCipheriv('aes-256-gcm', key, iv);
@@ -133,7 +136,16 @@ export function storefront(
     }
   }
   const binding = (sale: Omit<Sale, 'order'>, order: string) =>
-    JSON.stringify(['gift06', tenant, sale.id, sale.owner, sale.operation, sale.amount, order]);
+    JSON.stringify([
+      'gift06',
+      tenant,
+      sale.id,
+      sale.owner,
+      sale.operation,
+      sale.amount,
+      order,
+      ...controlScope(c.route),
+    ]);
   function getSale(row: RecordRow) {
     const core = {
       id: row.id,
@@ -274,9 +286,9 @@ export function storefront(
             fields +
               ' left join ' +
               join +
-              `where x.tenant_id=$1 and o.order_id is null and x.dispatches<4 and x.dispatch_at<=clock_timestamp()
+              `where x.tenant_id=$1 and ($2::timestamptz is null or x.created_at >= $2) and o.order_id is null and x.dispatches<4 and x.dispatch_at<=clock_timestamp()
       and x.created_at>clock_timestamp()-interval '10 minutes' order by x.created_at limit 1 for update of x skip locked`,
-            [tenant],
+            [tenant, control?.opensAt ?? null],
           )
         ).rows[0],
     );
@@ -313,12 +325,12 @@ export function storefront(
           fields +
             ' join ' +
             join +
-            `where x.tenant_id=$1 and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
+            `where x.tenant_id=$1 and ($2::text is null or o.profile_sha=$2) and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
         and o.payment_status='PAID' and o.receipt_status='VERIFIED' and o.issuance_status='ISSUED'
         and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0
         and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'
         order by x.created_at limit 1 for update of x skip locked`,
-          [tenant],
+          [tenant, control ? fingerprint : null],
         )
       ).rows[0];
       if (!r || !eligible(r)) return;

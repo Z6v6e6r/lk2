@@ -2,6 +2,7 @@ import { randomUUID, randomBytes, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
 import { expect, it } from 'vitest';
+import { canRegister } from './route.js';
 import { sales, configSchema } from './sales.js';
 import { hash } from './device.js';
 import { income, observation } from './providers.js';
@@ -24,7 +25,7 @@ const config = {
   tenantId,
   shop,
   inn,
-  returnUrl: 'https://padlhub.ru/giftcard',
+  returnUrl: 'https://padlhub.su/giftcard/return',
   encryptionKey: randomBytes(32).toString('hex'),
   lookupKey: randomBytes(32).toString('hex'),
   route: {
@@ -197,6 +198,8 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
             await new Promise((resolve) => setImmediate(resolve));
             if (method === 'register.do') {
               registrations++;
+              expect(fields.get('returnUrl')).toBe(config.returnUrl);
+              expect(fields.get('failUrl')).toBe(config.returnUrl);
               expect(fields.get('amount')).toBe(String(amountMinor));
               return {
                 orderId: bankId,
@@ -420,3 +423,42 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
   },
   30000,
 );
+
+it('pins both browser returns and keeps an accepted risk separate from a disabled bank route', () => {
+  const begin = Date.parse('2026-01-10T00:00:00Z');
+  const iso = (hours: number) => new Date(begin + hours * 3600000).toISOString();
+  const route = {
+    ...config.route,
+    merchant: 'ffc',
+    bankFiscalization: 'OWNER_ACCEPTED_UNVERIFIED',
+    ownerSha: hash('owner'),
+    gatewayKeySha: hash('key'),
+    opensAt: iso(0),
+    createUntil: iso(24),
+    validUntil: iso(72),
+  };
+  const approved = configSchema.parse({ ...config, route }).route;
+  expect(canRegister(approved, begin - 1)).toBe(false);
+  expect(canRegister(approved, begin)).toBe(true);
+  expect(canRegister(approved, begin + 86400000)).toBe(false);
+  for (const patch of [
+    { createUntil: iso(25) },
+    { createUntil: iso(0) },
+    { merchant: 'other' },
+    { validUntil: iso(24) },
+    { ownerSha: undefined },
+    { gatewayKeySha: undefined },
+    { bankFiscalization: 'DISABLED' },
+    { receiptIdempotencyProof: hash('blocked') },
+  ])
+    expect(configSchema.safeParse({ ...config, route: { ...route, ...patch } }).success).toBe(
+      false,
+    );
+  for (const returnUrl of [
+    'https://padlhub.ru/giftcard/return',
+    'https://padlhub.su/giftcard/return?status=paid',
+    'https://padlhub.su.example.test/giftcard/return',
+    'http://padlhub.su/giftcard/return',
+  ])
+    expect(configSchema.safeParse({ ...config, returnUrl, route }).success).toBe(false);
+});

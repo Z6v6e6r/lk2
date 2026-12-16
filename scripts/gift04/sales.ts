@@ -1,3 +1,4 @@
+import { bankReturn, canRegister, controlScope, fiscalRoute } from './route.js';
 import {
   createCipheriv,
   createDecipheriv,
@@ -29,20 +30,11 @@ export const configSchema = z
     tenantId: uuid,
     shop: inspection,
     inn: z.string().regex(/^\d{12}$/),
-    returnUrl: z.string().regex(/^https:\/\/padlhub\.ru\/giftcard(?:\/[a-z0-9-]+)*\/?$/),
+    returnUrl: z.literal(bankReturn),
     encryptionKey: hex,
     lookupKey: hex,
     // Independent evidence is provisioned offline. Never take this from an order.
-    route: z.strictObject({
-      merchant: z.string().regex(/^[a-z0-9_-]{2,40}$/),
-      issuer: z.literal('CLOUDKASSIR_DIRECT'),
-      bankFiscalization: z.literal('DISABLED'),
-      evidenceSha: hex,
-      // Absence of provider-specific proof permits only the initial submission.
-      receiptIdempotencyProof: hex.optional(),
-      shortNamespaceFree: z.literal(true),
-      validUntil: z.string().datetime(),
-    }),
+    route: fiscalRoute,
   })
   .refine(
     (c) =>
@@ -95,6 +87,7 @@ export function sales(
       c.returnUrl,
       hash(c.encryptionKey),
       hash(c.lookupKey),
+      ...controlScope(c.route),
     ]),
   );
   const allowed = () => Date.parse(c.route.validUntil) > Date.now();
@@ -128,7 +121,7 @@ export function sales(
   }
   async function start(raw: unknown) {
     const v = command.parse(raw);
-    if (v.tenantId !== tenant || !allowed()) throw Error('ROUTE_CLOSED');
+    if (v.tenantId !== tenant || !canRegister(c.route)) throw Error('ROUTE_CLOSED');
     const order = v.orderId;
     const first = await tx(async (db) => {
       const r = await db.query(
@@ -140,7 +133,7 @@ export function sales(
     });
     // Durable reservation before the only register.do. Look up by number after any ambiguity.
     let form = null;
-    if (first && allowed()) {
+    if (first && canRegister(c.route)) {
       const fields = new URLSearchParams({
         orderNumber: order.replaceAll('-', ''),
         amount: String(v.amountMinor),
@@ -222,9 +215,9 @@ export function sales(
   }> {
     const candidate = (
       await db.query<Row>(
-        `select * from gift04.orders where tenant_id=$1 and due_at<=clock_timestamp()
+        `select * from gift04.orders where tenant_id=$1 and ($2::text is null or profile_sha=$2) and due_at<=clock_timestamp()
  order by due_at,order_id limit 1 for update skip locked`,
-        [tenant],
+        [tenant, c.route.bankFiscalization === 'DISABLED' ? null : profile],
       )
     ).rows[0];
     if (!candidate) return null;
@@ -340,7 +333,11 @@ export function sales(
        and sends<$4 and (claimed_at is null or (basket_sha=$3
         and clock_timestamp() between claimed_at and claimed_at+interval '10 minutes'))
        and clock_timestamp() between checked_at and checked_at+interval '60 seconds'`,
-          [...params, digest, c.route.receiptIdempotencyProof ? 3 : 1],
+          [
+            ...params,
+            digest,
+            c.route.bankFiscalization === 'DISABLED' && c.route.receiptIdempotencyProof ? 3 : 1,
+          ],
         );
         if (!claim.rowCount) return wait('INCOME_REVIEW');
         return { reason: 'INCOME_CLAIMED', send: { order, basket, request: row.request_id } };
@@ -378,13 +375,13 @@ export function sales(
     return tx(async (db) => {
       const saved = await db.query(
         `update gift04.orders set receipt_id=$3,receipt_status='QUEUED',reason='RECEIPT_QUEUED',due_at=clock_timestamp()
- where tenant_id=$1 and order_id=$2 and receipt_status='UNKNOWN' and claimed_at is not null`,
-        [tenant, order, receipt],
+ where tenant_id=$1 and order_id=$2 and profile_sha=$4 and receipt_status='UNKNOWN' and claimed_at is not null`,
+        [tenant, order, receipt, profile],
       );
       if (saved.rowCount !== 1) {
         const match = await db.query(
-          'select 1 from gift04.orders where tenant_id=$1 and order_id=$2 and receipt_id=$3',
-          [tenant, order, receipt],
+          'select 1 from gift04.orders where tenant_id=$1 and order_id=$2 and receipt_id=$3 and profile_sha=$4',
+          [tenant, order, receipt, profile],
         );
         if (!match.rowCount) throw Error('RECEIPT_CONFLICT');
       }

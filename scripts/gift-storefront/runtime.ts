@@ -1,3 +1,4 @@
+import { bankReturn, fiscalRoute } from '../gift04/route.js';
 import { createHash, createHmac } from 'node:crypto';
 import { chmodSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -28,18 +29,10 @@ const profile = z.object({
     registeredPlaceSha: hex,
     profile: z.strictObject({ innSha: hex }),
   }),
-  returnUrl: z.literal('https://padlhub.ru/giftcard/return'),
+  returnUrl: z.literal(bankReturn),
   encryptionKey: hex,
   lookupKey: hex,
-  route: z.strictObject({
-    merchant: z.literal('ffc'),
-    issuer: z.literal('CLOUDKASSIR_DIRECT'),
-    bankFiscalization: z.literal('DISABLED'),
-    evidenceSha: hex,
-    receiptIdempotencyProof: hex.optional(),
-    shortNamespaceFree: z.literal(true),
-    validUntil: z.string().datetime(),
-  }),
+  route: fiscalRoute.refine((r) => r.merchant === 'ffc'),
 });
 const release = z.strictObject({
   catalog: storefrontCatalog,
@@ -157,8 +150,8 @@ export async function runStorefront() {
   const config = profile.parse(credential('profile'));
   const cfg = release.parse(credential('release'));
   const orderKey = hex.parse(readFileSync(root + '/order-key', 'utf8'));
-  if (new Set([orderKey, config.encryptionKey, config.lookupKey, cfg.checkoutKey]).size !== 4)
-    throw Error('KEY_SCOPE');
+  const keys = new Set([orderKey, config.encryptionKey, config.lookupKey, cfg.checkoutKey]);
+  if (keys.size !== 4) throw Error('KEY_SCOPE');
   const smtp = z
     .strictObject({ login: z.email(), password: z.string().min(1) })
     .parse(credential('smtp'));
@@ -246,7 +239,23 @@ export async function runStorefront() {
       }
     },
   });
-  const app = await storefrontServer(shop);
+  const route = config.route;
+  const gate =
+    route.bankFiscalization === 'DISABLED' ? undefined : readFileSync(root + '/gateway-key');
+  if (
+    route.bankFiscalization !== 'DISABLED' &&
+    (!gate ||
+      gate.length !== 32 ||
+      keys.has(gate.toString('hex')) ||
+      createHash('sha256').update(gate).digest('hex') !== route.gatewayKeySha)
+  )
+    throw Error('OWNER_GATE_REQUIRED');
+  const app = await storefrontServer(
+    shop,
+    gate && route.bankFiscalization !== 'DISABLED'
+      ? { key: gate, ownerSha: route.ownerSha }
+      : undefined,
+  );
   const path = '/run/padlhub-gift06/public.sock';
   await app.listen({ path });
   chmodSync(path, 0o660);
