@@ -161,7 +161,7 @@ describe('operator verification of historical issues', () => {
         });
       }
       if (url.pathname.endsWith('crm.deal.list')) {
-        expect(String(init?.body)).toContain('"21"');
+        expect(init?.body).toContain('"21"');
         return respond({ result: [{ ID: '11', CONTACT_ID: '21', CATEGORY_ID: '9' }] });
       }
       expect(url.pathname.endsWith('crm.deal.get')).toBe(true);

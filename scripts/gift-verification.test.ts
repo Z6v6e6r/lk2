@@ -34,8 +34,8 @@ it('uses only scoped digests for a closed pilot and merges historical phone resu
   const lookup = verifier({
     tenant,
     pool: { query },
-    legacy: { verify, shortNamespaceFree: async () => true },
-    sales: async () => [],
+    legacy: { verify, shortNamespaceFree: () => Promise.resolve(true) },
+    sales: () => Promise.resolve([]),
     phoneDigest: pilotPhoneLookup(tenant, phoneKey, index),
   });
   const result = await lookup(actor, { code });
@@ -75,7 +75,7 @@ it('preserves canonical case, transaction scope and never retries a failed query
   const query = vi.fn().mockResolvedValue({ rows: [] });
   const release = vi.fn();
   const sales = salesLookup(
-    { connect: async () => ({ query, release }) } as unknown as Pool,
+    { connect: () => Promise.resolve({ query, release }) } as unknown as Pool,
     key,
     phoneKey,
   );
@@ -104,7 +104,10 @@ it('rejects partial, forged and ambiguous queries; fails closed when any require
     verifier({
       tenant,
       pool: { query: vi.fn() },
-      legacy: { verify: async () => null, shortNamespaceFree: async () => true },
+      legacy: {
+        verify: () => Promise.resolve(null),
+        shortNamespaceFree: () => Promise.resolve(true),
+      },
       sales,
     }),
   );
@@ -142,7 +145,10 @@ it('refuses short codes if historical stock is ambiguous or unavailable', async 
       tenant,
       pool: { query: vi.fn() },
       sales,
-      legacy: { verify: async () => [], shortNamespaceFree: async () => free },
+      legacy: {
+        verify: () => Promise.resolve([]),
+        shortNamespaceFree: () => Promise.resolve(free),
+      },
     });
     await expect(lookup(actor, { code: 'PHUL02-ABC123' })).rejects.toThrow(
       'CODE_NAMESPACE_UNVERIFIED',
