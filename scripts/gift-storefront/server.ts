@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
-import { randomBytes, randomUUID } from 'node:crypto';
-import fastify from 'fastify';
+import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
+import fastify, { type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
@@ -14,7 +14,26 @@ import { hash, site, type Shop, type Sale } from './checkout.js';
 const buyerCookie = '__Host-gift-buyer';
 const prefix = '/giftcard/api/v1';
 const command = z.strictObject({ orderId: z.uuidv4(), order: storefrontOrder });
-export async function storefrontServer(rt: Shop) {
+// The local CUP authorizer signs only after a fresh owner and role check.
+// The storefront never receives an administrator cookie.
+type Gate = { key: Buffer; ownerSha: string };
+function verified({ key, ownerSha }: Gate, req: FastifyRequest) {
+  const grant = req.headers['x-gift-grant'];
+  const operation = req.method === 'POST' ? req.headers['idempotency-key'] : '';
+  if (typeof operation !== 'string') return false;
+  const buyer = req.cookies[buyerCookie] ?? '';
+
+  if (typeof grant !== 'string' || !/^\d{13}\.[a-f0-9]{64}$/.test(grant)) return false;
+  const at = grant.slice(0, 13);
+  if (Math.abs(Date.now() - Number(at)) > 10000) return false;
+  return timingSafeEqual(
+    createHmac('sha256', key)
+      .update([at, ownerSha, req.method, req.url, operation, buyer].join('\n'))
+      .digest(),
+    Buffer.from(grant.slice(14), 'hex'),
+  );
+}
+export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
   // Unix socket only. The edge must overwrite X-Real-IP with the client IP.
   const app = fastify({
     logger: false,
@@ -37,6 +56,7 @@ export async function storefrontServer(rt: Shop) {
       .header('X-Content-Type-Options', 'nosniff')
       .header('X-Correlation-ID', req.id)
       .header('Referrer-Policy', 'no-referrer');
+    if (gatewayKey && !verified(gatewayKey, req)) return reply.code(403).send();
   });
   app.setErrorHandler((error, req, reply) => {
     const code = (error as { statusCode?: number }).statusCode;

@@ -183,3 +183,74 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     await app.close();
   }
 });
+
+it('requires a fresh path-specific owner grant even on the private socket', async () => {
+  const gate = { key: randomBytes(32), ownerSha: hash('owner') };
+  const start = vi.fn(() => Promise.resolve());
+  const app = await storefrontServer(
+    {
+      catalog,
+      allowed: () => true,
+      start,
+      status: () => Promise.resolve(undefined),
+      download: () => Promise.resolve(undefined),
+    },
+    gate,
+  );
+  const url = '/giftcard/api/v1/catalog';
+  const at = Date.now();
+  const grant = (time: number, pin = gate.ownerSha) =>
+    String(time) +
+    '.' +
+    createHmac('sha256', gate.key).update([time, pin, 'GET', url, '', ''].join('\n')).digest('hex');
+  try {
+    for (const value of [
+      '',
+      grant(at - 15000),
+      grant(at + 30000),
+      grant(at, hash('other')),
+      grant(at) + ',other',
+    ]) {
+      const denied = await app.inject({ url, headers: { 'x-gift-grant': value } });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.headers['set-cookie']).toBeUndefined();
+    }
+    const headers = { 'x-gift-grant': grant(at) };
+    expect((await app.inject({ url, headers })).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: 'POST', url: '/giftcard/api/v1/orders', headers, payload: {} }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ url: '/giftcard/api/v1/orders/' + randomUUID() + '/pdf', headers }))
+        .statusCode,
+    ).toBe(403);
+
+    const op = randomUUID(),
+      buyer = randomBytes(32).toString('base64url'),
+      path = '/giftcard/api/v1/orders';
+    const signed =
+      String(at) +
+      '.' +
+      createHmac('sha256', gate.key)
+        .update([at, gate.ownerSha, 'POST', path, op, buyer].join('\n'))
+        .digest('hex');
+    const test = (key: string, cookie: string) =>
+      app.inject({
+        method: 'POST',
+        url: path,
+        headers: {
+          'x-gift-grant': signed,
+          'idempotency-key': key,
+          cookie: '__Host-gift-buyer=' + cookie,
+        },
+        payload: {},
+      });
+    expect((await test(randomUUID(), buyer)).statusCode).toBe(403);
+    expect((await test(op, 'other')).statusCode).toBe(403);
+    expect((await test(op, buyer)).statusCode).toBe(422);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
