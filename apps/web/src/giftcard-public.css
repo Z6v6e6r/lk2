@@ -3,3 +3,58 @@
     max-width: 100vw;
   }
 }
+
+.gift-order .gift-sale-section-title {
+  margin-bottom: 0;
+  gap: 14px;
+}
+.gift-order .gift-sale-section-title h2 {
+  font-size: clamp(20px, 4vw, 32px);
+  overflow-wrap: anywhere;
+}
+.gift-order .gift-sale-section-title p {
+  line-height: 1.45;
+  color: #514d5c;
+}
+.gift-order .gift-sale-section-title > span {
+  font-size: 19px;
+}
+.gift-order-progress::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border: 2px solid #ffffff66;
+  border-top-color: white;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gift-order-progress::before {
+    animation: gift-order-spin 0.9s linear infinite;
+  }
+}
+@keyframes gift-order-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.gift-order-code {
+  position: absolute;
+  color: #fff;
+  font-size: 2.7cqw;
+  line-height: 1.2;
+}
+.gift-order .gift-sale-popup-footer > a {
+  display: grid;
+  place-items: center;
+  min-height: 50px;
+  flex: 1;
+  border-radius: 9px;
+  background: #1d1d1f;
+  color: white;
+  text-align: center;
+  font-weight: 650;
+  text-decoration: none;
+}
+.gift-order .gift-sale-popup-footer {
+  flex-wrap: wrap;
+}

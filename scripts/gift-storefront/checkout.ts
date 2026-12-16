@@ -16,8 +16,9 @@ export interface Sale {
 }
 export interface Shop {
   catalog: StorefrontCatalog;
+  publicHundred?: boolean;
   allowed: () => boolean;
   start: (row: Sale) => Promise<void>;
-  status: (id: string, owner: string) => Promise<StorefrontStatus | undefined>;
+  status: (id: string, owner: string, preview?: boolean) => Promise<StorefrontStatus | undefined>;
   download: (id: string, owner: string) => Promise<Buffer | undefined>;
 }

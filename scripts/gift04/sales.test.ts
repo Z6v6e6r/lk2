@@ -159,7 +159,16 @@ it('recognizes full net and gross Alfa refunds and rejects incomplete or conflic
 
 const host = process.env.GIFT04_TEST_SOCKET;
 // Only an explicitly provisioned disposable cluster owned by gift04test on a private Unix socket.
-it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeVerification'])(
+it
+  .skipIf(!host)
+  .each([
+    'retry',
+    'callback',
+    'expired',
+    'noProof',
+    'refundBeforeVerification',
+    'refundBeforeClaim',
+  ])(
   'Postgres: parallel starts, restart, outages, signed callbacks, immutable issue, refund and RLS (%s)',
   async (scenario) => {
     if (!host || !/^\/tmp\/gift04\.[a-zA-Z0-9]{8}$/.test(host)) throw Error('test socket');
@@ -178,6 +187,11 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
         readFileSync(new URL('../../deploy/gift04/' + name + '.sql', import.meta.url), 'utf8');
       await owner.query(sql('schema'));
       await owner.query(sql('grants'));
+      await owner.query(sql('issue-on-payment'));
+      await expect(owner.query(sql('issue-on-payment'))).rejects.toThrow(
+        'UNEXPECTED_ISSUANCE_CONSTRAINT',
+      );
+      await owner.query('rollback');
       await expect(owner.query(sql('schema'))).rejects.toThrow();
       await owner.query('rollback');
       let mode = 'down',
@@ -299,7 +313,31 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
       );
       expect(await app().tick()).toBe('BANK_UNAVAILABLE');
       expect(await app().tick()).toBe('IDLE');
-      expect(await tick('kkt')).toBe('KKT_UNAVAILABLE');
+      expect((await owner.query('select * from gift04.certificates')).rowCount).toBe(0);
+      expect(await tick('kkt')).toBe('CERTIFICATE_ISSUED');
+      expect(
+        (
+          await owner.query(
+            "select * from gift04.orders where payment_status='PAID' and receipt_status='PENDING' and issuance_status='ISSUED'",
+          )
+        ).rowCount,
+      ).toBe(1);
+      await expect(
+        owner.query('update gift04.orders set redemption_reserved=true'),
+      ).rejects.toThrow();
+      if (scenario === 'refundBeforeClaim') {
+        expect(await tick('refund')).toBe('REFUND_BEFORE_INCOME_REVIEW');
+        expect(
+          (
+            await owner.query(
+              "select * from gift04.orders where issuance_status='HOLD' and checked_at is null and isfinite(due_at)",
+            )
+          ).rowCount,
+        ).toBe(1);
+        expect(posts).toBe(0);
+        return;
+      }
+      expect(await app().tick()).toBe('KKT_UNAVAILABLE');
       expect(posts).toBe(0);
       mode = 'lost';
       await wake();
@@ -335,7 +373,7 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
         expect(
           (
             await owner.query(
-              "select * from gift04.orders where payment_status='REFUNDED' and receipt_status='VERIFIED' and certificate_id is null",
+              "select * from gift04.orders where payment_status='REFUNDED' and receipt_status='VERIFIED' and certificate_id is not null and issuance_status='HOLD'",
             )
           ).rowCount,
         ).toBe(1);
@@ -344,10 +382,10 @@ it.skipIf(!host).each(['retry', 'callback', 'expired', 'noProof', 'refundBeforeV
       expect(await tick('timeout')).toBe('KKT_UNAVAILABLE');
       expect(await tick('queued')).toBe('RECEIPT_QUEUED');
       expect(await tick('bad')).toBe('DOCUMENT_MISMATCH');
-      expect((await owner.query('select * from gift04.certificates')).rowCount).toBe(0);
+      expect((await owner.query('select * from gift04.certificates')).rowCount).toBe(1);
       mode = 'ok';
       await wake();
-      expect(await parallel(() => app().tick())).toContain('CERTIFICATE_ISSUED');
+      expect(await parallel(() => app().tick())).toContain('DOCUMENT_VERIFIED');
       expect(await app().start(command)).toBeNull();
       expect(await tick('ok')).toBe('SETTLED');
       expect(await tick('ok')).toBe('SETTLED');
@@ -478,6 +516,9 @@ it('permits only the exact additional control denomination and prices the receip
     () => Promise.resolve(null),
     secret,
   );
+  await expect(
+    ordinary.start({ ...command, amountMinor: 10000, fixedHundred: true }),
+  ).rejects.toThrow('INVALID_DENOMINATION');
   await expect(ordinary.start({ ...command, amountMinor: 10000 })).rejects.toMatchObject({
     name: 'ZodError',
   });

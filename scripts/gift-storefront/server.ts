@@ -6,6 +6,7 @@ import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
 import {
   controlDenomination,
+  previewMediaType,
   storefrontOrder,
   storefrontStatus,
 } from '../../packages/gift-certificates/src/storefront.js';
@@ -35,7 +36,11 @@ function verified({ key, ownerSha }: Gate, req: FastifyRequest) {
   );
 }
 export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
-  if (!gatewayKey && rt.catalog.denominations.some((d) => d.amountMinor === controlDenomination))
+  if (
+    !gatewayKey &&
+    !rt.publicHundred &&
+    rt.catalog.denominations.some((d) => d.amountMinor === controlDenomination)
+  )
     throw Error('OWNER_GATE_REQUIRED');
   // Unix socket only. The edge must overwrite X-Real-IP with the client IP.
   const app = fastify({
@@ -132,7 +137,9 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
           return reply.code(404).send();
         const owner = hash(session);
         if (!pdf) {
-          const row = await rt.status(id.data, owner);
+          const preview = req.headers.accept === previewMediaType;
+          const row = await rt.status(id.data, owner, preview);
+          if (preview) reply.type(previewMediaType);
           return row ? storefrontStatus.parse(row) : reply.code(404).send();
         }
         const bytes = await rt.download(id.data, owner);

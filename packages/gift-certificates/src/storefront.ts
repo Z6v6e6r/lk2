@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
 const amount = z.number().int().min(500000).max(100000000);
 
-// A private catalogue may add this fixed denomination. Custom amounts retain their floor.
+// The catalogue may add one fixed 100 RUB denomination. Custom amounts retain their floor.
 export const controlDenomination = 10000;
 const saleAmount = z.union([amount, z.literal(controlDenomination)]);
 
@@ -59,6 +59,7 @@ export const storefrontOrder = z
     senderPhone: z.string().regex(/^\+7\d{10}$/),
     recipientName: name,
     recipientEmail: email,
+    sendToRecipient: z.literal(true).optional(),
     message: z.string().trim().max(500),
     documents: storefrontDocuments,
     publicOfferAccepted: z.literal(true),
@@ -118,15 +119,35 @@ const alfaForm = z
       ].some((prefix) => formUrl === prefix + orderId),
   );
 
+export const previewMediaType = 'application/vnd.padlhub.gift-preview+json';
+const previewDesign = z.strictObject({
+  id: uuid,
+  amountXPercent: z.number().min(0).max(100),
+  amountYPercent: z.number().min(0).max(100),
+});
 const base = { id: uuid, amountMinor: saleAmount, currency: z.literal('RUB') };
+const receipt = z.enum(['PENDING', 'VERIFIED']);
 export const storefrontStatus = z.discriminatedUnion('status', [
-  z.strictObject({ ...base, status: z.literal('PENDING'), form: alfaForm.nullable() }),
+  z.strictObject({
+    ...base,
+    design: previewDesign.optional(),
+    status: z.literal('PENDING'),
+    form: alfaForm.nullable(),
+  }),
   z.strictObject({ ...base, status: z.enum(['CANCELLED', 'FAILED', 'HELD']) }),
-  z.strictObject({ ...base, status: z.literal('PAID'), receipt: z.enum(['PENDING', 'VERIFIED']) }),
+  z.strictObject({ ...base, status: z.literal('PAID'), design: previewDesign.optional(), receipt }),
   z.strictObject({
     ...base,
     status: z.literal('READY'),
-    receipt: z.literal('VERIFIED'),
+    receipt,
+    preview: previewDesign
+      .extend({
+        code: z.string().regex(/^PhuL02-[A-Z0-9]{6}$/),
+        x: z.number().min(0).max(85),
+        y: z.number().min(0).max(93),
+      })
+      .optional(),
+    bothAddresses: z.boolean().optional(),
     delivery: z.enum(['PENDING', 'SENT', 'FAILED', 'UNKNOWN']),
   }),
 ]);

@@ -139,8 +139,8 @@ export function message(from: string, id: string, buyer: string, pdf: Buffer, gr
     envelope: { from, to: [buyer] },
     subject: 'Ваш подарочный сертификат PadlHub',
     text:
-      'Сертификат в приложении. Сохраните PDF, чтобы передать его получателю. Чек отправляет касса.' +
-      (greeting ? '\n\nВаше поздравление для получателя\n' + greeting : ''),
+      'Подарочный сертификат PadlHub во вложении. Сохраните PDF.' +
+      (greeting ? '\n\nПоздравление\n' + greeting : ''),
     messageId: '<' + id + '@' + from.split('@')[1]! + '>',
     attachments: [{ filename: 'PadlHub.pdf', content: pdf, contentType: 'application/pdf' }],
     disableFileAccess: true,
@@ -206,6 +206,7 @@ export async function runStorefront() {
     pool,
     start: (command) => registerOrder(command, Buffer.from(orderKey, 'hex')),
     catalog: cfg.catalog,
+    artwork: cfg.artwork,
     checkoutKey: Buffer.from(cfg.checkoutKey, 'hex'),
     render,
     enabled: () => {
@@ -264,15 +265,26 @@ export async function runStorefront() {
   await app.listen({ path });
   chmodSync(path, 0o660);
   console.log('GIFT06_LISTENING', digest);
-  for (;;) {
-    try {
-      await shop.recover().catch(() => console.warn('GIFT06_HANDOFF_FAILED'));
-      const result = await shop.deliver();
-      if (result !== 'IDLE') console.log('GIFT06_DELIVERY', result);
-      await sleep(result === 'IDLE' ? 2000 : 100);
-    } catch {
-      console.error('GIFT06_DELIVERY_FAILED');
-      await sleep(10000);
+  // The handoff can wait on the bank, and SMTP can wait on a remote server.
+  // Keep the PDF queue moving under the existing checkout row lock.
+  async function poll(job: () => Promise<string>, failure: string) {
+    for (;;) {
+      try {
+        const result = await job();
+        if (result !== 'IDLE') console.log('GIFT06_DELIVERY', result);
+        await sleep(result === 'IDLE' ? 1000 : 100);
+      } catch {
+        console.error(failure);
+        await sleep(10000);
+      }
     }
   }
+  await Promise.all([
+    poll(async () => {
+      await shop.recover();
+      return 'IDLE';
+    }, 'GIFT06_HANDOFF_FAILED'),
+    poll(shop.deliver, 'GIFT06_DELIVERY_FAILED'),
+    poll(shop.deliver, 'GIFT06_DELIVERY_FAILED'),
+  ]);
 }

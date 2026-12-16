@@ -1,7 +1,11 @@
-import { randomBytes, randomUUID, createHmac } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Pool } from 'pg';
+import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import {
   parseGiftAmount,
+  previewMediaType,
   storefrontAmounts,
   storefrontCatalog,
   storefrontOrder,
@@ -9,7 +13,9 @@ import {
 } from '../../packages/gift-certificates/src/storefront.js';
 import { storefrontServer } from './server.js';
 import { hash, type Sale } from './checkout.js';
-import { message, signedRequest } from './runtime.js';
+import { storefront } from './journal.js';
+import { configSchema, sales } from '../gift04/sales.js';
+import { makeRenderer, message, signedRequest } from './runtime.js';
 
 const catalog = storefrontCatalog.parse({
   id: randomUUID(),
@@ -76,7 +82,7 @@ it('validates minor units and does not round invalid text', () => {
   ])
     expect(storefrontOrder.safeParse({ ...order, ...change }).success).toBe(false);
 });
-it('pins exact Alfa forms, receipt proof and private mail envelope', () => {
+it('pins exact Alfa forms, independent receipt status and private mail envelope', () => {
   const orderId = randomUUID();
   const formUrl =
     'https://paysecurepayment.com/payment/merchants/ecom2/payment_ru.html?mdOrder=' + orderId;
@@ -94,7 +100,7 @@ it('pins exact Alfa forms, receipt proof and private mail envelope', () => {
   expect(
     storefrontStatus.safeParse({ ...base, status: 'READY', receipt: 'PENDING', delivery: 'SENT' })
       .success,
-  ).toBe(false);
+  ).toBe(true);
   const key = randomBytes(32);
   const signed = signedRequest({ sample: true }, key);
   expect(signed.headers['X-Gift-Signature']).toBe(
@@ -255,7 +261,7 @@ it('requires a fresh path-specific owner grant even on the private socket', asyn
   }
 });
 
-it('allows exactly one additional private preset without changing custom input or accepting bad prices', async () => {
+it('allows exactly one additional explicitly enabled preset without changing custom input or accepting bad prices', async () => {
   const extra = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
   const controlled = storefrontCatalog.parse({
     ...catalog,
@@ -293,3 +299,227 @@ it('allows exactly one additional private preset without changing custom input o
     }),
   ).rejects.toThrow('OWNER_GATE_REQUIRED');
 });
+
+const host = process.env.GIFT04_TEST_SOCKET;
+it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
+  'Postgres: protected preview and PDF precede fiscal and SMTP completion (%s)',
+  async (scenario) => {
+    if (!host || !/^\/tmp\/gift04\.[a-zA-Z0-9]{8}$/.test(host)) throw Error('test socket');
+    const opts = { host, port: 54904, user: 'gift04test', database: 'postgres', ssl: false };
+    const admin = new Pool(opts);
+    const database = 'store_' + randomBytes(5).toString('hex');
+    const owner = new Pool({ ...opts, database });
+    const pool = new Pool({ ...opts, database, user: 'gift06' });
+    try {
+      await admin.query('create database ' + database);
+      await admin.query(
+        "do $$ begin if not exists(select from pg_roles where rolname='gift06') then create role gift06 login noinherit; end if; end $$",
+      );
+      for (const file of [
+        '../../deploy/gift04/schema',
+        '../../deploy/gift04/issue-on-payment',
+        'journal',
+        'grants',
+      ])
+        await owner.query(readFileSync(new URL(file + '.sql', import.meta.url), 'utf8'));
+      if (scenario === 'hundred') {
+        const migration = readFileSync(new URL('control-100.sql', import.meta.url), 'utf8');
+        await owner.query(
+          migration.replace(
+            "current_database() <> 'gift04'",
+            "current_database() <> '" + database + "'",
+          ),
+        );
+      }
+      const inn = '0'.repeat(12);
+      const config = configSchema.parse({
+        tenantId: randomUUID(),
+        inn,
+        shop: {
+          site: '1234567',
+          publicIdSha: hash('fixture'),
+          device: '123',
+          reg: '345',
+          fn: '456',
+          registeredPlaceSha: hash('offline'),
+          profile: { innSha: hash(inn) },
+        },
+        returnUrl: 'https://padlhub.su/giftcard/return',
+        encryptionKey: randomBytes(32).toString('hex'),
+        lookupKey: randomBytes(32).toString('hex'),
+        route: {
+          merchant: 'ffc',
+          issuer: 'CLOUDKASSIR_DIRECT',
+          bankFiscalization: 'DISABLED',
+          evidenceSha: hash('offline'),
+          shortNamespaceFree: true,
+          validUntil: '2099-01-01T00:00:00Z',
+        },
+      });
+      const hundred = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
+      const activeCatalog =
+        scenario === 'hundred'
+          ? { ...catalog, denominations: [hundred, ...catalog.denominations] }
+          : catalog;
+      const amount = scenario === 'hundred' ? 10000 : order.customAmountMinor,
+        bankId = randomUUID();
+      let number = '';
+      const fiscal = vi.fn(() => Promise.reject(Error('offline')));
+      const worker = sales(
+        owner,
+        config,
+        async (method, fields) => {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (method === 'register.do') {
+            number = fields.get('orderNumber')!;
+            return {
+              orderId: bankId,
+              formUrl: 'https://pay.alfabank.ru/payment/merchants/ffc/pay.html?mdOrder=' + bankId,
+            };
+          }
+          return {
+            errorCode: 0,
+            orderId: bankId,
+            orderNumber: number,
+            orderStatus: 2,
+            actionCode: 0,
+            amount,
+            currency: 643,
+            paymentAmountInfo: {
+              paymentState: 'DEPOSITED',
+              depositedAmount: amount,
+              refundedAmount: 0,
+            },
+          };
+        },
+        fiscal,
+        randomUUID(),
+      );
+      const image = await sharp({
+        create: { width: 842, height: 542, channels: 3, background: '#131368' },
+      })
+        .png()
+        .toBuffer();
+      const artwork = [
+        { id: order.designId, x: 5, y: 87, sha: createHash('sha256').update(image).digest('hex') },
+      ];
+      const checkoutKey = randomBytes(32);
+      const render = vi.fn(
+        await makeRenderer(
+          {
+            catalog: activeCatalog,
+            artwork,
+            checkoutKey: checkoutKey.toString('hex'),
+            validityDays: 365,
+            validityStart: 'ISSUE',
+            activationDeadlineDays: null,
+          },
+          () => image,
+        ),
+      );
+      const id = randomUUID(),
+        cookie = randomBytes(32).toString('base64url'),
+        buyer = hash(cookie);
+      const mail = vi.fn(async (_id: string, address: string, pdf: Buffer) => {
+        expect(await shop.download(id, buyer)).toEqual(pdf);
+        expect(await shop.status(id, buyer, true)).toMatchObject({
+          status: 'READY',
+          receipt: 'PENDING',
+          delivery: 'PENDING',
+        });
+        return scenario !== 'partial' || address !== order.recipientEmail;
+      });
+      const shop = storefront({
+        config,
+        pool,
+        start: worker.start,
+        catalog: activeCatalog,
+        artwork,
+        checkoutKey,
+        render,
+        mail,
+        enabled: () => true,
+      });
+      await shop.start({
+        id,
+        amount,
+        owner: buyer,
+        operation: randomUUID(),
+        order: storefrontOrder.parse({
+          ...order,
+          ...(scenario === 'hundred'
+            ? { customAmountMinor: undefined, denominationId: hundred.id }
+            : {}),
+          sendToRecipient: scenario === 'legacy' ? undefined : true,
+          recipientEmail:
+            scenario === 'same' ? order.buyerEmail.toUpperCase() : order.recipientEmail,
+        }),
+      });
+      expect(await shop.deliver()).toBe('IDLE');
+      expect(await worker.tick()).toBe('CERTIFICATE_ISSUED');
+      expect(fiscal).not.toHaveBeenCalled();
+      if (scenario === 'hundred') expect(await worker.tick()).toBe('KKT_UNAVAILABLE');
+      expect(await shop.status(id, buyer, true)).toMatchObject({ status: 'PAID' });
+      const outcome = scenario === 'partial' ? 'UNKNOWN' : 'SENT';
+      expect((await Promise.all([shop.deliver(), shop.deliver()])).sort()).toEqual([
+        'IDLE',
+        outcome,
+      ]);
+      expect(render).toHaveBeenCalledTimes(1);
+      const both = scenario === 'both' || scenario === 'partial' || scenario === 'hundred';
+      expect(mail.mock.calls.map((c) => c[1])).toEqual(
+        both ? [order.buyerEmail, order.recipientEmail] : [order.buyerEmail],
+      );
+      expect(new Set(mail.mock.calls.map((c) => c[0])).size).toBe(mail.mock.calls.length);
+      expect(await shop.deliver()).toBe('IDLE');
+      const api = await storefrontServer(shop);
+      try {
+        const url = '/giftcard/api/v1/orders/' + id;
+        const headers = { cookie: '__Host-gift-buyer=' + cookie, accept: previewMediaType };
+        const response = await api.inject({ url, headers });
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['cache-control']).toContain('no-store');
+        expect(response.body).not.toContain('example.test');
+        expect(response.json()).toMatchObject({
+          status: 'READY',
+          preview: { id: order.designId, code: render.mock.calls[0]![2] },
+          bothAddresses: both,
+          delivery: outcome,
+          receipt: 'PENDING',
+        });
+        const legacy = await api.inject({ url, headers: { cookie: headers.cookie } });
+        expect(legacy.json()).toMatchObject({ status: 'PAID' });
+        expect(legacy.body).not.toContain('PhuL02-');
+        const pdf = await api.inject({ url: url + '/pdf', headers });
+        expect(pdf.rawPayload).toEqual(mail.mock.calls[0]![2]);
+        expect(pdf.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+        for (const suffix of ['', '/pdf']) {
+          expect(
+            (
+              await api.inject({
+                url: url + suffix,
+                headers: {
+                  ...headers,
+                  cookie: '__Host-gift-buyer=' + randomBytes(32).toString('base64url'),
+                },
+              })
+            ).statusCode,
+          ).toBe(404);
+        }
+        await owner.query("update gift04.orders set checked_at=now()-interval '61 seconds'");
+        expect(await shop.download(id, buyer)).toBeUndefined();
+        expect((await api.inject({ url, headers })).body).not.toContain('PhuL02-');
+        await owner.query(
+          "update gift04.orders set payment_status='REFUNDED',refunded_minor=amount_minor,issuance_status='HOLD'",
+        );
+        expect((await api.inject({ url, headers })).json()).toMatchObject({ status: 'HELD' });
+        expect((await api.inject({ url: url + '/pdf', headers })).statusCode).toBe(404);
+      } finally {
+        await api.close();
+      }
+    } finally {
+      await Promise.all([admin.end(), owner.end(), pool.end()]);
+    }
+  },
+  30000,
+);

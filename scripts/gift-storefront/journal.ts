@@ -31,6 +31,7 @@ export interface Integration {
   start: (command: unknown) => Promise<string | null>;
   checkoutKey: Buffer;
   catalog: unknown;
+  artwork: readonly { id: string; x: number; y: number }[];
   enabled: () => boolean;
   render: (sale: Sale, certificate: string, code: string) => Promise<Buffer>;
   mail: (id: string, buyer: string, pdf: Buffer, message: string) => Promise<boolean>;
@@ -75,7 +76,6 @@ const join = ` gift04.orders o on o.tenant_id=x.tenant_id and o.order_id=x.order
 function eligible(r: RecordRow) {
   return (
     r.payment_status === 'PAID' &&
-    r.receipt_status === 'VERIFIED' &&
     r.issuance_status === 'ISSUED' &&
     r.cert &&
     !r.refund_hold &&
@@ -126,7 +126,8 @@ export function storefront(
   const allowed = () => rt.enabled() && canRegister(c.route);
   const control = c.route.bankFiscalization === 'DISABLED' ? null : c.route;
   const small = catalog.denominations.find((d) => d.amountMinor === controlDenomination);
-  if (small && !control) throw Error('CONTROL_ONLY');
+  const publicHundred = Boolean(small && !control && c.route.merchant === 'ffc');
+  if (small && !control && !publicHundred) throw Error('INVALID_DENOMINATION');
   function seal(aad: string, data: Buffer) {
     const iv = randomBytes(12);
     const enc = createCipheriv('aes-256-gcm', key, iv);
@@ -191,13 +192,11 @@ export function storefront(
   }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
+    const preset = catalog.denominations.find((d) => d.id === sale.order.denominationId);
     if (
-      sale.amount < 500000 &&
-      (!control ||
-        !small ||
-        sale.amount !== controlDenomination ||
-        sale.order.denominationId !== small.id ||
-        sale.order.customAmountMinor !== undefined)
+      (sale.order.customAmountMinor ?? preset?.amountMinor) !== sale.amount ||
+      (sale.amount < 500000 &&
+        (!small || preset !== small || sale.order.customAmountMinor !== undefined))
     )
       throw Error('INVALID_DENOMINATION');
     const order = randomUUID();
@@ -239,6 +238,7 @@ export function storefront(
         tenantId: tenant,
         orderId: order,
         amountMinor: sale.amount,
+        ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
         currency: 'RUB',
         email: sale.order.buyerEmail,
       });
@@ -257,7 +257,24 @@ export function storefront(
         ).rows[0],
     );
   }
-  async function status(id: string, owner: string): Promise<StorefrontStatus | undefined> {
+  function readCode(r: RecordRow) {
+    const code = decrypt(
+      financialKey,
+      profileFor(readRoute(r)) + r.order_id + 'code' + r.cert,
+      r.sealed_code,
+    ).toString();
+    if (
+      !/^PhuL02-[A-Z0-9]{6}$/.test(code) ||
+      createHmac('sha256', lookup).update(code).digest('hex') !== r.code_hmac
+    )
+      throw Error('CODE_MISMATCH');
+    return code;
+  }
+  async function status(
+    id: string,
+    owner: string,
+    preview = false,
+  ): Promise<StorefrontStatus | undefined> {
     const row = await read(id, owner);
     if (!row) return;
     const route = readRoute(row);
@@ -268,12 +285,33 @@ export function storefront(
     if (row.payment_status === 'DECLINED') return { ...base, status: 'FAILED' };
     if (row.payment_status === 'CANCELLED') return { ...base, status: 'CANCELLED' };
     if (row.issuance_status === 'HOLD') return { ...base, status: 'HELD' };
+    const selected =
+      preview && catalog.id === sale.order.catalogId
+        ? catalog.designs.find((d) => d.id === sale.order.designId)
+        : undefined;
+    const design = selected && {
+      id: selected.id,
+      amountXPercent: selected.amountXPercent,
+      amountYPercent: selected.amountYPercent,
+    };
     if (row.payment_status === 'PAID') {
-      if (eligible(row) && row.sealed_pdf && row.cert === row.certificate_id)
+      const receipt = row.receipt_status === 'VERIFIED' ? 'VERIFIED' : 'PENDING';
+      // Legacy clients require a verified receipt on READY and never receive the code.
+      if (
+        (preview || receipt === 'VERIFIED') &&
+        eligible(row) &&
+        row.sealed_pdf &&
+        row.cert === row.certificate_id
+      ) {
+        const art = design && rt.artwork.find((a) => a.id === design.id);
         return {
           ...base,
           status: 'READY',
-          receipt: 'VERIFIED',
+          receipt,
+          ...(preview ? { bothAddresses: hasRecipient(sale) } : {}),
+          ...(design && art
+            ? { preview: { ...design, x: art.x, y: art.y, code: readCode(row) } }
+            : {}),
           delivery:
             row.delivery === 'SENT'
               ? 'SENT'
@@ -281,10 +319,12 @@ export function storefront(
                 ? 'UNKNOWN'
                 : 'PENDING',
         };
+      }
       return {
         ...base,
         status: 'PAID',
-        receipt: row.receipt_status === 'VERIFIED' ? 'VERIFIED' : 'PENDING',
+        ...(design ? { design } : {}),
+        receipt,
       };
     }
     // GIFT-04 stores the form due immediately. Only the REGISTERED bank observation schedules +30s.
@@ -305,7 +345,7 @@ export function storefront(
             ).toString(),
           }
         : null;
-    return { ...base, status: 'PENDING', form };
+    return { ...base, status: 'PENDING', form, ...(design ? { design } : {}) };
   }
   async function readPdf(id: string, owner: string, delivery: boolean) {
     const r = await read(id, owner, delivery);
@@ -349,13 +389,27 @@ export function storefront(
       JSON.stringify(sale.order.documents) !== JSON.stringify(catalog.documents)
     )
       return;
+    if (
+      sale.amount < 500000 &&
+      (!small ||
+        sale.amount !== small.amountMinor ||
+        sale.order.denominationId !== small.id ||
+        sale.order.customAmountMinor !== undefined)
+    )
+      return;
     await rt.start({
       tenantId: tenant,
       orderId: orphan.order_id,
+      ...(publicHundred && sale.amount === controlDenomination ? { fixedHundred: true } : {}),
       amountMinor: sale.amount,
       currency: 'RUB',
       email: sale.order.buyerEmail,
     });
+  }
+
+  // The promise made on older checkouts was buyer-only.
+  function hasRecipient({ order }: Sale) {
+    return order.sendToRecipient === true && order.recipientEmail !== order.buyerEmail;
   }
 
   async function deliver() {
@@ -367,7 +421,7 @@ export function storefront(
             ' join ' +
             join +
             `where x.tenant_id=$1 and o.profile_sha=$2 and x.delivery='PENDING' and x.attempts<5 and x.retry_at<=clock_timestamp()
-        and o.payment_status='PAID' and o.receipt_status='VERIFIED' and o.issuance_status='ISSUED'
+        and o.payment_status='PAID' and o.issuance_status='ISSUED'
         and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0
         and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'
         order by x.created_at limit 1 for update of x skip locked`,
@@ -378,23 +432,14 @@ export function storefront(
       await db.query('savepoint render_pdf');
       try {
         const sale = getSale(r);
-        const code = decrypt(
-          financialKey,
-          fingerprint + r.order_id + 'code' + r.cert,
-          r.sealed_code,
-        ).toString();
-        if (
-          !/^PhuL02-[A-Z0-9]{6}$/.test(code) ||
-          createHmac('sha256', lookup).update(code).digest('hex') !== r.code_hmac
-        )
-          throw Error('CODE_MISMATCH');
+        const code = readCode(r);
         const pdf = await rt.render(sale, r.cert, code);
         if (pdf.length < 4096 || pdf.length > 2000000 || pdf.subarray(0, 5).toString() !== '%PDF-')
           throw Error('PDF_INVALID');
         const claimed = await db.query(
           `update gift06.checkout x set certificate_id=$3,sealed_pdf=$4,delivery='CLAIMED',claimed_at=clock_timestamp()
         from gift04.orders o where x.tenant_id=$1 and x.id=$2 and x.delivery='PENDING' and o.tenant_id=x.tenant_id
-        and o.order_id=x.order_id and o.certificate_id=$3 and o.payment_status='PAID' and o.issuance_status='ISSUED' and not o.refund_hold and not o.redemption_reserved and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'`,
+        and o.order_id=x.order_id and o.certificate_id=$3 and o.payment_status='PAID' and o.issuance_status='ISSUED' and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0 and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'`,
           [tenant, r.id, r.cert, seal(binding(sale, r.order_id) + r.cert, pdf)],
         );
         if (claimed.rowCount === 1) return { sale, cert: r.cert };
@@ -412,10 +457,17 @@ export function storefront(
     const { sale, cert } = job;
     // The durable claim is never replayed, including after SMTP timeout or a lost commit response.
     const pdf = await readPdf(sale.id, sale.owner, true);
-    const sent =
+    const targets = [{ id: cert, address: sale.order.buyerEmail }];
+    if (hasRecipient(sale))
+      targets.push({ id: cert + '-recipient', address: sale.order.recipientEmail });
+    const results =
       pdf &&
-      (await rt.mail(cert, sale.order.buyerEmail, pdf, sale.order.message).catch(() => false));
-    const result = sent ? 'SENT' : 'UNKNOWN';
+      (await Promise.all(
+        targets.map(({ id, address }) =>
+          rt.mail(id, address, pdf, sale.order.message).catch(() => false),
+        ),
+      ));
+    const result = results && results.every(Boolean) ? 'SENT' : 'UNKNOWN';
     await tx((db) =>
       db.query(
         `update gift06.checkout set delivery=$3,finished_at=clock_timestamp()
@@ -425,5 +477,5 @@ export function storefront(
     );
     return result;
   }
-  return { catalog, allowed, start, status, download, deliver, recover };
+  return { catalog, publicHundred, allowed, start, status, download, deliver, recover };
 }
