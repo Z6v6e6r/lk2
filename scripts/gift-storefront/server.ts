@@ -72,8 +72,26 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
     console.warn('GIFT_REQUEST_UNRESOLVED', req.id);
     return reply.code(503).send({ code: 'UNAVAILABLE' });
   });
+  function activeCatalog() {
+    const value = rt.published ? rt.published() : rt.catalog;
+    if (
+      !gatewayKey &&
+      !rt.publicHundred &&
+      value?.denominations.some((d) => d.amountMinor === controlDenomination)
+    )
+      return;
+    return value;
+  }
+  if (rt.artwork)
+    app.get<{ Params: { id: string } }>('/giftcard/artwork/:id', async (req, reply) => {
+      if (!rt.allowed() || !z.uuid().safeParse(req.params.id).success)
+        return reply.code(404).send();
+      const bytes = rt.artwork?.(req.params.id);
+      return bytes ? reply.type('image/webp').send(bytes) : reply.code(404).send();
+    });
   app.get(prefix + '/catalog', async (req, reply) => {
-    if (!rt.allowed()) return reply.code(503).send();
+    const catalog = activeCatalog();
+    if (!rt.allowed() || !catalog) return reply.code(503).send();
     if (!/^[A-Za-z0-9_-]{43}$/.test(req.cookies[buyerCookie] ?? ''))
       reply.setCookie(buyerCookie, randomBytes(32).toString('base64url'), {
         httpOnly: true,
@@ -82,7 +100,7 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
         sameSite: 'lax',
         maxAge: 86400,
       });
-    return rt.catalog;
+    return catalog;
   });
   app.post(
     prefix + '/orders',
@@ -101,7 +119,8 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
       )
         return reply.code(422).send({ code: 'NOT_CREATED' });
       const { orderId: id, order } = parsed.data;
-      const { catalog } = rt;
+      const catalog = activeCatalog();
+      if (!catalog) return reply.code(422).send({ code: 'NOT_CREATED' });
       const amount =
         order.customAmountMinor ??
         catalog.denominations.find((d) => d.id === order.denominationId)?.amountMinor;
@@ -109,7 +128,8 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
         !amount ||
         order.catalogId !== catalog.id ||
         !catalog.designs.some((d) => d.id === order.designId) ||
-        JSON.stringify(order.documents) !== JSON.stringify(catalog.documents)
+        JSON.stringify(order.documents) !== JSON.stringify(catalog.documents) ||
+        (rt.published && !rt.artwork?.(order.designId, catalog.id))
       )
         return reply.code(422).send({ code: 'NOT_CREATED' });
       const owner = hash(session);

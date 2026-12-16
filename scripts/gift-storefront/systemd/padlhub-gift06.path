@@ -1,0 +1,9 @@
+[Unit]
+Description=Start gift checkout once the order socket exists
+Wants=padlhub-gift04.service padlhub-gift06-api.socket padlhub-gift-catalog.service
+After=padlhub-gift04.service padlhub-gift-catalog.service
+[Path]
+PathExists=/run/padlhub-gift04/orders.sock
+Unit=padlhub-gift06.service
+[Install]
+WantedBy=multi-user.target

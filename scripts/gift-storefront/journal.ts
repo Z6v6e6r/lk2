@@ -32,6 +32,8 @@ export interface Integration {
   checkoutKey: Buffer;
   catalog: unknown;
   artwork: readonly { id: string; x: number; y: number }[];
+  historical?: (id: string) => { catalog: Shop['catalog']; artwork: Integration['artwork'] };
+  published?: () => Shop['catalog'] | undefined;
   enabled: () => boolean;
   render: (sale: Sale, certificate: string, code: string) => Promise<Buffer>;
   mail: (id: string, buyer: string, pdf: Buffer, message: string) => Promise<boolean>;
@@ -192,11 +194,13 @@ export function storefront(
   }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
-    const preset = catalog.denominations.find((d) => d.id === sale.order.denominationId);
+    const current = rt.published ? rt.published() : catalog;
+    if (!current || current.id !== sale.order.catalogId) throw Error('CATALOG_CHANGED');
+    const preset = current.denominations.find((d) => d.id === sale.order.denominationId);
     if (
       (sale.order.customAmountMinor ?? preset?.amountMinor) !== sale.amount ||
       (sale.amount < 500000 &&
-        (!small || preset !== small || sale.order.customAmountMinor !== undefined))
+        (!small || preset?.id !== small.id || sale.order.customAmountMinor !== undefined))
     )
       throw Error('INVALID_DENOMINATION');
     const order = randomUUID();
@@ -285,9 +289,10 @@ export function storefront(
     if (row.payment_status === 'DECLINED') return { ...base, status: 'FAILED' };
     if (row.payment_status === 'CANCELLED') return { ...base, status: 'CANCELLED' };
     if (row.issuance_status === 'HOLD') return { ...base, status: 'HELD' };
+    const visible = preview ? (rt.published ? rt.published() : catalog) : undefined;
     const selected =
-      preview && catalog.id === sale.order.catalogId
-        ? catalog.designs.find((d) => d.id === sale.order.designId)
+      visible && (visible.id === sale.order.catalogId || catalog.id === sale.order.catalogId)
+        ? visible.designs.find((d) => d.id === sale.order.designId)
         : undefined;
     const design = selected && {
       id: selected.id,
@@ -303,7 +308,11 @@ export function storefront(
         row.sealed_pdf &&
         row.cert === row.certificate_id
       ) {
-        const art = design && rt.artwork.find((a) => a.id === design.id);
+        const art =
+          design &&
+          (rt.historical?.(sale.order.catalogId).artwork ?? rt.artwork).find(
+            (a) => a.id === design.id,
+          );
         return {
           ...base,
           status: 'READY',
@@ -384,9 +393,10 @@ export function storefront(
     );
     if (!claim.rowCount || !allowed()) return;
     const sale = getSale(orphan);
+    const accepted = rt.historical?.(sale.order.catalogId).catalog ?? catalog;
     if (
-      sale.order.catalogId !== catalog.id ||
-      JSON.stringify(sale.order.documents) !== JSON.stringify(catalog.documents)
+      sale.order.catalogId !== accepted.id ||
+      JSON.stringify(sale.order.documents) !== JSON.stringify(accepted.documents)
     )
       return;
     if (

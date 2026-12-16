@@ -3,6 +3,7 @@ import { useId, useRef, useEffect } from 'react';
 export function GiftCheckoutDialog(props: {
   readonly orderStatus?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
+  readonly title?: string | undefined;
   readonly children: React.ReactNode;
 }): React.JSX.Element {
   const titleId = useId();
@@ -35,7 +36,7 @@ export function GiftCheckoutDialog(props: {
         aria-labelledby={titleId}
       >
         <header className="gift-sale-dialog-header">
-          <h1 id={titleId}>Подарочный сертификат</h1>
+          <h1 id={titleId}>{props.title || 'Подарочный сертификат'}</h1>
           <button
             type="button"
             aria-label={props.orderStatus ? 'Закрыть заказ' : 'Закрыть оформление'}

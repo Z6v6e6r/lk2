@@ -1,0 +1,28 @@
+[Unit]
+Description=Publish approved CUP gift catalog
+Wants=padlhub-gift-preview.target
+After=padlhub-gift-preview.target
+[Service]
+DynamicUser=yes
+StateDirectory=padlhub-gift-catalog
+StateDirectoryMode=0755
+UMask=0022
+WorkingDirectory=/opt/padlhub-gift06
+ExecStart=/usr/local/bin/node --import tsx scripts/gift-storefront/publish.ts
+Restart=always
+RestartSec=8s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+MemoryMax=512M
+TasksMax=64
+[Install]
+WantedBy=multi-user.target
