@@ -209,7 +209,12 @@ tenant per service, no request-selected tenant. Process credentials are read-onl
 - The read-only historical adapter uses GIFT_CERTIFICATE_LEGACY_TENANT_ID, SHEET_ID,
   GOOGLE_ACCOUNT_FILE and BITRIX_CATEGORY_IDS (each with the GIFT_CERTIFICATE_LEGACY_
   prefix). Supply the webhook base via GIFT_BITRIX_BASE_FILE. Limit CRM access to
-  duplicate search, deal list/get and contact get in the approved funnels. Configure
+  duplicate search, deal list/get and contact list/get in the approved funnels. Configure
   GIFT_BITRIX_FIELDS as a JSON mapping of issuedAt, paid, activated, refunded and bound
   to verified UF_CRM fields. Unknown or absent facts remain null/UNKNOWN. One deal
-  spanning multiple codes cannot provide an unambiguous nominal. No bulk import.
+  spanning multiple codes cannot provide an unambiguous nominal. Exact code queries
+  still reject these. Phone search returns the Bitrix deal total once with unknown
+  per-code facts. Check exact normalized phone membership before filtering the deal
+  list by contact and category. Pending RUB deals with an explicit zero amount are
+  excluded from buyer purchases. A direct phone match in the sheet still requires
+  verification. Bound pagination and reject partial lists. No bulk import.

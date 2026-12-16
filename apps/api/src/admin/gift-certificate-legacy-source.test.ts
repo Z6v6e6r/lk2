@@ -129,7 +129,7 @@ describe('lookup of old certificates from the registry', () => {
 });
 
 describe('operator verification of historical issues', () => {
-  function history(sameDeal = false, stock = 'PhuL02-ABC123') {
+  function history(sameDeal = false, stock = 'PhuL02-ABC123', duplicates = false, fault = '') {
     const calls: string[] = [];
     const request = vi.fn<typeof fetch>((input, init) => {
       const url = fetchUrl(input);
@@ -180,23 +180,75 @@ describe('operator verification of historical issues', () => {
       expect(url.href).not.toContain('70000000000');
       if (url.pathname.endsWith('crm.duplicate.findbycomm')) {
         expect(init?.method).toBe('POST');
-        return respond({ result: { CONTACT: ['21', '22'] } });
-      }
-      if (url.pathname.endsWith('crm.contact.get')) {
-        const id = url.searchParams.get('id');
         return respond({
-          result: { ID: id, PHONE: [{ VALUE: id === '21' ? '+70000000000' : '+70000000001' }] },
+          result: {
+            CONTACT: duplicates
+              ? Array.from({ length: 20 }, (_, i) => String(21 + i))
+              : ['21', '22'],
+          },
+        });
+      }
+      if (url.pathname.endsWith('crm.contact.list')) {
+        const { filter, start } = JSON.parse(init?.body as string) as {
+          filter: Record<string, string[] | string>;
+          start: number;
+        };
+        expect(init?.method).toBe('POST');
+        if (filter.PHONE) {
+          if (start === 0)
+            return respond({
+              result: [{ ID: '22', PHONE: [{ VALUE: '+70000000001' }] }],
+              next: fault === 'stalled' ? 0 : 1,
+              total: 2,
+            });
+          expect(start).toBe(1);
+          return respond({
+            result: [
+              { ID: fault === 'duplicate' ? '22' : '99', PHONE: [{ VALUE: '8 (000) 000-00-00' }] },
+            ],
+            total: 2,
+          });
+        }
+        const ids = filter['@ID'];
+        if (!Array.isArray(ids)) throw Error('Missing id scope');
+        return respond({
+          result: (fault === 'missing' ? ids.slice(0, -1) : ids).map((ID) => ({
+            ID,
+            PHONE: [{ VALUE: ID === '21' ? '+70000000000' : '+70000000001' }],
+          })),
         });
       }
       if (url.pathname.endsWith('crm.deal.list')) {
-        expect(init?.body).toContain('"21"');
-        return respond({ result: [{ ID: '11', CONTACT_ID: '21', CATEGORY_ID: '9' }] });
+        const { filter, start } = JSON.parse(init?.body as string) as {
+          filter: Record<string, string[]>;
+          start: number;
+        };
+        expect(filter['@CONTACT_ID']?.slice().sort()).toEqual(duplicates ? ['21', '99'] : ['21']);
+        expect(filter['@CATEGORY_ID']).toEqual(['9']);
+        if (duplicates && !start)
+          return respond({
+            result: [{ ID: '13', CONTACT_ID: '99', CATEGORY_ID: '9' }],
+            next: 1,
+            total: 2,
+          });
+        return respond({
+          result: [
+            {
+              ID: '11',
+              CONTACT_ID: '21',
+              CATEGORY_ID: '9',
+              ...(fault === 'draft'
+                ? { STAGE_SEMANTIC_ID: 'P', CURRENCY_ID: 'RUB', OPPORTUNITY: '0.0000' }
+                : {}),
+            },
+          ],
+        });
       }
       expect(url.pathname.endsWith('crm.deal.get')).toBe(true);
       return respond({
         result: {
           ID: url.searchParams.get('id'),
-          CONTACT_ID: '21',
+          CONTACT_ID: fault === 'moved' ? '22' : '21',
           CATEGORY_ID: '9',
           CURRENCY_ID: 'RUB',
           OPPORTUNITY: '5000.00',
@@ -241,6 +293,40 @@ describe('operator verification of historical issues', () => {
   it('checks extra stock and refuses empty monetary tabs', async () => {
     expect(await history(false, '').source.shortNamespaceFree(tenantId)).toBe(false);
     expect(await history(false, 'OLD-ABC').source.shortNamespaceFree(tenantId)).toBe(true);
+  });
+  it('checks duplicate contacts in batches, paginates and counts a multi-code deal only once by phone', async () => {
+    const { source, calls } = history(true, 'OLD', true);
+    const found = await source.verify(tenantId, { phone: '+70000000000' });
+    expect(found).toHaveLength(1);
+    expect(found?.[0]).toMatchObject({
+      source: 'BITRIX',
+      amountMinor: 500000,
+      status: 'UNKNOWN',
+      bindingStatus: 'UNKNOWN',
+      activationStatus: 'UNKNOWN',
+      issuedAt: null,
+    });
+    expect(calls.filter((v) => v === 'crm.deal.get')).toHaveLength(1);
+    expect(calls.filter((v) => v === 'crm.deal.list')).toHaveLength(2);
+    expect(JSON.stringify(found)).not.toMatch(/70000000000|DEMO-OLD|OTHER-OLD|CONTACT/);
+  });
+  it.each(['missing', 'duplicate', 'stalled'])(
+    'rejects %s contacts without returning partial history',
+    async (fault) => {
+      const { source, calls } = history(false, 'OLD', true, fault);
+      expect(await source.verify(tenantId, { phone: '+70000000000' })).toBeNull();
+      expect(calls).not.toContain('crm.deal.list');
+    },
+  );
+  it('does not count zero-value pending drafts as purchases and still checks direct sheet hits', async () => {
+    const { source, calls } = history(false, 'OLD', false, 'draft');
+    expect(await source.verify(tenantId, { phone: '+70000000000' })).toHaveLength(1);
+    expect(calls.filter((method) => method === 'crm.deal.get')).toHaveLength(1);
+  });
+  it('rejects a multi-code deal reassigned after the phone match', async () => {
+    expect(
+      await history(true, 'OLD', true, 'moved').source.verify(tenantId, { phone: '+70000000000' }),
+    ).toBeNull();
   });
   it('never counts a full deal twice for different certificates', async () => {
     expect(await history(true).source.verify(tenantId, { code })).toBeNull();
