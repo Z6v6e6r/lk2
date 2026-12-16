@@ -6,7 +6,7 @@ import {
   storefrontStatus,
   type StorefrontCatalog,
   type StorefrontStatus,
-} from '@phub/gift-certificates';
+} from '../../../packages/gift-certificates/src/storefront.js';
 import { GiftCheckoutDialog } from './GiftCheckoutDialog.js';
 import { GiftPopupNominalStep } from './GiftCardNominalStep.js';
 

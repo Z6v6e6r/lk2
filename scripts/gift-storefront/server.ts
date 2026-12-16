@@ -4,7 +4,10 @@ import fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { storefrontOrder, storefrontStatus } from '@phub/gift-certificates';
+import {
+  storefrontOrder,
+  storefrontStatus,
+} from '../../packages/gift-certificates/src/storefront.js';
 
 import { hash, site, type Shop, type Sale } from './checkout.js';
 

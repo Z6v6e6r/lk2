@@ -1,7 +1,11 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { storefrontOrder, storefrontCatalog, type StorefrontStatus } from '@phub/gift-certificates';
+import {
+  storefrontOrder,
+  storefrontCatalog,
+  type StorefrontStatus,
+} from '../../packages/gift-certificates/src/storefront.js';
 import { hash, type Shop, type Sale } from './checkout.js';
 
 // Compose inside the private GIFT-04 boundary. No direct grants to the public Web app.

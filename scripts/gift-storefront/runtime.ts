@@ -6,7 +6,7 @@ import { Pool } from 'pg';
 import sharp from 'sharp';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
-import { storefrontCatalog } from '@phub/gift-certificates';
+import { storefrontCatalog } from '../../packages/gift-certificates/src/storefront.js';
 import { renderGiftCertificatePdf } from '../../apps/worker/src/gift-certificate-pdf.js';
 import { storefront, type Integration } from './journal.js';
 import { storefrontServer } from './server.js';

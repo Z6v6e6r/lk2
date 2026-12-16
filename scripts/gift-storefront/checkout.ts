@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { StorefrontCatalog, StorefrontOrder, StorefrontStatus } from '@phub/gift-certificates';
+import type {
+  StorefrontCatalog,
+  StorefrontOrder,
+  StorefrontStatus,
+} from '../../packages/gift-certificates/src/storefront.js';
 
 export const site = 'https://padlhub.su/giftcard/';
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');

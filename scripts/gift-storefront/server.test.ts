@@ -6,7 +6,7 @@ import {
   storefrontCatalog,
   storefrontOrder,
   storefrontStatus,
-} from '@phub/gift-certificates';
+} from '../../packages/gift-certificates/src/storefront.js';
 import { storefrontServer } from './server.js';
 import { hash, type Sale } from './checkout.js';
 import { message, signedRequest } from './runtime.js';

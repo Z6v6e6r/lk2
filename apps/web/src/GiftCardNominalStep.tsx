@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 
-import { parseGiftAmount } from '@phub/gift-certificates';
+import { parseGiftAmount } from '../../../packages/gift-certificates/src/storefront.js';
 import styles from './GiftCardNominalStep.module.css';
 
 export interface GiftCardNominalOption {
