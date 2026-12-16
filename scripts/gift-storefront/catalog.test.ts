@@ -68,6 +68,7 @@ it('publishes atomically, rejects stale checkout and preserves the purchased des
   const dir = mkdtempSync(join(tmpdir(), 'cup-catalog-'));
   const first = sample(1),
     second = sample(2);
+  first.designs[0]!.alt = 'Тестовый сертификат с рисунком корта';
   let src: typeof first | null = first;
   const webp = await sharp({ create: { width: 640, height: 400, channels: 3, background: 'navy' } })
     .webp()
@@ -91,6 +92,7 @@ it('publishes atomically, rejects stale checkout and preserves the purchased des
     expect(await update()).toBe(first.id);
     const original = feed.current()!;
     expect(original.catalog.title).toBe(first.title);
+    expect(original.catalog.designs[0]!.alt).toBe(first.designs[0]!.title);
     const fixed = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
     const base = {
       ...original.catalog,

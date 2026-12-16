@@ -55,7 +55,7 @@ export function project(input: Archive, documents: StorefrontCatalog['documents'
         id,
         key,
         title,
-        alt,
+        alt: /^тестовый сертификат(?:\s|$)/iu.test(alt) ? title : alt,
         imageUrl,
         amountXPercent,
         amountYPercent,
