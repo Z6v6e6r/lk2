@@ -57,6 +57,7 @@ const command = z.strictObject({
   orderId: uuid,
   amountMinor: saleAmount,
   fixedHundred: z.literal(true).optional(),
+  fixedDenominationId: uuid.optional(),
   currency: z.literal('RUB'),
   email: z.string().email().max(254),
 });
@@ -135,10 +136,23 @@ export function sales(
   }
   async function start(raw: unknown) {
     const v = command.parse(raw);
-    // The public exception is one server-priced preset on the ffc terminal.
+    // Only the signed storefront command can identify a server-priced CUP preset.
     if (v.fixedHundred && (v.amountMinor !== 10000 || c.route.merchant !== 'ffc'))
       throw Error('INVALID_DENOMINATION');
-    if (c.route.bankFiscalization === 'DISABLED' && !v.fixedHundred) amount.parse(v.amountMinor);
+    if (
+      v.fixedDenominationId &&
+      (v.fixedHundred ||
+        c.route.merchant !== 'ffc' ||
+        c.route.bankFiscalization !== 'DISABLED' ||
+        v.amountMinor >= 500000)
+    )
+      throw Error('INVALID_DENOMINATION');
+    if (
+      !v.fixedDenominationId &&
+      !v.fixedHundred &&
+      !(c.route.bankFiscalization !== 'DISABLED' && v.amountMinor === 10000)
+    )
+      amount.parse(v.amountMinor);
     if (v.tenantId !== tenant || !canRegister(c.route)) throw Error('ROUTE_CLOSED');
     const order = v.orderId;
     const first = await tx(async (db) => {

@@ -9,7 +9,7 @@ export const uuid = z
   .uuid()
   .refine((v) => v === v.toLowerCase());
 export const amount = z.number().int().min(500000).max(100000000);
-export const saleAmount = z.union([amount, z.literal(10000)]);
+export const saleAmount = z.number().int().min(100).max(100000000);
 type Method = 'register.do' | 'getOrderStatusExtended.do';
 export type Bank = (method: Method, fields: URLSearchParams) => Promise<unknown>;
 
@@ -240,9 +240,9 @@ export function income(
   order: string,
   values: unknown,
   amountMinor: number,
-  allowHundred = false,
+  allowPreset = false,
 ) {
-  const value = (allowHundred ? saleAmount : amount).parse(amountMinor) / 100;
+  const value = (allowPreset ? saleAmount : amount).parse(amountMinor) / 100;
   const { inn, email } = fiscalInputs.parse(values);
   if (hash(inn) !== s.profile.innSha) throw new Error('SELLER_MISMATCH');
   return {

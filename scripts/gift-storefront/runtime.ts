@@ -205,8 +205,7 @@ export async function runStorefront() {
   const auto = process.env.GIFT_CATALOG_MODE === 'approved';
   if (auto && config.route.bankFiscalization !== 'DISABLED') throw Error('PROFILE_MISMATCH');
   const feed = publications(directory, cfg.catalog.documents);
-  const published = () =>
-    activeSale(feed.current()?.catalog, cfg.catalog, process.env.GIFT_CATALOG_FIXED === 'profile');
+  const published = () => activeSale(feed.current()?.catalog, cfg.catalog);
   const shop = storefront({
     ...(auto
       ? {

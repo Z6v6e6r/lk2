@@ -262,7 +262,7 @@ it('requires a fresh path-specific owner grant even on the private socket', asyn
   }
 });
 
-it('allows exactly one additional explicitly enabled preset without changing custom input or accepting bad prices', async () => {
+it('keeps small static presets private and rejects invalid fixed prices', async () => {
   const extra = { id: randomUUID(), amountMinor: 10000, currency: 'RUB' as const };
   const controlled = storefrontCatalog.parse({
     ...catalog,
@@ -280,8 +280,8 @@ it('allows exactly one additional explicitly enabled preset without changing cus
     }).success,
   ).toBe(true);
   for (const d of [
-    { ...extra, amountMinor: 1000 },
-    { ...extra, amountMinor: 10001 },
+    { ...extra, amountMinor: 0 },
+    { ...extra, amountMinor: 1000.1 },
     { ...extra, amountMinor: 500000 },
     { ...extra, id: catalog.denominations[0]!.id },
   ]) {
@@ -302,7 +302,7 @@ it('allows exactly one additional explicitly enabled preset without changing cus
 });
 
 const host = process.env.GIFT04_TEST_SOCKET;
-it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
+it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset'])(
   'Postgres: protected preview and PDF precede fiscal and SMTP completion (%s)',
   async (scenario) => {
     if (!host || !/^\/tmp\/gift04\.[a-zA-Z0-9]{8}$/.test(host)) throw Error('test socket');
@@ -323,7 +323,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
         'grants',
       ])
         await owner.query(readFileSync(new URL(file + '.sql', import.meta.url), 'utf8'));
-      if (scenario === 'hundred') {
+      if (scenario === 'hundred' || scenario === 'preset') {
         const migration = readFileSync(new URL('control-100.sql', import.meta.url), 'utf8');
         await owner.query(
           migration.replace(
@@ -331,6 +331,16 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
             "current_database() <> '" + database + "'",
           ),
         );
+      }
+      if (scenario === 'preset') {
+        await owner.query(
+          readFileSync(new URL('../../deploy/gift04/operator.sql', import.meta.url), 'utf8'),
+        );
+        const upgrade = readFileSync(
+          new URL('approved-prices.sql', import.meta.url),
+          'utf8',
+        ).replace("current_database() <> 'gift04'", "current_database() <> '" + database + "'");
+        await owner.query(upgrade);
       }
       const inn = '0'.repeat(12);
       const config = configSchema.parse({
@@ -362,7 +372,13 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
         scenario === 'hundred'
           ? { ...catalog, denominations: [hundred, ...catalog.denominations] }
           : catalog;
-      const amount = scenario === 'hundred' ? 10000 : order.customAmountMinor,
+      const published = {
+        ...catalog,
+        id: randomUUID(),
+        denominations: [{ id: randomUUID(), amountMinor: 1000, currency: 'RUB' as const }],
+      };
+      const amount =
+          scenario === 'hundred' ? 10000 : scenario === 'preset' ? 1000 : order.customAmountMinor,
         bankId = randomUUID();
       let number = '';
       const fiscal = vi.fn(() => Promise.reject(Error('offline')));
@@ -408,7 +424,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
       const render = vi.fn(
         await makeRenderer(
           {
-            catalog: activeCatalog,
+            catalog: scenario === 'preset' ? published : activeCatalog,
             artwork,
             checkoutKey: checkoutKey.toString('hex'),
             validityDays: 365,
@@ -430,11 +446,21 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
         });
         return scenario !== 'partial' || address !== order.recipientEmail;
       });
+      const retry = scenario === 'preset' || scenario === 'hundred';
+      let visible = scenario === 'preset' ? published : activeCatalog;
+      const send = vi.fn((command: unknown) => worker.start(command));
+      if (retry) send.mockResolvedValueOnce(null);
       const shop = storefront({
         config,
         pool,
-        start: worker.start,
+        start: send,
         catalog: activeCatalog,
+        ...(retry
+          ? {
+              published: () => visible,
+              historical: () => ({ catalog: scenario === 'preset' ? published : catalog, artwork }),
+            }
+          : {}),
         artwork,
         checkoutKey,
         render,
@@ -448,6 +474,13 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
         operation: randomUUID(),
         order: storefrontOrder.parse({
           ...order,
+          ...(scenario === 'preset'
+            ? {
+                catalogId: published.id,
+                customAmountMinor: undefined,
+                denominationId: published.denominations[0]!.id,
+              }
+            : {}),
           ...(scenario === 'hundred'
             ? { customAmountMinor: undefined, denominationId: hundred.id }
             : {}),
@@ -456,6 +489,22 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
             scenario === 'same' ? order.buyerEmail.toUpperCase() : order.recipientEmail,
         }),
       });
+      if (retry) {
+        const prior = visible;
+        visible = { ...catalog, id: randomUUID() };
+        await owner.query(
+          "update gift06.checkout set dispatch_at=clock_timestamp()-interval '1 second'",
+        );
+        await shop.recover();
+        await shop.recover();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
+        expect(send.mock.calls[1]![0]).toMatchObject({
+          amountMinor: amount,
+          fixedDenominationId: scenario === 'preset' ? published.denominations[0]!.id : hundred.id,
+        });
+        visible = prior;
+      }
       expect(await shop.deliver()).toBe('IDLE');
       expect(await worker.tick()).toBe('CERTIFICATE_ISSUED');
       expect(fiscal).not.toHaveBeenCalled();
@@ -467,7 +516,11 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred'])(
         outcome,
       ]);
       expect(render).toHaveBeenCalledTimes(1);
-      const both = scenario === 'both' || scenario === 'partial' || scenario === 'hundred';
+      const both =
+        scenario === 'both' ||
+        scenario === 'partial' ||
+        scenario === 'hundred' ||
+        scenario === 'preset';
       expect(mail.mock.calls.map((c) => c[1])).toEqual(
         both ? [order.buyerEmail, order.recipientEmail] : [order.buyerEmail],
       );

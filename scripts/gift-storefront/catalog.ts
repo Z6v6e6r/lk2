@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { publicGiftCertificateCatalogSchema } from '../../packages/gift-certificates/src/index.js';
 import {
-  controlDenomination,
   storefrontCatalog,
   type StorefrontCatalog,
 } from '../../packages/gift-certificates/src/storefront.js';
@@ -27,7 +26,7 @@ export function validateSource(raw: unknown) {
   if (
     source.designs.length > 20 ||
     source.denominations.length > 20 ||
-    source.denominations.some((d) => !d.active || d.amountMinor < 500000) ||
+    source.denominations.some((d) => !d.active) ||
     source.designs.some(
       (d) =>
         !d.active ||
@@ -127,15 +126,7 @@ export function publications(dir: string, docs: StorefrontCatalog['documents']) 
   };
 }
 
-// Only the provisioned merchant profile can supply the exceptional preset.
-// CUP prices and the custom field always retain the normal minimum.
-export function activeSale(
-  view: StorefrontCatalog | undefined,
-  base: StorefrontCatalog,
-  keepFixed: boolean,
-) {
-  if (!view || view.id === base.id) return;
-  const fixed = keepFixed && base.denominations.find((d) => d.amountMinor === controlDenomination);
-  if (!fixed) return view;
-  return storefrontCatalog.parse({ ...view, denominations: [fixed, ...view.denominations] });
+// Never overlay the previous static catalogue on a CUP publication.
+export function activeSale(view: StorefrontCatalog | undefined, base: StorefrontCatalog) {
+  if (view && view.id !== base.id) return view;
 }

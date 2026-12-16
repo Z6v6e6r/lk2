@@ -970,7 +970,7 @@ components:
           format: uuid
         amountMinor:
           type: integer
-          minimum: 10000
+          minimum: 100
           maximum: 100000000
         currency:
           type: string

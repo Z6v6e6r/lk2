@@ -61,13 +61,14 @@ it('rejects inactive, external and below-floor CUP entries', () => {
   ])
     expect(() => validateSource({ ...s, designs: [d] })).toThrow();
   expect(() =>
-    validateSource({ ...s, denominations: [{ ...s.denominations[0], amountMinor: 10000 }] }),
+    validateSource({ ...s, denominations: [{ ...s.denominations[0], amountMinor: 0 }] }),
   ).toThrow();
 });
 it('publishes atomically, rejects stale checkout and preserves the purchased design across restarts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cup-catalog-'));
   const first = sample(1),
     second = sample(2);
+  second.denominations[0]!.amountMinor = 1000;
   first.designs[0]!.alt = 'Тестовый сертификат с рисунком корта';
   let src: typeof first | null = first;
   const webp = await sharp({ create: { width: 640, height: 400, channels: 3, background: 'navy' } })
@@ -99,9 +100,8 @@ it('publishes atomically, rejects stale checkout and preserves the purchased des
       id: randomUUID(),
       denominations: [fixed, ...original.catalog.denominations],
     };
-    expect(activeSale(original.catalog, original.catalog, true)).toBeUndefined();
-    expect(activeSale(original.catalog, base, true)?.denominations).toEqual(base.denominations);
-    expect(activeSale(original.catalog, base, false)).toEqual(original.catalog);
+    expect(activeSale(original.catalog, original.catalog)).toBeUndefined();
+    expect(activeSale(original.catalog, base)).toEqual(original.catalog);
     expect(feed.current(Date.now() + 61000)).toBeUndefined();
     const start = vi.fn<(sale: Sale) => Promise<void>>().mockResolvedValue(undefined);
     const app = await storefrontServer({
@@ -159,6 +159,7 @@ it('publishes atomically, rejects stale checkout and preserves the purchased des
       await update();
       expect((await post(first)).statusCode).toBe(422);
       expect((await post(second)).statusCode).toBe(200);
+      expect(start.mock.calls[1]![0].amount).toBe(1000);
       expect(
         (await app.inject({ url: '/giftcard/artwork/' + first.designs[0]!.id })).statusCode,
       ).toBe(404);

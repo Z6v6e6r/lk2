@@ -3,9 +3,9 @@ import { z } from 'zod';
 export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
 const amount = z.number().int().min(500000).max(100000000);
 
-// The catalogue may add one fixed 100 RUB denomination. Custom amounts retain their floor.
+// Retained for the static checkout. Only a published preset may go below the custom floor.
 export const controlDenomination = 10000;
-const saleAmount = z.union([amount, z.literal(controlDenomination)]);
+const saleAmount = z.number().int().min(100).max(100000000);
 
 export function parseGiftAmount(value: string) {
   const match = /^(\d{1,7})(?:[,.](\d{1,2}))?$/.exec(value.trim());
@@ -102,8 +102,8 @@ export const storefrontCatalog = z
       new Set(v.designs.map((d) => d.key)).size === v.designs.length &&
       new Set(v.denominations.map((d) => d.id)).size === v.denominations.length &&
       new Set(v.denominations.map((d) => d.amountMinor)).size === v.denominations.length &&
-      v.denominations.some((d) => d.amountMinor !== controlDenomination) &&
-      v.denominations.filter((d) => d.amountMinor !== controlDenomination).length <= 20,
+      (v.denominations.length <= 20 ||
+        v.denominations.some((d) => d.amountMinor === controlDenomination)),
   );
 export type StorefrontCatalog = z.infer<typeof storefrontCatalog>;
 

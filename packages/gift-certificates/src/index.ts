@@ -77,7 +77,7 @@ export type GiftCertificateDesignView = z.infer<typeof giftCertificateDesignView
 
 export const giftCertificateDenominationInputSchema = z
   .object({
-    amountMinor: z.number().int().min(10_000).max(100_000_000),
+    amountMinor: z.number().int().min(100).max(100_000_000),
     currency: z.literal('RUB'),
     active: z.boolean(),
     sortOrder: z.number().int().min(0).max(999),
@@ -360,6 +360,8 @@ export type CreateGiftCertificateOrderRequest = z.infer<
   typeof createGiftCertificateOrderRequestSchema
 >;
 
+// The separate sandbox order tables retain their original price bounds.
+const sandboxAmount = z.number().int().min(10_000).max(100_000_000);
 export const giftCertificateOrderViewSchema = z
   .object({
     id: uuid,
@@ -377,7 +379,7 @@ export const giftCertificateOrderViewSchema = z
         alt: giftCertificateDesignInputSchema.shape.alt,
       })
       .strict(),
-    amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+    amountMinor: sandboxAmount,
     currency: z.literal('RUB'),
     policy: giftCertificatePolicySchema,
     buyerEmailMasked: z.string().min(3).max(320),
@@ -407,7 +409,7 @@ export const giftCertificatePaymentViewSchema = z
     orderId: uuid,
     provider: z.enum(['PADLHUB_SANDBOX', ...giftCertificateBankTestProviderSchema.options]),
     status: giftCertificatePaymentStatusSchema,
-    amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+    amountMinor: sandboxAmount,
     currency: z.literal('RUB'),
     createdAt: dateTime,
     confirmedAt: nullableDateTime,
@@ -458,7 +460,7 @@ export const giftCertificateFulfillmentViewSchema = z
         id: uuid,
         certificateNumber: z.string().regex(/^PH-GC-[A-Z0-9]{16}$/),
         status: giftCertificateIssuanceStatusSchema,
-        amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+        amountMinor: sandboxAmount,
         currency: z.literal('RUB'),
         issuedAt: nullableDateTime,
         validFrom: nullableDateTime,
