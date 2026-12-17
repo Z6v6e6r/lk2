@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { storefrontCatalog } from '../../packages/gift-certificates/src/storefront.js';
 import { renderGiftCertificatePdf } from '../../apps/worker/src/gift-certificate-pdf.js';
 import { storefront, type Integration } from './journal.js';
+import { privateRegistry } from './private.js';
 import { storefrontServer } from './server.js';
 import { hash } from './checkout.js';
 
@@ -113,37 +114,89 @@ export async function makeRenderer(input: unknown, read: (id: string) => Buffer)
     const image = pictures.get(id);
     if (!d || !art || !image || sale.order.catalogId !== cfg.catalog.id)
       throw Error('CATALOG_CHANGED');
-    return renderGiftCertificatePdf({
-      certificateNumber: certificate,
-      activationCode: code,
-      recipientName: sale.order.recipientName,
-      recipientMessage: sale.order.message || null,
-      designTitle: d.title,
-      amountMinor: sale.amount,
-      codeXPercent: art.x,
-      codeYPercent: art.y,
-      amountXPercent: d.amountXPercent,
-      amountYPercent: d.amountYPercent,
-      validityStart: cfg.validityStart,
-      validityDays: cfg.validityDays,
-      activationDeadlineDays: cfg.activationDeadlineDays,
-      designImagePng: image,
-    });
+    const overlay: string[] = [];
+    const pdf = await renderGiftCertificatePdf(
+      {
+        certificateNumber: certificate,
+        activationCode: code,
+        recipientName: sale.order.recipientName,
+        recipientMessage: sale.order.message || null,
+        designTitle: d.title,
+        amountMinor: sale.amount,
+        codeXPercent: art.x,
+        codeYPercent: art.y,
+        amountXPercent: d.amountXPercent,
+        amountYPercent: d.amountYPercent,
+        validityStart: cfg.validityStart,
+        validityDays: cfg.validityDays,
+        activationDeadlineDays: cfg.activationDeadlineDays,
+        designImagePng: image,
+      },
+      overlay,
+    );
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1684" height="1084" viewBox="0 0 842 542" fill="white">${overlay.join('')}</svg>`;
+    const picture = await sharp(image)
+      .resize(1684, 1084, { fit: 'cover' })
+      .flatten({ background: '#b9bfd2' })
+      .composite([{ input: Buffer.from(svg) }])
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    return { pdf, picture };
   };
   return render;
 }
 
-export function message(from: string, id: string, buyer: string, pdf: Buffer, greeting: string) {
+export function message(
+  from: string,
+  id: string,
+  buyer: string,
+  pdf: Buffer,
+  greeting: string,
+  code: string,
+  picture: Buffer,
+  sixMonths: boolean,
+) {
+  const text = [
+    '💫Самый лучший подарок уже здесь, код сертификата: ' + code,
+    'Не забудьте вместе с сертификатом прислать инструкцию, как им воспользоваться:',
+    'Чтобы активировать сертификат, позвоните по номеру +7 (499) 110-77-35 для активации через сотрудника или напишите полученный код в наш чат-бот https://max.ru/id7722810381_bot. Также можно задать вопрос в чате в личном кабинете https://padlhub.ru/lk',
+    'В боте можно выбрать локацию и услугу. Для помощи к чату подключается специалист.',
+    'Сертификатом можно оплатить игру на корте, персональные и групповые тренировки, участие в турнирах и играх полностью или частично с доплатой.',
+    'Срок действия сертификата — ' + (sixMonths ? '6 месяцев' : '365 дней') + ' с даты выпуска.',
+    ...(greeting ? ['Поздравление\n' + greeting] : []),
+  ].join('\n\n');
+  const cid = 'gift-' + id + '@padlhub.ru';
+  const safe = text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\n', '<br>');
+  const html =
+    '<div lang="ru" style="max-width:640px;font:16px/1.5 Arial,sans-serif">' +
+    safe
+      .replace(
+        'https://max.ru/id7722810381_bot',
+        '<a href="https://max.ru/id7722810381_bot">https://max.ru/id7722810381_bot</a>',
+      )
+      .replace(
+        'https://padlhub.ru/lk',
+        '<a href="https://padlhub.ru/lk">https://padlhub.ru/lk</a>',
+      ) +
+    '<p><img width="640" style="max-width:100%;height:auto" alt="Подарочный сертификат PadlHub" src="cid:' +
+    cid +
+    '"></p></div>';
   return {
     from: { name: 'ПадлхАБ', address: from },
     to: { name: '', address: buyer },
     envelope: { from, to: [buyer] },
     subject: 'Ваш подарочный сертификат PadlHub',
-    text:
-      'Подарочный сертификат PadlHub во вложении. Сохраните PDF.' +
-      (greeting ? '\n\nПоздравление\n' + greeting : ''),
+    text,
+    html,
     messageId: '<' + id + '@' + from.split('@')[1]! + '>',
-    attachments: [{ filename: 'PadlHub.pdf', content: pdf, contentType: 'application/pdf' }],
+    attachments: [
+      { filename: 'PadlHub.pdf', content: pdf, contentType: 'application/pdf' },
+      { filename: 'PadlHub.jpg', content: picture, contentType: 'image/jpeg', cid },
+    ],
     disableFileAccess: true,
     disableUrlAccess: true,
   };
@@ -250,7 +303,7 @@ export async function runStorefront() {
         return false;
       }
     },
-    mail: async (id, buyer, pdf, greeting) => {
+    mail: async (id, buyer, pdf, greeting, code, picture, sixMonths) => {
       const transport = nodemailer.createTransport({
         host: 'smtp.yandex.ru',
         port: 465,
@@ -267,7 +320,9 @@ export async function runStorefront() {
         debug: false,
       });
       try {
-        const result = await transport.sendMail(message(smtp.login, id, buyer, pdf, greeting));
+        const result = await transport.sendMail(
+          message(smtp.login, id, buyer, pdf, greeting, code, picture, sixMonths),
+        );
         return (
           result.accepted.length === 1 &&
           result.accepted[0] === buyer &&
@@ -299,6 +354,12 @@ export async function runStorefront() {
       ? { key: gate, ownerSha: route.ownerSha }
       : undefined,
   );
+  if (process.env.GIFT_PRIVATE_REGISTRY === 'on')
+    privateRegistry(async (input) =>
+      (input as { action?: unknown } | null)?.action === 'analytics'
+        ? shop.analytics(input)
+        : shop.registry(input),
+    );
   const path = '/run/padlhub-gift06/public.sock';
   await app.listen({ path });
   chmodSync(path, 0o660);

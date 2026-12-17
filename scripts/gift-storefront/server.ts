@@ -15,7 +15,13 @@ import { hash, site, type Shop, type Sale } from './checkout.js';
 
 const buyerCookie = '__Host-gift-buyer';
 const prefix = '/giftcard/api/v1';
-const command = z.strictObject({ orderId: z.uuidv4(), order: storefrontOrder });
+const opening = z.strictObject({ catalogId: z.uuid(), designId: z.uuid() });
+const openingHash = (session: string, id: string) => hash('gift06/open/' + session + '/' + id);
+const command = z.strictObject({
+  orderId: z.uuidv4(),
+  order: storefrontOrder,
+  openingId: z.uuidv4().optional(),
+});
 // The local CUP authorizer signs only after a fresh owner and role check.
 // The storefront never receives an administrator cookie.
 type Gate = { key: Buffer; ownerSha: string };
@@ -104,6 +110,32 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
       });
     return catalog;
   });
+  // The edge already permits POST /catalog. GET is also used by CUP and must never count.
+  app.post(
+    prefix + '/catalog',
+    { config: { rateLimit: { max: 24, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const session = req.cookies[buyerCookie];
+      const input = opening.safeParse(req.body);
+      const id = z.uuidv4().safeParse(req.headers['idempotency-key']);
+      if (
+        gatewayKey ||
+        !rt.opened ||
+        !rt.allowed() ||
+        req.headers.origin !== new URL(site).origin ||
+        !session ||
+        !/^[A-Za-z0-9_-]{43}$/.test(session) ||
+        !id.success ||
+        !input.success
+      )
+        return reply.code(422).send();
+      const catalog = activeCatalog();
+      const design = catalog?.designs.find((d) => d.id === input.data.designId);
+      if (!design || catalog?.id !== input.data.catalogId) return reply.code(422).send();
+      await rt.opened(openingHash(session, id.data), design);
+      return reply.code(204).send();
+    },
+  );
   app.post(
     prefix + '/orders',
     { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } },
@@ -135,7 +167,16 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
       )
         return reply.code(422).send({ code: 'NOT_CREATED' });
       const owner = hash(session);
-      const row: Sale = { id, owner, order, amount, operation: operation.data };
+      const row: Sale = {
+        id,
+        owner,
+        order,
+        amount,
+        operation: operation.data,
+        ...(parsed.data.openingId
+          ? { openingHash: openingHash(session, parsed.data.openingId) }
+          : {}),
+      };
       reply.setCookie(buyerCookie, session, {
         httpOnly: true,
         secure: true,

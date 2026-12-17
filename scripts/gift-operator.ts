@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { actorId, sealActivation } from './gift-activation.js';
 import { z } from 'zod';
 
 const common = {
@@ -18,6 +19,7 @@ const write = {
 };
 const request = z.discriminatedUnion('action', [
   z.strictObject({ ...common, action: z.literal('lookup') }),
+  z.strictObject({ ...write, action: z.literal('activate-local'), tenant: z.uuid(), actorId }),
   z.strictObject({ ...write, action: z.literal('bind-phone') }),
   z.strictObject({ ...write, action: z.literal('reserve') }),
   z.strictObject({ ...write, action: z.literal('resume') }),
@@ -35,7 +37,12 @@ const request = z.discriminatedUnion('action', [
   }),
 ]);
 type Command = Exclude<z.infer<typeof request>, { action: 'lookup' | 'resume' }>;
-const kind = { 'bind-phone': 'BIND_PHONE', reserve: 'RESERVE', activate: 'ACTIVATE' } as const;
+const kind = {
+  'activate-local': 'ACTIVATE',
+  'bind-phone': 'BIND_PHONE',
+  reserve: 'RESERVE',
+  activate: 'ACTIVATE',
+} as const;
 interface Sale {
   order_id: string;
   certificate_id: string;
@@ -49,6 +56,9 @@ interface Sale {
   redemption_reserved: boolean;
   currency: string;
   fresh: boolean;
+  valid_until: Date;
+  valid: boolean;
+  delivery_ready: boolean;
 }
 interface Action {
   kind: (typeof kind)[keyof typeof kind];
@@ -72,6 +82,8 @@ function blocked(row: Sale) {
   if (row.payment_status !== 'PAID') return 'UNPAID';
   if (row.receipt_status !== 'VERIFIED' || row.issuance_status !== 'ISSUED' || !row.issued_at)
     return 'UNVERIFIED';
+  if (!row.delivery_ready) return 'DELIVERY';
+  if (!row.valid) return 'EXPIRED';
   if (!row.fresh) return 'STALE';
   return null;
 }
@@ -93,6 +105,10 @@ function denial(row: Sale, s: State, c: Command, phone: string) {
   const stop = blocked(row);
   if (stop) return stop;
   if (s.used) return 'USED';
+  if (c.action === 'activate-local') {
+    if (s.reserved || row.redemption_reserved) return 'BUSY';
+    return s.bound && s.bound.client_ref !== phone ? 'PHONE' : null;
+  }
   if (c.action === 'bind-phone') return s.bound || row.redemption_reserved ? 'BOUND' : null;
   if (!s.bound || s.bound.client_ref !== phone) return 'PHONE';
   if (c.action === 'reserve') return s.reserved || row.redemption_reserved ? 'BUSY' : null;
@@ -152,6 +168,7 @@ async function present(
       : row.payment_status === 'REFUNDED' || Number(row.refunded_minor) > 0
         ? 'REFUNDED'
         : 'NONE',
+    validUntil: row.valid_until.toISOString(),
     serviceStep: step,
     serviceBlock: stop,
     reservationId: step === 'activate' ? s.reserved?.event_id : undefined,
@@ -209,6 +226,7 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
     const parsed = request.safeParse(input);
     if (!parsed.success) return { error: 'INPUT' };
     const c = parsed.data;
+    if (c.action === 'activate-local' && c.tenant !== tenant) return { error: 'INELIGIBLE' };
     if (
       c.action === 'activate' &&
       (/^PHUL02-/.test(c.externalReference) ||
@@ -239,10 +257,11 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
         if (locked.rowCount !== 1) return await finish({ error: 'NOT_FOUND' });
       }
       const { rows } = await db.query<Sale>(
-        `select o.order_id,c.certificate_id,c.issued_at,o.amount_minor,o.currency,
+        `select o.order_id,c.certificate_id,c.issued_at,t.valid_until,t.delivery_ready,clock_timestamp()<t.valid_until as valid,o.amount_minor,o.currency,
         o.payment_status,o.receipt_status,case when o.certificate_id=c.certificate_id then o.issuance_status else 'HOLD' end issuance_status,o.refunded_minor,o.refund_hold,o.redemption_reserved,
         clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds' as fresh
         from gift04.orders o join gift04.certificates c using(tenant_id,order_id)
+        join gift04.certificate_terms t on t.tenant_id=c.tenant_id and t.certificate_id=c.certificate_id
         where o.tenant_id=$1 and c.code_hmac=$2`,
         [tenant, digest],
       );
@@ -280,12 +299,30 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
         if (replay.request_hash !== requestHash) return await finish({ error: 'CONFLICT' });
         if (replay.result === 'REJECTED') return await finish({ error: replay.reason });
       } else {
-        const reason = denial(row, await actions(db, tenant, row), c, clientRef);
+        const state = await actions(db, tenant, row);
+        const reason = denial(row, state, c, clientRef);
+        if (!reason && c.action === 'activate-local' && !state.bound) {
+          await db.query(
+            `insert into gift04.operator_actions
+             (tenant_id,order_id,certificate_id,actor_ref,client_ref,amount_minor,kind,result,reason,command_hash,request_hash)
+             values($1,$2,$3,$4,$5,$6,'BIND_PHONE','SUCCESS','OK',$7,$8)`,
+            [
+              tenant,
+              row.order_id,
+              row.certificate_id,
+              c.actorRef,
+              clientRef,
+              row.amount_minor,
+              hash('bind:' + commandHash),
+              requestHash,
+            ],
+          );
+        }
         const insert = async (failure: string | null) =>
           db.query(
             `insert into gift04.operator_actions
-          (tenant_id,order_id,certificate_id,actor_ref,client_ref,amount_minor,kind,result,reason,command_hash,request_hash,viva_reference)
-          values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+          (tenant_id,order_id,certificate_id,actor_ref,client_ref,amount_minor,kind,result,reason,command_hash,request_hash,viva_reference,sealed_activation)
+          values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
           on conflict (tenant_id,viva_reference) where viva_reference is not null do nothing`,
             [
               tenant,
@@ -300,6 +337,12 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
               commandHash,
               requestHash,
               !failure && c.action === 'activate' ? c.externalReference : null,
+              !failure && c.action === 'activate-local'
+                ? sealActivation(lookupKey, tenant, row.certificate_id, {
+                    actorId: c.actorId,
+                    phone: c.phone,
+                  })
+                : null,
             ],
           );
         if ((await insert(reason)).rowCount !== 1) {
@@ -307,7 +350,7 @@ export function giftOperator(pool: Pool, tenant: string, lookupKey: Buffer, phon
           return await finish({ error: 'REFERENCE' });
         }
         if (reason) return await finish({ error: reason });
-        if (c.action === 'reserve') {
+        if (c.action === 'reserve' || c.action === 'activate-local') {
           const updated = await db.query(
             'update gift04.orders set redemption_reserved=true where tenant_id=$1 and order_id=$2 and not redemption_reserved',
             [tenant, row.order_id],
