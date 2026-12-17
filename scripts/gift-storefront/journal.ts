@@ -14,6 +14,8 @@ import {
   storefrontCatalog,
   type StorefrontStatus,
 } from '../../packages/gift-certificates/src/storefront.js';
+import { readActivation } from '../gift-activation.js';
+import { query } from './private.js';
 import { hash, type Shop, type Sale } from './checkout.js';
 
 // Compose inside the private GIFT-04 boundary. No direct grants to the public Web app.
@@ -35,8 +37,68 @@ export interface Integration {
   historical?: (id: string) => { catalog: Shop['catalog']; artwork: Integration['artwork'] };
   published?: () => Shop['catalog'] | undefined;
   enabled: () => boolean;
-  render: (sale: Sale, certificate: string, code: string) => Promise<Buffer>;
-  mail: (id: string, buyer: string, pdf: Buffer, message: string) => Promise<boolean>;
+  render: (
+    sale: Sale,
+    certificate: string,
+    code: string,
+  ) => Promise<{ pdf: Buffer; picture: Buffer }>;
+  mail: (
+    id: string,
+    buyer: string,
+    pdf: Buffer,
+    message: string,
+    code: string,
+    picture: Buffer,
+    sixMonths: boolean,
+  ) => Promise<boolean>;
+}
+interface RegistryResult {
+  tenant: string;
+  items: ReturnType<typeof summary>[];
+  next: string | null;
+}
+interface Facts extends RecordRow {
+  issued_at: Date | null;
+  paid_at: Date | null;
+  activated_at: Date | null;
+  valid_until: Date | null;
+  sealed_activation: Buffer | null;
+}
+function summary(
+  r: Facts,
+  sale: Sale | undefined,
+  activation?: { phone: string; actorId: string },
+) {
+  const order = sale?.order;
+  const delivery = (address: string, accepted: boolean | null) => ({
+    address,
+    status:
+      accepted === true || r.delivery === 'SENT'
+        ? 'SENT'
+        : accepted === false || r.delivery === 'UNKNOWN' || r.stale
+          ? 'UNKNOWN'
+          : 'PENDING',
+  });
+  const targets = order ? [delivery(order.buyerEmail, r.buyer_accepted)] : [];
+  if (order?.sendToRecipient && order.buyerEmail !== order.recipientEmail)
+    targets.push(delivery(order.recipientEmail, r.recipient_accepted));
+  return {
+    order: r.order_id,
+    certificate: r.cert,
+    amount: r.total,
+    paid: r.paid_at,
+    issued: r.issued_at,
+    activated: r.activated_at,
+    validUntil: r.valid_until,
+    blocked: !!(r.refund_hold || r.refunded_minor || r.issuance_status === 'HOLD'),
+    reserved: r.redemption_reserved,
+    buyer: order?.senderName ?? null,
+    recipient: order?.recipientName ?? null,
+    buyerPhone: order?.senderPhone ?? null,
+    phone: activation?.phone ?? null,
+    actor: activation?.actorId ?? null,
+    targets,
+  };
 }
 interface RecordRow {
   id: string;
@@ -48,6 +110,9 @@ interface RecordRow {
   certificate_id: string | null;
   sealed_pdf: Buffer | null;
   delivery: string;
+  six_months: boolean;
+  buyer_accepted: boolean | null;
+  recipient_accepted: boolean | null;
   stale: boolean;
   profile_sha: string | null;
   bank_id: string | null;
@@ -92,9 +157,11 @@ function decrypt(key: Buffer, aad: string, data: Buffer) {
   dec.setAuthTag(data.subarray(-16));
   return Buffer.concat([dec.update(data.subarray(12, -16)), dec.final()]);
 }
-export function storefront(
-  rt: Integration,
-): Shop & { recover: () => Promise<void>; deliver: () => Promise<string> } {
+export function storefront(rt: Integration): Shop & {
+  recover: () => Promise<void>;
+  deliver: () => Promise<string>;
+  registry: (input: unknown) => Promise<RegistryResult>;
+} {
   const c = rt.config;
   const tenant = z.uuid().parse(c.tenantId);
   const catalog = storefrontCatalog.parse(rt.catalog);
@@ -241,8 +308,8 @@ export function storefront(
     const order = randomUUID();
     const inserted = await tx(async (db) => {
       const result = await db.query(
-        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input)
-        values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input,six_months)
+        values($1,$2,$3,$4,$5,$6,$7,true) on conflict do nothing`,
         [
           tenant,
           sale.id,
@@ -451,7 +518,7 @@ export function storefront(
       try {
         const sale = getSale(r);
         const code = readCode(r);
-        const pdf = await rt.render(sale, r.cert, code);
+        const { pdf, picture } = await rt.render(sale, r.cert, code);
         if (pdf.length < 4096 || pdf.length > 2000000 || pdf.subarray(0, 5).toString() !== '%PDF-')
           throw Error('PDF_INVALID');
         const claimed = await db.query(
@@ -460,7 +527,8 @@ export function storefront(
         and o.order_id=x.order_id and o.certificate_id=$3 and o.payment_status='PAID' and o.issuance_status='ISSUED' and not o.refund_hold and not o.redemption_reserved and o.refunded_minor=0 and clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds'`,
           [tenant, r.id, r.cert, seal(binding(sale, r.order_id) + r.cert, pdf)],
         );
-        if (claimed.rowCount === 1) return { sale, cert: r.cert };
+        if (claimed.rowCount === 1)
+          return { sale, cert: r.cert, code, picture, sixMonths: r.six_months };
       } catch {
         await db.query('rollback to savepoint render_pdf');
         await db.query(
@@ -482,18 +550,76 @@ export function storefront(
       pdf &&
       (await Promise.all(
         targets.map(({ id, address }) =>
-          rt.mail(id, address, pdf, sale.order.message).catch(() => false),
+          rt
+            .mail(id, address, pdf, sale.order.message, job.code, job.picture, job.sixMonths)
+            .catch(() => false),
         ),
       ));
     const result = results && results.every(Boolean) ? 'SENT' : 'UNKNOWN';
     await tx((db) =>
       db.query(
-        `update gift06.checkout set delivery=$3,finished_at=clock_timestamp()
+        `update gift06.checkout set delivery=$3,buyer_accepted=$4,recipient_accepted=$5,finished_at=clock_timestamp()
       where tenant_id=$1 and id=$2 and delivery='CLAIMED'`,
-        [tenant, sale.id, result],
+        [tenant, sale.id, result, results?.[0] ?? null, results?.[1] ?? null],
       ),
     );
     return result;
   }
-  return { catalog, publicHundred, allowed, start, status, download, deliver, recover };
+  async function registry(input: unknown) {
+    const cmd = query.parse(input);
+    if (cmd.tenant !== tenant || control) throw Error('REGISTRY_SCOPE');
+    const detail = cmd.action === 'detail';
+    const rows = await tx(
+      async (db) =>
+        (
+          await db.query<Facts>(
+            `select o.order_id,o.profile_sha,o.amount_minor as total,o.currency,o.sealed_email,
+       clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds' as fresh,
+       o.payment_status,o.issuance_status,o.refund_hold,o.refunded_minor,o.redemption_reserved,o.receipt_status,
+       x.id,x.owner_hash,x.operation,x.amount_minor,x.sealed_input,x.certificate_id,x.delivery,x.buyer_accepted,x.recipient_accepted,
+       x.claimed_at<clock_timestamp()-interval '2 minutes' as stale,
+       c.certificate_id as cert,f.issued_at,f.valid_until,f.paid_at,f.activated_at,f.sealed_activation
+       ${detail ? ',x.sealed_pdf,c.sealed_code,c.code_hmac' : ''}
+       from gift04.orders o join gift04.service_facts f using(tenant_id,order_id)
+       left join gift04.certificates c on c.tenant_id=o.tenant_id and c.order_id=o.order_id and c.certificate_id=o.certificate_id
+       left join gift06.checkout x on x.tenant_id=o.tenant_id and x.order_id=o.order_id
+       where o.tenant_id=$1 and (o.amount_minor>=500000 or f.created_at>='2026-12-16T14:32:47Z')
+       and ${
+         detail
+           ? 'o.order_id=$2'
+           : `c.certificate_id is not null and ($2::uuid is null or (f.issued_at,o.order_id) <
+       (select issued_at,order_id from gift04.service_facts where tenant_id=$1 and order_id=$2))
+       order by f.issued_at desc,o.order_id desc limit 26`
+       }`,
+            [tenant, detail ? cmd.order : (cmd.before ?? null)],
+          )
+        ).rows,
+    );
+    const items = rows.slice(0, 25).map((r) => {
+      const route = readRoute(r);
+      const sale = r.id ? getSale(r, route) : undefined;
+      const activation = r.sealed_activation
+        ? readActivation(lookup, tenant, r.cert, r.sealed_activation)
+        : undefined;
+      const item = summary(r, sale, activation);
+      if (
+        !detail ||
+        !sale ||
+        item.blocked ||
+        !r.fresh ||
+        !item.targets.some((t) => t.status === 'SENT') ||
+        !r.cert ||
+        r.payment_status !== 'PAID' ||
+        r.issuance_status !== 'ISSUED'
+      )
+        return item;
+      const copy =
+        r.cert === r.certificate_id && r.sealed_pdf && item.targets.some((t) => t.status === 'SENT')
+          ? decrypt(key, binding(sale, r.order_id, route) + r.cert, r.sealed_pdf).toString('base64')
+          : null;
+      return { ...item, code: readCode(r), copy };
+    });
+    return { tenant, items, next: rows.length > 25 ? rows[24]!.order_id : null };
+  }
+  return { catalog, publicHundred, allowed, start, status, download, deliver, recover, registry };
 }

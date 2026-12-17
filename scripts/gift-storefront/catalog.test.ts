@@ -169,7 +169,7 @@ it('publishes atomically, rejects stale checkout and preserves the purchased des
       const pinned = publications(dir, docs).historical(sale.order.catalogId);
       expect(pinned.catalog.id).toBe(first.id);
       const render = await makeRenderer({ ...pinned, checkoutKey: '0'.repeat(64) }, () => webp);
-      expect((await render(sale, 'EXAMPLE', 'PhuL02-ABCDEF')).subarray(0, 5).toString()).toBe(
+      expect((await render(sale, 'EXAMPLE', 'PhuL02-ABCDEF')).pdf.subarray(0, 5).toString()).toBe(
         '%PDF-',
       );
       writeFileSync(join(dir, second.id, second.designs[0]!.id + '.webp'), 'broken');

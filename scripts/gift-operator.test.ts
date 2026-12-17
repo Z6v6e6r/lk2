@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { it, expect } from 'vitest';
+import { readActivation } from './gift-activation.js';
 import { giftOperator } from './gift-operator.js';
 
 const tenant = randomUUID(),
@@ -71,7 +72,13 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
         ).replace("current_database() <> 'gift04'", "current_database() <> '" + database + "'");
         await db.query(upgrade);
       }
-      async function issue(code: string, price = 500000) {
+      await db.query(
+        "do $$ begin if not exists(select from pg_roles where rolname='gift06') then create role gift06; end if; end $$",
+      );
+      const migration = await readFile('scripts/gift-storefront/service.sql', 'utf8');
+      await db.query(migration);
+      await db.query(migration);
+      async function issue(code: string, price = 500000, bind = true) {
         const order = randomUUID(),
           certificateId = randomUUID();
         const digest = createHmac('sha256', lookup).update(code).digest('hex');
@@ -90,6 +97,7 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
             code,
             action,
             ...(action === 'lookup' ? {} : { key: randomUUID(), phone, certificateId }),
+            ...(action === 'activate-local' ? { tenant } : {}),
             ...extra,
           });
         expect(await call('bind-phone')).toEqual({ error: 'UNPAID' });
@@ -99,11 +107,12 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
  issuance_status='ISSUED',certificate_id=$2 where order_id=$3`,
           [order, certificateId, order],
         );
-        expect(await call('bind-phone')).toMatchObject({
-          result: 'SUCCESS',
-          certificate: { serviceStep: 'reserve' },
-        });
-        return { call, order };
+        if (bind)
+          expect(await call('bind-phone')).toMatchObject({
+            result: 'SUCCESS',
+            certificate: { serviceStep: 'reserve' },
+          });
+        return { call, order, certificateId };
       }
       const low = await issue('PhuL02-ABC999', 1000);
       const small = await low.call('reserve');
@@ -168,6 +177,12 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
       expect(await rollback.call('lookup')).toMatchObject({
         certificate: { serviceStep: 'reserve' },
       });
+      const local = { actorId: 'staff-1', key: randomUUID() };
+      const failed = await issue('PhuL02-LCL000', 1000, false);
+      await expect(failed.call('activate-local', local)).rejects.toThrow('FORCED_ROLLBACK');
+      expect(await failed.call('lookup')).toMatchObject({
+        certificate: { bindingStatus: 'UNBOUND', activationStatus: 'NOT_ACTIVATED' },
+      });
       await db.query('alter table gift04.orders disable trigger test_fail');
       const second = await issue('PhuL02-DEF456');
       const reserve = await second.call('reserve');
@@ -223,6 +238,75 @@ it.skipIf(!process.env.GIFT03_TEST_SOCKET)(
       const page = await handle({ action: 'history', actorRef });
       if (!('items' in page)) throw new Error('registry missing');
       expect(page.items).toHaveLength(journal.length);
+      expect(await third.call('activate-local', local)).toEqual({ error: 'REFUND' });
+      const past = await issue('PhuL02-LCL003', 1000, false);
+      await db.query(
+        "update gift04.certificates set issued_at=now()-interval '7 months' where order_id=$1",
+        [past.order],
+      );
+      expect(await past.call('lookup')).toMatchObject({ certificate: { serviceBlock: null } });
+      await db.query(
+        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input,six_months)
+         values($1,gen_random_uuid(),'fixture',gen_random_uuid(),$2,1000,'example',true)`,
+        [tenant, past.order],
+      );
+      expect(await past.call('activate-local', { actorId: 'staff' })).toEqual({
+        error: 'DELIVERY',
+      });
+      await db.query(
+        `update gift06.checkout set certificate_id=$1,sealed_pdf='fixture',delivery='SENT',claimed_at=now(),finished_at=now() where order_id=$2`,
+        [past.certificateId, past.order],
+      );
+      expect(await past.call('activate-local', { actorId: 'staff' })).toEqual({ error: 'EXPIRED' });
+      expect(await low.call('activate-local', { actorId: 'staff' })).toEqual({ error: 'BUSY' });
+      expect(
+        await rollback.call('activate-local', { actorId: 'staff', phone: '+70000000001' }),
+      ).toEqual({ error: 'PHONE' });
+      const fresh = await issue('PhuL02-LCL001', 1000, false);
+      const cmd = { ...local, key: randomUUID() };
+      expect(await fresh.call('activate-local', { ...cmd, tenant: randomUUID() })).toEqual({
+        error: 'INELIGIBLE',
+      });
+      const attempts = await Promise.all([
+        fresh.call('activate-local', cmd),
+        fresh.call('activate-local', cmd),
+      ]);
+      for (const result of attempts)
+        expect(result).toMatchObject({
+          result: 'SUCCESS',
+          certificate: { activationStatus: 'ACTIVATED', bindingStatus: 'BOUND' },
+        });
+      expect(await fresh.call('activate-local', { ...cmd, phone: '+70000000001' })).toEqual({
+        error: 'CONFLICT',
+      });
+      expect(await fresh.call('activate-local', { ...cmd, key: randomUUID() })).toEqual({
+        error: 'USED',
+      });
+      const audit = await db.query<{
+        sealed_activation: Buffer;
+        viva_reference: string | null;
+        occurred_at: Date;
+      }>(
+        "select * from gift04.operator_actions where order_id=$1 and kind='ACTIVATE' and result='SUCCESS'",
+        [fresh.order],
+      );
+      expect(audit.rowCount).toBe(1);
+      const entry = audit.rows[0]!;
+      expect(entry.viva_reference).toBeNull();
+      expect(entry.occurred_at).toBeInstanceOf(Date);
+      expect(readActivation(lookup, tenant, fresh.certificateId, entry.sealed_activation)).toEqual({
+        actorId: cmd.actorId,
+        phone,
+      });
+      expect(() => readActivation(lookup, tenant, randomUUID(), entry.sealed_activation)).toThrow();
+      const duel = await issue('PhuL02-LCL002', 1000, false);
+      const results = await Promise.all(
+        ['a', 'b'].map((id) =>
+          duel.call('activate-local', { actorId: id, actorRef: id.repeat(64) }),
+        ),
+      );
+      expect(results.filter((result) => 'result' in result)).toHaveLength(1);
+      expect(results).toContainEqual({ error: 'USED' });
       expect(JSON.stringify(page)).not.toMatch(/PhuL02|70000000000|TEST-101|[0-9a-f]{64}/);
     } finally {
       await Promise.all([db.end(), operator.end(), admin.end()]);

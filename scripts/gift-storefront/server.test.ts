@@ -109,7 +109,27 @@ it('pins exact Alfa forms, independent receipt status and private mail envelope'
       .update(signed.headers['X-Gift-Time'] + '.' + signed.body)
       .digest('base64'),
   );
-  const mail = message('from@example.test', orderId, order.buyerEmail, Buffer.from('demo'), '');
+  const mail = message(
+    'from@example.test',
+    orderId,
+    order.buyerEmail,
+    Buffer.from('demo'),
+    '<img onerror=alert(1)>',
+    'PhuL02-ABC123',
+    Buffer.from('image'),
+    true,
+  );
+  expect(mail.text).toContain('код сертификата: PhuL02-ABC123');
+  for (const text of [
+    '6 месяцев',
+    '110-77-35',
+    'https://max.ru/id7722810381_bot',
+    'https://padlhub.ru/lk',
+    'с доплатой',
+  ])
+    expect(mail.html).toContain(text);
+  expect(mail.html).not.toContain('<img onerror');
+  expect(mail.html).toContain('cid:' + mail.attachments[1]!.cid!);
   expect(mail.envelope.to).toEqual([order.buyerEmail]);
   expect(mail.attachments[0]?.contentType).toBe('application/pdf');
 });
@@ -332,10 +352,14 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
           ),
         );
       }
+      await owner.query(
+        readFileSync(new URL('../../deploy/gift04/operator.sql', import.meta.url), 'utf8'),
+      );
+      await owner.query(
+        "do $$ begin if not exists(select from pg_roles where rolname='giftoperator') then create role giftoperator; end if; end $$",
+      );
+      await owner.query(readFileSync(new URL('service.sql', import.meta.url), 'utf8'));
       if (scenario === 'preset') {
-        await owner.query(
-          readFileSync(new URL('../../deploy/gift04/operator.sql', import.meta.url), 'utf8'),
-        );
         const upgrade = readFileSync(
           new URL('approved-prices.sql', import.meta.url),
           'utf8',
@@ -437,15 +461,29 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
       const id = randomUUID(),
         cookie = randomBytes(32).toString('base64url'),
         buyer = hash(cookie);
-      const mail = vi.fn(async (_id: string, address: string, pdf: Buffer) => {
-        expect(await shop.download(id, buyer)).toEqual(pdf);
-        expect(await shop.status(id, buyer, true)).toMatchObject({
-          status: 'READY',
-          receipt: 'PENDING',
-          delivery: 'PENDING',
-        });
-        return scenario !== 'partial' || address !== order.recipientEmail;
-      });
+      const mail = vi.fn(
+        async (
+          _id: string,
+          address: string,
+          pdf: Buffer,
+          greeting: string,
+          code: string,
+          picture: Buffer,
+          sixMonths: boolean,
+        ) => {
+          expect(sixMonths).toBe(true);
+          expect(greeting).toBe(order.message);
+          expect(code).toBe(render.mock.calls[0]![2]);
+          expect((await sharp(picture).metadata()).format).toBe('jpeg');
+          expect(await shop.download(id, buyer)).toEqual(pdf);
+          expect(await shop.status(id, buyer, true)).toMatchObject({
+            status: 'READY',
+            receipt: 'PENDING',
+            delivery: 'PENDING',
+          });
+          return scenario !== 'partial' || address !== order.recipientEmail;
+        },
+      );
       const retry = scenario === 'preset' || scenario === 'hundred';
       let visible = scenario === 'preset' ? published : activeCatalog;
       const send = vi.fn((command: unknown) => worker.start(command));
@@ -526,6 +564,32 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
       );
       expect(new Set(mail.mock.calls.map((c) => c[0])).size).toBe(mail.mock.calls.length);
       expect(await shop.deliver()).toBe('IDLE');
+      const auth = { tenant: config.tenantId, actorRef: 'b'.repeat(64) };
+      await expect(
+        shop.registry({ ...auth, tenant: randomUUID(), action: 'issued' }),
+      ).rejects.toThrow('REGISTRY_SCOPE');
+      const list = await shop.registry({ ...auth, action: 'issued' });
+      expect(list.items).toHaveLength(1);
+      expect(JSON.stringify(list)).not.toContain('PhuL02');
+      const item = list.items[0]!;
+      expect(item).toMatchObject({
+        buyer: order.senderName,
+        buyerPhone: order.senderPhone,
+        recipient: order.recipientName,
+      });
+      expect(item.targets).toEqual([
+        { address: order.buyerEmail, status: 'SENT' },
+        ...(both ? [{ address: order.recipientEmail, status: outcome }] : []),
+      ]);
+      expect(item.validUntil!.getTime() - item.issued!.getTime()).toBeLessThan(185 * 86400000);
+      expect(
+        (await shop.registry({ ...auth, action: 'issued', before: item.order })).items,
+      ).toHaveLength(0);
+      const detail = { ...auth, action: 'detail', order: item.order };
+      expect((await shop.registry(detail)).items[0]).toMatchObject({
+        code: render.mock.calls[0]![2],
+        copy: mail.mock.calls[0]![2].toString('base64'),
+      });
       const api = await storefrontServer(shop);
       try {
         const url = '/giftcard/api/v1/orders/' + id;
@@ -562,11 +626,15 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         }
         await owner.query("update gift04.orders set checked_at=now()-interval '61 seconds'");
         expect(await shop.download(id, buyer)).toBeUndefined();
+        expect((await shop.registry(detail)).items[0]).not.toHaveProperty('code');
         expect((await api.inject({ url, headers })).body).not.toContain('PhuL02-');
         await owner.query(
           "update gift04.orders set payment_status='REFUNDED',refunded_minor=amount_minor,issuance_status='HOLD'",
         );
         expect((await api.inject({ url, headers })).json()).toMatchObject({ status: 'HELD' });
+        const held = (await shop.registry(detail)).items[0];
+        expect(held).not.toHaveProperty('copy');
+        expect(held).not.toHaveProperty('code');
         expect((await api.inject({ url: url + '/pdf', headers })).statusCode).toBe(404);
       } finally {
         await api.close();
