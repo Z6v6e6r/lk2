@@ -354,7 +354,12 @@ export async function runStorefront() {
       ? { key: gate, ownerSha: route.ownerSha }
       : undefined,
   );
-  if (process.env.GIFT_PRIVATE_REGISTRY === 'on') privateRegistry(shop.registry);
+  if (process.env.GIFT_PRIVATE_REGISTRY === 'on')
+    privateRegistry(async (input) =>
+      (input as { action?: unknown } | null)?.action === 'analytics'
+        ? shop.analytics(input)
+        : shop.registry(input),
+    );
   const path = '/run/padlhub-gift06/public.sock';
   await app.listen({ path });
   chmodSync(path, 0o660);

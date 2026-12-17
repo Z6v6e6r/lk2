@@ -15,6 +15,7 @@ import {
   type StorefrontStatus,
 } from '../../packages/gift-certificates/src/storefront.js';
 import { readActivation } from '../gift-activation.js';
+import { report, reportRequest } from './analytics.js';
 import { query } from './private.js';
 import { hash, type Shop, type Sale } from './checkout.js';
 
@@ -160,6 +161,7 @@ function decrypt(key: Buffer, aad: string, data: Buffer) {
 export function storefront(rt: Integration): Shop & {
   recover: () => Promise<void>;
   deliver: () => Promise<string>;
+  analytics: (input: unknown) => ReturnType<typeof report>;
   registry: (input: unknown) => Promise<RegistryResult>;
 } {
   const c = rt.config;
@@ -300,16 +302,32 @@ export function storefront(rt: Integration): Shop & {
       email: sale.order.buyerEmail,
     });
   }
+  async function opened(openingHash: string, design: Shop['catalog']['designs'][number]) {
+    if (control || !allowed()) throw Error('PAUSED');
+    await tx((db) =>
+      db.query(
+        `insert into gift06.form_openings(tenant_id,opening_hash,design_key,design_title)
+        values($1,$2,$3,$4) on conflict (tenant_id,opening_hash) do nothing`,
+        [tenant, openingHash, design.key, design.title],
+      ),
+    );
+  }
+  async function analytics(input: unknown) {
+    const command = reportRequest.parse(input);
+    if (command.tenant !== tenant || control) throw Error('REGISTRY_SCOPE');
+    return tx((db) => report(db, command));
+  }
   async function start(sale: Sale) {
     if (!allowed()) throw Error('PAUSED');
     const current = rt.published ? rt.published() : catalog;
     if (!current || current.id !== sale.order.catalogId) throw Error('CATALOG_CHANGED');
     if (!priced(sale, current)) throw Error('INVALID_DENOMINATION');
+    const design = current.designs.find((d) => d.id === sale.order.designId)!;
     const order = randomUUID();
     const inserted = await tx(async (db) => {
       const result = await db.query(
-        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input,six_months)
-        values($1,$2,$3,$4,$5,$6,$7,true) on conflict do nothing`,
+        `insert into gift06.checkout(tenant_id,id,owner_hash,operation,order_id,amount_minor,sealed_input,six_months,opening_hash,design_key,design_title)
+        values($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10) on conflict do nothing`,
         [
           tenant,
           sale.id,
@@ -318,6 +336,9 @@ export function storefront(rt: Integration): Shop & {
           order,
           sale.amount,
           seal(binding(sale, order), Buffer.from(JSON.stringify(sale.order))),
+          sale.openingHash ?? null,
+          design.key,
+          design.title,
         ],
       );
       if (result.rowCount === 1) return true;
@@ -621,5 +642,17 @@ export function storefront(rt: Integration): Shop & {
     });
     return { tenant, items, next: rows.length > 25 ? rows[24]!.order_id : null };
   }
-  return { catalog, publicHundred, allowed, start, status, download, deliver, recover, registry };
+  return {
+    catalog,
+    publicHundred,
+    allowed,
+    start,
+    status,
+    download,
+    deliver,
+    recover,
+    registry,
+    opened,
+    analytics,
+  };
 }

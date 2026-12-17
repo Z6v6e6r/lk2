@@ -135,6 +135,7 @@ it('pins exact Alfa forms, independent receipt status and private mail envelope'
 });
 it('prices all six options server-side, fails closed, keeps owned reads in drain mode', async () => {
   let active = true;
+  const opened = vi.fn(async () => {});
   const rows = new Map<string, Sale>();
   const start = vi.fn((row: Sale) => {
     rows.set(row.id, row);
@@ -144,6 +145,7 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     catalog,
     allowed: () => active,
     start,
+    opened,
     status: (id, owner) => {
       const row = rows.get(id);
       return Promise.resolve(
@@ -159,6 +161,20 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     const res = await app.inject({ url: url + '/catalog' });
     expect(res.headers['set-cookie']).toMatch(/HttpOnly; Secure; SameSite=Lax/);
     const cookie = String(res.headers['set-cookie']).split(';')[0]!;
+    expect(opened).not.toHaveBeenCalled();
+    const event = randomUUID();
+    const send = (origin = 'https://padlhub.su', extra = {}) =>
+      app.inject({
+        method: 'POST',
+        url: url + '/catalog',
+        headers: { origin, cookie, 'idempotency-key': event },
+        payload: { catalogId: catalog.id, designId: order.designId, ...extra },
+      });
+    expect((await send('https://example.test')).statusCode).toBe(422);
+    expect((await send(undefined, { designId: randomUUID() })).statusCode).toBe(422);
+    expect((await send(undefined, { email: 'buyer@example.test' })).statusCode).toBe(422);
+    expect((await send()).statusCode).toBe(204);
+    expect(opened).toHaveBeenCalledTimes(1);
     let i = 0;
     const post = (payload: unknown, origin = 'https://padlhub.su') =>
       app.inject({
@@ -183,7 +199,8 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
       expect(rows.get(orderId)?.amount).toBe(d.amountMinor);
     }
     const orderId = randomUUID();
-    expect((await post({ orderId, order })).statusCode).toBe(200);
+    expect((await post({ orderId, order, openingId: event })).statusCode).toBe(200);
+    expect(rows.get(orderId)?.openingHash).toBe(opened.mock.calls[0]?.at(0));
     expect(rows.get(orderId)?.owner).toBe(hash(cookie.split('=')[1]!));
     for (const patch of [
       { customAmountMinor: 1 },
@@ -359,6 +376,8 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         "do $$ begin if not exists(select from pg_roles where rolname='giftoperator') then create role giftoperator; end if; end $$",
       );
       await owner.query(readFileSync(new URL('service.sql', import.meta.url), 'utf8'));
+      for (let i = 0; i < 2; i++)
+        await owner.query(readFileSync(new URL('analytics.sql', import.meta.url), 'utf8'));
       if (scenario === 'preset') {
         const upgrade = readFileSync(
           new URL('approved-prices.sql', import.meta.url),
@@ -505,7 +524,18 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         mail,
         enabled: () => true,
       });
+      const report = { action: 'analytics', tenant: config.tenantId, actorRef: 'b'.repeat(64) };
+      const visit = hash(randomUUID());
+      await Promise.all([
+        shop.opened!(visit, catalog.designs[0]!),
+        shop.opened!(visit, catalog.designs[0]!),
+      ]);
+      await shop.opened!(hash(randomUUID()), catalog.designs[0]!);
+      expect((await shop.analytics(report)).rows).toMatchObject([
+        { openings: 2, convertedOpenings: 0, purchases: 0 },
+      ]);
       await shop.start({
+        openingHash: visit,
         id,
         amount,
         owner: buyer,
@@ -554,6 +584,27 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         outcome,
       ]);
       expect(render).toHaveBeenCalledTimes(1);
+      const stats = await shop.analytics(report);
+      expect(stats.rows).toMatchObject([
+        {
+          orders: 1,
+          issued: 1,
+          openings: 2,
+          purchases: 1,
+          convertedOpenings: 1,
+          revenueMinor: amount,
+        },
+      ]);
+      expect(JSON.stringify(stats)).not.toMatch(/example.test|70000000000|owner_hash|PhuL02/);
+      expect(
+        (await shop.analytics({ ...report, from: '2001-01-01', through: '2001-01-01' })).rows,
+      ).toHaveLength(0);
+      await expect(shop.analytics({ ...report, tenant: randomUUID() })).rejects.toThrow(
+        'REGISTRY_SCOPE',
+      );
+      await expect(
+        shop.analytics({ ...report, from: '2026-02-31', through: '2026-03-01' }),
+      ).rejects.toThrow();
       const both =
         scenario === 'both' ||
         scenario === 'partial' ||
@@ -590,6 +641,28 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         code: render.mock.calls[0]![2],
         copy: mail.mock.calls[0]![2].toString('base64'),
       });
+      if (scenario === 'both') {
+        await owner.query(
+          `insert into gift04.orders(tenant_id,order_id,amount_minor,profile_sha,sealed_email,created_at)
+          select $1,gen_random_uuid(),500000,'sample','example','2026-12-17T21:00:00Z' from generate_series(1,105)`,
+          [config.tenantId],
+        );
+        const nextDay = await shop.analytics({
+          ...report,
+          from: '2026-12-18',
+          through: '2026-12-18',
+        });
+        expect(nextDay.rows.find((r) => r.designKey === '_legacy')).toMatchObject({
+          orders: 105,
+          purchases: 0,
+        });
+        const priorDay = await shop.analytics({
+          ...report,
+          from: '2026-12-17',
+          through: '2026-12-17',
+        });
+        expect(priorDay.rows.some((r) => r.designKey === '_legacy')).toBe(false);
+      }
       const api = await storefrontServer(shop);
       try {
         const url = '/giftcard/api/v1/orders/' + id;
@@ -629,9 +702,18 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         expect((await shop.registry(detail)).items[0]).not.toHaveProperty('code');
         expect((await api.inject({ url, headers })).body).not.toContain('PhuL02-');
         await owner.query(
-          "update gift04.orders set payment_status='REFUNDED',refunded_minor=amount_minor,issuance_status='HOLD'",
+          "update gift04.orders set payment_status='REFUNDED',refunded_minor=amount_minor,issuance_status='HOLD' where payment_status='PAID'",
         );
         expect((await api.inject({ url, headers })).json()).toMatchObject({ status: 'HELD' });
+        const refunded = (await shop.analytics(report)).rows;
+        expect(refunded.find((r) => r.designKey === 'sample')).toMatchObject({
+          orders: 1,
+          openings: 2,
+          purchases: 0,
+          convertedOpenings: 0,
+          refunds: amount,
+        });
+        expect(refunded.reduce((sum, r) => sum + r.orders, 0)).toBe(scenario === 'both' ? 106 : 1);
         const held = (await shop.registry(detail)).items[0];
         expect(held).not.toHaveProperty('copy');
         expect(held).not.toHaveProperty('code');

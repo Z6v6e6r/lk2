@@ -340,6 +340,48 @@ export function GiftStorefront() {
   const [busy, setBusy] = useState(false);
   const [offer, setOffer] = useState(false);
   const [privacy, setPrivacy] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const openingId = useRef<string | null>(null);
+  const acceptedOpening = useRef<string | null>(null);
+  const [open, setOpen] = useState(true);
+  useEffect(() => {
+    if (!open || id !== null || !catalog || !designId) return;
+    const catalogId = catalog.id;
+    function record() {
+      if (
+        document.visibilityState !== 'visible' ||
+        !form.current?.closest('dialog')?.open ||
+        openingId.current ||
+        typeof globalThis.crypto?.randomUUID !== 'function'
+      )
+        return;
+      const event = crypto.randomUUID();
+      openingId.current = event;
+      const send = async () =>
+        fetch(endpoint + '/catalog', {
+          method: 'POST',
+          credentials: 'same-origin',
+          referrerPolicy: 'no-referrer',
+          redirect: 'error',
+          signal: AbortSignal.timeout(4000),
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': event },
+          body: JSON.stringify({ catalogId, designId }),
+        });
+      // One transport retry under the same event ID. Checkout never waits for analytics.
+      void send()
+        .catch(send)
+        .then((response) => {
+          // Older strict /orders servers do not support openingId.
+          if (response.status === 204 && openingId.current === event)
+            acceptedOpening.current = event;
+        })
+        .catch(() => undefined);
+    }
+    record();
+    document.addEventListener('visibilitychange', record);
+    return () => document.removeEventListener('visibilitychange', record);
+  }, [open, id, catalog, designId]);
   useEffect(() => {
     if (id !== null) {
       const current = remembered();
@@ -450,7 +492,11 @@ export function GiftStorefront() {
         await request('/orders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-          body: JSON.stringify({ orderId, order: input.data }),
+          body: JSON.stringify({
+            orderId,
+            order: input.data,
+            ...(acceptedOpening.current ? { openingId: acceptedOpening.current } : {}),
+          }),
         }),
       );
       if (
@@ -476,8 +522,15 @@ export function GiftStorefront() {
   }
   return (
     <main className="gift-sale-shell" data-popup="true">
-      <GiftCheckoutDialog title={catalog.title}>
+      <GiftCheckoutDialog
+        title={catalog.title}
+        onOpenChange={(visible) => {
+          if (!visible) openingId.current = acceptedOpening.current = null;
+          setOpen(visible);
+        }}
+      >
         <form
+          ref={form}
           onInput={(e) => {
             if (e.target instanceof HTMLInputElement) e.target.setCustomValidity('');
             setError('');
