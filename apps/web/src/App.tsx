@@ -1316,7 +1316,9 @@ export function App({
           : null
       : null;
   const [profileLevelReload, setProfileLevelReload] = useState(0);
-  const [confirmedPlayerViewer, setConfirmedPlayerViewer] = useState<string | null>(null);
+  const [confirmedPlayerSession, setConfirmedPlayerSession] = useState<AuthenticatedSession | null>(
+    null,
+  );
   const webPadelLevelReload =
     webPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
   const [webPadelLevelRead, setWebPadelLevelRead] = useState<{
@@ -1372,6 +1374,32 @@ export function App({
       window.clearTimeout(retry);
     };
   }, [gateway, session, viewerId, webPadelLevelRoute, webPadelLevelReload]);
+
+  // A stale proof may have been revoked while the session stayed open. Pending
+  // also means a delayed CUP snapshot, so ask the server before offering SMS.
+  useEffect(() => {
+    if (
+      !checked ||
+      !session ||
+      !gateway.onboarding ||
+      !currentLevelRead?.pending ||
+      session.context.runtimeCapabilities?.playerIdentityLink !== true ||
+      /\d{4}$/.test(session.context.user.phoneMasked ?? '')
+    )
+      return;
+    let live = true;
+    void gateway.onboarding
+      .getProfileOnboarding()
+      .then((next) => {
+        if (live && next.userId === session.context.user.id && next.missing.includes('phone')) {
+          setCompleted(null);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [checked, session, gateway, currentLevelRead?.pending]);
 
   const [profileHistory, setProfileHistory] = useState<{
     readonly session: AuthenticatedSession;
@@ -3266,7 +3294,9 @@ export function App({
           clientPlatform === 'web' &&
           !realAccountPreview &&
           context.runtimeCapabilities?.playerIdentityLink === true &&
-          (currentLevelRead?.pending || (confirmedPlayerViewer === viewerId && !webPadelLevel)) &&
+          !checked &&
+          currentLevelRead?.pending &&
+          confirmedPlayerSession !== session &&
           !/\d{4}$/.test(context.user.phoneMasked ?? '')
             ? {
                 playerLink: {
@@ -3277,7 +3307,7 @@ export function App({
                     playerPhone: string;
                   }) => {
                     const result = await gateway.verifyIdentitySubjectLink(input);
-                    setConfirmedPlayerViewer(viewerId);
+                    setConfirmedPlayerSession(session);
                     setProfileLevelReload((v) => v + 1);
                     return result;
                   },

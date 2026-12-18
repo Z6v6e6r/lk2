@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { externalSubjectAdvisoryKey } from './auth-repository.js';
 import { withTenantTransaction } from './connection.js';
-import { createPlayerIdentityRepository } from './player-identity-repository.js';
+import { createPlayerIdentityRepository, resolveOwnPlayer } from './player-identity-repository.js';
 import { createPlayerLevelRepository } from './player-level-repository.js';
 import { createPhoneSubjectLinkRepository } from './phone-subject-link-repository.js';
 
@@ -407,10 +407,6 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
         "insert into eligibility.player_sport_levels(tenant_id,player_id,sport_code,level_id,source,scale_version) values($1,$2,'PADEL',$3,'MANUAL',1)",
         [tenantId, owner, level],
       );
-      await c.query(
-        "insert into eligibility.cup_player_level_projections(tenant_id,player_id,sport_code,external_mapping_id,source_revision,source_event_id,request_hash,level_id,source_event_type,formula_version,occurred_at) values($1,$2,'PADEL',$3,0,'synthetic-event',$4,$5,'RATING_MANUALLY_CHANGED','padel-rating-grade-v1',now())",
-        [tenantId, owner, mapping, digest(), level],
-      );
     });
     const repo = createPlayerIdentityRepository(runtime);
     const input = {
@@ -442,6 +438,66 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
     const outcomes = await Promise.all([repo.completeCommand(input), repo.completeCommand(input)]);
     expect(outcomes.map((x) => x.outcome).sort()).toEqual(['completed', 'replayed']);
     expect(await repo.canStartPlayerLink?.(tenantId, actor)).toBe(false);
+    // Re-resolve from the durable proof without reusing the OTP session.
+    const checkDrift = async () =>
+      withTenantTransaction(admin, tenantId, async (client) => {
+        for (const [statement, id] of [
+          [
+            'update profile.user_summaries set phone_e164=null where tenant_id=$1 and user_id=$2',
+            owner,
+          ],
+          [
+            "update integration.external_identity_map set subject='changed' where tenant_id=$1 and user_id=$2",
+            owner,
+          ],
+          [
+            "update integration.external_entity_map set external_id='changed' where tenant_id=$1 and id=$2",
+            mapping,
+          ],
+          [
+            'update identity.player_identity_links set revoked_at=now() where tenant_id=$1 and actor_id=$2',
+            actor,
+          ],
+        ] as const) {
+          await client.query('savepoint drift');
+          expect((await client.query(statement, [tenantId, id])).rowCount).toBe(1);
+          expect(await resolveOwnPlayer(client, tenantId, actor)).toBeUndefined();
+          await client.query('rollback to savepoint drift');
+        }
+      });
+    await checkDrift();
+    const resolve = () =>
+      withTenantTransaction(runtime, tenantId, (c) => resolveOwnPlayer(c, tenantId, actor));
+    expect(await resolve()).toBe(owner);
+    expect((await read()).currentLevel).toBeNull();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query(
+        "insert into eligibility.cup_player_level_projections(tenant_id,player_id,sport_code,external_mapping_id,source_revision,source_event_id,request_hash,level_id,source_event_type,formula_version,occurred_at) values($1,$2,'PADEL',$3,0,'synthetic-event',$4,$5,'RATING_MANUALLY_CHANGED','padel-rating-grade-v1',now())",
+        [tenantId, owner, mapping, digest(), level],
+      );
+    });
+    await checkDrift();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      const otherMapping = randomUUID();
+      await c.query(
+        "insert into integration.external_entity_map(tenant_id,id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values($1,$2,'VIVA','viva_profile',$3,$4,'synced',now())",
+        [tenantId, otherMapping, otherUserId, randomUUID()],
+      );
+      await c.query('savepoint mismatch');
+      await c.query(
+        'update eligibility.cup_player_level_projections set external_mapping_id=$2 where tenant_id=$1 and player_id=$3',
+        [tenantId, otherMapping, owner],
+      );
+      expect(await resolveOwnPlayer(c, tenantId, actor)).toBeUndefined();
+      await c.query('rollback to savepoint mismatch');
+      await c.query(
+        'update eligibility.cup_player_level_projections set player_id=$2 where tenant_id=$1 and player_id=$3',
+        [tenantId, otherUserId, owner],
+      );
+      expect(await resolveOwnPlayer(c, tenantId, actor)).toBeUndefined();
+      await c.query('rollback to savepoint mismatch');
+    });
+    expect(await resolve()).toBe(owner);
     expect((await read()).currentLevel).toMatchObject({
       playerId: actor,
       code: 'D+',

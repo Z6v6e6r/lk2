@@ -60,13 +60,18 @@ const pairSql = `select actor.id as actor_id, owner.id as player_id, a.id as act
   and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
  where actor.tenant_id=$1 and actor.id=$2 and actor.status='ACTIVE'
   and (select count(*) from integration.external_identity_map z where z.tenant_id=actor.tenant_id and z.user_id=actor.id and z.provider='VIVA')=1
-  and exists(select 1 from eligibility.cup_player_level_projections projection where projection.tenant_id=owner.tenant_id and projection.player_id=owner.id and projection.external_mapping_id=m.id and projection.sport_code='PADEL')
+  and not exists(select 1 from eligibility.cup_player_level_projections projection
+   where projection.tenant_id=owner.tenant_id and projection.sport_code='PADEL'
+    and ((projection.player_id=owner.id and projection.external_mapping_id<>m.id)
+      or (projection.external_mapping_id=m.id and projection.player_id<>owner.id)))
   and not exists(select 1 from integration.external_entity_map x where x.tenant_id=actor.tenant_id
    and x.external_system='VIVA' and x.entity_type='viva_profile'
    and (x.internal_id=actor.id or (x.id<>m.id and lower(x.external_id)=lower(m.external_id))))
   and not exists(select 1 from eligibility.cup_player_level_projections x
    where x.tenant_id=actor.tenant_id and x.player_id=actor.id and x.sport_code='PADEL')`;
 
+// A confirmed identity survives a delayed first CUP snapshot. The mapping, both subjects,
+// phone and tenant must still match the original OTP proof on every read.
 // Call only for the authenticated viewer. No substitution for admission, commerce, roster or public reads.
 export async function resolveOwnPlayer(client: PoolClient, tenant: string, actor: string) {
   const rows = await client.query<Pair & { proof_hash: string }>(
@@ -74,8 +79,6 @@ export async function resolveOwnPlayer(client: PoolClient, tenant: string, actor
  from identity.player_identity_links link
  join lateral (${pairSql} and owner.id=link.player_id and m.id=link.projection_mapping_id
        and a.id=link.actor_identity_id and o.id=link.owner_identity_id) pair on true
- join eligibility.cup_player_level_projections cup on cup.tenant_id=link.tenant_id
-   and cup.player_id=link.player_id and cup.external_mapping_id=link.projection_mapping_id and cup.sport_code='PADEL'
  where link.tenant_id=$1 and link.actor_id=$2 and link.revoked_at is null`,
     [tenant, actor],
   );

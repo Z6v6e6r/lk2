@@ -133,3 +133,35 @@
   color: #a12739;
   margin-top: 16px;
 }
+
+.onboarding-card .profile-subject-link,
+.onboarding-card .profile-subject-link form,
+.onboarding-card .profile-privacy-save-row {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.onboarding-card .profile-privacy-save-row {
+  padding: 0;
+  gap: 8px;
+}
+.onboarding-card .profile-privacy-save-row button,
+.onboarding-card .onboarding-switch {
+  min-height: 48px;
+  width: 100%;
+  padding: 10px;
+  border: none;
+  border-radius: 14px;
+  font: inherit;
+  font-weight: 600;
+  background: #693ed5;
+  color: white;
+}
+.onboarding-card .profile-privacy-save-row button[type='button'],
+.onboarding-card .onboarding-switch {
+  background: transparent;
+  color: #5933ae;
+}
+.onboarding-card .onboarding-switch {
+  margin-top: 8px;
+}
