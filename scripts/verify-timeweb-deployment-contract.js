@@ -1050,6 +1050,37 @@ export function validateTimewebCupSupportHandoffEnvironment(api) {
   return true;
 }
 
+export function validateTimewebPlayerLookup(environments) {
+  const { api } = environments;
+  const key = api.VIVA_PLAYER_LOOKUP_API_KEY;
+  const tenant = api.VIVA_PLAYER_LINK_TENANT_KEY;
+  if (!['true', 'false', undefined].includes(api.PLAYER_IDENTITY_LINK_ENABLED))
+    reject('env_player_link_flag');
+  if (key === undefined && tenant === undefined) return;
+  if (
+    typeof key !== 'string' ||
+    !/^[A-Za-z0-9._~+/-]{32,8192}={0,2}$/u.test(key) ||
+    new Set(key).size < 12 ||
+    tenant !== 'local-padel' ||
+    api.TENANT_KEY !== tenant ||
+    api.PLAYER_IDENTITY_LINK_ENABLED !== 'true' ||
+    api.VIVA_MODE !== 'production' ||
+    api.VIVA_OAUTH_ENABLED !== 'true' ||
+    api.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED !== 'true' ||
+    api.VIVA_OAUTH_ALLOWED_PROVIDERS !== 'yandex'
+  )
+    reject('env_player_lookup_scope');
+  for (const [service, values] of Object.entries(environments)) {
+    if (
+      Object.entries(values).some(
+        ([name, value]) =>
+          (service !== 'api' || name !== 'VIVA_PLAYER_LOOKUP_API_KEY') && value === key,
+      )
+    )
+      reject('env_player_lookup_reused');
+  }
+}
+
 export function validateRuntimeEnvironments(environments, contract, target) {
   for (const serviceName of ENV_SERVICES) {
     const values = object(environments[serviceName], 'env_service');
@@ -1079,6 +1110,7 @@ export function validateRuntimeEnvironments(environments, contract, target) {
   }
   validateTimewebFcmEnvironment(environments.api, environments.worker);
   validateTimewebCupSupportHandoffEnvironment(environments.api);
+  validateTimewebPlayerLookup(environments);
   validateTimewebCommercialRuntime(environments.api, (reason) => reject(`env_${reason}`));
   for (const name of ['api', 'worker', 'realtime']) {
     if (environments[name].APP_ENV !== 'staging') reject(`env_${name}_app_env`);

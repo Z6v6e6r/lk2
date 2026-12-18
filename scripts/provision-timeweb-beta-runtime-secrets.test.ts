@@ -21,6 +21,7 @@ import {
   CUP_SUPPORT_LEGACY_RUNTIME_SET_ID,
   describeTimewebRuntimeSecretSet,
   validateTimewebCupSupportHandoffSecretDelta,
+  validateTimewebPlayerLookupSecretDelta,
   validateTimewebFcmSecretDelta,
   validateTimewebDormantJoinSecretDelta,
   validateTimewebScheduleRunningEnvironment,
@@ -142,6 +143,26 @@ describe('Timeweb beta runtime secret provisioner', () => {
     if (value === undefined) delete environments.api![key];
     else environments.api![key] = value;
     expect(() => validateTimewebRuntimeEnvironments(environments, { host, tenantKey })).toThrow();
+  });
+
+  it('accepts an isolated player lookup key only in the matching API and rejects reuse across services', () => {
+    const env = safeRuntimeEnvironments();
+    const credential = 'synthetic-player-card-lookup-credential';
+    Object.assign(env.api!, {
+      VIVA_PLAYER_LINK_TENANT_KEY: tenantKey,
+      PLAYER_IDENTITY_LINK_ENABLED: 'true',
+      VIVA_PLAYER_LOOKUP_API_KEY: credential,
+    });
+    const verify = () => validateTimewebRuntimeEnvironments(env, { host, tenantKey });
+    expect(verify).not.toThrow();
+    const config = loadConfig(env.api);
+    expect(JSON.stringify(config)).not.toContain(credential);
+    expect(config.VIVA_API_KEY).toBeUndefined();
+    expect(config.VIVA_API_URL).toBeUndefined();
+    env.worker!.OTEL_SERVICE_INSTANCE_ID = credential;
+    expect(verify).toThrow('env_player_lookup_reused');
+    delete env.api!.VIVA_PLAYER_LOOKUP_API_KEY;
+    expect(verify).toThrow('env_player_lookup_scope');
   });
 
   it('admits the CUP engagement secret for the API only and keeps it out of the plan', () => {
@@ -641,7 +662,8 @@ describe('Timeweb beta runtime secret provisioner', () => {
 });
 
 describe('prepared API + Worker secret-set swap', () => {
-  function prepared() {
+  const lookupKey = 'synthetic-player-card-lookup-credential';
+  function prepared(playerLookup = false) {
     const value = fixture();
     mkdirSync(value.targetParent, { mode: 0o700 });
     mkdirSync(value.targetDir, { mode: 0o700 });
@@ -655,7 +677,16 @@ describe('prepared API + Worker secret-set swap', () => {
       );
     mkdirSync(candidateDir, { mode: 0o700, recursive: true });
     const next = safeRuntimeEnvironments();
-    for (const service of ['api', 'worker']) next[service]!.FCM_ENABLED = 'true';
+    if (playerLookup) {
+      value.environments.api!.PLAYER_IDENTITY_LINK_ENABLED = 'true';
+      next.api = {
+        ...value.environments.api,
+        VIVA_PLAYER_LINK_TENANT_KEY: tenantKey,
+        VIVA_PLAYER_LOOKUP_API_KEY: lookupKey,
+      };
+      for (const service of ['worker', 'realtime', 'migrator'])
+        next[service] = value.environments[service]!;
+    } else for (const service of ['api', 'worker']) next[service]!.FCM_ENABLED = 'true';
     for (const [service, name] of Object.entries({
       api: 'api.env',
       worker: 'worker.env',
@@ -706,6 +737,49 @@ describe('prepared API + Worker secret-set swap', () => {
     );
     return { value, swap, lockPath };
   }
+  it('binds the lookup-only delta to a redacted plan and restores the exact previous set after interruption', () => {
+    const { swap, lockPath } = prepared(true);
+    const snapshots = validateTimewebPlayerLookupSecretDelta(
+      swap.targetDir,
+      swap.candidateDir,
+      uid,
+      gid,
+    );
+    expect(snapshots).toEqual({ previous: swap.previous, candidate: swap.candidate });
+    const dry = fixture();
+    for (const file of ['api.env', 'worker.env', 'realtime.env', 'migrator.env'])
+      writeFileSync(join(dry.sourceDir, file), readFileSync(join(swap.candidateDir, file)));
+    const dryRun = provisionTimewebBetaRuntimeSecrets({ ...options(dry), dryRun: true });
+    expect(JSON.stringify([snapshots, dryRun, readFileSync(lockPath, 'utf8')])).not.toContain(
+      lookupKey,
+    );
+    expect(() =>
+      transitionPreparedTimewebRuntimeSecrets({
+        ...swap,
+        direction: 'install',
+        afterRename: (phase) => {
+          if (phase === 'candidate-moved') throw Error('power loss');
+        },
+      }),
+    ).toThrow('power loss');
+    transitionPreparedTimewebRuntimeSecrets({ ...swap, direction: 'restore' });
+    expect(describeTimewebRuntimeSecretSet(swap.targetDir, uid, gid)).toEqual(swap.previous);
+    transitionPreparedTimewebRuntimeSecrets({ ...swap, direction: 'install' });
+    transitionPreparedTimewebRuntimeSecrets({ ...swap, direction: 'restore' });
+    expect(describeTimewebRuntimeSecretSet(swap.targetDir, uid, gid)).toEqual(swap.previous);
+  });
+  it.each(['api', 'worker', 'realtime', 'migrator'])(
+    'rejects unrelated %s bytes without exposing a lookup key',
+    (service) => {
+      const { swap } = prepared(true);
+      const path = join(swap.candidateDir, service + '.env');
+      writeFileSync(path, readFileSync(path, 'utf8') + 'EXTRA=value\n');
+      const verify = () =>
+        validateTimewebPlayerLookupSecretDelta(swap.targetDir, swap.candidateDir, uid, gid);
+      expect(verify).toThrow('player_lookup_secret_delta');
+      expect(verify).not.toThrow(lookupKey);
+    },
+  );
   it('accepts only the FCM delta, moves original inodes, and reverses byte-exactly', () => {
     const f = prepared();
     validateTimewebFcmSecretDelta(f.swap.targetDir, f.swap.candidateDir, uid, gid);

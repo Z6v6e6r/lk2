@@ -51,6 +51,12 @@ export function describeTimewebRuntimeSecretSet(
   expectedUid?: number,
   expectedGid?: number,
 ): TimewebSecretSetSnapshot;
+export function validateTimewebPlayerLookupSecretDelta(
+  previousDir: string,
+  candidateDir: string,
+  expectedUid?: number,
+  expectedGid?: number,
+): { previous: TimewebSecretSetSnapshot; candidate: TimewebSecretSetSnapshot };
 export function validateTimewebFcmSecretDelta(
   previousDir: string,
   candidateDir: string,

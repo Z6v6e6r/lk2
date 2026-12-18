@@ -339,3 +339,29 @@ export class VivaClientPhoneLookupAdapter {
     throw lastError ?? new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_UNAVAILABLE', true);
   }
 }
+
+/** The player challenge can only search active cards by the OTP-verified phone.
+ * No configurable origin, general Admin reader or request method is exposed. */
+export function createPlayerPhoneLookup(options: {
+  readonly apiKey: string | undefined;
+  readonly timeoutMs: number;
+  readonly onMetric: NonNullable<VivaClientPhoneLookupOptions['onMetric']>;
+}) {
+  if (!options.apiKey) throw new Error('PLAYER_LOOKUP_CREDENTIAL_REQUIRED');
+  const adapter = new VivaClientPhoneLookupAdapter({
+    mode: 'production',
+    apiBaseUrl: 'https://api.vivacrm.ru',
+    apiKey: options.apiKey,
+    timeoutMs: Math.min(options.timeoutMs, 2000),
+    maxAttempts: 1,
+    circuitFailureThreshold: 3,
+    circuitResetMs: 60000,
+    onMetric: options.onMetric,
+  });
+  return (input: { readonly phoneE164: string; readonly correlationId: string }) =>
+    adapter.lookup({
+      phoneE164: input.phoneE164,
+      correlationId: input.correlationId,
+      requireActive: true,
+    });
+}

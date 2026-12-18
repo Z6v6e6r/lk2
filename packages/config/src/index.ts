@@ -1954,18 +1954,28 @@ export function loadConfig(
   if (parsed.data.VIVA_DIRECT_READ_ENABLED && !parsed.data.VIVA_OAUTH_ENABLED) {
     throw new Error('VIVA_DIRECT_READ_ENABLED requires VIVA_OAUTH_ENABLED=true');
   }
-  if (
-    parsed.data.VIVA_PLAYER_LINK_TENANT_KEY &&
-    (!parsed.data.PLAYER_IDENTITY_LINK_ENABLED ||
+  // Keep the lookup credential out of the shared AppConfig passed to other services.
+  // Only the API bootstrap gives it to the dedicated client-search adapter.
+  const lookupKey = environment.VIVA_PLAYER_LOOKUP_API_KEY;
+  if (parsed.data.VIVA_PLAYER_LINK_TENANT_KEY !== undefined || lookupKey !== undefined) {
+    if (
+      !parsed.data.PLAYER_IDENTITY_LINK_ENABLED ||
       !parsed.data.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED ||
       !parsed.data.VIVA_OAUTH_ENABLED ||
-      !parsed.data.VIVA_API_URL ||
-      !parsed.data.VIVA_API_KEY ||
-      !parsed.data.VIVA_API_URL.startsWith('https://'))
-  ) {
-    throw new Error(
-      'VIVA_PLAYER_LINK_TENANT_KEY requires player identity, Yandex provisioning and server Viva HTTPS access',
-    );
+      parsed.data.VIVA_MODE !== 'production' ||
+      parsed.data.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||
+      parsed.data.VIVA_PLAYER_LINK_TENANT_KEY !== 'local-padel' ||
+      environment.TENANT_KEY !== 'local-padel' ||
+      !lookupKey ||
+      new Set(lookupKey).size < 12 ||
+      !/^[A-Za-z0-9._~+/-]{32,8192}={0,2}$/u.test(lookupKey) ||
+      Object.entries(environment).some(
+        ([name, value]) => name !== 'VIVA_PLAYER_LOOKUP_API_KEY' && value === lookupKey,
+      )
+    )
+      throw new Error(
+        'VIVA_PLAYER_LINK_TENANT_KEY requires an isolated player lookup credential and matching tenant',
+      );
   }
   if (parsed.data.VIVA_PROFILE_PHONE_LINK_ENABLED) {
     if (parsed.data.VIVA_MODE !== 'sandbox' && parsed.data.VIVA_MODE !== 'production') {
@@ -2357,6 +2367,8 @@ const WORKER_REFRESH_SECRET_SENTINEL = 'v'.repeat(32);
  * config shape but are never accepted by an API process and are not read by the gateway.
  */
 export function loadRealtimeConfig(environment: NodeJS.ProcessEnv = process.env): AppConfig {
+  if (environment.VIVA_PLAYER_LOOKUP_API_KEY !== undefined)
+    throw new Error('Player lookup is API-only');
   if (!environment.JWT_REALTIME_SECRET) {
     throw new Error('Realtime runtime requires JWT_REALTIME_SECRET');
   }
@@ -2383,6 +2395,8 @@ export function loadRealtimeConfig(environment: NodeJS.ProcessEnv = process.env)
  * sentinels satisfy the shared config shape without widening the worker secret surface.
  */
 export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): WorkerConfig {
+  if (environment.VIVA_PLAYER_LOOKUP_API_KEY !== undefined)
+    throw new Error('Player lookup is API-only');
   const deployed = environment.APP_ENV !== 'local' && environment.APP_ENV !== 'ci';
   if (
     deployed &&

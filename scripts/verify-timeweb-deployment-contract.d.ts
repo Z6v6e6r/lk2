@@ -159,6 +159,9 @@ export function validateTimewebFcmEnvironment(
   api: Record<string, string>,
   worker: Record<string, string>,
 ): boolean;
+export function validateTimewebPlayerLookup(
+  environments: Record<string, Record<string, string>>,
+): void;
 export function validateTimewebCupSupportHandoffEnvironment(api: Record<string, string>): boolean;
 export function validateRunbook(contents: string, target: TimewebTargetContract): void;
 export function validateRuntimeEnvironmentRoot(

@@ -30,7 +30,8 @@ describe('loadConfig', () => {
       ...validEnvironment,
       PUBLIC_OFFER_VERSION: '2026-07-18',
       PERSONAL_DATA_POLICY_VERSION: '2026-07-18',
-      VIVA_MODE: 'sandbox',
+      VIVA_MODE: 'production',
+      TENANT_KEY: 'local-padel',
       VIVA_PLAYER_LINK_TENANT_KEY: 'local-padel',
       PLAYER_IDENTITY_LINK_ENABLED: 'true',
       VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
@@ -39,10 +40,32 @@ describe('loadConfig', () => {
       VIVA_OAUTH_REDIRECT_URI: 'https://app.example.test/callback',
       VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
       VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
-      VIVA_API_URL: 'https://crm.example.test',
     };
     expect(() => loadConfig(options)).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
-    const configured = loadConfig({ ...options, VIVA_API_KEY: 'fixture' });
+    const key = 'synthetic-dedicated-player-lookup-fixture';
+    const good = { ...options, VIVA_PLAYER_LOOKUP_API_KEY: key };
+    const configured = loadConfig(good);
+    expect(JSON.stringify(configured)).not.toContain(key);
+    expect(configured.VIVA_API_KEY).toBeUndefined();
+    expect(configured.VIVA_API_URL).toBeUndefined();
+    for (const delta of [
+      {
+        VIVA_PLAYER_LOOKUP_API_KEY: undefined,
+        VIVA_API_KEY: key,
+        VIVA_API_URL: 'https://api.vivacrm.ru',
+      },
+      { VIVA_API_KEY: key },
+      { JWT_ACCESS_SECRET: key },
+      { VIVA_PLAYER_LOOKUP_API_KEY: 'invalid' },
+      { VIVA_PLAYER_LINK_TENANT_KEY: undefined },
+      { TENANT_KEY: 'other' },
+      { VIVA_AUTH_TENANT_KEY: 'other' },
+      { PLAYER_IDENTITY_LINK_ENABLED: 'false' },
+      { VIVA_MODE: 'sandbox' },
+    ])
+      expect(() => loadConfig({ ...good, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    for (const load of [loadWorkerConfig, loadRealtimeConfig])
+      expect(() => load(good)).toThrow('API-only');
     expect(configured.VIVA_PROFILE_PHONE_LINK_ENABLED).toBe(false);
     expect(configured.VIVA_PLAYER_LINK_TENANT_KEY).toBe('local-padel');
   });
