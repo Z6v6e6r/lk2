@@ -812,6 +812,38 @@ describe('Timeweb deployment contract', () => {
     ).toThrow('ingress_yaml');
   });
 
+  it('isolates the local-padel lookup key from other services and the shared Viva Admin configuration', () => {
+    const values = syntheticEnvironments();
+    const api = values.api!;
+    const key = 'synthetic-dedicated-player-lookup-fixture';
+    const validate = () => validateRuntimeEnvironments(values, runtime, target);
+    api.PLAYER_IDENTITY_LINK_ENABLED = 'true';
+    expect(validate).not.toThrow();
+    api.VIVA_PLAYER_LOOKUP_API_KEY = key;
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.VIVA_PLAYER_LINK_TENANT_KEY = 'local-padel';
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.TENANT_KEY = 'local-padel';
+    values.worker!.TENANT_KEY = 'local-padel';
+    api.VIVA_OAUTH_REDIRECT_URI = `https://${target.hostname}/user/api/v1/local-padel/auth/viva/callback`;
+    expect(validate).not.toThrow();
+    for (const other of ['worker', 'realtime', 'migrator']) {
+      values[other]!.VIVA_PLAYER_LOOKUP_API_KEY = key;
+      expect(validate).toThrow('forbidden_key');
+      delete values[other]!.VIVA_PLAYER_LOOKUP_API_KEY;
+    }
+    for (const name of ['VIVA_API_KEY', 'VIVA_API_URL', 'VIVA_PLAYER_CLIENT_ID_CLAIM']) {
+      api[name] = key;
+      expect(validate).toThrow('unknown_key');
+      delete api[name];
+    }
+    api.VIVA_PLAYER_LOOKUP_API_KEY = 'a'.repeat(40);
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.VIVA_PLAYER_LOOKUP_API_KEY = api.VIVA_DELEGATION_ENCRYPTION_KEY!;
+    expect(validate).toThrow('env_player_lookup_reused');
+    delete api.VIVA_PLAYER_LOOKUP_API_KEY;
+    expect(validate).toThrow('env_player_lookup_scope');
+  });
   it('keeps API/provider key sets out of worker and access/refresh keys out of realtime', () => {
     const workerInput = syntheticEnvironments();
     workerInput.worker!.VIVA_API_KEY = 'synthetic';

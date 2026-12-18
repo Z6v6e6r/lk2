@@ -31,6 +31,7 @@ import {
 import { readTimewebCorsOrigins } from './timeweb-cors-origins.js';
 import {
   validateTimewebCupSupportHandoffEnvironment,
+  validateTimewebPlayerLookup,
   validateTimewebFcmEnvironment,
 } from './verify-timeweb-deployment-contract.js';
 import {
@@ -332,6 +333,9 @@ function validateRuntimeEnvironments(environments, { host, tenantKey }, schedule
 
   const { api, worker, realtime, migrator } = environments;
   validateTimewebCupSupportHandoffEnvironment(api);
+  validateTimewebPlayerLookup(environments);
+  if (api.VIVA_PLAYER_LOOKUP_API_KEY !== undefined)
+    assertPrivateKey(api, 'VIVA_PLAYER_LOOKUP_API_KEY');
   if (
     scheduleLegacy &&
     (api.LOCATION_MEDIA_ENABLED !== 'true' ||
@@ -813,6 +817,51 @@ export function describeTimewebRuntimeSecretSet(directory, expectedUid = 0, expe
   )
     fail('swap_identity_drift');
   return { releaseId, device: root.dev, inode: root.ino, files };
+}
+
+// The already-enabled identity challenge stays unchanged. Bind the two new lines
+// to the exact snapshots passed to the existing prepared swap and restore procedure.
+export function validateTimewebPlayerLookupSecretDelta(
+  previousDir,
+  candidateDir,
+  expectedUid = 0,
+  expectedGid = 0,
+) {
+  const dirs = [previousDir, candidateDir];
+  const describe = () =>
+    dirs.map((dir) => describeTimewebRuntimeSecretSet(dir, expectedUid, expectedGid));
+  const [previous, candidate] = describe();
+  if (previous.releaseId === candidate.releaseId) fail('player_lookup_secret_identity');
+  const previousEnv = {},
+    candidateEnv = {};
+  for (const [service, name] of Object.entries(FILE_BY_SERVICE)) {
+    const [before, after] = dirs.map((dir, i) => {
+      const bytes = readRegularFile(join(dir, name), expectedUid, 0o600, 'swap_file_security');
+      if (createHash('sha256').update(bytes).digest('hex') !== [previous, candidate][i].files[name])
+        fail('player_lookup_secret_drift');
+      return bytes;
+    });
+    previousEnv[service] = parseTimewebSecretEnvironment(before);
+    candidateEnv[service] = parseTimewebSecretEnvironment(after);
+    if (service !== 'api') {
+      if (!before.equals(after)) fail('player_lookup_secret_delta');
+      continue;
+    }
+    const key = candidateEnv.api.VIVA_PLAYER_LOOKUP_API_KEY;
+    const expected = Buffer.concat([
+      before,
+      Buffer.from(
+        'VIVA_PLAYER_LINK_TENANT_KEY=local-padel\nVIVA_PLAYER_LOOKUP_API_KEY=' + key + '\n',
+      ),
+    ]);
+    if (!key || previousEnv.api.PLAYER_IDENTITY_LINK_ENABLED !== 'true' || !after.equals(expected))
+      fail('player_lookup_secret_delta');
+  }
+  for (const env of [previousEnv, candidateEnv])
+    validateTimewebRuntimeEnvironments(env, { host: 'lk2.padlhub.su', tenantKey: 'local-padel' });
+  if (JSON.stringify(describe()) !== JSON.stringify([previous, candidate]))
+    fail('player_lookup_secret_drift');
+  return { previous, candidate };
 }
 
 export function validateTimewebFcmSecretDelta(

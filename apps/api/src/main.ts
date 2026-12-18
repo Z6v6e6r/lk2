@@ -120,6 +120,7 @@ import {
   VivaIdentityProvider,
   VivaExerciseRecommendationSourceAdapter,
   VivaClientPhoneLookupAdapter,
+  createPlayerPhoneLookup,
   VivaClientSubscriptionMappingError,
   VivaClientSubscriptionMappingSource,
   VivaResidencySourceAdapter,
@@ -200,6 +201,8 @@ import { S3TrainerAvatarMediaStore } from './trainer-avatar-media-store.js';
 import { SubscriptionRuntimeActorDelegationIssuer } from './subscriptions/subscription-runtime-actor-delegation-issuer.js';
 
 const config = loadConfig();
+const playerLookupApiKey = process.env.VIVA_PLAYER_LOOKUP_API_KEY;
+delete process.env.VIVA_PLAYER_LOOKUP_API_KEY;
 const cupSupportHandoffIssuer = loadCupSupportHandoffIssuer(process.env);
 const cupConversation = loadCupConversation(process.env);
 const runtimeContourAttestation = config.LOCAL_RUNTIME_CONTOUR_ATTESTATION
@@ -319,39 +322,38 @@ const providerIdentityLink = config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED
   : undefined;
 
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
-const vivaProfilePhoneLink =
-  config.VIVA_PROFILE_PHONE_LINK_ENABLED || config.VIVA_PLAYER_LINK_TENANT_KEY
-    ? (() => {
-        const lookup = new VivaClientPhoneLookupAdapter({
-          mode: config.VIVA_MODE,
-          apiBaseUrl: config.VIVA_API_URL as string,
-          apiKey: config.VIVA_API_KEY as string,
-          // Runs inside the login request: keep each GET short and do not retry.
-          timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
-          maxAttempts: 1,
-          circuitFailureThreshold: 3,
-          circuitResetMs: 60_000,
-          onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
-        });
-        return {
-          enabled: true,
-          hasMapping: (input: { readonly tenantId: string; readonly userId: string }) =>
-            hasVivaProfileMapping({ pool, ...input }),
-          lookup: (input: {
-            readonly phoneE164: string;
-            readonly correlationId: string;
-            readonly requireActive?: boolean;
-          }) => lookup.lookup(input),
-          link: (input: {
-            readonly tenantId: string;
-            readonly userId: string;
-            readonly providerClientId: string;
-            readonly correlationId: string;
-          }) => linkVivaProfileByVerifiedPhone({ pool, ...input }),
-          onOutcome: (outcome: string) => logger.info({ outcome }, 'Viva profile phone link'),
-        };
-      })()
-    : undefined;
+const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
+  ? (() => {
+      const lookup = new VivaClientPhoneLookupAdapter({
+        mode: config.VIVA_MODE,
+        apiBaseUrl: config.VIVA_API_URL as string,
+        apiKey: config.VIVA_API_KEY as string,
+        // Runs inside the login request: keep each GET short and do not retry.
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
+        maxAttempts: 1,
+        circuitFailureThreshold: 3,
+        circuitResetMs: 60_000,
+        onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
+      });
+      return {
+        enabled: true,
+        hasMapping: (input: { readonly tenantId: string; readonly userId: string }) =>
+          hasVivaProfileMapping({ pool, ...input }),
+        lookup: (input: {
+          readonly phoneE164: string;
+          readonly correlationId: string;
+          readonly requireActive?: boolean;
+        }) => lookup.lookup(input),
+        link: (input: {
+          readonly tenantId: string;
+          readonly userId: string;
+          readonly providerClientId: string;
+          readonly correlationId: string;
+        }) => linkVivaProfileByVerifiedPhone({ pool, ...input }),
+        onOutcome: (outcome: string) => logger.info({ outcome }, 'Viva profile phone link'),
+      };
+    })()
+  : undefined;
 
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaSubscriptionMappingSync = config.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLED
@@ -382,6 +384,13 @@ const vivaSubscriptionMappingSync = config.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLE
     })()
   : undefined;
 
+const playerLookup = config.VIVA_PLAYER_LINK_TENANT_KEY
+  ? createPlayerPhoneLookup({
+      apiKey: playerLookupApiKey,
+      timeoutMs: config.VIVA_TIMEOUT_MS,
+      onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
+    })
+  : undefined;
 const authRepository = new PostgresAuthRepository(pool);
 const authService = new AuthService({
   config,
@@ -417,9 +426,7 @@ const authService = new AuthService({
         },
       }
     : {}),
-  ...(config.VIVA_PROFILE_PHONE_LINK_ENABLED && vivaProfilePhoneLink
-    ? { vivaProfilePhoneLink }
-    : {}),
+  ...(vivaProfilePhoneLink ? { vivaProfilePhoneLink } : {}),
   ...(vivaSubscriptionMappingSync ? { vivaSubscriptionMappingSync } : {}),
 });
 // Trusted tenant bindings only; keep circuit state across requests and bound cache cardinality.
@@ -1380,9 +1387,7 @@ const app = await buildApp({
         playerIdentityService: new PhoneSubjectLinkService({
           config,
           purpose: 'PLAYER_ID',
-          ...(config.VIVA_PLAYER_LINK_TENANT_KEY && vivaProfilePhoneLink
-            ? { lookupPlayer: vivaProfilePhoneLink.lookup }
-            : {}),
+          ...(playerLookup ? { lookupPlayer: playerLookup } : {}),
           repository: createPlayerIdentityRepository(pool),
           authRepository,
           challengeStore: new RedisSubjectLinkChallengeStore(redis),

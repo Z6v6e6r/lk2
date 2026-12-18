@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CLIENT_SEARCH_PAGE_LIMIT,
+  createPlayerPhoneLookup,
   VivaClientPhoneLookupAdapter,
   VivaClientPhoneLookupError,
   type VivaClientPhoneLookupOptions,
@@ -77,6 +78,40 @@ const lookup = (subject: VivaClientPhoneLookupAdapter, phoneE164 = PHONE) =>
   subject.lookup({ phoneE164, correlationId: 'corr-1' });
 
 describe('VivaClientPhoneLookupAdapter', () => {
+  it('pins the player credential to Viva client GETs without redirects or personal data in metrics', async () => {
+    const key = 'synthetic-dedicated-player-lookup-fixture';
+    const onMetric = vi.fn();
+    const double = viva({
+      search: [OWNER],
+      cards: { [OWNER]: { id: OWNER, phone: PHONE.slice(1), deleted: false } },
+    });
+    vi.stubGlobal('fetch', double.fetchImplementation);
+    try {
+      const lookup = createPlayerPhoneLookup({ apiKey: key, timeoutMs: 3000, onMetric });
+      await expect(lookup({ phoneE164: PHONE, correlationId: 'fixture' })).resolves.toEqual({
+        kind: 'MATCHED',
+        providerClientId: OWNER,
+      });
+      expect(double.calls).toEqual([
+        'GET /api/v2/search/clients?q=' + PHONE.slice(1),
+        'GET /api/v1/clients/' + OWNER,
+      ]);
+      for (const [url, init] of vi.mocked(double.fetchImplementation).mock.calls) {
+        expect(new URL(url instanceof Request ? url.url : url).origin).toBe(
+          'https://api.vivacrm.ru',
+        );
+        expect(init).toMatchObject({
+          method: 'GET',
+          redirect: 'error',
+          headers: { Authorization: 'Bearer ' + key },
+        });
+      }
+      for (const value of [key, PHONE.slice(1), OWNER])
+        expect(JSON.stringify(onMetric.mock.calls)).not.toContain(value);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it.each([true, false, undefined])(
     'requires an explicitly active card for player proof (%s)',
     async (deleted) => {

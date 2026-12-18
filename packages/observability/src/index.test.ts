@@ -5,6 +5,9 @@ import { createLogger, shouldIgnoreUndiciRequestPath } from './index.js';
 
 describe('telemetry URL privacy', () => {
   it.each([
+    '/api/v2/search/clients?q=79990000000',
+    '/api/v1/clients?phone=79990000000',
+    '/api/v1/clients/11111111-1111-4111-8111-111111111111',
     '/sms/authentication-code?phoneNumber=79990000000',
     '/lk/communities?view=summary&phone=79990000000',
     '/lk/communities/community-id/rating?clientId=legacy-client-id',
@@ -19,6 +22,7 @@ describe('telemetry URL privacy', () => {
     '/lk/communities?view=summary',
     '/lk/support/dialogs/dialog-id/messages?limit=50&beforeTs=1',
     '/user/api/v1/local-padel/communities/mine?limit=20',
+    '/api/v1/clients-summary',
     '/health/ready',
   ])('keeps safe request paths observable: %s', (path) => {
     expect(shouldIgnoreUndiciRequestPath(path)).toBe(false);
