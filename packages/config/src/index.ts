@@ -494,6 +494,7 @@ const environmentSchema = z.object({
   GAME_CREATE_LOCATION_BINDING_TENANT_ID: z.string().uuid().optional(),
   GAME_CREATE_LOCATION_BINDING_ADMIN_CREDENTIAL_FILE: z.string().min(1).optional(),
   LEGACY_GAMES_ROSTER_SYNC_ENABLED: booleanFromEnvironment,
+  PADLHUB_LEGACY_ROSTER_WRITER_SCOPE: z.string().min(1).optional(),
   LEGACY_GAME_COMMAND_BRIDGE_ENABLED: booleanFromEnvironment,
   TOURNAMENT_LOCAL_COMMANDS_ENABLED: booleanFromEnvironment,
   TOURNAMENT_CHAT_ENABLED: booleanFromEnvironment,

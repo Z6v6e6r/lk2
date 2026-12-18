@@ -1,3 +1,4 @@
+import { assignedGame, inspectGameAccess, type LegacyGameScope } from './legacy-game-admission.js';
 import { createHash } from 'node:crypto';
 import {
   reserveLegacySplit,
@@ -61,6 +62,16 @@ export interface LegacySeatStatus {
 }
 
 export interface LegacyGameRosterBridgeRepository {
+  assignment?: (tenantId: string, gameId: string) => ReturnType<typeof assignedGame>;
+  readOwnAdmission?(
+    input: LegacyGameRosterBridgeContext,
+    invitationId?: string,
+    reservationId?: string,
+  ): Promise<{ clientId: string; revision: number; phone: string | null } | null>;
+  readOwnPromotion?(
+    input: LegacyGameRosterBridgeContext,
+  ): Promise<{ id: string; revision: string; waitlist_entry_id: string } | null>;
+
   viewerStatus?(
     input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'>,
   ): Promise<{ waiting: boolean; full: boolean; dispatched?: LegacySeatStatus }>;
@@ -112,6 +123,7 @@ function safeLevelValue(value: number | string | null): number | null {
 
 export function createLegacyGameRosterBridgeRepository(
   pool: Pool,
+  scope?: LegacyGameScope,
 ): LegacyGameRosterBridgeRepository {
   async function viewerStatus(
     input: Pick<LegacyCheckout, 'tenantId' | 'gameId' | 'actorUserId' | 'clientId'> & {
@@ -196,13 +208,77 @@ export function createLegacyGameRosterBridgeRepository(
     });
   }
   return {
+    assignment: (tenantId, gameId) => assignedGame(scope, tenantId, gameId),
+    readOwnAdmission(input, invitationId, reservationId) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const owner = assignedGame(scope, input.tenantId, input.gameId);
+        if (!owner) return null;
+        await client.query('select id from games.games where tenant_id=$1 and id=$2 for share', [
+          input.tenantId,
+          input.gameId,
+        ]);
+        const access = await inspectGameAccess(
+          client,
+          owner,
+          { ...input, actorUserId: input.userId },
+          invitationId,
+        );
+        if (!access || access.revision !== input.gameRevision || access.clientId !== input.clientId)
+          return null;
+        if (reservationId) {
+          const hold = await client.query(
+            `select r.id from games.seat_reservations r
+        join eligibility.payment_snapshots s on s.tenant_id=r.tenant_id and s.activity_type='GAME'
+          and s.activity_id=r.game_id and s.player_id=r.user_id and s.decision_id=r.eligibility_decision_id
+        join eligibility.decisions d on d.tenant_id=r.tenant_id and d.id=r.eligibility_decision_id
+         and d.activity_type='GAME' and d.activity_id=r.game_id and d.player_id=r.user_id
+         and d.status='ALLOWED' and d.constraint_source='CUP_D04' and d.details->>'handoffId'=$6
+        where r.tenant_id=$1 and r.game_id=$2 and r.user_id=$3 and r.id=$4 and r.state='ACTIVE'
+        and r.payment_state='REQUIRES_ACTION' and r.expires_at>clock_timestamp()
+        and s.snapshot->>'owner'='LK1_SPLIT' and s.snapshot->>'clientId'=$5
+        and s.snapshot->>'reservationId'=r.id::text`,
+            [
+              input.tenantId,
+              input.gameId,
+              input.userId,
+              reservationId,
+              input.clientId,
+              owner.handoffId,
+            ],
+          );
+          if (hold.rowCount !== 1) return null;
+        }
+        return access;
+      });
+    },
+    readOwnPromotion(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const owner = assignedGame(scope, input.tenantId, input.gameId);
+        if (!owner) return null;
+        const event = await queryOne<{ id: string; revision: string; waitlist_entry_id: string }>(
+          client,
+          `select o.id,o.payload->>'aggregateRevision' revision,e.id waitlist_entry_id
+       from games.participations p join games.waitlist_entries e on e.tenant_id=p.tenant_id and e.user_id=p.user_id
+         and e.game_id=p.game_id and e.state='PROMOTED' and e.eligibility_decision_id=p.eligibility_decision_id
+       join eligibility.decisions d on d.tenant_id=p.tenant_id and d.id=p.eligibility_decision_id
+        and d.activity_id=p.game_id and d.player_id=p.user_id and d.action='JOIN_WAITLIST' and d.constraint_source='CUP_D04'
+        and d.details->>'handoffId'=$4
+       join audit.outbox_events o on o.tenant_id=p.tenant_id and o.aggregate_id=p.game_id
+        and o.event_type='game.waitlist.promoted.v1' and o.payload->>'targetId'=p.id::text
+        and o.payload->>'targetRelation'='PARTICIPANT' and o.payload->>'waitlistEntryId'=e.id::text
+       where p.tenant_id=$1 and p.game_id=$2 and p.user_id=$3 and p.state='ACTIVE'`,
+          [input.tenantId, input.gameId, input.userId, owner.handoffId],
+        );
+        return event ?? null;
+      });
+    },
     viewerStatus,
     async dispatchedSeat(input) {
       const result = await viewerStatus(input);
       return result.dispatched ?? null;
     },
     reserveSplit(input) {
-      return reserveLegacySplit(pool, input);
+      return reserveLegacySplit(pool, input, scope);
     },
     checkout(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
@@ -237,6 +313,20 @@ export function createLegacyGameRosterBridgeRepository(
           ],
         );
         if (!row) return null;
+        const owner = assignedGame(scope, input.tenantId, input.gameId);
+        if (owner && !input.result) {
+          const check = await inspectGameAccess(client, owner, input);
+          if (!check || check.clientId !== input.clientId) return null;
+          const original = await client.query(
+            `select d.id from games.seat_reservations r
+          join eligibility.decisions d on d.tenant_id=r.tenant_id and d.id=r.eligibility_decision_id
+          and d.activity_type='GAME' and d.activity_id=r.game_id and d.player_id=r.user_id
+          where r.tenant_id=$1 and r.id=$2 and d.status='ALLOWED' and d.constraint_source='CUP_D04'
+          and d.details->>'handoffId'=$3 and d.details->>'clientId'=$4`,
+            [input.tenantId, input.reservationId, owner.handoffId, input.clientId],
+          );
+          if (original.rowCount !== 1) return null;
+        }
         const result = input.result;
         const payload = result
           ? { ...result, exerciseId: input.exerciseId }
