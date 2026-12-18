@@ -84,6 +84,7 @@ function validContinuation(path: string): boolean {
     return false;
   const url = new URL(path, 'https://lk2.padlhub.su');
   if (url.pathname + url.search !== path) return false;
+  if (path === '/profile/level-history') return true;
   if (url.pathname === PUSH_OPT_IN_PATH || cupSupportHandoffContinuation(path)) return true;
   if (
     !playerPath.test(url.pathname) &&

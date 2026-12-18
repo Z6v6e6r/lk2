@@ -82,6 +82,18 @@ describe('auth continuation', () => {
     expect(takeAuthContinuation(storage, 2_000)).toBeNull();
   });
 
+  it('returns to personal history once without persisting any player identifier or query', () => {
+    const storage = memoryStorage();
+    const url = 'https://lk2.padlhub.su/profile/level-history';
+    rememberAuthContinuation(url, storage, 1_000);
+    expect(takeAuthContinuation(storage, 2_000)).toBe('/profile/level-history');
+    expect(takeAuthContinuation(storage, 2_000)).toBeNull();
+    for (const suffix of ['?view=other', '?userId=other', '/other']) {
+      rememberAuthContinuation(url + suffix, storage, 1_000);
+      expect(takeAuthContinuation(storage, 2_000)).toBeNull();
+    }
+  });
+
   it('does not store other routes', () => {
     const storage = memoryStorage();
     rememberAuthContinuation('https://lk2.padlhub.su/notifications', storage, 1_000);

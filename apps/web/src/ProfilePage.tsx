@@ -2006,7 +2006,13 @@ function PrivacySettingsForm({
 
 export function PlayerLinkForm({
   link,
+  onboarding = false,
+  disabled = false,
+  onBusy,
 }: {
+  readonly onboarding?: boolean;
+  readonly disabled?: boolean;
+  readonly onBusy?: (busy: boolean) => void;
   readonly link: NonNullable<ProfilePageProps['playerLink']>;
 }) {
   const [phone, setPhone] = useState('');
@@ -2015,6 +2021,10 @@ export function PlayerLinkForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const codeField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (challenge && !busy) codeField.current?.focus();
+  }, [challenge, busy]);
   const digits = phone.replace(/\D/g, '');
   const number = digits.length === 10 ? '+7' + digits : '+' + digits.replace(/^8/, '7');
   if (done)
@@ -2024,18 +2034,22 @@ export function PlayerLinkForm({
   return (
     <section className="profile-subject-link" aria-label="Подтверждение ID игрока">
       <p>
-        Если ты уже входил по СМС, подтверди тот же номер. Оба входа будут показывать один уровень
-        падела. Доступ к записям, платежам и сообщениям останется раздельным.
+        {onboarding
+          ? challenge
+            ? 'Введите код из СМС. Номер заканчивается на ' + digits.slice(-4) + '.'
+            : 'Чтобы увидеть свой уровень и историю изменений, подтвердите номер, с которым вы входили в клубный кабинет по СМС.'
+          : 'Если ты уже входил по СМС, подтверди тот же номер. Оба входа будут показывать один уровень падела. Доступ к записям, платежам и сообщениям останется раздельным.'}
       </p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || disabled) return;
           if (!/^\+7\d{10}$/.test(number)) {
-            setError('Проверь номер телефона.');
+            setError('Проверьте номер телефона.');
             return;
           }
           setBusy(true);
+          onBusy?.(true);
           setError('');
           const request = challenge
             ? link
@@ -2047,11 +2061,14 @@ export function PlayerLinkForm({
               setCode('');
               setError(
                 challenge
-                  ? 'Не удалось связать ID. Проверь код и номер. Если срок кода истёк, запроси новый.'
-                  : 'Не удалось отправить код. Попробуй позже.',
+                  ? 'Не удалось подтвердить номер. Проверьте код или войдите по СМС с номером игрового профиля.'
+                  : 'Не удалось отправить код. Попробуйте позже.',
               );
             })
-            .finally(() => setBusy(false));
+            .finally(() => {
+              setBusy(false);
+              onBusy?.(false);
+            });
         }}
       >
         {challenge ? (
@@ -2059,11 +2076,12 @@ export function PlayerLinkForm({
             Код из СМС
             <input
               type="text"
+              ref={codeField}
               inputMode="numeric"
               autoComplete="one-time-code"
               value={code}
               required
-              disabled={busy}
+              disabled={busy || disabled}
               pattern="[0-9]{4}"
               maxLength={4}
               onChange={(e) => setCode(e.currentTarget.value.replace(/\D/g, ''))}
@@ -2079,7 +2097,7 @@ export function PlayerLinkForm({
               value={phone}
               maxLength={24}
               required
-              disabled={busy}
+              disabled={busy || disabled}
               onChange={(e) => setPhone(e.currentTarget.value)}
             />
           </label>
@@ -2089,7 +2107,7 @@ export function PlayerLinkForm({
           {challenge ? (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => {
                 setChallenge('');
                 setCode('');
@@ -2099,8 +2117,14 @@ export function PlayerLinkForm({
               Ввести номер заново
             </button>
           ) : null}
-          <button type="submit" disabled={busy}>
-            {busy ? 'Проверяем…' : challenge ? 'Подтвердить ID' : 'Получить код'}
+          <button type="submit" disabled={busy || disabled}>
+            {busy
+              ? 'Проверяем…'
+              : challenge
+                ? onboarding
+                  ? 'Подтвердить номер'
+                  : 'Подтвердить ID'
+                : 'Получить код'}
           </button>
         </div>
       </form>

@@ -56,6 +56,8 @@ export function ProfileOnboarding({
   const active = useRef(false);
   const pending = steps.filter((step) => step.fields.some((f) => state?.missing.includes(f)));
   const current = pending[0];
+  const confirmPlayer = canLink && gateway && current?.fields.includes('phone');
+  const [checkingPhone, setCheckingPhone] = useState(false);
   const accept = useCallback(
     (next: Status) => {
       if (!active.current) return;
@@ -101,6 +103,31 @@ export function ProfileOnboarding({
     setState(undefined);
     setReload((n) => n + 1);
   }
+  // The user may have confirmed in another tab while this session stayed open.
+  // Keep an unfinished SMS challenge intact unless the server confirms the link.
+  useEffect(() => {
+    if (!confirmPlayer || checkingPhone) return;
+    let live = true;
+    let reading = false;
+    async function refresh() {
+      if (document.visibilityState !== 'visible' || reading) return;
+      reading = true;
+      try {
+        const next = await api.getProfileOnboarding();
+        if (live && !next.missing.includes('phone')) accept(next);
+      } catch {
+        // A background read cannot replace the last confirmed server state.
+      } finally {
+        reading = false;
+      }
+    }
+    const onVisible = () => void refresh();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      live = false;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [accept, api, confirmPlayer, checkingPhone]);
   async function quiz() {
     if (busy) return;
     setError('');
@@ -190,17 +217,16 @@ export function ProfileOnboarding({
           </div>
         ) : null}
         <h1 id="onboarding-title" tabIndex={-1} ref={title}>
-          {current?.title ?? 'Проверяем профиль'}
+          {confirmPlayer ? 'Подключите профиль игрока' : (current?.title ?? 'Проверяем профиль')}
         </h1>
         {!state && !error ? <p role="status">Загружаем данные…</p> : null}
         {needs('phone') ? (
           <>
-            <p>
-              Для участия в играх и общения нужен подтверждённый номер. Войдите по СМС с номером
-              вашего игрового профиля.
-            </p>
-            {canLink && gateway ? (
+            {confirmPlayer && gateway ? (
               <PlayerLinkForm
+                onboarding
+                disabled={signingOut}
+                onBusy={setCheckingPhone}
                 link={{
                   start: (phone) => gateway.startIdentitySubjectLink(phone, 'PLAYER_ID'),
                   verify: async (input) => {
@@ -210,14 +236,16 @@ export function ProfileOnboarding({
                   },
                 }}
               />
-            ) : null}
+            ) : (
+              <p>Войдите по СМС с номером вашего игрового профиля.</p>
+            )}
             <button
               type="button"
-              className="onboarding-next"
+              className={confirmPlayer ? 'onboarding-switch' : 'onboarding-next'}
               onClick={onPhoneLogin}
-              disabled={signingOut}
+              disabled={signingOut || checkingPhone}
             >
-              Перейти ко входу по СМС
+              {confirmPlayer ? 'Выйти и войти по СМС' : 'Перейти ко входу по СМС'}
             </button>
           </>
         ) : current ? (
@@ -387,7 +415,7 @@ export function ProfileOnboarding({
           <a href="/support" target="_blank" rel="noreferrer">
             Поддержка
           </a>
-          <button type="button" disabled={busy || signingOut} onClick={onLogout}>
+          <button type="button" disabled={busy || signingOut || checkingPhone} onClick={onLogout}>
             Выйти
           </button>
         </footer>

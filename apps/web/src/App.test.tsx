@@ -1914,6 +1914,115 @@ describe('PadlHub web authentication', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  function playerSession() {
+    const userId = session.context.user.id;
+    const status = { userId, displayName: 'Игрок', city: null, preliminaryLevel: null };
+    const onboarding = {
+      getProfileOnboarding: vi.fn().mockResolvedValue({ ...status, missing: ['phone'] }),
+      saveProfileOnboarding: vi.fn(),
+      getOwnLevelAssessment: vi.fn(),
+    };
+    const gateway = createGateway({
+      onboarding,
+      restoreSession: vi.fn().mockResolvedValue({
+        ...session,
+        context: {
+          ...session.context,
+          user: { id: userId, displayName: 'Игрок' },
+          runtimeCapabilities: { profileOnboarding: true, playerIdentityLink: true },
+        },
+      }),
+    });
+    return { gateway, onboarding, status };
+  }
+  it('recognizes the verified player automatically on OAuth return without sending an SMS', async () => {
+    const { gateway, onboarding, status } = playerSession();
+    rememberAuthContinuation('https://lk2.padlhub.su/profile/level-history');
+    onboarding.getProfileOnboarding.mockResolvedValue({ ...status, missing: [] });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    await waitFor(() => expect(gateway.getProfileLevelChanges).toHaveBeenCalled());
+    expect(gateway.startIdentitySubjectLink).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Телефон игрока')).toBeNull();
+  });
+  it.each([true, false])(
+    'rechecks pending levels and only asks again on lost proof (revoked=%s)',
+    async (revoked) => {
+      const { gateway, onboarding, status } = playerSession();
+      window.history.replaceState({}, '', '/profile');
+      onboarding.getProfileOnboarding.mockResolvedValueOnce({ ...status, missing: [] });
+      if (!revoked) onboarding.getProfileOnboarding.mockResolvedValue({ ...status, missing: [] });
+      const getOwnPlayerLevel = vi.fn().mockResolvedValue({
+        ...cupProjectedLevel,
+        projectionStatus: 'PENDING',
+        currentLevel: null,
+      });
+      render(<App gateway={{ ...gateway, getOwnPlayerLevel }} tenantKey="padlhub" />);
+      await waitFor(() =>
+        expect(onboarding.getProfileOnboarding.mock.calls.length).toBeGreaterThan(1),
+      );
+      if (revoked) expect(await screen.findByLabelText('Телефон игрока')).toBeVisible();
+      else {
+        expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
+        expect(screen.queryByLabelText('Телефон игрока')).toBeNull();
+        expect(screen.queryByText('Связать ID игрока')).toBeNull();
+      }
+      expect(gateway.startIdentitySubjectLink).not.toHaveBeenCalled();
+    },
+  );
+  it('offers SMS immediately in a restored session and checks the server before continuing', async () => {
+    const { gateway, onboarding, status } = playerSession();
+    window.history.replaceState({}, '', '/profile/level-history');
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    const phone = await screen.findByLabelText('Телефон игрока');
+    expect(gateway.startIdentitySubjectLink).not.toHaveBeenCalled();
+    expect(gateway.getProfileLevelChanges).not.toHaveBeenCalled();
+    await user.type(phone, '89990000001');
+    await user.click(screen.getByRole('button', { name: 'Получить код' }));
+    expect(gateway.startIdentitySubjectLink).toHaveBeenCalledWith('+79990000001', 'PLAYER_ID');
+    const code = await screen.findByLabelText('Код из СМС');
+    await waitFor(() => expect(code).toHaveFocus());
+    await user.type(code, '1234');
+    vi.mocked(gateway.verifyIdentitySubjectLink).mockRejectedValueOnce(new Error());
+    await user.click(screen.getByRole('button', { name: 'Подтвердить номер' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить');
+    expect(code).toHaveValue('');
+    expect(gateway.getProfileLevelChanges).not.toHaveBeenCalled();
+    onboarding.getProfileOnboarding.mockResolvedValue({ ...status, missing: [] });
+    await user.type(code, '5678');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить номер' }));
+    expect(gateway.verifyIdentitySubjectLink).toHaveBeenLastCalledWith({
+      playerPhone: '+79990000001',
+      challengeId: 'subject-link-challenge-1',
+      code: '5678',
+    });
+    await waitFor(() => expect(gateway.getProfileLevelChanges).toHaveBeenCalled());
+    expect(gateway.logout).not.toHaveBeenCalled();
+    expect(gateway.startIdentitySubjectLink).toHaveBeenCalledTimes(1);
+  });
+  it('keeps input on a failed or foreign check and picks up a verified link when the tab returns', async () => {
+    const { gateway, onboarding, status } = playerSession();
+    window.history.replaceState({}, '', '/profile/level-history');
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    const phone = await screen.findByLabelText('Телефон игрока');
+    fireEvent.change(phone, { target: { value: '8999' } });
+    onboarding.getProfileOnboarding
+      .mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce({ ...status, userId: 'another', missing: [] })
+      .mockResolvedValueOnce({ ...status, missing: [] });
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(phone).toHaveValue('8999');
+      expect(gateway.getProfileLevelChanges).not.toHaveBeenCalled();
+    }
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(gateway.getProfileLevelChanges).toHaveBeenCalled());
+    expect(gateway.startIdentitySubjectLink).not.toHaveBeenCalled();
+  });
+
   it('returns from OAuth to a friend only after missing profile fields are saved', async () => {
     const target = '6a81e965-c508-4321-812c-4be323606a70';
     rememberAuthContinuation('https://lk2.padlhub.su/profile/' + target);
