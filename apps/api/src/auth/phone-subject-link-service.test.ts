@@ -167,7 +167,7 @@ describe('Authenticated player identity', () => {
       const { repository, service, provider, store } = createFixture({ player: true, lookup });
       repository.session = { familyId };
       const complete = vi.spyOn(repository, 'completeCommand');
-      const { challengeId } = await start(service);
+      const { challengeId, expiresAt } = await start(service);
       const input = {
         actor,
         phone,
@@ -198,6 +198,11 @@ describe('Authenticated player identity', () => {
         expect(await store.get(challengeId)).toBeUndefined();
       }
       expect(lookup).toHaveBeenCalledExactlyOnceWith({
+        tenantId,
+        actorId: userId,
+        familyId,
+        challengeId,
+        expiresAt,
         requireActive: true,
         phoneE164: phone,
         correlationId: 'test-lookup',

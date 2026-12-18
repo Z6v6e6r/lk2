@@ -44,6 +44,20 @@ describe('loadConfig', () => {
     expect(() => loadConfig(options)).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
     const key = 'synthetic-dedicated-player-lookup-fixture';
     const good = { ...options, VIVA_PLAYER_LOOKUP_API_KEY: key };
+    const bridge = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString('base64url');
+    const viaCup = { ...options, CUP_PLAYER_LOOKUP_SECRET: bridge };
+    expect(JSON.stringify(loadConfig(viaCup))).not.toContain(bridge);
+    for (const delta of [
+      { VIVA_PLAYER_LOOKUP_API_KEY: key },
+      { VIVA_PLAYER_CLIENT_ID_CLAIM: 'clientId' },
+      { CUP_PLAYER_LOOKUP_SECRET: 'bad' },
+      { VIVA_PLAYER_LINK_TENANT_KEY: undefined },
+      { JWT_ACCESS_SECRET: bridge },
+      { TENANT_KEY: 'other' },
+    ])
+      expect(() => loadConfig({ ...viaCup, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    for (const load of [loadWorkerConfig, loadRealtimeConfig])
+      expect(() => load(viaCup)).toThrow('API-only');
     const configured = loadConfig(good);
     expect(JSON.stringify(configured)).not.toContain(key);
     expect(configured.VIVA_API_KEY).toBeUndefined();

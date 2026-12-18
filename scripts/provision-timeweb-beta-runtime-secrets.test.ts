@@ -663,7 +663,7 @@ describe('Timeweb beta runtime secret provisioner', () => {
 
 describe('prepared API + Worker secret-set swap', () => {
   const lookupKey = 'synthetic-player-card-lookup-credential';
-  function prepared(playerLookup = false) {
+  function prepared(playerLookup: boolean | 'cup' = false) {
     const value = fixture();
     mkdirSync(value.targetParent, { mode: 0o700 });
     mkdirSync(value.targetDir, { mode: 0o700 });
@@ -682,7 +682,13 @@ describe('prepared API + Worker secret-set swap', () => {
       next.api = {
         ...value.environments.api,
         VIVA_PLAYER_LINK_TENANT_KEY: tenantKey,
-        VIVA_PLAYER_LOOKUP_API_KEY: lookupKey,
+        ...(playerLookup === 'cup'
+          ? {
+              CUP_PLAYER_LOOKUP_SECRET: Buffer.from(
+                Array.from({ length: 32 }, (_, i) => i),
+              ).toString('base64url'),
+            }
+          : { VIVA_PLAYER_LOOKUP_API_KEY: lookupKey }),
       };
       for (const service of ['worker', 'realtime', 'migrator'])
         next[service] = value.environments[service]!;
@@ -737,6 +743,20 @@ describe('prepared API + Worker secret-set swap', () => {
     );
     return { value, swap, lockPath };
   }
+  it('allows the CUP-only activation without a Viva key and without exposing the secret', () => {
+    const { swap } = prepared('cup');
+    const snapshots = validateTimewebPlayerLookupSecretDelta(
+      swap.targetDir,
+      swap.candidateDir,
+      uid,
+      gid,
+    );
+    expect(snapshots).toEqual({ previous: swap.previous, candidate: swap.candidate });
+    const api = parseTimewebSecretEnvironment(readFileSync(join(swap.candidateDir, 'api.env')));
+    expect(api.VIVA_PLAYER_LOOKUP_API_KEY).toBeUndefined();
+    expect(api.CUP_PLAYER_LOOKUP_SECRET).toHaveLength(43);
+    expect(JSON.stringify(snapshots)).not.toContain(api.CUP_PLAYER_LOOKUP_SECRET);
+  });
   it('binds the lookup-only delta to a redacted plan and restores the exact previous set after interruption', () => {
     const { swap, lockPath } = prepared(true);
     const snapshots = validateTimewebPlayerLookupSecretDelta(
