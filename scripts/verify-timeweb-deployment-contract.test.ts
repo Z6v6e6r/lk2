@@ -837,6 +837,20 @@ describe('Timeweb deployment contract', () => {
       expect(validate).toThrow('unknown_key');
       delete api[name];
     }
+    api.CUP_PLAYER_LOOKUP_SECRET = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
+      'base64url',
+    );
+    expect(validate).toThrow('env_player_lookup_scope');
+    delete api.VIVA_PLAYER_LOOKUP_API_KEY;
+    expect(validate).not.toThrow();
+    for (const other of ['worker', 'realtime', 'migrator']) {
+      values[other]!.CUP_PLAYER_LOOKUP_SECRET = api.CUP_PLAYER_LOOKUP_SECRET;
+      expect(validate).toThrow('forbidden_key');
+      delete values[other]!.CUP_PLAYER_LOOKUP_SECRET;
+    }
+    api.CUP_PLAYER_LOOKUP_SECRET = 'invalid';
+    expect(validate).toThrow('env_player_lookup_scope');
+    delete api.CUP_PLAYER_LOOKUP_SECRET;
     api.VIVA_PLAYER_LOOKUP_API_KEY = 'a'.repeat(40);
     expect(validate).toThrow('env_player_lookup_scope');
     api.VIVA_PLAYER_LOOKUP_API_KEY = api.VIVA_DELEGATION_ENCRYPTION_KEY!;

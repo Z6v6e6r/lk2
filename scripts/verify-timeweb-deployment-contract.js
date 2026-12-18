@@ -1052,7 +1052,18 @@ export function validateTimewebCupSupportHandoffEnvironment(api) {
 
 export function validateTimewebPlayerLookup(environments) {
   const { api } = environments;
-  const key = api.VIVA_PLAYER_LOOKUP_API_KEY;
+  const cup = api.CUP_PLAYER_LOOKUP_SECRET;
+  if (
+    cup !== undefined &&
+    (typeof cup !== 'string' ||
+      !/^[\w-]{43}$/u.test(cup) ||
+      Buffer.from(cup, 'base64url').toString('base64url') !== cup ||
+      api.VIVA_PLAYER_LOOKUP_API_KEY !== undefined ||
+      api.VIVA_PLAYER_CLIENT_ID_CLAIM !== undefined)
+  )
+    reject('env_player_lookup_scope');
+  const keyName = cup === undefined ? 'VIVA_PLAYER_LOOKUP_API_KEY' : 'CUP_PLAYER_LOOKUP_SECRET';
+  const key = api[keyName];
   const tenant = api.VIVA_PLAYER_LINK_TENANT_KEY;
   if (!['true', 'false', undefined].includes(api.PLAYER_IDENTITY_LINK_ENABLED))
     reject('env_player_link_flag');
@@ -1073,8 +1084,7 @@ export function validateTimewebPlayerLookup(environments) {
   for (const [service, values] of Object.entries(environments)) {
     if (
       Object.entries(values).some(
-        ([name, value]) =>
-          (service !== 'api' || name !== 'VIVA_PLAYER_LOOKUP_API_KEY') && value === key,
+        ([name, value]) => (service !== 'api' || name !== keyName) && value === key,
       )
     )
       reject('env_player_lookup_reused');

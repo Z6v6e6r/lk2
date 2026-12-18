@@ -174,6 +174,7 @@ import {
 import { AuthService } from './auth/auth-service.js';
 import { RedisAuthChallengeStore } from './auth/challenge-store.js';
 import { RedisSubjectLinkChallengeStore } from './auth/subject-link-challenge-store.js';
+import { createCupPlayerLookup } from './auth/cup-player-lookup.js';
 import { PhoneSubjectLinkService } from './auth/phone-subject-link-service.js';
 import { RedisVivaOAuthStateStore } from './auth/oauth-state-store.js';
 import { RedisAndroidOAuthStore } from './auth/android-oauth-store.js';
@@ -203,6 +204,8 @@ import { SubscriptionRuntimeActorDelegationIssuer } from './subscriptions/subscr
 const config = loadConfig();
 const playerLookupApiKey = process.env.VIVA_PLAYER_LOOKUP_API_KEY;
 delete process.env.VIVA_PLAYER_LOOKUP_API_KEY;
+const cupPlayerSecret = process.env.CUP_PLAYER_LOOKUP_SECRET;
+delete process.env.CUP_PLAYER_LOOKUP_SECRET;
 const cupSupportHandoffIssuer = loadCupSupportHandoffIssuer(process.env);
 const cupConversation = loadCupConversation(process.env);
 const runtimeContourAttestation = config.LOCAL_RUNTIME_CONTOUR_ATTESTATION
@@ -385,11 +388,15 @@ const vivaSubscriptionMappingSync = config.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLE
   : undefined;
 
 const playerLookup = config.VIVA_PLAYER_LINK_TENANT_KEY
-  ? createPlayerPhoneLookup({
-      apiKey: playerLookupApiKey,
-      timeoutMs: config.VIVA_TIMEOUT_MS,
-      onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
-    })
+  ? cupPlayerSecret
+    ? createCupPlayerLookup(cupPlayerSecret, (outcome, ms, requestId) =>
+        logger.info({ outcome, ms, requestId }, 'CUP player card lookup'),
+      )
+    : createPlayerPhoneLookup({
+        apiKey: playerLookupApiKey,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
+      })
   : undefined;
 const authRepository = new PostgresAuthRepository(pool);
 const authService = new AuthService({

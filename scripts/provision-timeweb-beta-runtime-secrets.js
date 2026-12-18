@@ -334,6 +334,7 @@ function validateRuntimeEnvironments(environments, { host, tenantKey }, schedule
   const { api, worker, realtime, migrator } = environments;
   validateTimewebCupSupportHandoffEnvironment(api);
   validateTimewebPlayerLookup(environments);
+  if (api.CUP_PLAYER_LOOKUP_SECRET !== undefined) assertPrivateKey(api, 'CUP_PLAYER_LOOKUP_SECRET');
   if (api.VIVA_PLAYER_LOOKUP_API_KEY !== undefined)
     assertPrivateKey(api, 'VIVA_PLAYER_LOOKUP_API_KEY');
   if (
@@ -847,12 +848,14 @@ export function validateTimewebPlayerLookupSecretDelta(
       if (!before.equals(after)) fail('player_lookup_secret_delta');
       continue;
     }
-    const key = candidateEnv.api.VIVA_PLAYER_LOOKUP_API_KEY;
+    const nameOfKey =
+      candidateEnv.api.CUP_PLAYER_LOOKUP_SECRET === undefined
+        ? 'VIVA_PLAYER_LOOKUP_API_KEY'
+        : 'CUP_PLAYER_LOOKUP_SECRET';
+    const key = candidateEnv.api[nameOfKey];
     const expected = Buffer.concat([
       before,
-      Buffer.from(
-        'VIVA_PLAYER_LINK_TENANT_KEY=local-padel\nVIVA_PLAYER_LOOKUP_API_KEY=' + key + '\n',
-      ),
+      Buffer.from('VIVA_PLAYER_LINK_TENANT_KEY=local-padel\n' + nameOfKey + '=' + key + '\n'),
     ]);
     if (!key || previousEnv.api.PLAYER_IDENTITY_LINK_ENABLED !== 'true' || !after.equals(expected))
       fail('player_lookup_secret_delta');
