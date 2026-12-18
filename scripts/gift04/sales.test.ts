@@ -1,7 +1,12 @@
 import { randomUUID, randomBytes, createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { request as httpRequest, createServer } from 'node:http';
+import { once } from 'node:events';
+import { orderServer } from './socket.js';
+import { declineReader } from './decline.js';
+import { requestDecline, signedRequest } from '../gift-storefront/runtime.js';
 import { Pool } from 'pg';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { canRegister } from './route.js';
 import { sales, configSchema } from './sales.js';
 import { hash } from './device.js';
@@ -50,6 +55,208 @@ const bankState = {
   currency: 643,
   paymentAmountInfo: { paymentState: 'DEPOSITED', depositedAmount: amountMinor, refundedAmount: 0 },
 };
+it('reads only a matching terminal Alfa decline, without starting an order or sending a receipt', async () => {
+  const request = { action: 'decline', tenantId, orderId, bankId, amountMinor };
+  const raw = {
+    ...bankState,
+    orderStatus: 6,
+    actionCode: '-2009',
+    paymentAmountInfo: {
+      paymentState: 'DECLINED',
+      approvedAmount: 0,
+      depositedAmount: 0,
+      refundedAmount: 0,
+    },
+    actionCodeDescription: 'untrusted text',
+  };
+  let match = false;
+  const release = vi.fn();
+  const query = vi.fn((sql: string, args?: unknown[]) => {
+    if (sql.startsWith('select 1 from gift04.orders')) {
+      expect(args?.slice(0, 4)).toEqual([tenantId, orderId, bankId, amountMinor]);
+      expect(sql).toContain("payment_status='DECLINED'");
+      return Promise.resolve({ rowCount: match ? 1 : 0 });
+    }
+    expect(sql).toMatch(/^(begin|set local |select set_config|commit|rollback)/);
+    return Promise.resolve({});
+  });
+  const pool = { connect: () => Promise.resolve({ query, release }) } as unknown as Pool;
+  const bank = vi.fn((method: string, params: URLSearchParams) => {
+    expect(release).toHaveBeenCalled();
+    expect(method).toBe('getOrderStatusExtended.do');
+    expect(Object.fromEntries(params)).toEqual({ orderId: bankId, language: 'ru' });
+    return Promise.resolve(raw);
+  });
+  const cloud = vi.fn(() => Promise.reject(Error('unexpected')));
+  const app = sales(pool, config, bank, cloud, secret);
+  await expect(app.decline({ ...request, tenantId: randomUUID() })).rejects.toThrow('TENANT');
+  await expect(app.decline(command)).rejects.toThrow();
+  await expect(app.start(request)).rejects.toThrow();
+  expect(query).not.toHaveBeenCalled();
+  expect((await app.decline(request)).code).toBeNull();
+  expect(bank).not.toHaveBeenCalled();
+  match = true;
+  const expected = { orderId, bankId, code: -2009 };
+  expect(await Promise.all([app.decline(request), app.decline(request)])).toEqual([
+    expected,
+    expected,
+  ]);
+  expect(await app.decline(request)).toEqual(expected);
+  expect(bank).toHaveBeenCalledTimes(1);
+  expect(cloud).not.toHaveBeenCalled();
+  const route = { ...config.route, merchant: 'ffc' };
+  const previousRoute = {
+    ...route,
+    bankFiscalization: 'OWNER_ACCEPTED_UNVERIFIED',
+    ownerSha: hash('test-owner'),
+    gatewayKeySha: hash('test-key'),
+    opensAt: '2026-01-01T00:00:00Z',
+    createUntil: '2026-01-01T01:00:00Z',
+  };
+  const oldProfile = sales(pool, { ...config, route, previousRoute }, bank, cloud, secret);
+  expect(await oldProfile.decline(request)).toEqual(expected);
+  const historicQuery = query.mock.calls
+    .filter(([sql]) => sql.startsWith('select 1 from gift04.orders'))
+    .at(-1)!;
+  expect(historicQuery[0]).toContain('profile_sha in ($5,$6)');
+  expect(historicQuery[1]?.[5]).toMatch(/^[0-9a-f]{64}$/);
+  expect(historicQuery[1]?.[5]).not.toEqual(historicQuery[1]?.[4]);
+  expect(() => sales(pool, { ...config, previousRoute }, bank, cloud, secret)).toThrow();
+  for (const change of [
+    { orderStatus: 2 },
+    { orderId: randomUUID() },
+    { orderNumber: 'foreign' },
+    { currency: 840 },
+    { amount: amountMinor + 1 },
+    { actionCode: 'private' },
+    { actionCode: -100 },
+    { actionCode: 0 },
+    { paymentAmountInfo: { ...raw.paymentAmountInfo, paymentState: 'CREATED' } },
+    { paymentAmountInfo: { ...raw.paymentAmountInfo, approvedAmount: amountMinor } },
+  ]) {
+    const isolated = sales(
+      pool,
+      config,
+      () => Promise.resolve({ ...raw, ...change }),
+      cloud,
+      secret,
+    );
+    expect((await isolated.decline(request)).code).toBeNull();
+  }
+  const offline = sales(pool, config, () => Promise.reject(Error('timeout')), cloud, secret);
+  expect((await offline.decline(request)).code).toBeNull();
+});
+
+it('bounds concurrent and distinct diagnostic reads, pauses on outages and recovers', async () => {
+  const input = { action: 'decline' as const, tenantId, orderId, bankId, amountMinor };
+  const other = () => ({ ...input, orderId: randomUUID(), bankId: randomUUID() });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+  const bank = vi.fn((): Promise<unknown> => Promise.reject(Error('offline')));
+  try {
+    const read = declineReader(bank);
+    await Promise.all([read(input), read(input), read(other()), read(other())]);
+    expect(bank).toHaveBeenCalledTimes(2);
+    await read(other());
+    await read(other());
+    expect(bank).toHaveBeenCalledTimes(3);
+    clock.mockReturnValue(160001);
+    bank.mockResolvedValue({
+      ...bankState,
+      actionCode: -2007,
+      orderStatus: 6,
+      paymentAmountInfo: {
+        paymentState: 'DECLINED',
+        approvedAmount: 0,
+        depositedAmount: 0,
+        refundedAmount: 0,
+      },
+    });
+    expect(await read(input)).toBe(-2007);
+    for (let i = 0; i < 25; i++) await read(other());
+    expect(bank).toHaveBeenCalledTimes(23);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('authenticates decline requests on a private socket, isolates routes and binds replies', async () => {
+  const key = randomBytes(32);
+  const input = { action: 'decline' as const, tenantId, orderId, bankId, amountMinor };
+  const bank = vi.fn(() =>
+    Promise.resolve({
+      ...bankState,
+      orderStatus: 6,
+      actionCode: -2007,
+      paymentAmountInfo: {
+        paymentState: 'DECLINED',
+        approvedAmount: 0,
+        depositedAmount: 0,
+        refundedAmount: 0,
+      },
+    }),
+  );
+  const pool = {
+    connect: () =>
+      Promise.resolve({ query: () => Promise.resolve({ rowCount: 1 }), release: () => {} }),
+  } as unknown as Pool;
+  const app = sales(pool, config, bank, vi.fn(), secret);
+  const dir = mkdtempSync('/tmp/gift-detail-'),
+    socketPath = dir + '/orders.sock';
+  const server = orderServer(app, key);
+  const send = (path: string, signed: ReturnType<typeof signedRequest>) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      const req = httpRequest(
+        { socketPath, path, headers: signed.headers, method: 'POST', agent: false },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        },
+      );
+      req.on('error', reject);
+      req.end(signed.body);
+    });
+  let reply = '';
+  const invalid = createServer((req, res) => {
+    req.resume();
+    res.end(reply);
+  });
+  try {
+    server.listen(socketPath);
+    await once(server, 'listening');
+    const stale = signedRequest(input, key);
+    const at = String(Date.now() - 90000);
+    stale.headers['X-Gift-Time'] = at;
+    stale.headers['X-Gift-Signature'] = createHmac('sha256', key)
+      .update(at + '.' + stale.body)
+      .digest('base64');
+    expect(await send('/decline', stale)).toBe(503);
+    expect(await send('/decline', signedRequest(input, randomBytes(32)))).toBe(503);
+    expect(await send('/decline', signedRequest(command, key))).toBe(503);
+    expect(await send('/orders', signedRequest(input, key))).toBe(503);
+    expect(bank).not.toHaveBeenCalled();
+    expect(await requestDecline(input, key, socketPath)).toBe(-2007);
+    expect(bank).toHaveBeenCalledTimes(1);
+    const badPath = dir + '/bad.sock';
+    invalid.listen(badPath);
+    await once(invalid, 'listening');
+    for (const change of [
+      { orderId: randomUUID() },
+      { bankId: randomUUID() },
+      { code: 0 },
+      { extra: 1 },
+    ]) {
+      reply = JSON.stringify({ orderId, bankId, code: -2009, ...change });
+      expect(await requestDecline(input, key, badPath)).toBeNull();
+    }
+    reply = 'x'.repeat(513);
+    await expect(requestDecline(input, key, badPath)).rejects.toThrow('DECLINE_SIZE');
+  } finally {
+    server.close();
+    invalid.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('rejects a second fiscal route, pilot amount and mismatched bank identities', () => {
   for (const route of [
     { ...config.route, bankFiscalization: 'ENABLED' },

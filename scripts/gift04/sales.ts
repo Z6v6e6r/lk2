@@ -18,6 +18,7 @@ import {
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { checkDevice, hash, inspection, hex, type transport } from './device.js';
+import { declineReader, declineRequest } from './decline.js';
 import { acceptedAlfaForm } from './form.js';
 import {
   accepted,
@@ -491,5 +492,24 @@ export function sales(
     await record(uuid.parse(order), id.parse(params.get('Id')));
     return { code: 0 };
   }
-  return { start, tick, webhook };
+  const readDecline = declineReader(bank);
+  async function decline(raw: unknown) {
+    const input = declineRequest.parse(raw);
+    if (input.tenantId !== tenant) throw Error('TENANT');
+    const { orderId, bankId, amountMinor } = input;
+    // Release the connection before the status request. Never schedule or replay a payment.
+    const matches = await tx(
+      async (db) =>
+        (
+          await db.query(
+            `select 1 from gift04.orders where tenant_id=$1 and order_id=$2 and bank_id=$3
+       and amount_minor=$4 and currency='RUB' and profile_sha in ($5,$6) and payment_status='DECLINED'
+       and refunded_minor=0 and certificate_id is null`,
+            [tenant, orderId, bankId, amountMinor, profile, previous ?? null],
+          )
+        ).rowCount === 1,
+    );
+    return { orderId, bankId, code: matches ? await readDecline(input) : null };
+  }
+  return { start, tick, webhook, decline };
 }

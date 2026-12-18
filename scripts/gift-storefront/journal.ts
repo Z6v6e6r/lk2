@@ -16,6 +16,7 @@ import {
 } from '../../packages/gift-certificates/src/storefront.js';
 import { readActivation } from '../gift-activation.js';
 import { report, reportRequest } from './analytics.js';
+import type { DeclineRequest } from '../gift04/decline.js';
 import { query } from './private.js';
 import { hash, type Shop, type Sale } from './checkout.js';
 
@@ -31,6 +32,7 @@ export interface Integration {
     route: FiscalRoute;
     previousRoute?: FiscalRoute | undefined;
   };
+  decline?: (input: DeclineRequest) => Promise<number | null>;
   start: (command: unknown) => Promise<string | null>;
   checkoutKey: Buffer;
   catalog: unknown;
@@ -55,7 +57,9 @@ export interface Integration {
 }
 interface RegistryResult {
   tenant: string;
-  items: ReturnType<typeof summary>[];
+  items: (ReturnType<typeof summary> & {
+    alfa?: { id: string | null; declined: boolean; code: number | null };
+  })[];
   next: string | null;
 }
 interface Facts extends RecordRow {
@@ -595,6 +599,7 @@ export function storefront(rt: Integration): Shop & {
         (
           await db.query<Facts>(
             `select o.order_id,o.profile_sha,o.amount_minor as total,o.currency,o.sealed_email,
+       ${detail ? 'o.bank_id,' : ''}
        clock_timestamp() between o.checked_at and o.checked_at+interval '60 seconds' as fresh,
        o.payment_status,o.issuance_status,o.refund_hold,o.refunded_minor,o.redemption_reserved,o.receipt_status,
        x.id,x.owner_hash,x.operation,x.amount_minor,x.sealed_input,x.certificate_id,x.delivery,x.buyer_accepted,x.recipient_accepted,
@@ -616,8 +621,11 @@ export function storefront(rt: Integration): Shop & {
           )
         ).rows,
     );
-    const items = rows.slice(0, 25).map((r) => {
-      const route = readRoute(r);
+    const items: RegistryResult['items'] = rows.slice(0, 25).map((r) => {
+      const route =
+        detail && r.payment_status === 'DECLINED' && c.previousRoute && r.profile_sha === previous
+          ? c.previousRoute
+          : readRoute(r);
       const sale = r.id ? getSale(r, route) : undefined;
       const activation = r.sealed_activation
         ? readActivation(lookup, tenant, r.cert, r.sealed_activation)
@@ -640,6 +648,23 @@ export function storefront(rt: Integration): Shop & {
           : null;
       return { ...item, code: readCode(r), copy };
     });
+    const row = rows[0];
+    if (detail && row && items[0]) {
+      const declined = row.payment_status === 'DECLINED';
+      const code =
+        declined && row.bank_id && rt.decline
+          ? await rt
+              .decline({
+                action: 'decline',
+                tenantId: tenant,
+                orderId: row.order_id,
+                bankId: row.bank_id,
+                amountMinor: row.total,
+              })
+              .catch(() => null)
+          : null;
+      items[0].alfa = { id: row.bank_id, declined, code };
+    }
     return { tenant, items, next: rows.length > 25 ? rows[24]!.order_id : null };
   }
   return {
