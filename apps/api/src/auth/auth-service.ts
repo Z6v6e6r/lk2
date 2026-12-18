@@ -12,6 +12,7 @@ import {
   type VerifiedExternalIdentity,
   type VivaOAuthProvider,
   type VivaOAuthProviderPort,
+  type VivaPlayerProof,
 } from '@phub/auth';
 import {
   VivaDelegationCryptoError,
@@ -19,6 +20,7 @@ import {
   encryptVivaDelegationToken,
 } from '@phub/auth/viva-delegation';
 import type { AppConfig } from '@phub/config';
+import type { SignedPlayerCommand, SubjectLinkCommandResult } from '@phub/database';
 import type { LocalPasswordLoginRepository } from '@phub/database/password-login';
 import { SignJWT } from 'jose';
 
@@ -285,6 +287,13 @@ export interface AuthServiceOptions {
   readonly vivaOAuthProvider?: VivaOAuthProviderPort;
   readonly vivaOAuthStateStore?: VivaOAuthStateStore;
   readonly androidOAuthStore?: AndroidOAuthStore;
+  readonly playerCards?: {
+    suspendSignedPlayer: (tenant: string, actor: string, correlationId: string) => Promise<void>;
+    claimRestore: (tenant: string, user: string) => Promise<boolean>;
+    canStartPlayerLink?: (tenant: string, user: string) => Promise<boolean>;
+    confirmSignedPlayer: (input: SignedPlayerCommand) => Promise<SubjectLinkCommandResult>;
+    report: (outcome: string) => void;
+  };
   /**
    * Server-side link between a PadlHub account and the legacy (CUP) viewer identity its provider phone
    * keys. Optional so environments without the provider profile read stay unchanged.
@@ -334,6 +343,7 @@ export interface VivaProfilePhoneLink {
     readonly userId: string;
   }) => Promise<boolean>;
   readonly lookup: (input: {
+    readonly requireActive?: boolean;
     readonly phoneE164: string;
     readonly correlationId: string;
   }) => Promise<VivaProfilePhoneLinkLookup>;
@@ -1104,6 +1114,12 @@ export class AuthService {
       correlationId: input.correlationId,
       providerTenantKey: binding.providerTenantKey,
     });
+    const proof =
+      pending.provider === 'yandex' &&
+      result.playerProof?.subject === result.identity.subject &&
+      result.playerProof.issuer === result.identity.issuer
+        ? result.playerProof
+        : undefined;
     if (pending.android) {
       if (
         pending.android.client !== 'ANDROID_NATIVE' ||
@@ -1145,6 +1161,8 @@ export class AuthService {
         );
         throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
       }
+      if (pending.provider === 'yandex')
+        await this.confirmPlayer(binding, user, sessionId, input.correlationId, proof);
       return {
         androidRedirectUrl: `${ANDROID_OAUTH_REDIRECT}#code=${code}&state=${pending.android.clientState}`,
       };
@@ -1185,6 +1203,8 @@ export class AuthService {
       ),
       correlationId: input.correlationId,
     });
+    if (pending.provider === 'yandex')
+      await this.confirmPlayer(binding, user, sessionId, input.correlationId, proof);
     const session = await this.sessionResult(
       { sessionId, tenantId: binding.tenantId, tenantKey: binding.tenantKey, user },
       refreshToken,
@@ -1273,6 +1293,39 @@ export class AuthService {
       };
     }
 
+    const refreshed = await this.rotateDelegation(input, activeSession.familyId);
+    // The refreshed delegation token is the credential the end-user CRM API certifies, so this live
+    // path is also where an already signed-in viewer gets its legacy identity link, without waiting
+    // for a new full login.
+    await this.linkLegacyViewerIdentityFromDelegation({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      accessToken: refreshed.accessToken,
+      correlationId: input.correlationId,
+      tenantKey: input.tenantKey,
+    });
+    const expiresAt = new Date(
+      this.now().getTime() + (refreshed.accessExpiresIn ?? 300) * 1000,
+    ).toISOString();
+    return {
+      accessToken: refreshed.accessToken,
+      expiresAt,
+      profilePhotoGrant: await this.issueProfilePhotoGrant(
+        input.tenantId,
+        input.userId,
+        expiresAt,
+        input.sessionId,
+      ),
+    };
+  }
+
+  private async rotateDelegation(
+    input: { tenantId: string; userId: string; correlationId: string },
+    familyId: string,
+    playerTenant?: string,
+  ) {
+    if (!this.options.vivaOAuthStateStore || !this.options.vivaOAuthProvider)
+      throw new AuthServiceError('VIVA_REAUTH_REQUIRED');
     const claimId = randomUUID();
     const lockKey = `${input.tenantId}:${input.userId}`;
     const claimed = await this.options.vivaOAuthStateStore.claimRefresh(lockKey, claimId, 15);
@@ -1294,6 +1347,7 @@ export class AuthService {
       try {
         refreshed = await this.options.vivaOAuthProvider.refreshUserDelegation({
           refreshToken,
+          ...(playerTenant ? { playerTenant } : {}),
           correlationId: input.correlationId,
         });
       } catch (error) {
@@ -1306,7 +1360,7 @@ export class AuthService {
       const saved = await this.options.repository.saveVivaDelegationForActiveSession({
         tenantId: input.tenantId,
         userId: input.userId,
-        sessionFamilyId: activeSession.familyId,
+        sessionFamilyId: familyId,
         issuer: delegation.issuer,
         subject: delegation.subject,
         refreshTokenCiphertext: this.encryptVivaRefreshToken(nextRefreshToken),
@@ -1320,31 +1374,83 @@ export class AuthService {
         correlationId: input.correlationId,
       });
       if (!saved) throw new AuthServiceError('VIVA_REAUTH_REQUIRED');
-      // The refreshed delegation token is the credential the end-user CRM API certifies, so this live
-      // path is also where an already signed-in viewer gets its legacy identity link, without waiting
-      // for a new full login.
-      await this.linkLegacyViewerIdentityFromDelegation({
-        tenantId: input.tenantId,
-        userId: input.userId,
-        accessToken: refreshed.accessToken,
-        correlationId: input.correlationId,
-        tenantKey: input.tenantKey,
-      });
-      const expiresAt = new Date(
-        this.now().getTime() + (refreshed.accessExpiresIn ?? 300) * 1000,
-      ).toISOString();
       return {
         accessToken: refreshed.accessToken,
-        expiresAt,
-        profilePhotoGrant: await this.issueProfilePhotoGrant(
-          input.tenantId,
-          input.userId,
-          expiresAt,
-          input.sessionId,
-        ),
+        accessExpiresIn: refreshed.accessExpiresIn,
+        playerProof:
+          refreshed.playerProof?.issuer === delegation.issuer &&
+          refreshed.playerProof.subject === delegation.subject
+            ? refreshed.playerProof
+            : undefined,
       };
     } finally {
       await this.options.vivaOAuthStateStore.releaseRefresh(lockKey, claimId);
+    }
+  }
+
+  private async confirmPlayer(
+    binding: TenantAuthBinding,
+    user: AuthUser,
+    sessionId: string,
+    correlationId: string,
+    proof?: VivaPlayerProof,
+    familyId?: string,
+  ) {
+    const cards = this.options.playerCards;
+    if (
+      !cards ||
+      !this.options.config.PLAYER_IDENTITY_LINK_ENABLED ||
+      !this.options.config.VIVA_OAUTH_ENABLED ||
+      binding.provider !== 'VIVA' ||
+      binding.tenantId !== user.tenantId ||
+      binding.tenantKey !== this.options.config.VIVA_PLAYER_LINK_TENANT_KEY ||
+      user.phoneLast4 ||
+      binding.providerTenantKey !== this.options.config.VIVA_AUTH_TENANT_KEY
+    )
+      return;
+    const suspend = () => cards.suspendSignedPlayer(user.tenantId, user.id, correlationId);
+    try {
+      if (!proof && familyId) {
+        if (
+          !(await cards.canStartPlayerLink?.(user.tenantId, user.id)) ||
+          !(await cards.claimRestore(user.tenantId, user.id))
+        )
+          return;
+        // A restored session may predate player linking. Rotate under the usual
+        // delegation lock and persist the replacement before inspecting its proof.
+        proof = (
+          await this.rotateDelegation(
+            { tenantId: user.tenantId, userId: user.id, correlationId },
+            familyId,
+            binding.providerTenantKey,
+          )
+        ).playerProof;
+      }
+      if (
+        !proof ||
+        proof.providerTenantKey !== binding.providerTenantKey ||
+        proof.claim !== this.options.config.VIVA_PLAYER_CLIENT_ID_CLAIM ||
+        !(Date.parse(proof.expiresAt) > this.now().getTime())
+      ) {
+        await suspend();
+        return;
+      }
+      const decision = await cards.confirmSignedPlayer({
+        ...proof,
+        tenantId: user.tenantId,
+        actorUserId: user.id,
+        presentedSessionId: sessionId,
+        correlationId,
+      });
+      if (decision.outcome === 'foreign_subject') await suspend();
+      // The web callback is immediately followed by PadlHub cookie rotation.
+      // Do not replace a just-verified ID token with a second provider grant.
+      if (!familyId && decision.outcome === 'completed')
+        await cards.claimRestore(user.tenantId, user.id).catch(() => false);
+      cards.report(decision.outcome);
+    } catch {
+      await suspend().catch(() => undefined);
+      cards.report('unavailable');
     }
   }
 
@@ -1960,7 +2066,7 @@ export class AuthService {
     idempotencyKey: string,
     accessAudience: AccessTokenAudience = 'client',
   ): Promise<AuthSessionResult> {
-    await this.binding(tenantKey);
+    const binding = await this.binding(tenantKey);
     if (accessAudience === 'admin' && this.options.repository.getRefreshSessionPrincipal) {
       const principal = await this.options.repository.getRefreshSessionPrincipal(
         tenantKey,
@@ -1992,6 +2098,16 @@ export class AuthService {
     });
     if (rotation.outcome === 'race') throw new AuthServiceError('AUTH_REFRESH_RACE');
     if (rotation.outcome === 'invalid') throw new AuthServiceError('AUTH_SESSION_REVOKED');
+    if (accessAudience === 'client' && rotation.identity.tenantId === binding.tenantId) {
+      await this.confirmPlayer(
+        binding,
+        rotation.identity.user,
+        rotation.identity.sessionId,
+        correlationId,
+        undefined,
+        rotation.identity.familyId,
+      );
+    }
     return this.sessionResult(rotation.identity, nextRefreshToken, correlationId, accessAudience);
   }
 

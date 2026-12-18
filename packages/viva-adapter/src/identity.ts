@@ -11,6 +11,7 @@ import {
   type VivaOAuthIdentityMode,
   type VivaOAuthProvider,
   type VivaOAuthProviderPort,
+  type VivaPlayerProof,
 } from '@phub/auth';
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose';
 import { z } from 'zod';
@@ -31,6 +32,7 @@ export interface VivaIdentityProviderOptions {
   readonly circuitCooldownMs?: number;
   readonly allowExistingSubjectOAuthBootstrap?: boolean;
   readonly allowSubjectOAuthProvisioning?: boolean;
+  readonly playerClientIdClaim?: 'viva_client_id' | 'vivaClientId' | 'clientId';
   readonly fetchImplementation?: typeof fetch;
   readonly onMetric?: (metric: VivaIdentityMetric) => void;
 }
@@ -75,7 +77,7 @@ export interface VivaIdentityMetric {
   readonly circuitState: 'closed' | 'open';
 }
 
-type ResolvedOAuthIdentity =
+type ResolvedOAuthIdentity = { readonly playerProof?: VivaPlayerProof } & (
   | {
       readonly identity: VerifiedExternalIdentity;
       readonly identityResolution: 'CANONICAL_PROFILE' | 'SUBJECT_PROVISIONING';
@@ -83,7 +85,70 @@ type ResolvedOAuthIdentity =
   | {
       readonly identity: Pick<VerifiedExternalIdentity, 'issuer' | 'subject'>;
       readonly identityResolution: 'EXISTING_SUBJECT';
-    };
+    }
+);
+
+/** Only explicit CRM identifiers from verified tokens. OAuth client_id identifies
+ * the application and sub identifies the login. Neither proves a player. */
+function signedPlayer(
+  payload: JWTPayload,
+  id: JWTPayload | undefined,
+  tenant: string,
+  client: string,
+  issuer: string,
+  subject: string,
+  selected: string,
+): { playerProof?: VivaPlayerProof } {
+  if (payload[selected] === undefined && id?.[selected] === undefined) return {};
+  if (!PROVENANCE_CLAIMS.some((k) => payload[k] === 'yandex' || id?.[k] === 'yandex')) return {};
+  const ids = new Set<string>();
+  let expiry = Infinity;
+  for (const claims of id ? [payload, id] : [payload]) {
+    const values = [claims.viva_client_id, claims.vivaClientId, claims.clientId].filter(
+      (v) => v !== undefined,
+    );
+    if (claims === id && !values.length && !PROVENANCE_CLAIMS.some((k) => claims[k] !== undefined))
+      continue;
+    const tenants = [claims.tenant_key, claims.tenantKey].filter((t) => t !== undefined);
+    if (
+      !tenants.length ||
+      tenants.some((t) => t !== tenant) ||
+      claims.azp !== client ||
+      typeof claims.exp !== 'number' ||
+      claims.exp * 1000 <= Date.now() ||
+      claims.exp > 8640000000000 ||
+      (claims === id &&
+        (!claims.aud ||
+          !(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(client))) ||
+      PROVENANCE_CLAIMS.some((k) => claims[k] !== undefined && claims[k] !== 'yandex')
+    )
+      return {};
+    expiry = Math.min(expiry, claims.exp);
+    for (const v of values) {
+      if (
+        typeof v !== 'string' ||
+        !z.string().uuid().safeParse(v).success ||
+        v.toLowerCase() === client.toLowerCase() ||
+        /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(v)
+      )
+        return {};
+      ids.add(v.toLowerCase());
+    }
+  }
+  const [providerClientId] = ids;
+  return providerClientId && ids.size === 1
+    ? {
+        playerProof: {
+          claim: selected,
+          issuer,
+          subject,
+          providerTenantKey: tenant,
+          providerClientId,
+          expiresAt: new Date(expiry * 1000).toISOString(),
+        },
+      }
+    : {};
+}
 
 type VivaIdentityMetricInput = Omit<VivaIdentityMetric, 'durationMs' | 'circuitState'>;
 
@@ -370,8 +435,21 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
         identityResolution: 'EXISTING_SUBJECT',
       };
     }
+    const proof =
+      provider === 'yandex' && this.options.playerClientIdClaim
+        ? signedPlayer(
+            payload,
+            idPayload,
+            providerTenantKey,
+            this.options.clientId,
+            this.issuer,
+            subject,
+            this.options.playerClientIdClaim,
+          )
+        : {};
     if (this.options.allowSubjectOAuthProvisioning) {
       return {
+        ...proof,
         identity: {
           issuer: this.issuer,
           subject,
@@ -382,6 +460,7 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
     }
     if (this.options.allowExistingSubjectOAuthBootstrap) {
       return {
+        ...proof,
         identity: {
           issuer: this.issuer,
           subject,
@@ -559,7 +638,9 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
   public async refreshUserDelegation(input: {
     readonly refreshToken: string;
     readonly correlationId: string;
+    readonly playerTenant?: string;
   }): Promise<{
+    readonly playerProof?: VivaPlayerProof;
     readonly accessToken: string;
     readonly accessExpiresIn?: number;
     readonly refreshToken?: string;
@@ -614,7 +695,21 @@ export class VivaIdentityProvider implements IdentityProviderPort, VivaOAuthProv
       { operation: 'delegation_refresh', outcome: 'success', status: response.status },
       startedAt,
     );
+    // A failed optional proof must not lose a rotated refresh credential.
+    const playerProof = input.playerTenant
+      ? await this.resolveOAuthIdentity(
+          tokens.access_token,
+          tokens.id_token,
+          'yandex',
+          input.playerTenant,
+          input.correlationId,
+          'STANDARD',
+        )
+          .then((result) => result.playerProof)
+          .catch(() => undefined)
+      : undefined;
     return {
+      ...(playerProof ? { playerProof } : {}),
       accessToken: tokens.access_token,
       ...(tokens.expires_in ? { accessExpiresIn: tokens.expires_in } : {}),
       ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),

@@ -70,6 +70,14 @@ text only and is never an identity key. This mode is mutually exclusive with exi
 bootstrap, remains disabled by default and does not relax authenticated reauthorization: recovery
 still requires the subject to resolve to the same existing PadlHub user and active session family.
 
+For the optional [player lookup](../runbooks/player-identity.md), the authentication
+subject stays unchanged. Require explicit signed Yandex provenance and a configured,
+provider-certified CRM UUID claim for the same issuer, client and tenant. Reject conflicts
+across the signed tokens. The OAuth application identifier, phone, name, browser profile
+and subject cannot substitute for this claim. A successful proof only references a separate
+player for PADEL reads. No login binding or canonical Viva profile is granted to the social
+user by this assertion. A missing assertion falls back to an interactive Viva OTP challenge.
+
 The authenticated reauthorization flow uses the same verified-subject rule without making the
 server-side End User profile request. Its one-time OAuth state is bound to the initiating PadlHub
 tenant, user, active refresh-session family and browser. After token signature, issuer,

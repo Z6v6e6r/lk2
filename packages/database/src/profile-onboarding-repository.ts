@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { DEFAULT_PLAYER_NAME, personalNamePart, publicPlayerName } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { queryOne, withTenantTransaction } from './connection.js';
-import { resolveOwnPlayer } from './player-identity-repository.js';
+import { hasOwnPlayerCard, resolveOwnPlayer } from './player-identity-repository.js';
 import { readCupLevel } from './player-level-repository.js';
 
 export interface OnboardingFields {
@@ -73,7 +73,8 @@ async function read(
   const owner = linked && !row.phone ? await resolveOwnPlayer(client, tenant, user) : undefined;
   const names = onboardingNames(row);
   const missing: OnboardingState['missing'] = [];
-  if (!row.phone && !owner) missing.push('phone');
+  if (!row.phone && !owner && !(linked && (await hasOwnPlayerCard(client, tenant, user))))
+    missing.push('phone');
   if (!names.firstName) missing.push('firstName');
   if (!names.lastName) missing.push('lastName');
   if (!row.gender) missing.push('gender');
