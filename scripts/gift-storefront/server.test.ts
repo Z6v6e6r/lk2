@@ -338,6 +338,82 @@ it('keeps small static presets private and rejects invalid fixed prices', async 
   ).rejects.toThrow('OWNER_GATE_REQUIRED');
 });
 
+it('keeps Alfa diagnostics in the private detail and still returns the ID when lookup fails', async () => {
+  const tenantId = randomUUID(),
+    orderId = randomUUID(),
+    bankId = randomUUID();
+  const row = {
+    order_id: orderId,
+    bank_id: bankId,
+    total: 555555,
+    payment_status: 'DECLINED',
+    issuance_status: 'HOLD',
+  };
+  const pool = {
+    connect: () =>
+      Promise.resolve({ query: () => Promise.resolve({ rows: [row] }), release: () => {} }),
+  } as unknown as Pool;
+  const decline = vi.fn(() => Promise.resolve(-2007));
+  const shop = storefront({
+    config: {
+      tenantId,
+      shop: {},
+      returnUrl: 'https://padlhub.su/giftcard/return',
+      encryptionKey: randomBytes(32).toString('hex'),
+      lookupKey: randomBytes(32).toString('hex'),
+      route: {
+        merchant: 'fixture',
+        issuer: 'CLOUDKASSIR_DIRECT',
+        bankFiscalization: 'DISABLED',
+        evidenceSha: hash('test'),
+        shortNamespaceFree: true,
+        validUntil: '2099-01-01T00:00:00Z',
+      },
+    },
+    pool,
+    catalog,
+    decline,
+    checkoutKey: randomBytes(32),
+    artwork: [],
+    enabled: () => true,
+    start: vi.fn(),
+    mail: vi.fn(),
+    render: vi.fn(),
+  });
+  const auth = { tenant: tenantId, actorRef: hash('actor') };
+  const detail = { ...auth, action: 'detail', order: orderId };
+  await expect(shop.registry({ ...detail, tenant: randomUUID() })).rejects.toThrow(
+    'REGISTRY_SCOPE',
+  );
+  expect((await shop.registry({ ...auth, action: 'issued' })).items[0]).not.toHaveProperty('alfa');
+  expect(decline).not.toHaveBeenCalled();
+  expect((await shop.registry(detail)).items[0]?.alfa).toEqual({
+    id: bankId,
+    declined: true,
+    code: -2007,
+  });
+  expect(decline).toHaveBeenCalledWith({
+    action: 'decline',
+    tenantId,
+    orderId,
+    bankId,
+    amountMinor: row.total,
+  });
+  decline.mockRejectedValueOnce(Error('offline'));
+  expect((await shop.registry(detail)).items[0]?.alfa).toEqual({
+    id: bankId,
+    declined: true,
+    code: null,
+  });
+  row.payment_status = 'PAID';
+  expect((await shop.registry(detail)).items[0]?.alfa).toEqual({
+    id: bankId,
+    declined: false,
+    code: null,
+  });
+  expect(decline).toHaveBeenCalledTimes(2);
+});
+
 const host = process.env.GIFT04_TEST_SOCKET;
 it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset'])(
   'Postgres: protected preview and PDF precede fiscal and SMTP completion (%s)',

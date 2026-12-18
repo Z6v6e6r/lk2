@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { storefrontCatalog } from '../../packages/gift-certificates/src/storefront.js';
 import { renderGiftCertificatePdf } from '../../apps/worker/src/gift-certificate-pdf.js';
 import { storefront, type Integration } from './journal.js';
+import { declineCode, type DeclineRequest } from '../gift04/decline.js';
 import { privateRegistry } from './private.js';
 import { storefrontServer } from './server.js';
 import { hash } from './checkout.js';
@@ -70,6 +71,52 @@ export function signedRequest(command: unknown, key: Buffer) {
     },
   };
 }
+export function requestDecline(
+  input: DeclineRequest,
+  key: Buffer,
+  socketPath = '/run/padlhub-gift04/orders.sock',
+) {
+  const { headers, body } = signedRequest(input, key);
+  return new Promise<number | null>((resolve, reject) => {
+    const req = request(
+      {
+        socketPath,
+        path: '/decline',
+        method: 'POST',
+        headers,
+        agent: false,
+        signal: AbortSignal.timeout(3000),
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('error', reject);
+        res.on('data', (chunk: string) => {
+          raw += chunk;
+          if (raw.length > 512) res.destroy(Error('DECLINE_SIZE'));
+        });
+        res.on('end', () => {
+          if (!res.complete || res.statusCode !== 200) return resolve(null);
+          try {
+            const reply = z
+              .strictObject({
+                orderId: z.literal(input.orderId),
+                bankId: z.literal(input.bankId),
+                code: declineCode.nullable(),
+              })
+              .parse(JSON.parse(raw));
+            resolve(reply.code);
+          } catch {
+            resolve(null);
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 export function registerOrder(command: unknown, key: Buffer) {
   const { headers, body } = signedRequest(command, key);
   return new Promise<null>((resolve, reject) => {
@@ -268,6 +315,7 @@ export async function runStorefront() {
       : {}),
     config,
     pool,
+    decline: (input) => requestDecline(input, Buffer.from(orderKey, 'hex')),
     start: (command) => registerOrder(command, Buffer.from(orderKey, 'hex')),
     catalog: cfg.catalog,
     artwork: cfg.artwork,
