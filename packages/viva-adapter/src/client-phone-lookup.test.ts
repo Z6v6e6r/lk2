@@ -77,6 +77,27 @@ const lookup = (subject: VivaClientPhoneLookupAdapter, phoneE164 = PHONE) =>
   subject.lookup({ phoneE164, correlationId: 'corr-1' });
 
 describe('VivaClientPhoneLookupAdapter', () => {
+  it.each([true, false, undefined])(
+    'requires an explicitly active card for player proof (%s)',
+    async (deleted) => {
+      const double = viva({
+        search: [OWNER],
+        cards: {
+          [OWNER]: {
+            id: OWNER,
+            phone: '79990001122',
+            ...(deleted === undefined ? {} : { deleted }),
+          },
+        },
+      });
+      const result = await adapter(double.fetchImplementation).lookup({
+        phoneE164: PHONE,
+        correlationId: 'fixture',
+        requireActive: true,
+      });
+      expect(result.kind).toBe(deleted === false ? 'MATCHED' : deleted ? 'NOT_FOUND' : 'AMBIGUOUS');
+    },
+  );
   it('matches the single exact owner among relevance near-matches', async () => {
     const double = viva({
       search: [OWNER, NEAR_A, NEAR_B],

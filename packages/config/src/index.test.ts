@@ -24,6 +24,28 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('isolates automatic player linking from generic OTP and requires scoped server access', () => {
+    expect(loadConfig(validEnvironment).VIVA_PLAYER_LINK_TENANT_KEY).toBeUndefined();
+    const options = {
+      ...validEnvironment,
+      PUBLIC_OFFER_VERSION: '2026-07-18',
+      PERSONAL_DATA_POLICY_VERSION: '2026-07-18',
+      VIVA_MODE: 'sandbox',
+      VIVA_PLAYER_LINK_TENANT_KEY: 'local-padel',
+      PLAYER_IDENTITY_LINK_ENABLED: 'true',
+      VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+      VIVA_OAUTH_ALLOWED_PROVIDERS: 'yandex',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://app.example.test/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+      VIVA_API_URL: 'https://crm.example.test',
+    };
+    expect(() => loadConfig(options)).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    const configured = loadConfig({ ...options, VIVA_API_KEY: 'fixture' });
+    expect(configured.VIVA_PROFILE_PHONE_LINK_ENABLED).toBe(false);
+    expect(configured.VIVA_PLAYER_LINK_TENANT_KEY).toBe('local-padel');
+  });
   it('requires explicit nonempty, unique Node-RED approvals for local-padel without Mongo', () => {
     const studioId = '00000000-0000-4000-8000-000000000002';
     const approval = {

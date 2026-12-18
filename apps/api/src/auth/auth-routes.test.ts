@@ -356,6 +356,138 @@ afterEach(async () => {
 });
 
 describe('provider-neutral authentication routes', () => {
+  it.each([
+    'login',
+    'restore',
+    'wrong-subject',
+    'revoked',
+    'already-linked',
+    'no-proof',
+    'unavailable',
+  ] as const)(
+    'resolves signed player during %s without exposing CRM identity',
+    async (scenario) => {
+      const repository = new FakeRepository();
+      const social = { tenantId: user.tenantId, id: user.id, displayName: user.displayName };
+      vi.spyOn(repository, 'upsertExternalIdentity').mockResolvedValue(social);
+      const proof = {
+        claim: 'clientId',
+        issuer: 'https://identity.example.test',
+        subject: 'social',
+        providerTenantKey: binding.providerTenantKey,
+        providerClientId: 'fcf8b012-b7d0-4602-8228-e444c541b75c',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+      const confirmSignedPlayer = vi
+        .fn()
+        .mockResolvedValue({ outcome: 'completed', result: 'LINKED' });
+      const refresh = vi.fn().mockResolvedValue({
+        accessToken: 'fixture',
+        refreshToken: 'rotated',
+        ...(scenario === 'no-proof'
+          ? {}
+          : {
+              playerProof: {
+                ...proof,
+                subject: scenario === 'wrong-subject' ? 'other' : proof.subject,
+              },
+            }),
+      });
+      if (scenario === 'unavailable') refresh.mockRejectedValueOnce(new Error());
+      const service = new AuthService({
+        config: {
+          ...loadVivaPhoneConfig(),
+          VIVA_OAUTH_ALLOWED_PROVIDERS: 'yandex',
+          PLAYER_IDENTITY_LINK_ENABLED: true,
+          VIVA_PLAYER_LINK_TENANT_KEY: binding.tenantKey,
+          VIVA_PLAYER_CLIENT_ID_CLAIM: 'clientId',
+        },
+        repository,
+        challengeStore: new MemoryAuthChallengeStore(),
+        providers: new Map([['VIVA', provider]]),
+        playerCards: {
+          confirmSignedPlayer,
+          suspendSignedPlayer: vi.fn().mockResolvedValue(undefined),
+          claimRestore: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+          canStartPlayerLink: () => Promise.resolve(scenario !== 'already-linked'),
+          report: vi.fn(),
+        },
+        vivaOAuthProvider: {
+          ...oauthProvider,
+          refreshUserDelegation: refresh,
+          exchangeAuthorizationCode: () =>
+            Promise.resolve({
+              identityResolution: 'SUBJECT_PROVISIONING',
+              identity: {
+                issuer: proof.issuer,
+                subject: proof.subject,
+                displayName: user.displayName,
+              },
+              accessToken: 'access',
+              refreshToken: 'refresh',
+              ...(scenario === 'login' ? { playerProof: proof } : {}),
+            }),
+        },
+        vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      });
+      const start = await service.startVivaOAuth({
+        tenantKey: binding.tenantKey,
+        provider: 'yandex',
+        publicOfferAccepted: true,
+        personalDataPolicyAccepted: true,
+        correlationId: 'start',
+      });
+      const completed = await service.completeVivaOAuth({
+        tenantKey: binding.tenantKey,
+        state: new URL(start.redirectUrl).searchParams.get('state') ?? '',
+        code: 'fixture',
+        correlationId: 'callback',
+        idempotencyKey: 'test-oauth-player',
+        oauthBrowserNonce: start.browserNonce,
+      });
+      if (!('refreshToken' in completed)) throw new Error('Missing session');
+      expect(JSON.stringify(completed)).not.toContain(proof.providerClientId);
+      if (scenario !== 'login') {
+        expect(confirmSignedPlayer).not.toHaveBeenCalled();
+        const sid = repository.activeSessionId;
+        if (!sid) throw new Error('Missing stored session');
+        vi.spyOn(repository, 'rotateRefreshSession').mockResolvedValue({
+          outcome: 'rotated',
+          identity: {
+            user: social,
+            sessionId: sid,
+            familyId: sid,
+            tenantId: user.tenantId,
+            tenantKey: binding.tenantKey,
+          },
+        });
+        if (scenario === 'revoked') repository.rejectNextGuardedDelegationSave();
+        const restored = await service.refreshSession(
+          binding.tenantKey,
+          completed.refreshToken,
+          'restore',
+          'test-refresh-player',
+        );
+        expect(JSON.stringify(restored)).not.toContain(proof.providerClientId);
+        await service.refreshSession(
+          binding.tenantKey,
+          restored.refreshToken,
+          'repeat',
+          'repeat-refresh-player',
+        );
+        expect(refresh).toHaveBeenCalledTimes(scenario === 'already-linked' ? 0 : 1);
+      }
+      if (scenario === 'login' || scenario === 'restore')
+        expect(confirmSignedPlayer).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            ...proof,
+            actorUserId: user.id,
+            presentedSessionId: repository.activeSessionId,
+          }),
+        );
+      else expect(confirmSignedPlayer).not.toHaveBeenCalled();
+    },
+  );
   it('rejects a provider outside the configured OAuth allowlist before creating state', async () => {
     const oauthConfig = loadConfig({
       APP_ENV: 'ci',

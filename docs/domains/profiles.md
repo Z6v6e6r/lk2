@@ -115,6 +115,9 @@ club name or tournament format.
 The server first checks the JWT subject’s own active, synced, unique Viva profile in the
 authorized tenant. With PLAYER_IDENTITY_LINK_ENABLED, a viewer without a direct profile can
 read their own PADEL history through the verified player link used by the current level.
+An explicitly enabled Yandex CRM claim can reference a separate player for these two
+reads. The server checks the current issuer, subject, tenant binding, mapping, active users
+and proof freshness. If that proof is unavailable, Web offers a Viva OTP challenge.
 The verified phone challenge, provider subject and unique synchronized profile establish
 ownership even while the first PADEL snapshot is pending. Reject a snapshot tying either the
 owner or the mapping to a different counterpart. An absent snapshot supplies no current grade.

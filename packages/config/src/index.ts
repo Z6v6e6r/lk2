@@ -279,6 +279,13 @@ const environmentSchema = z.object({
   /** Authenticated self-service Viva subject linking. Default-off until schema and runtime gates pass. */
   AUTH_PHONE_SUBJECT_LINK_ENABLED: booleanFromEnvironment,
   PLAYER_IDENTITY_LINK_ENABLED: booleanFromEnvironment,
+  /** Auth team: enable per reviewed Viva tenant after verifying the CRM claim and Admin key scope.
+   * Remove or revise after the first integration rollout and revocation drill. */
+  VIVA_PLAYER_CLIENT_ID_CLAIM: z.enum(['viva_client_id', 'vivaClientId', 'clientId']).optional(),
+  VIVA_PLAYER_LINK_TENANT_KEY: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
+    .optional(),
   CUP_DEV_AUTH_ENABLED: booleanFromEnvironment,
   CUP_DEV_AUTH_PHONE_E164: z
     .string()
@@ -1946,6 +1953,19 @@ export function loadConfig(
   }
   if (parsed.data.VIVA_DIRECT_READ_ENABLED && !parsed.data.VIVA_OAUTH_ENABLED) {
     throw new Error('VIVA_DIRECT_READ_ENABLED requires VIVA_OAUTH_ENABLED=true');
+  }
+  if (
+    parsed.data.VIVA_PLAYER_LINK_TENANT_KEY &&
+    (!parsed.data.PLAYER_IDENTITY_LINK_ENABLED ||
+      !parsed.data.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED ||
+      !parsed.data.VIVA_OAUTH_ENABLED ||
+      !parsed.data.VIVA_API_URL ||
+      !parsed.data.VIVA_API_KEY ||
+      !parsed.data.VIVA_API_URL.startsWith('https://'))
+  ) {
+    throw new Error(
+      'VIVA_PLAYER_LINK_TENANT_KEY requires player identity, Yandex provisioning and server Viva HTTPS access',
+    );
   }
   if (parsed.data.VIVA_PROFILE_PHONE_LINK_ENABLED) {
     if (parsed.data.VIVA_MODE !== 'sandbox' && parsed.data.VIVA_MODE !== 'production') {

@@ -1,12 +1,22 @@
+import { readSignedPlayer, storeSignedPlayer, suspendClaim } from './signed-player-link.js';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { queryOne, withTenantTransaction } from './connection.js';
 import {
   activeSessionContext,
+  inspectWithClient,
+  type SubjectLinkCommandResult,
   type PhoneSubjectLinkRepository,
   type SubjectLinkCommandIdentity,
   type SubjectLinkCommandInspection,
 } from './phone-subject-link-repository.js';
+
+import {
+  lockProof,
+  preparePlayer,
+  PlayerConflict,
+  type CardProof,
+} from './verified-player-card.js';
 
 interface Pair extends QueryResultRow {
   actor_id: string;
@@ -82,6 +92,7 @@ export async function resolveOwnPlayer(client: PoolClient, tenant: string, actor
  where link.tenant_id=$1 and link.actor_id=$2 and link.revoked_at is null`,
     [tenant, actor],
   );
+  if (rows.rowCount === 0) return readSignedPlayer(client, tenant, actor);
   const row = rows.rows[0];
   return row && rows.rowCount === 1 && witness(tenant, row) === row.proof_hash
     ? row.player_id
@@ -107,11 +118,40 @@ async function inspect(
       input.requestHash,
     ],
   );
-  if (!row) return { outcome: 'missing' };
+  if (!row) {
+    // An OTP for the actor's own Viva subject has a subject-command receipt,
+    // since player_identity_links deliberately excludes self-links.
+    const self = await hasOwnPlayerCard(client, input.tenantId, input.actorUserId);
+    return self ? inspectWithClient(client, input) : { outcome: 'missing' };
+  }
   return row.same ? { outcome: 'replayed', result: 'LINKED' } : { outcome: 'conflict' };
 }
 
-export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepository {
+export async function hasOwnPlayerCard(c: PoolClient, tenant: string, user: string) {
+  const cards = await c.query(
+    `select 1 from integration.external_entity_map m
+ where m.tenant_id=$1 and m.internal_id=$2 and m.external_system='VIVA' and m.entity_type='viva_profile'
+ and m.last_synced_at is not null and m.sync_status='synced' and m.sync_error_code is null
+ and m.external_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+ and not exists(select 1 from integration.external_entity_map x where x.tenant_id=m.tenant_id and x.id<>m.id
+   and x.external_system=m.external_system and x.entity_type=m.entity_type and (x.internal_id=m.internal_id or lower(x.external_id)=lower(m.external_id)))
+ and not exists(select 1 from identity.player_identity_links l where l.tenant_id=$1 and l.actor_id=$2)
+ and not exists(select 1 from eligibility.cup_player_level_projections p where p.tenant_id=$1 and p.sport_code='PADEL'
+    and ((p.player_id=$2 and p.external_mapping_id<>m.id) or (p.external_mapping_id=m.id and p.player_id<>$2)))`,
+    [tenant, user],
+  );
+  return cards.rowCount === 1;
+}
+
+type PlayerCommand = Parameters<PhoneSubjectLinkRepository['completeCommand']>[0];
+export type SignedPlayerCommand = Omit<CardProof, 'phoneE164'> & {
+  presentedSessionId: string;
+  claim: string;
+};
+export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepository & {
+  confirmSignedPlayer(input: SignedPlayerCommand): Promise<SubjectLinkCommandResult>;
+  suspendSignedPlayer(tenant: string, actor: string, correlationId: string): Promise<void>;
+} {
   return {
     canStartPlayerLink(tenant, actor) {
       return withTenantTransaction(pool, tenant, async (c) => {
@@ -138,38 +178,95 @@ export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepo
       return withTenantTransaction(pool, input.tenantId, (c) => inspect(c, input));
     },
     completeCommand(input) {
-      return withTenantTransaction(pool, input.tenantId, async (c) => {
+      return complete(pool, input);
+    },
+    suspendSignedPlayer(tenant, actor, correlationId) {
+      return suspendClaim(pool, tenant, actor, correlationId);
+    },
+    confirmSignedPlayer(input) {
+      return complete(pool, input);
+    },
+  };
+}
+
+async function complete(
+  pool: Pool,
+  request: PlayerCommand | SignedPlayerCommand,
+): Promise<SubjectLinkCommandResult> {
+  try {
+    return await withTenantTransaction<SubjectLinkCommandResult>(
+      pool,
+      request.tenantId,
+      async (c) => {
         await c.query("set local lock_timeout='2s'");
         await c.query("set local statement_timeout='5s'");
-        const { tenantId, actorUserId } = input;
-        const session = await activeSessionContext(c, input, true);
+        const { tenantId, actorUserId } = request;
+        const signed = !('phoneE164' in request);
+        const card: CardProof | undefined = signed
+          ? request
+          : request.providerClientId && request.providerTenantKey && request.expiresAt
+            ? {
+                ...request,
+                providerClientId: request.providerClientId,
+                providerTenantKey: request.providerTenantKey,
+                expiresAt: request.expiresAt,
+              }
+            : undefined;
+        if (card) await lockProof(c, card);
+        const session = await activeSessionContext(c, request, true);
         if (
           !session ||
-          session.familyId !== input.sessionFamilyId ||
           session.phoneE164 ||
-          input.audience !== 'client'
+          (!signed &&
+            (session.familyId !== request.sessionFamilyId || request.audience !== 'client'))
         )
-          return { outcome: 'invalid_session' } as const;
+          return { outcome: 'invalid_session' };
+        if (signed) {
+          if (!card || !['viva_client_id', 'vivaClientId', 'clientId'].includes(request.claim))
+            throw new PlayerConflict();
+          const owner = await preparePlayer(c, card);
+          await storeSignedPlayer(c, card, owner, request.claim);
+          return { outcome: 'completed', result: 'LINKED' };
+        }
+        const input = request;
         const previous = await inspect(c, input);
         if (previous.outcome !== 'missing') return previous;
+        const owner = card ? await preparePlayer(c, card) : undefined;
+        if (owner === actorUserId) {
+          await c.query(
+            `insert into identity.external_subject_link_commands(tenant_id,actor_user_id,session_family_id,challenge_id,audience,command_key_hash,request_hash,outcome,completed_at)
+          values($1,$2,$3,$4,'client',$5,$6,'LINKED',now())`,
+            [
+              tenantId,
+              actorUserId,
+              session.familyId,
+              input.challengeId,
+              input.commandKeyHash,
+              input.requestHash,
+            ],
+          );
+          return { outcome: 'completed', result: 'LINKED' };
+        }
         const pairs = await c.query<Pair>(
           `${pairSql}
-     and o.issuer=$3 and o.subject=$4 and p.phone_e164=$5
-     and b.provider_tenant_key=$6
-     and clock_timestamp()<$7::timestamptz
-     limit 2 for update of actor,owner,a,o,ap,p,m`,
+        and o.issuer=$3 and o.subject=$4 and p.phone_e164=$5
+        and b.provider_tenant_key=$6 and clock_timestamp()<$7::timestamptz
+        and ($8::uuid is null or owner.id=$8) and ($9::text is null or lower(m.external_id)=lower($9))
+        limit 2 for update of actor,owner,a,o,ap,p,m`,
           [
             tenantId,
             actorUserId,
             input.issuer,
-            input.subject,
-            input.phoneE164,
+            request.subject,
+            request.phoneE164,
             input.providerTenantKey,
             input.expiresAt,
+            owner ?? null,
+            card?.providerClientId ?? null,
           ],
         );
         const pair = pairs.rows[0];
-        if (!pair || pairs.rowCount !== 1) return { outcome: 'foreign_subject' } as const;
+        if (!pair || pairs.rowCount !== 1) throw new PlayerConflict();
         const proof = witness(tenantId, pair);
         const prior = await c.query(
           `select 1
@@ -177,7 +274,7 @@ export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepo
      and (actor_id in ($2,$3) or player_id in ($2,$3))`,
           [tenantId, actorUserId, pair.player_id],
         );
-        if (prior.rowCount) return { outcome: 'foreign_subject' } as const;
+        if (prior.rowCount) throw new PlayerConflict();
         const inserted = await c.query(
           `insert into identity.player_identity_links
      (tenant_id,actor_id,player_id,actor_identity_id,owner_identity_id,projection_mapping_id,proof_hash,challenge_id,session_family_id,command_key_hash,request_hash)
@@ -196,14 +293,27 @@ export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepo
             input.requestHash,
           ],
         );
-        if (inserted.rowCount !== 1) return { outcome: 'conflict' } as const;
+        if (inserted.rowCount !== 1) throw new PlayerConflict();
         await c.query(
           `insert into audit.audit_log(tenant_id,actor_id,action,resource_type,resource_id,result,correlation_id)
      values($1,$2,'PLAYER_IDENTITY_CONFIRMED','PLAYER_IDENTITY',$3,'SUCCESS',$4)`,
           [tenantId, actorUserId, input.challengeId, input.correlationId],
         );
         return { outcome: 'completed', result: 'LINKED' } as const;
+      },
+    );
+  } catch (error) {
+    if (error instanceof PlayerConflict || (error as { code?: string })?.code === '23505') {
+      // The failed transaction is fully rolled back before recording the denial.
+      await withTenantTransaction(pool, request.tenantId, async (c) => {
+        await c.query(
+          `insert into audit.audit_log(tenant_id,actor_id,action,resource_type,resource_id,result,reason,correlation_id)
+        values($1,$2,'PLAYER_IDENTITY_LINK_CONFLICT','PLAYER_IDENTITY',$2,'DENIED','IDENTITY_CONFLICT',$3)`,
+          [request.tenantId, request.actorUserId, request.correlationId],
+        );
       });
-    },
-  };
+      return { outcome: 'foreign_subject' };
+    }
+    throw error;
+  }
 }

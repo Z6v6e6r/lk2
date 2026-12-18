@@ -49,10 +49,17 @@ const link = {
 
 function fixture(tenantId = 'tenant', actorId = 'actor') {
   const links = vi.fn(() => [link]);
+  const claims = vi.fn<() => unknown[]>(() => []);
   const ownerMappings = vi.fn(() => [mapping]);
   const query = vi.fn((sql: string, args?: string[]) => {
     let rows: unknown[] = [];
-    if (sql.includes('identity.player_identity_links')) {
+    if (sql.includes("g.entity_type='viva_player_claim'")) {
+      expect(sql).toContain("g.sync_status='synced'");
+      expect(sql).toContain('g.sync_error_code is null');
+      expect(sql).toContain('identity.player_identity_links');
+      expect(args).toEqual([tenantId, actorId]);
+      rows = claims();
+    } else if (sql.includes('identity.player_identity_links')) {
       expect(sql).toContain('link.revoked_at is null');
       expect(args).toEqual([tenantId, actorId]);
       rows = links();
@@ -65,7 +72,7 @@ function fixture(tenantId = 'tenant', actorId = 'actor') {
   const pool = { connect: () => Promise.resolve({ query, release: vi.fn() }) } as unknown as Pool;
   const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
   vi.mocked(createCupLevelHistorySource).mockReturnValue({ list });
-  return { pool, query, list, links, ownerMappings };
+  return { pool, query, list, links, ownerMappings, claims };
 }
 
 describe('level history for the authenticated player', () => {
@@ -91,6 +98,54 @@ describe('level history for the authenticated player', () => {
       query.mock.calls.filter(([sql]) => sql === 'begin isolation level repeatable read read only'),
     ).toHaveLength(4);
     expect(query.mock.calls.filter(([sql]) => sql === 'commit')).toHaveLength(4);
+  });
+  it('revalidates the signed Viva player on each history page and discards a revoked read', async () => {
+    const { pool, links, claims, list } = fixture();
+    links.mockReturnValue([]);
+    const signed = {
+      actor_identity: pair.actor_identity_id,
+      issuer: pair.issuer,
+      subject: pair.actor_subject,
+      provider_tenant_key: pair.provider_tenant_key,
+      mapping: mapping.id,
+      player_id: pair.player_id,
+      external_id: mapping.external_id,
+      external_version:
+        'clientId:' +
+        createHash('sha256')
+          .update(
+            JSON.stringify([
+              'level-claim-v1',
+              'tenant',
+              'actor',
+              pair.actor_identity_id,
+              pair.issuer,
+              pair.actor_subject,
+              pair.provider_tenant_key,
+              mapping.id,
+              pair.player_id,
+              mapping.external_id,
+              'clientId',
+            ]),
+          )
+          .digest('hex'),
+    };
+    const history = createLevelChanges(config, pool)!;
+    claims.mockReturnValueOnce([{ ...signed, subject: 'other' }]);
+    await expect(history.list('tenant', 'actor')).resolves.toBeNull();
+    expect(list).not.toHaveBeenCalled();
+    claims.mockReturnValueOnce([signed]).mockReturnValueOnce([signed]);
+    await expect(history.list('tenant', 'actor')).resolves.toEqual({ items: [], nextCursor: null });
+    expect(list).toHaveBeenCalledWith(
+      'tenant',
+      'actor',
+      'owner:mapping',
+      mapping.external_id,
+      undefined,
+    );
+    claims.mockReturnValueOnce([signed]).mockReturnValueOnce([]);
+    await expect(history.list('tenant', 'actor', 'cursor')).rejects.toThrow('OWNER_CHANGED');
+    expect(list).toHaveBeenCalledTimes(2);
   });
   it('does not use a link while disabled', async () => {
     const { pool, links, list } = fixture();

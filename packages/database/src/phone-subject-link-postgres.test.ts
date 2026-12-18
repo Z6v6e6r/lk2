@@ -545,6 +545,181 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
     expect((await read()).currentLevel).toBeNull();
   });
 
+  async function socialSession() {
+    const actor = randomUUID(),
+      sid = randomUUID(),
+      subject = randomUUID();
+    await admin.query(`grant usage on schema eligibility to ${role};
+      grant select on integration.identity_provider_bindings,eligibility.cup_player_level_projections to ${role};
+      grant select,insert,update(last_synced_at,sync_status) on integration.external_entity_map to ${role};
+      grant select,insert on identity.player_identity_links to ${role};
+      grant insert on identity.users,profile.user_summaries to ${role};
+      grant update(phone_e164) on profile.user_summaries to ${role}`);
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query(
+        "insert into integration.identity_provider_bindings(tenant_id,provider,provider_tenant_key) values($1,'VIVA','fixture') on conflict do nothing",
+        [tenantId],
+      );
+      await c.query('insert into identity.users(tenant_id,id) values($1,$2)', [tenantId, actor]);
+      await c.query(
+        "insert into profile.user_summaries(tenant_id,user_id,display_name) values($1,$2,'Actor')",
+        [tenantId, actor],
+      );
+      await c.query(
+        "insert into integration.external_identity_map(tenant_id,user_id,provider,issuer,subject) values($1,$2,'VIVA',$3,$4)",
+        [tenantId, actor, issuer, subject],
+      );
+      await c.query(
+        "insert into identity.refresh_sessions(id,tenant_id,user_id,family_id,token_hash,expires_at) values($1,$2,$3,$1,$4,now()+interval '1 day')",
+        [sid, tenantId, actor, digest()],
+      );
+    });
+    const proof = {
+      tenantId,
+      actorUserId: actor,
+      presentedSessionId: sid,
+      issuer,
+      subject,
+      providerTenantKey: 'fixture',
+      providerClientId: randomUUID(),
+      claim: 'clientId',
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+      correlationId: randomUUID(),
+    };
+    const otp = {
+      ...command(),
+      actorUserId: actor,
+      presentedSessionId: sid,
+      sessionFamilyId: sid,
+      issuer,
+      subject: randomUUID(),
+      providerTenantKey: 'fixture',
+      providerClientId: proof.providerClientId,
+      expiresAt: proof.expiresAt,
+      correlationId: randomUUID(),
+      phoneE164: '+79990000006',
+    };
+    const resolve = () =>
+      withTenantTransaction(
+        runtime,
+        tenantId,
+        (c) => resolveOwnPlayer(c, tenantId, actor),
+        'read-snapshot',
+      );
+    return { actor, proof, otp, resolve, repo: createPlayerIdentityRepository(runtime) };
+  }
+
+  it('limits signed CRM proof to the level, validates drift and rolls back conflicting claims', async () => {
+    const { actor, proof, resolve, repo, otp } = await socialSession();
+    for (const patch of [
+      { providerTenantKey: 'other' },
+      { subject: 'other' },
+      { expiresAt: new Date(0).toISOString() },
+    ]) {
+      expect((await repo.confirmSignedPlayer({ ...proof, ...patch })).outcome).toBe(
+        'foreign_subject',
+      );
+    }
+    expect(await resolve()).toBeUndefined();
+    expect((await repo.confirmSignedPlayer(proof)).outcome).toBe('completed');
+    const owner = await resolve();
+    expect(owner).toBeTruthy();
+    expect(owner).not.toBe(actor);
+    expect((await repo.confirmSignedPlayer(proof)).outcome).toBe('completed');
+    const conflict = { ...proof, providerClientId: randomUUID(), correlationId: randomUUID() };
+    const count = () =>
+      withTenantTransaction(
+        admin,
+        tenantId,
+        async (c) =>
+          (
+            await c.query<{ count: string }>(
+              'select count(*) from identity.users where tenant_id=$1',
+              [tenantId],
+            )
+          ).rows[0],
+      );
+    const before = await count();
+    expect((await repo.confirmSignedPlayer(conflict)).outcome).toBe('foreign_subject');
+    expect(await count()).toEqual(before);
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      expect(
+        (
+          await c.query(
+            "select 1 from integration.external_entity_map where tenant_id=$1 and entity_type='viva_profile' and (internal_id=$2 or external_id=$3)",
+            [tenantId, actor, conflict.providerClientId],
+          )
+        ).rowCount,
+      ).toBe(0);
+      expect(
+        (
+          await c.query(
+            "select 1 from audit.audit_log where tenant_id=$1 and actor_id=$2 and correlation_id=$3 and result='DENIED' and action='PLAYER_IDENTITY_LINK_CONFLICT'",
+            [tenantId, actor, conflict.correlationId],
+          )
+        ).rowCount,
+      ).toBe(1);
+      for (const sql of [
+        "update integration.external_entity_map set last_synced_at=now()-interval '2 hours' where tenant_id=$1 and internal_id=$2",
+        "update integration.external_entity_map set external_version='invalid' where tenant_id=$1 and internal_id=$2",
+        "update integration.external_entity_map set sync_error_code='REVOKED' where tenant_id=$1 and internal_id=$2",
+        "update integration.external_identity_map set subject='drift' where tenant_id=$1 and user_id=$2",
+        "update integration.external_entity_map set external_id='drift' where tenant_id=$1 and id::text in (select external_id from integration.external_entity_map where tenant_id=$1 and internal_id=$2)",
+      ]) {
+        await c.query('savepoint changed');
+        expect((await c.query(sql, [tenantId, actor])).rowCount).toBe(1);
+        expect(await resolveOwnPlayer(c, tenantId, actor)).toBeUndefined();
+        await c.query('rollback to savepoint changed');
+      }
+    });
+    await repo.suspendSignedPlayer(tenantId, actor, proof.correlationId);
+    expect(await resolve()).toBeUndefined();
+    expect((await repo.completeCommand(otp)).outcome).toBe('completed');
+    expect(await resolve()).toBe(owner);
+  });
+
+  it('creates the missing phone owner once and replays without another mapping', async () => {
+    const { repo, otp, resolve, actor } = await socialSession();
+    const input = { ...otp, phoneE164: '+79990000007' };
+    const results = await Promise.all([repo.completeCommand(input), repo.completeCommand(input)]);
+    expect(results.map((x) => x.outcome).sort()).toEqual(['completed', 'replayed']);
+    expect(await resolve()).toBeTruthy();
+    expect(await resolve()).not.toBe(actor);
+    const second = await socialSession();
+    expect(
+      (await second.repo.completeCommand({ ...second.otp, phoneE164: input.phoneE164 })).outcome,
+    ).toBe('foreign_subject');
+    expect(await second.resolve()).toBeUndefined();
+  });
+
+  it('reuses an existing synced card by signed ID without borrowing its login', async () => {
+    const { repo, proof, actor, resolve } = await socialSession();
+    const owner = randomUUID();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query('insert into identity.users(tenant_id,id) values($1,$2)', [tenantId, owner]);
+      await c.query(
+        "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164) values($1,$2,'Phone','+79990000008')",
+        [tenantId, owner],
+      );
+      await c.query(
+        "insert into integration.external_entity_map(tenant_id,external_system,entity_type,internal_id,external_id,sync_status,last_synced_at) values($1,'VIVA','viva_profile',$2,$3,'synced',now())",
+        [tenantId, owner, proof.providerClientId],
+      );
+    });
+    expect((await repo.confirmSignedPlayer(proof)).outcome).toBe('completed');
+    expect(await resolve()).toBe(owner);
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      expect(
+        (
+          await c.query(
+            'select 1 from profile.user_summaries where tenant_id=$1 and user_id=$2 and phone_e164 is null',
+            [tenantId, actor],
+          )
+        ).rowCount,
+      ).toBe(1);
+    });
+  });
+
   it('waits on the same subject advisory lock used by ordinary login before linking', async () => {
     const subject = `subject-${randomUUID()}`;
     const key = externalSubjectAdvisoryKey({ tenantId, issuer, subject });

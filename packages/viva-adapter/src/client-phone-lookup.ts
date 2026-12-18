@@ -154,6 +154,7 @@ export class VivaClientPhoneLookupAdapter {
   }
 
   public async lookup(input: {
+    readonly requireActive?: boolean;
     readonly phoneE164: string;
     readonly correlationId: string;
   }): Promise<VivaClientPhoneLookupResult> {
@@ -226,6 +227,11 @@ export class VivaClientPhoneLookupAdapter {
       (cards[0]?.deleted !== false ||
         normalizeVivaPhone(cards[0].phone) !== wanted ||
         cards[0].id !== candidates.get(cards[0].id.toLowerCase()))
+    )
+      return { kind: 'AMBIGUOUS' };
+    if (
+      input.requireActive &&
+      cards.some((card) => card.deleted === undefined && normalizeVivaPhone(card.phone) === wanted)
     )
       return { kind: 'AMBIGUOUS' };
     const exact = cards
