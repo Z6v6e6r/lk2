@@ -194,7 +194,7 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     command.action === 'automationRun' ||
     command.action === 'automationPauseAll'
   )
-    return customerAutomation(client, claims, command, fresh);
+    return customerAutomation(client, claims, command, fresh, undefined, () => timely(claims));
   if (command.action === 'search' || command.action === 'card') {
     const data = await customerDirectory(client, tenant, station, command);
     return data && (await fresh()) ? { ok: true as const, data } : denied;

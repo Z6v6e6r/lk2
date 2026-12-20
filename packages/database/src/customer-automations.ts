@@ -133,7 +133,7 @@ async function candidates(db: PoolClient, s: Scope, r: Spec, at: Date) {
  from integration.customer_journey_visible j join integration.customer_links l using(tenant_id,station_id,source_id,user_id)
  where j.tenant_id=$1 and j.station_id=$2 and j.checked_at<=$3 and j.kind=$4
  and not exists(select 1 from integration.customer_journey n where n.tenant_id=j.tenant_id and n.station_id=j.station_id and n.kind=j.kind
- and n.object_id=j.object_id and n.checked_at<=$3 and n.revision>j.revision)
+ and n.object_id=j.object_id and n.checked_at<=$3 and (n.revision>j.revision or (n.user_id,n.source_id)<>(j.user_id,j.source_id)))
  order by j.object_id,j.revision desc)
  select j.object_id object,j.user_id person,j.source_id source,j.link,j.binding,j.checked_at checked,` +
         (r.kind === 'EXPIRY'
@@ -343,10 +343,10 @@ async function advance(db: PoolClient, s: Scope, r: Rule, now: Date) {
       valid &&
       linked &&
       cfg.kind === 'EXPIRY' &&
-      f.reason === 'NO_RENEWAL_DATA' &&
+      ['NO_RENEWAL_DATA', 'INACTIVE', 'EARLY'].includes(f.reason) &&
       f.event > now
     ) {
-      // Hide the group immediately (consoleView checks the latest attestation)
+      // Freeze, extended validity and missing attestations can be temporary. Hide immediately
       // but retain the one job so a subsequent attestation can restore visibility.
       stats.deferred++;
       continue;
@@ -434,10 +434,18 @@ async function advance(db: PoolClient, s: Scope, r: Rule, now: Date) {
     remaining--;
     processed++;
   }
-  // If a correction or revocation overlapped the transaction, none of its changes can escape.
-  if (JSON.stringify(all) !== JSON.stringify(await candidates(db, s, cfg, new Date())))
-    throw Error('CUSTOMER_AUTOMATION_STALE');
-  return stats;
+  // Re-read after the final remote grant challenge. Corrections can commit while
+  // the peer checks the session. Roll back tasks and their outbox records together.
+  return {
+    stats,
+    current: async () => {
+      const checked = new Date();
+      if (valid && checked.getTime() >= end) return false;
+      if ((await roster(db, s)).includes(cfg.assignee) !== assignee) return false;
+      const latest = await candidates(db, s, cfg, checked);
+      return JSON.stringify(all) === JSON.stringify(latest) && (!valid || Date.now() < end);
+    },
+  };
 }
 async function appendRule(db: PoolClient, s: Scope, row: Rule) {
   await db.query(
@@ -484,7 +492,7 @@ async function consoleView(db: PoolClient, s: Scope, rule?: string) {
  where c.state='LIVE' and (c.spec->>'until')::timestamptz>now() and l.state='LINKED' and u.status='ACTIVE' and j.status='MEMBER'
  and v.kind='RIGHT' and v.payload->>'renewed'='false' and (v.payload->>'validFrom')::timestamptz<=now() and (v.payload->>'validUntil')::timestamptz>now() and v.payload->>'frozen'='false'
  and ((v.payload->>'validUntil')::timestamptz at time zone 'Europe/Moscow')::date-(now() at time zone 'Europe/Moscow')::date<=(c.spec->>'days')::int
- and not exists(select 1 from integration.customer_journey newer where newer.tenant_id=v.tenant_id and newer.station_id=v.station_id and newer.kind=v.kind and newer.object_id=v.object_id and newer.revision>v.revision)
+ and not exists(select 1 from integration.customer_journey newer where newer.tenant_id=v.tenant_id and newer.station_id=v.station_id and newer.kind=v.kind and newer.object_id=v.object_id and (newer.revision>v.revision or (newer.user_id,newer.source_id)<>(v.user_id,v.source_id)))
  and not exists(select 1 from integration.customer_rule_steps n where n.tenant_id=j.tenant_id and n.station_id=j.station_id and n.team_id=j.team_id and n.job_id=j.job_id and n.step>j.step)
  order by source limit 10001`,
         [...keys(s), rule],
@@ -525,6 +533,7 @@ export async function customerAutomation(
   c: Command,
   fresh: () => Promise<boolean>,
   pinnedTeam?: string,
+  localAccess: () => boolean = () => true,
 ) {
   const user = await member(db, a);
   if (!user || (pinnedTeam && pinnedTeam !== user.team)) return denied;
@@ -576,6 +585,7 @@ export async function customerAutomation(
   const items = await list(db, scope);
   await db.query('savepoint automation');
   let receipt: Record<string, unknown>;
+  let validate: (() => Promise<boolean>) | undefined;
   if (c.action === 'automationPauseAll') {
     const active = items.filter((row) => row.state === 'LIVE');
     for (const row of active)
@@ -627,7 +637,9 @@ export async function customerAutomation(
       receipt = { rule: c.rule, version, state };
     } else {
       if (row.state !== 'LIVE') return stale();
-      receipt = await advance(db, scope, row, now);
+      const execution = await advance(db, scope, row, now);
+      receipt = execution.stats;
+      validate = execution.current;
     }
   }
   const put = await db.query(
@@ -635,8 +647,8 @@ export async function customerAutomation(
  values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
     [...keys(scope), scope.staff, c.commandKey, digest, receipt],
   );
-  const allowed = await current();
-  if (!put.rowCount || !allowed) {
+  const allowed = (await current()) && (!validate || (await validate()));
+  if (!put.rowCount || !allowed || !localAccess()) {
     await db.query('rollback to savepoint automation');
     return allowed ? conflict : denied;
   }
@@ -652,6 +664,7 @@ export async function runCustomerAutomation(
     rule: string;
     version: number;
     permitted: () => Promise<boolean>;
+    localAccess?: () => boolean;
   },
 ) {
   if ((await policy.permitted()) !== true) return denied;
@@ -669,6 +682,7 @@ export async function runCustomerAutomation(
       },
       policy.permitted,
       policy.team,
+      policy.localAccess,
     );
   });
 }

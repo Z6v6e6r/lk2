@@ -395,6 +395,7 @@ export async function recalculateCustomerSegments(
   tenant: string,
   station: string,
   cause: 'FACT' | 'TIME' | 'CORRECTION',
+  permitted: () => boolean = () => true,
 ) {
   return withTenantTransaction(pool, tenant, async (db) => {
     await db.query("set local statement_timeout='10s'");
@@ -421,6 +422,7 @@ export async function recalculateCustomerSegments(
     );
     let changed = 0;
     for (const s of list) changed += await record(db, tenant, station, s, rows, ranges, day, cause);
+    if (!permitted()) throw Error('CUSTOMER_SEGMENTS_STOPPED');
     return changed;
   });
 }
@@ -430,13 +432,17 @@ export function startCustomerSegments(
   tenant: string,
   station: string,
   report: (changed: number | null) => void,
+  permitted: () => boolean = () => true,
 ) {
+  let stopped = false;
+  const active = () => !stopped && permitted() === true;
   let running = false;
   let previous = '';
   const tick = async () => {
     if (running) return;
     running = true;
     try {
+      if (!active()) throw Error('CUSTOMER_SEGMENTS_STOPPED');
       const currentDay = today();
       report(
         await recalculateCustomerSegments(
@@ -444,6 +450,7 @@ export function startCustomerSegments(
           tenant,
           station,
           currentDay === previous ? 'FACT' : 'TIME',
+          active,
         ),
       );
       previous = currentDay;
@@ -456,7 +463,10 @@ export function startCustomerSegments(
   const timer = setInterval(() => void tick(), 60000);
   timer.unref();
   void tick();
-  return () => clearInterval(timer);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 export async function customerAnalytics(
   db: PoolClient,

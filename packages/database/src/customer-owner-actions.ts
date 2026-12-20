@@ -428,7 +428,8 @@ export function createCustomerOwnerQueue(
   const { tenant, station, kind } = owner;
   const deliver = createCustomerOwnerDelivery(pool, owner);
   let after: string | null = null;
-  async function drain() {
+  type Mode = 'RUN' | 'RECONCILE';
+  async function drain(mode: Mode) {
     const batch = await withTenantTransaction(pool, tenant, async (db) => {
       const jobs = await db.query<{ request: string; claimed: boolean }>(
         `with jobs as (
@@ -437,9 +438,9 @@ export function createCustomerOwnerQueue(
  from integration.customer_owner_requests r join integration.customer_owner_actions a using(tenant_id,plan_id)
  where r.tenant_id=$1 and a.station_id=$2 and a.kind=$3 and not exists(
  select 1 from integration.customer_owner_receipts d where d.tenant_id=r.tenant_id and d.request_id=r.request_id and d.step=2))
- (select request,claimed from jobs where not claimed order by created_at,request limit 10)
+ (select request,claimed from jobs where not claimed and $5::boolean order by created_at,request limit 10)
  union all (select request,claimed from jobs where claimed order by (request<=$4::uuid),request limit 10)`,
-        [tenant, station, kind, after],
+        [tenant, station, kind, after, mode === 'RUN'],
       );
       return jobs.rows;
     });
@@ -455,8 +456,17 @@ export function createCustomerOwnerQueue(
     return counts;
   }
   let running: ReturnType<typeof drain> | undefined;
-  return () =>
-    (running ??= drain().finally(() => {
+  let modeInFlight: Mode | undefined;
+  return (mode: Mode = 'RUN') => {
+    if (mode !== 'RUN' && mode !== 'RECONCILE') throw Error('CUSTOMER_QUEUE_MODE');
+    if (running) {
+      if (mode !== modeInFlight) throw Error('CUSTOMER_QUEUE_DRAINING');
+      return running;
+    }
+    modeInFlight = mode;
+    running = drain(mode).finally(() => {
       running = undefined;
-    }));
+    });
+    return running;
+  };
 }

@@ -1,10 +1,18 @@
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import {
+  createHmac,
+  generateKeySync,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+  verify,
+} from 'node:crypto';
 import { Pool, type PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  createCustomerPilotSnapshot,
   runCustomerAutomation,
   createCustomerLundaImporter,
   createCustomerOfferImporter,
@@ -1190,6 +1198,26 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         [tenant, plan.plan],
       )
     ).rows[0]!.request_id;
+    const reviewQueue = createCustomerOwnerQueue(admin, {
+      ...base,
+      permitted: () => Promise.resolve(true),
+      execute: () => {
+        throw Error('must never send');
+      },
+      lookup: () => Promise.resolve('UNKNOWN' as const),
+    });
+    expect(await reviewQueue('RECONCILE')).toEqual({
+      APPLIED: 0,
+      REJECTED: 0,
+      UNKNOWN: 0,
+      errors: 0,
+    });
+    expect(
+      await admin.query(
+        'select 1 from integration.customer_owner_receipts where tenant_id=$1 and request_id=$2',
+        [tenant, requestId],
+      ),
+    ).toMatchObject({ rowCount: 0 });
     let sent = 0,
       settled = false;
     const delivery = createCustomerOwnerDelivery(admin, {
@@ -1218,7 +1246,7 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       },
       lookup: () => Promise.resolve('APPLIED'),
     });
-    expect(await queue()).toMatchObject({ APPLIED: 1, errors: 0 });
+    expect(await queue('RECONCILE')).toMatchObject({ APPLIED: 1, errors: 0 });
     expect(await queue()).toMatchObject({ APPLIED: 0, UNKNOWN: 0 });
     expect(await delivery(requestId)).toBe('APPLIED');
     expect(await delivery(requestId)).toBe('APPLIED');
@@ -1663,8 +1691,33 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       });
     await write(purchase);
     await write(capture);
-    const missing = await activate({ ...base, kind: 'UNFULFILLED', delay: 5 });
-    expect(await effect(missing)).toMatchObject({ data: { tasks: 1 } });
+    await admin.query(
+      "insert into integration.customer_team_members(tenant_id,station_id,staff,team_id,alias,active) values($1,$2,$3,$4,'OTHER',true)",
+      [tenant, site, 'd'.repeat(64), team],
+    );
+    const missing = await activate({ ...base, assignee: 'OTHER', kind: 'UNFULFILLED', delay: 5 });
+    // A grant challenge can outlive the staff assignment. The partial action,
+    // command receipt and task must all roll back.
+    let checks = 0;
+    const delayedRun = { ...poll, rule: missing, commandKey: randomUUID() };
+    expect(
+      (
+        await run(delayedRun, async () => {
+          if (++checks === 2)
+            await admin.query(
+              'update integration.customer_team_members set active=false where tenant_id=$1 and station_id=$2 and alias=$3',
+              [tenant, site, 'OTHER'],
+            );
+          return true;
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await run({ action: 'taskQueue' })).toMatchObject({ data: { items: [] } });
+    await admin.query(
+      'update integration.customer_team_members set active=true where tenant_id=$1 and station_id=$2 and alias=$3',
+      [tenant, site, 'OTHER'],
+    );
+    expect(await run(delayedRun)).toMatchObject({ data: { tasks: 1 } });
     await refund('R-2', 12000);
     expect(await effect(missing)).toMatchObject({ data: { stopped: 0 } });
     expect(await run({ action: 'taskQueue' })).toMatchObject({
@@ -1713,7 +1766,124 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     await write({ ...contract, revision: 4, data: { ...contract.data, renewed: false } });
     expect(await effect(expiry)).toMatchObject({ data: { grouped: 0 } });
     expect(await run(history)).toMatchObject({ data: { members: [{ source }] } });
-    await write({ ...contract, revision: 5, data: { ...contract.data, renewed: true } });
+    await write({
+      ...contract,
+      revision: 5,
+      data: { ...contract.data, frozen: true, renewed: false },
+    });
+    expect(await effect(expiry)).toMatchObject({ data: { deferred: 1 } });
+    expect(await run(history)).toMatchObject({ data: { members: [] } });
+    await write({ ...contract, revision: 6, data: { ...contract.data, renewed: false } });
+    expect(await effect(expiry)).toMatchObject({ data: { queued: 0, grouped: 0 } });
+    expect(await run(history)).toMatchObject({ data: { members: [{ source }] } });
+    const observerPassword = randomUUID();
+    const observer = 'pilot_' + randomUUID().replaceAll('-', '');
+    await admin.query(`create role ${observer} login password '${observerPassword}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit;
+      grant usage on schema identity,integration to ${observer};
+      grant select(tenant_id,id,status,updated_at) on identity.users to ${observer};
+      grant select(tenant_id,station_id,source_id,user_id,state,version,changed_at) on integration.customer_links to ${observer};
+      grant select(tenant_id,id,kind) on integration.customer_sources to ${observer};
+      grant select on integration.customer_facts,
+       integration.customer_card_current,integration.customer_card_facts,integration.customer_journey,
+       integration.customer_journey_visible,integration.customer_events,integration.customer_owner_requests,
+       integration.customer_owner_receipts to ${observer};
+      grant select(tenant_id,station_id,plan_id) on integration.customer_owner_actions to ${observer}`);
+    const observerPool = new Pool({ ...config, user: observer, password: observerPassword });
+    try {
+      const pseudonymKey = generateKeySync('hmac', { length: 256 });
+      const h = (kind: string, value: string) =>
+        createHmac('sha256', pseudonymKey)
+          .update(JSON.stringify(['customer.pilot.v1', tenant, site, kind, value]))
+          .digest('hex');
+      const asOf = Date.now(),
+        from = asOf - 86400000;
+      const scope = {
+        tenant: h('tenant', tenant),
+        station: 'LYUBERTSY',
+        service: 'RENTAL',
+        build: 'b'.repeat(64),
+        from,
+        asOf,
+        eventBudgetMs: 60000,
+        pools: [],
+      };
+      const section = {
+        version: 1,
+        checkpoint: 'c'.repeat(64),
+        from,
+        through: asOf,
+        complete: true,
+        disputed: 0,
+        rejected: 0,
+      };
+      const input = {
+        run: randomUUID(),
+        scope,
+        coverage: Object.fromEntries(
+          ['clients', 'guests', 'contracts', 'balances', 'tickets', 'events', 'queue'].map((k) => [
+            k,
+            section,
+          ]),
+        ),
+      };
+      const policy = {
+        tenant,
+        station: site,
+        stationCode: scope.station,
+        service: scope.service,
+        build: scope.build,
+        pseudonymKey,
+        signingKey: privateKey,
+        permitted: () => Promise.resolve(true),
+      };
+      const snapshot = createCustomerPilotSnapshot(observerPool, policy);
+      const proof = await snapshot(input);
+      expect(
+        verify(
+          null,
+          Buffer.from(proof.payload),
+          publicKey,
+          Buffer.from(proof.signature, 'base64url'),
+        ),
+      ).toBe(true);
+      for (const value of [tenant, site, player, right, staff, source])
+        expect(proof.payload).not.toContain(value);
+      expect(JSON.parse(proof.payload)).toMatchObject({
+        run: input.run,
+        part: 'after',
+        content: {
+          data: {
+            clients: { rows: [{ id: h('client', player) }] },
+            contracts: { rows: [{ id: h('contract', right), client: h('client', player) }] },
+            balances: { rows: [{ remaining: 8, held: 0 }] },
+          },
+        },
+      });
+      await expect(snapshot({ ...input, scope: { ...scope, station: 'OTHER' } })).rejects.toThrow(
+        'CUSTOMER_PILOT_UNAVAILABLE',
+      );
+      await expect(createCustomerPilotSnapshot(pool, policy)(input)).rejects.toThrow(
+        'CUSTOMER_PILOT_UNAVAILABLE',
+      );
+      let grants = 0;
+      await expect(
+        createCustomerPilotSnapshot(observerPool, {
+          ...policy,
+          permitted: () => Promise.resolve(++grants === 1),
+        })(input),
+      ).rejects.toThrow('CUSTOMER_PILOT_UNAVAILABLE');
+      expect(grants).toBe(2);
+      await admin.query(`grant select(proof_id) on integration.customer_links to ${observer}`);
+      await expect(snapshot(input)).rejects.toThrow('CUSTOMER_PILOT_UNAVAILABLE');
+      await admin.query(`revoke select(proof_id) on integration.customer_links from ${observer}`);
+      await expect(
+        recalculateCustomerSegments(admin, tenant, site, 'TIME', () => false),
+      ).rejects.toThrow('CUSTOMER_SEGMENTS_STOPPED');
+    } finally {
+      await observerPool.end();
+      await admin.query(`drop owned by ${observer};drop role ${observer}`);
+    }
+    await write({ ...contract, revision: 7, data: { ...contract.data, renewed: true } });
     expect(await run(history)).toMatchObject({ data: { members: [] } });
     expect(await effect(expiry)).toMatchObject({ data: { stopped: 1 } });
     await withTenantTransaction(pool, other, async (client) => {

@@ -174,23 +174,29 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
       });
     });
     server.on('error', unavailable);
-    const stop = config.segmentTimer
-      ? startCustomerSegments(pool, config.tenant, config.station, (changed) => {
-          if (changed === null) unavailable();
-        })
-      : undefined;
     let stopping = false;
+    const currentPolicy = () => {
+      if (stopping) return false;
+      const file = statSync(path);
+      if (!file.isFile() || file.mode & 0o077 || file.size > 262144) return false;
+      const actual = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
+      return JSON.stringify(actual) === JSON.stringify(config);
+    };
+    const stop = config.segmentTimer
+      ? startCustomerSegments(
+          pool,
+          config.tenant,
+          config.station,
+          (changed) => {
+            if (changed === null) unavailable();
+          },
+          currentPolicy,
+        )
+      : undefined;
     const runRules = async () => {
       for (const rule of config.automationWorkers ?? []) {
         if (stopping) break;
-        const permitted = () =>
-          Promise.resolve().then(() => {
-            if (stopping) return false;
-            const file = statSync(path);
-            if (!file.isFile() || file.mode & 0o077 || file.size > 262144) return false;
-            const actual = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
-            return JSON.stringify(actual) === JSON.stringify(config);
-          });
+        const permitted = () => Promise.resolve().then(currentPolicy);
         try {
           const result = await runCustomerAutomation(pool, {
             ...rule,
@@ -198,6 +204,7 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
             station: config.station,
             correlation: randomUUID(),
             permitted,
+            localAccess: currentPolicy,
           });
           if (!result.ok) unavailable();
         } catch {
