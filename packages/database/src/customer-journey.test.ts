@@ -43,6 +43,10 @@ it('discounts reserves once and distinguishes an unknown balance from zero', () 
 it('blocks misleading totals for excess returns, lost receipts and uncertain outcomes', () => {
   const o = parseJourneyFact(order);
   if (o.kind !== 'ORDER') throw new Error();
+  expect(reviewCustomerOrder(o, [], false)).toMatchObject({
+    flags: ['INCOMPLETE'],
+    netMinor: null,
+  });
   const capture: Movement = {
     ...paid.data,
     type: 'CAPTURE',

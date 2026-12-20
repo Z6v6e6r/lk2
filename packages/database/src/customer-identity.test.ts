@@ -122,6 +122,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
  integration.customer_displays,integration.customer_incident_links,integration.customer_diagnostic_gaps,
  integration.customer_card_current,integration.customer_journey_visible,integration.customer_events,integration.customer_event_subjects to ${role};
  grant select,insert on integration.customer_journey,integration.customer_card_facts,integration.customer_link_receipts to ${role};
+ grant select on integration.customer_team_members to ${role};
+ grant select,insert,update(body) on integration.customer_team_history to ${role};
  grant select on identity.users to ${role};
  grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
  grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
@@ -688,6 +690,12 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await search('Q-17')).toMatchObject({ data: { total: 1 } });
     expect(await search('B-405')).toMatchObject({ data: { total: 1 } });
     const original = await read('rights');
+    expect(JSON.stringify(original)).not.toContain('traced');
+    expect(
+      await receiver(site)(
+        issue({ action: 'rights', id: userId, checkEvents: true }, { station: site }),
+      ),
+    ).toMatchObject({ data: { items: [{ data: { traced: false } }] } });
     expect(original).toMatchObject({
       ok: true,
       data: {
@@ -857,5 +865,155 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     );
     expect((await read('finance')).ok).toBe(false);
     await expect(write(paid)).rejects.toThrow('UNBOUND');
+  });
+
+  it('isolates private work, preserves history, redacts and rolls back a revoked command', async () => {
+    const site = randomUUID(),
+      team = randomUUID(),
+      source = randomUUID(),
+      a = 'a'.repeat(64),
+      b = 'b'.repeat(64),
+      d = 'd'.repeat(64);
+    await admin.query(
+      "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values ($1,$2,'VIVA','test','PROFILE',$3)",
+      [tenant, source, source],
+    );
+    await admin.query(
+      "insert into integration.customer_links(tenant_id,station_id,source_id,user_id,state,proof_id) values($1,$2,$3,$4,'LINKED',gen_random_uuid())",
+      [tenant, site, source, player],
+    );
+    await admin.query(
+      `insert into integration.customer_team_members(tenant_id,station_id,staff,team_id,alias,active)
+ values($1,$2,$3,$6,'ONE',true),($1,$2,$4,$6,'TWO',true),($1,$2,$5,$7,'THREE',true)`,
+      [tenant, site, a, b, d, team, randomUUID()],
+    );
+    const card = { id: player, source };
+    const run = (cmd: object, staff = a, check = () => Promise.resolve(true)) =>
+      receiver(site, check)(issue(cmd, { station: site, staff }));
+    const note = {
+      ...card,
+      action: 'noteAdd',
+      commandKey: randomUUID(),
+      visibility: 'TEAM',
+      body: 'Проверить цену',
+      pin: null,
+      category: 'PRICE',
+    };
+    const list = { ...card, action: 'notes' };
+    for (const bad of [
+      { ...note, id: payer },
+      { ...note, body: 'phone 12345678' },
+      { ...note, ref: 'Q-88' },
+      { ...note, staff: a },
+      { ...note, visibility: 'PUBLIC' },
+    ])
+      expect((await run(bad)).ok).toBe(false);
+    expect((await run(list, 'e'.repeat(64))).ok).toBe(false);
+    const [x, y] = await Promise.all([run(note), run(note)]);
+    expect(x).toEqual(y);
+    if (!x.ok) throw new Error('note');
+    const { item } = x.data as { item: string };
+    expect(await run({ ...note, body: 'Замена' })).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    expect(await run(list, d)).toMatchObject({ data: { items: [] } });
+    expect(await run(list, b)).toMatchObject({
+      data: { items: [{ body: note.body, version: 1 }] },
+    });
+    const edit = { ...card, item, action: 'noteEdit', body: 'Проверено', version: 1, pin: null };
+    const race = await Promise.all([
+      run({ ...edit, commandKey: randomUUID() }),
+      run({ ...edit, commandKey: randomUUID() }, b),
+    ]);
+    expect(race.filter((v) => v.ok)).toHaveLength(1);
+    expect(race).toContainEqual({ ok: false, error: 'CUSTOMER_VERSION_CONFLICT' });
+    expect(await run({ ...list, query: 'цену' })).toMatchObject({ data: { items: [] } });
+    let checks = 0;
+    const erase = { ...card, item, action: 'noteErase', version: 2, commandKey: randomUUID() };
+    expect((await run(erase, a, () => Promise.resolve(++checks === 1))).ok).toBe(false);
+    expect(await run({ ...list, item })).toMatchObject({
+      data: { items: [{ body: edit.body }, { body: note.body }] },
+    });
+    await expect(
+      withTenantTransaction(pool, tenant, (client) =>
+        client.query(
+          "update integration.customer_team_history set body='replace' where item_id=$1",
+          [item],
+        ),
+      ),
+    ).rejects.toThrow();
+    expect((await run(erase)).ok).toBe(true);
+    expect(await run({ ...list, item })).toMatchObject({
+      data: { items: [{ body: null }, { body: null }, { body: null }] },
+    });
+    expect((await run({ ...edit, version: 3, commandKey: randomUUID() })).ok).toBe(false);
+    const events = await admin.query(
+      'select payload from audit.outbox_events where tenant_id=$1 and aggregate_id=$2',
+      [tenant, item],
+    );
+    expect(events.rowCount).toBe(3);
+    expect(JSON.stringify(events.rows)).not.toContain('Провер');
+    const task = {
+      ...card,
+      action: 'taskAdd',
+      commandKey: randomUUID(),
+      due: new Date(Date.now() + 3600000).toISOString(),
+      assignee: 'ONE',
+      category: 'PRICE',
+      priority: 1,
+    };
+    expect((await run({ ...task, assignee: 'THREE' })).ok).toBe(false);
+    const created = await run(task);
+    if (!created.ok) throw new Error('task');
+    const work = { ...card, item: (created.data as { item: string }).item };
+    expect(
+      (
+        await run({
+          ...work,
+          action: 'taskAssign',
+          commandKey: randomUUID(),
+          version: 1,
+          assignee: 'TWO',
+        })
+      ).ok,
+    ).toBe(true);
+    const move = (version: number, state: string, reason: string) =>
+      run({ ...work, action: 'taskMove', version, state, reason, commandKey: randomUUID() }, b);
+    expect((await move(2, 'DONE', 'RESOLVED')).ok).toBe(false);
+    expect((await move(2, 'WORKING', 'START')).ok).toBe(true);
+    expect((await move(3, 'DONE', 'RESOLVED')).ok).toBe(true);
+    expect(await run({ action: 'taskQueue' })).toMatchObject({ data: { items: [] } });
+    expect((await move(4, 'NEW', 'REOPEN')).ok).toBe(true);
+    expect(await run({ action: 'taskQueue' }, d)).toMatchObject({ data: { items: [] } });
+    expect(await run({ action: 'taskQueue' }, b)).toMatchObject({
+      data: { items: [{ source, assignee: 'TWO', version: 5 }] },
+    });
+    const prefs = {
+      action: 'preferenceEdit',
+      ...card,
+      commandKey: randomUUID(),
+      version: 0,
+      language: 'EN',
+      address: 'FORMAL',
+      reason: 'CORRECTION',
+    };
+    expect((await run({ ...prefs, contact: 'untrusted' })).ok).toBe(false);
+    expect((await run(prefs)).ok).toBe(true);
+    expect(await run({ ...prefs, commandKey: randomUUID() }, b)).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    expect(await run({ ...card, action: 'preferences' }, d)).toMatchObject({
+      data: { items: [{ language: 'EN' }] },
+    });
+    let calls = 0;
+    await run({ action: 'taskQueue' }, a, async () => {
+      if (++calls === 2)
+        await admin.query(
+          "update integration.customer_links set state='REVOKED',user_id=null where tenant_id=$1 and station_id=$2",
+          [tenant, site],
+        );
+      return true;
+    }).then((result) => expect(result).toMatchObject({ data: { items: [] } }));
+    expect((await run(note)).ok).toBe(false);
   });
 });

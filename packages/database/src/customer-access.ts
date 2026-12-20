@@ -1,3 +1,4 @@
+import { customerTeam, teamCommands } from './customer-team.js';
 import { createHash, randomUUID, verify, type KeyObject } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -32,9 +33,15 @@ const schema = z.strictObject({
   expires: z.int(),
   command: z.discriminatedUnion('action', [
     searchSchema,
+    ...teamCommands,
     z.strictObject({ action: z.literal('activities'), id, after: pageCursor }),
     z.strictObject({ action: z.literal('sport'), id, after: pageCursor }),
-    z.strictObject({ action: z.literal('rights'), id, after: pageCursor }),
+    z.strictObject({
+      action: z.literal('rights'),
+      id,
+      after: pageCursor,
+      checkEvents: z.literal(true).optional(),
+    }),
     z.strictObject({ action: z.literal('finance'), id, after: pageCursor }),
     z.strictObject({ action: z.literal('diagnostics') }),
     z.strictObject({ action: z.literal('incidents'), id }),
@@ -245,6 +252,8 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     );
     return rows.rowCount && (await fresh()) ? { ok: true as const, data: rows.rows } : denied;
   }
+  if (command.action !== 'compare' && command.action !== 'confirm' && command.action !== 'revoke')
+    return customerTeam(client, claims, command, fresh);
   const key = [...scope, command.id];
   const link = (
     await client.query<Link>(
@@ -387,7 +396,7 @@ export function createCustomerReceiver(pool: Pool, authority: CustomerAuthority)
         'previous' in result ? result.previous : null,
         'replay' in result,
       );
-      if (!result.ok) return denied;
+      if (!result.ok) return result;
       return { ok: true as const, data: result.data };
     });
   };

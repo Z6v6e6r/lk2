@@ -1,3 +1,4 @@
+import { eligible } from './customer-events-common.js';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -65,7 +66,8 @@ export function reviewCustomerOrder(
   const refunds = new Map<string, number>();
   let received = 0,
     refunded = 0;
-  if (truncated) flags.add('INCOMPLETE');
+  const expected = lines.reduce((sum, line) => sum + line.priceMinor - line.discountMinor, 0);
+  if (truncated || (!operations.length && expected > 0)) flags.add('INCOMPLETE');
   for (const op of operations) {
     if (op.type === 'DECLINED') continue;
     if (op.type === 'UNKNOWN') {
@@ -88,9 +90,8 @@ export function reviewCustomerOrder(
     else if (original !== null && sum > original) flags.add('EXCESS_REFUND');
   }
   const unknown =
-    truncated ||
+    flags.has('INCOMPLETE') ||
     ['PAYMENT_UNKNOWN', 'REFUND_UNBOUND', 'EXCESS_REFUND'].some((code) => flags.has(code));
-  const expected = lines.reduce((sum, line) => sum + line.priceMinor - line.discountMinor, 0);
   if (!unknown && received !== expected) flags.add('AMOUNT_MISMATCH');
   if (received > refunded && (service === 'MISSING' || service === 'REVOKED'))
     flags.add('PAID_WITHOUT_SERVICE');
@@ -133,6 +134,7 @@ interface JourneyRow {
   payload: unknown;
   bookings: Array<{ ref: string; start: string; revision: number }>;
   movements: Movement[];
+  traced: boolean | null;
 }
 const cardKinds = {
   activities: ['BOOKING', 'VISIT', 'TOURNAMENT'],
@@ -164,7 +166,7 @@ export async function customerJourney(
   tenant: string,
   station: string,
   userId: string,
-  command: { action: Section; after?: string | undefined },
+  command: { action: Section; after?: string | undefined; checkEvents?: boolean | undefined },
 ): Promise<CustomerJourneyPage> {
   const scope = createHash('sha256')
     .update(JSON.stringify([tenant, station, userId]))
@@ -179,7 +181,14 @@ export async function customerJourney(
  where n.tenant_id=j.tenant_id and n.station_id=j.station_id and n.user_id=j.user_id
  and n.kind=j.kind and n.entry_id=j.entry_id and n.revision>j.revision))
  order by j.occurred_at desc,j.entry_id desc,j.revision desc limit 7)
- select p.*,coalesce((
+ select p.*,case when $8::boolean and p.kind='RIGHT' and p.operation_id is not null and p.payload->'quote'->>'code' in ('ACTIVE_SERVICES_LIMIT_REACHED','DISCOUNT_APPLIED') then exists(
+ select 1 from integration.customer_event_subjects s
+ join integration.customer_events ev on ev.tenant_id=s.tenant_id and ev.id=s.event_id
+ ${eligible}
+ and s.tenant_id=p.tenant_id and s.station_id=p.station_id and s.user_id=p.user_id
+ and s.participant='LOGIN_ACTOR' and ev.requester_id=s.user_id and ev.operation_id=p.operation_id
+ and ev.object_type='QUOTE' and ev.object_id=p.object_id and ev.event_type='DECISION' and ev.code=p.payload->'quote'->>'code'
+ ) end as traced,coalesce((
  select json_agg(json_build_object('ref',a.reference,'start',a.payload->>'start','revision',a.revision) order by a.reference,a.entry_id)
  from jsonb_to_recordset(p.payload->'bookings') b(id uuid,revision integer)
  join integration.customer_journey_visible a on a.entry_id=b.id and a.revision=b.revision
@@ -203,6 +212,7 @@ export async function customerJourney(
       page?.at ?? null,
       page?.id ?? null,
       page?.revision ?? null,
+      !!command.checkEvents,
     ],
   );
   let partial = false;
@@ -269,6 +279,7 @@ export async function customerJourney(
           limit,
           frozen,
           quote,
+          ...(row.traced === null ? {} : { traced: row.traced }),
           used,
           free,
           bookings,
