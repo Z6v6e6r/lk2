@@ -1381,6 +1381,51 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await revoked()).toEqual({ ...idle, REJECTED: 1 });
     expect(dispatchChecks).toBe(2);
     expect(sent).toBe(1);
+    for (const hangAt of [1, 2]) {
+      const queued = { ...another, plan: randomUUID(), proof: randomUUID() };
+      await issuePlan(queued);
+      expect(await run({ ...submit, plan: queued.plan, commandKey: randomUUID() })).toMatchObject({
+        ok: true,
+      });
+      const stop = new AbortController();
+      let checks = 0;
+      let observed: AbortSignal | undefined;
+      let finish!: (allowed: boolean) => void;
+      const late = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      const pending = createCustomerOwnerQueue(admin, {
+        ...base,
+        signal: stop.signal,
+        permitted: (_job, signal) => {
+          if (++checks !== hangAt) return Promise.resolve(true);
+          observed = signal;
+          queueMicrotask(() => stop.abort());
+          return late;
+        },
+        execute: () => {
+          sent++;
+          return Promise.resolve('APPLIED');
+        },
+        lookup: () => Promise.resolve('UNKNOWN'),
+      });
+      let timedOut = false;
+      const guard = setTimeout(() => {
+        timedOut = true;
+        finish(true);
+      }, 2000);
+      try {
+        expect(await pending()).toEqual({ ...idle, REJECTED: 1 });
+        expect(timedOut).toBe(false);
+        expect(observed?.aborted).toBe(true);
+        expect(checks).toBe(hangAt);
+      } finally {
+        clearTimeout(guard);
+        finish(true);
+      }
+      expect(await pending()).toEqual(idle);
+      expect(sent).toBe(1);
+    }
     const analytics = { action: 'analytics', period: 30 };
     expect(await run(analytics)).toMatchObject({
       ok: true,

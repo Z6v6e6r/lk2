@@ -320,12 +320,31 @@ export function createCustomerOwnerDelivery(
     kind: Offer['kind'];
     // Process-local stop for this owner. A stopped worker is never restarted with the same signal.
     signal?: AbortSignal;
-    permitted: (job: Readonly<Delivery>) => Promise<boolean>;
+    permitted: (job: Readonly<Delivery>, signal: AbortSignal) => Promise<boolean>;
     execute: (job: Readonly<Delivery>, signal: AbortSignal) => Promise<Outcome>;
     lookup: (request: string, signal: AbortSignal) => Promise<Outcome>;
   },
 ) {
   const { tenant, station, kind } = owner;
+  async function permitted(job: Readonly<Delivery>) {
+    const timeout = AbortSignal.timeout(5000);
+    const signal = owner.signal ? AbortSignal.any([owner.signal, timeout]) : timeout;
+    if (signal.aborted) return false;
+    let deny!: () => void;
+    const stopped = new Promise<false>((resolve) => {
+      deny = () => resolve(false);
+      signal.addEventListener('abort', deny, { once: true });
+    });
+    try {
+      // A late permission is never a reason to dispatch after cancellation.
+      const allowed = await Promise.race([owner.permitted(job, signal), stopped]);
+      return allowed === true && !signal.aborted;
+    } catch {
+      return false;
+    } finally {
+      signal.removeEventListener('abort', deny);
+    }
+  }
   return async (request: string): Promise<Outcome> => {
     if (owner.signal?.aborted) return 'UNKNOWN';
     const key = [tenant, station, kind, id.parse(request)];
@@ -363,7 +382,7 @@ export function createCustomerOwnerDelivery(
       const authorized =
         job &&
         !owner.signal?.aborted &&
-        (await owner.permitted(job)) === true &&
+        (await permitted(job)) &&
         (await withTenantTransaction(
           pool,
           tenant,
@@ -371,7 +390,7 @@ export function createCustomerOwnerDelivery(
         )) &&
         // A revocation can race the database check. Recheck before dispatch.
         !owner.signal?.aborted &&
-        (await owner.permitted(job)) === true &&
+        (await permitted(job)) &&
         !owner.signal?.aborted &&
         job.expires.getTime() > Date.now();
       const timeout = AbortSignal.timeout(5000);
