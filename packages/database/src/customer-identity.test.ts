@@ -5,9 +5,11 @@ import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  runCustomerAutomation,
   createCustomerLundaImporter,
   createCustomerOfferImporter,
   createCustomerOwnerDelivery,
+  createCustomerOwnerQueue,
   recalculateCustomerSegments,
   createCustomerJourneyWriter,
   createCustomerJourneyImporter,
@@ -128,6 +130,7 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
  grant select,insert on integration.customer_journey,integration.customer_card_facts,integration.customer_link_receipts to ${role};
  grant select on integration.customer_team_members to ${role};
  grant select,insert,update(body) on integration.customer_team_history to ${role};
+ grant select,insert on integration.customer_rules,integration.customer_rule_steps,integration.customer_rule_commands to ${role};
  grant select on integration.customer_cohorts,integration.customer_coverage,integration.customer_owner_receipts to ${role};
  grant select,insert on integration.customer_segments,integration.customer_membership to ${role};
  grant select,insert on integration.customer_lunda_orders,integration.customer_lunda_pages,integration.customer_owner_requests to ${role};
@@ -1206,6 +1209,17 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(sent).toBe(1);
     expect(await run(offers)).toMatchObject({ data: { history: [{ state: 'CLAIMED' }] } });
     settled = true;
+    const queue = createCustomerOwnerQueue(admin, {
+      ...base,
+      permitted: () => Promise.resolve(true),
+      execute: () => {
+        sent++;
+        return Promise.resolve('UNKNOWN');
+      },
+      lookup: () => Promise.resolve('APPLIED'),
+    });
+    expect(await queue()).toMatchObject({ APPLIED: 1, errors: 0 });
+    expect(await queue()).toMatchObject({ APPLIED: 0, UNKNOWN: 0 });
     expect(await delivery(requestId)).toBe('APPLIED');
     expect(await delivery(requestId)).toBe('APPLIED');
     expect(sent).toBe(1);
@@ -1250,6 +1264,19 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       [tenant, site],
     );
     expect(await recalculateCustomerSegments(admin, tenant, site, 'FACT')).toBe(1);
+    const nested = {
+      mode: 'all',
+      conditions: [
+        { type: 'VISIT', days: 30, min: 1, exclude: true, group: 1 },
+        { type: 'PAYMENT', days: 30, min: 1, exclude: true, group: 1 },
+      ],
+    };
+    expect(await run({ action: 'segmentPreview', rule: nested })).toMatchObject({
+      data: { count: 1, unknown: 0 },
+    });
+    expect(await run({ action: 'segmentPreview', rule: { ...nested, mode: 'any' } })).toMatchObject(
+      { data: { count: 0, unknown: 1 } },
+    );
     expect(await run({ ...analytics, client: player })).toMatchObject({
       data: { history: [{ decision: 'IN', cause: 'FACT' }, { decision: 'UNKNOWN' }] },
     });
@@ -1269,13 +1296,20 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await run({ ...analytics, period: 'ALL' })).toMatchObject({
       data: { versions: [{ cause: 'TIME' }] },
     });
+    await admin.query(
+      'update integration.customer_links set version=version+1 where tenant_id=$1 and station_id=$2',
+      [tenant, site],
+    );
+    expect(await run({ ...analytics, client: player })).toMatchObject({
+      data: { history: [{ decision: 'OUT' }, { decision: 'IN' }, { decision: 'UNKNOWN' }] },
+    });
     let recheck = 0;
     expect(
       (
         await run({ ...analytics, client: player }, a, async () => {
           if (++recheck === 2)
             await admin.query(
-              'update integration.customer_links set version=version+1 where tenant_id=$1 and station_id=$2',
+              'update integration.customer_links set version=version+1,proof_id=gen_random_uuid() where tenant_id=$1 and station_id=$2',
               [tenant, site],
             );
           return true;
@@ -1409,5 +1443,289 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       return true;
     }).then((result) => expect(result).toMatchObject({ data: { items: [] } }));
     expect((await run(note)).ok).toBe(false);
+  });
+
+  it('CL08 creates a single CL05 task, fences stale workers and preserves idempotency on rollback', async () => {
+    const site = randomUUID(),
+      team = randomUUID(),
+      source = randomUUID(),
+      staff = 'a'.repeat(64),
+      object = randomUUID(),
+      operation = randomUUID(),
+      rule = randomUUID();
+    const run = (cmd: object, check = () => Promise.resolve(true)) =>
+      receiver(site, check)(issue(cmd, { station: site }));
+    await admin.query(
+      "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values ($1,$2,'VIVA','test','PROFILE',$3)",
+      [tenant, source, source],
+    );
+    await admin.query(
+      "insert into integration.customer_links(tenant_id,station_id,source_id,user_id,state,proof_id) values ($1,$2,$3,$4,'LINKED',gen_random_uuid())",
+      [tenant, site, source, player],
+    );
+    await admin.query(
+      "insert into integration.customer_team_members(tenant_id,station_id,staff,team_id,alias,active) values($1,$2,$3,$4,'LEAD',true)",
+      [tenant, site, staff, team],
+    );
+    await admin.query(
+      "insert into integration.customer_facts(tenant_id,station_id,source_id,object_id,participant,candidate_id) values($1,$2,$3,$4,'LOGIN_ACTOR',$5)",
+      [tenant, site, source, object, player],
+    );
+    const event = async (n: number, code: string) => {
+      const eid = randomUUID();
+      await admin.query(
+        `insert into integration.customer_events(tenant_id,station_id,id,ordinal,schema_version,source,source_event_id,operation_id,request_id,actor_id,requester_id,object_type,object_id,object_version,channel,app_version,event_type,code,occurred_at,received_at,digest,operation_digest)
+ values($1,$2,$3,$4,1,'CUP',$3,$5,$6,$7,$7,'BOOKING',$8,1,'CUP','UNKNOWN',$9,$10,now(),now(),repeat('a',64),repeat('a',64))`,
+        [
+          tenant,
+          site,
+          eid,
+          n,
+          operation,
+          randomUUID(),
+          player,
+          object,
+          code === 'BOOKED' ? 'DECISION' : 'FAILURE',
+          code,
+        ],
+      );
+      await admin.query(
+        `insert into integration.customer_event_subjects values($1,$2,$3,$4,$5,'LOGIN_ACTOR',$6)`,
+        [tenant, site, eid, object, source, player],
+      );
+    };
+    const from = new Date(Date.now() - 86400000).toISOString(),
+      until = new Date(Date.now() + 86400000).toISOString();
+    const base = { name: 'Контроль', assignee: 'LEAD', from, until, daily: 1, delay: 0 };
+    const cfg = { ...base, kind: 'FAILURE', minutes: 15, threshold: 3 };
+    for (const x of [
+      cfg,
+      { ...base, kind: 'EXPIRY', days: 7 },
+      { ...base, kind: 'UNFULFILLED', delay: 5 },
+    ]) {
+      expect(await run({ action: 'automationPreview', spec: x })).toMatchObject({
+        ok: true,
+        data: { eligible: 0 },
+      });
+    }
+    const draft = {
+      action: 'automationSave',
+      rule,
+      version: 0,
+      spec: cfg,
+      commandKey: randomUUID(),
+    };
+    for (const x of [
+      { ...cfg, delivery: 'IN_APP' },
+      { ...cfg, sql: 'private' },
+      { ...cfg, kind: 'PAYMENT' },
+      { ...cfg, daily: 0 },
+    ]) {
+      expect((await run({ ...draft, spec: x })).ok).toBe(false);
+    }
+    expect(await run(draft)).toMatchObject({ data: { version: 1, state: 'DRAFT' } });
+    const change = (version: number, action: string) =>
+      run({ action: 'automationState', rule, change: action, version, commandKey: randomUUID() });
+    expect(await change(1, 'PUBLISH')).toMatchObject({ data: { version: 2, state: 'LIVE' } });
+    expect(await run({ action: 'automationList', rule })).toMatchObject({
+      data: { versions: [{ version: 2 }, { version: 1 }], members: [] },
+    });
+    expect(await change(1, 'PUBLISH')).toMatchObject({ error: 'CUSTOMER_VERSION_CONFLICT' });
+    await event(1, 'TECHNICAL');
+    await event(2, 'TECHNICAL');
+    await event(3, 'TECHNICAL');
+    expect(await run({ action: 'automationPreview', spec: cfg })).toMatchObject({
+      data: { eligible: 1, actions: 1 },
+    });
+    expect(await run({ action: 'taskQueue' })).toMatchObject({ data: { items: [] } });
+    const poll = { action: 'automationRun', rule, version: 2, commandKey: randomUUID() };
+    let n = 0;
+    expect((await run(poll, () => Promise.resolve(++n === 1))).ok).toBe(false);
+    expect(await run({ action: 'taskQueue' })).toMatchObject({ data: { items: [] } });
+    const worker = {
+      tenant,
+      station: site,
+      team,
+      staff,
+      correlation: randomUUID(),
+      rule,
+      version: 2,
+      permitted: () => Promise.resolve(true),
+    };
+    await Promise.all([run(poll), runCustomerAutomation(pool, worker)]);
+    expect(await run({ action: 'taskQueue' })).toMatchObject({
+      data: { items: [{ state: 'NEW', category: 'BOOKING' }] },
+    });
+    expect((await run(poll)).ok).toBe(true);
+    expect(await change(2, 'PAUSE')).toMatchObject({ data: { state: 'PAUSED' } });
+    await event(4, 'BOOKED');
+    expect((await runCustomerAutomation(pool, worker)).ok).toBe(false);
+    expect(await change(3, 'RESUME')).toMatchObject({ data: { version: 4 } });
+    expect(await run({ ...poll, version: 4, commandKey: randomUUID() })).toMatchObject({
+      data: { stopped: 1 },
+    });
+    expect(await run({ action: 'taskQueue' })).toMatchObject({ data: { items: [] } });
+    expect(await run({ action: 'automationPauseAll', commandKey: randomUUID() })).toMatchObject({
+      data: { paused: 1 },
+    });
+    expect(await change(5, 'ARCHIVE')).toMatchObject({ data: { state: 'ARCHIVED' } });
+    expect(await run({ action: 'automationList' })).toMatchObject({
+      data: { items: [], log: [{ status: 'CLOSED' }, { status: 'TASK' }, { status: 'PENDING' }] },
+    });
+    // Pretend both rules were activated before today's source events, without
+    // changing the clock used by command authentication.
+    const activate = async (spec: object) => {
+      const newRule = randomUUID();
+      expect((await run({ ...draft, rule: newRule, spec, commandKey: randomUUID() })).ok).toBe(
+        true,
+      );
+      expect(
+        (
+          await run({
+            action: 'automationState',
+            rule: newRule,
+            version: 1,
+            commandKey: randomUUID(),
+            change: 'PUBLISH',
+          })
+        ).ok,
+      ).toBe(true);
+      await admin.query(
+        "update integration.customer_rules set activated_at=now()-interval '2 days' where tenant_id=$1 and rule_id=$2 and version=2",
+        [tenant, newRule],
+      );
+      return newRule;
+    };
+    const effect = (r: string) => run({ ...poll, rule: r, commandKey: randomUUID() });
+    const stamp = (minutes: number) => new Date(Date.now() + minutes * 60000).toISOString();
+    const sale = randomUUID(),
+      right = randomUUID(),
+      accountId = randomUUID();
+    await admin.query(
+      `insert into integration.customer_facts(tenant_id,station_id,source_id,object_id,participant,candidate_id) values
+    ($1,$2,$3,$4,'PAYER',$5),($1,$2,$3,$6,'BENEFICIARY',$5)`,
+      [tenant, site, source, sale, player, right],
+    );
+    const write = createCustomerJourneyWriter(pool, {
+      tenant,
+      station: site,
+      origin: 'CUP',
+      authorize: () => Promise.resolve(true),
+    });
+    const at = stamp(-10);
+    const basis = {
+      tenant,
+      station: site,
+      userId: player,
+      sourceId: source,
+      origin: 'CUP',
+      channel: 'CUP',
+      revision: 1,
+      operationId: null,
+      occurredAt: at,
+      checkedAt: stamp(-1),
+    };
+    const purchase = {
+      ...basis,
+      kind: 'ORDER',
+      ref: 'Z-10',
+      participant: 'PAYER',
+      id: sale,
+      seller: 'PADLHUB',
+      accountId,
+      data: {
+        service: 'MISSING',
+        beneficiary: 'SELF',
+        certificate: null,
+        lines: [{ ref: 'I-1', priceMinor: 90000, discountMinor: 0 }],
+        reconciled: true,
+      },
+    };
+    const capture = {
+      ...purchase,
+      kind: 'MONEY',
+      ref: 'P-18',
+      operationId: randomUUID(),
+      data: {
+        type: 'CAPTURE',
+        attempt: 'TRY-3',
+        amountMinor: 90000,
+        receipt: 'RC-1',
+        payment: null,
+      },
+    };
+    const refund = (ref: string, amountMinor: number) =>
+      write({
+        ...capture,
+        ref,
+        operationId: randomUUID(),
+        data: { ...capture.data, type: 'REFUND', amountMinor, payment: 'P-18' },
+      });
+    await write(purchase);
+    await write(capture);
+    const missing = await activate({ ...base, kind: 'UNFULFILLED', delay: 5 });
+    expect(await effect(missing)).toMatchObject({ data: { tasks: 1 } });
+    await refund('R-2', 12000);
+    expect(await effect(missing)).toMatchObject({ data: { stopped: 0 } });
+    expect(await run({ action: 'taskQueue' })).toMatchObject({
+      data: { items: [{ state: 'NEW', category: 'PRICE' }] },
+    });
+    await refund('R-3', 78000);
+    expect(await effect(missing)).toMatchObject({ data: { stopped: 1 } });
+    const contract = {
+      ...basis,
+      kind: 'RIGHT',
+      ref: 'A-40',
+      participant: 'BENEFICIARY',
+      id: right,
+      data: {
+        product: 'START',
+        version: 1,
+        validFrom: stamp(-14 * 1440),
+        validUntil: stamp(7 * 1440),
+        total: 10,
+        spent: 3,
+        restored: 1,
+        reserved: 0,
+        limit: 2,
+        frozen: false,
+        balanceMode: 'AFTER_RESERVES',
+        balance: 8,
+        bookings: [],
+        outside: 0,
+        quote: null,
+      },
+    };
+    const expiry = await activate({ ...base, kind: 'EXPIRY', days: 7 });
+    await write(contract);
+    expect(await effect(expiry)).toMatchObject({ data: { grouped: 0 } });
+    await write({ ...contract, revision: 2, data: { ...contract.data, renewed: false } });
+    expect(await effect(expiry)).toMatchObject({ data: { grouped: 1 } });
+    await admin.query(
+      'update integration.customer_links set version=version+1 where tenant_id=$1 and station_id=$2',
+      [tenant, site],
+    );
+    const history = { action: 'automationList', rule: expiry };
+    expect(await run(history)).toMatchObject({ data: { members: [{ source }] } });
+    await write({ ...contract, revision: 3 });
+    expect(await effect(expiry)).toMatchObject({ data: { deferred: 1 } });
+    expect(await run(history)).toMatchObject({ data: { members: [] } });
+    await write({ ...contract, revision: 4, data: { ...contract.data, renewed: false } });
+    expect(await effect(expiry)).toMatchObject({ data: { grouped: 0 } });
+    expect(await run(history)).toMatchObject({ data: { members: [{ source }] } });
+    await write({ ...contract, revision: 5, data: { ...contract.data, renewed: true } });
+    expect(await run(history)).toMatchObject({ data: { members: [] } });
+    expect(await effect(expiry)).toMatchObject({ data: { stopped: 1 } });
+    await withTenantTransaction(pool, other, async (client) => {
+      for (const table of ['rules', 'rule_steps', 'rule_commands'])
+        expect(
+          (
+            await client.query(
+              'select 1 from integration.customer_' + table + ' where tenant_id=$1',
+              [tenant],
+            )
+          ).rowCount,
+        ).toBe(0);
+    });
   });
 });

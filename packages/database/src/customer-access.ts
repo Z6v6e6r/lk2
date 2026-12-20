@@ -1,3 +1,4 @@
+import { automationCommands, customerAutomation } from './customer-automations.js';
 import { analyticsCommands, customerAnalytics } from './customer-analytics.js';
 import { customerLundaBookings } from './customer-lunda.js';
 import { customerOwner, ownerCommands } from './customer-owner-actions.js';
@@ -38,6 +39,7 @@ const schema = z.strictObject({
     searchSchema,
     ...teamCommands,
     ...ownerCommands,
+    ...automationCommands,
     ...analyticsCommands,
     z.strictObject({
       action: z.literal('lunda'),
@@ -184,6 +186,15 @@ const denied = { ok: false, error: 'CUSTOMER_ACCESS_DENIED' } as const;
 async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<boolean>) {
   const { tenant, station, command } = claims;
   const scope = [tenant, station];
+  if (
+    command.action === 'automationList' ||
+    command.action === 'automationPreview' ||
+    command.action === 'automationSave' ||
+    command.action === 'automationState' ||
+    command.action === 'automationRun' ||
+    command.action === 'automationPauseAll'
+  )
+    return customerAutomation(client, claims, command, fresh);
   if (command.action === 'search' || command.action === 'card') {
     const data = await customerDirectory(client, tenant, station, command);
     return data && (await fresh()) ? { ok: true as const, data } : denied;

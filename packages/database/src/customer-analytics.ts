@@ -15,6 +15,7 @@ const condition = z.strictObject({
   days: z.int().min(1).max(3650),
   min: z.int().min(1).max(10000),
   exclude: z.boolean(),
+  group: z.int().min(1).max(3).optional(),
 });
 const rule = z.strictObject({
   mode: z.enum(['all', 'any']),
@@ -95,7 +96,7 @@ const conflict = { ok: false, error: 'CUSTOMER_VERSION_CONFLICT' } as const;
 async function readFacts(db: PoolClient, tenant: string, sites: string[]) {
   const result = await db.query<Fact>(
     `with links as (
- select l.tenant_id,l.station_id,l.source_id,l.user_id,u.created_at,l.version
+ select l.tenant_id,l.station_id,l.source_id,l.user_id,u.created_at,l.proof_id
  from integration.customer_links l left join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id
  where l.tenant_id=$1 and l.station_id=any($2::uuid[]) and
  (l.state='GUEST' or (l.state='LINKED' and u.status='ACTIVE'))),
@@ -136,7 +137,7 @@ async function readFacts(db: PoolClient, tenant: string, sites: string[]) {
  and not exists(select 1 from invalid_orders x where x.object_id=j.object_id)),
  facts as (
  select station_id station,user_id person,user_id key,created_at at_time,'REGISTER' kind,
- null::text seller,null::bigint amount,null::text channel,null::text product,md5(string_agg(source_id::text||':'||version,',' order by source_id)) status,null::text app,null::timestamptz service
+ null::text seller,null::bigint amount,null::text channel,null::text product,encode(sha256(convert_to(string_agg(source_id::text||':'||proof_id::text,',' order by source_id),'UTF8')),'hex') status,null::text app,null::timestamptz service
  from links where user_id is not null group by station_id,user_id,created_at
  union all select station_id,user_id,object_id,(select min(b.occurred_at) from integration.customer_journey_visible b where b.tenant_id=j.tenant_id and b.station_id=j.station_id and b.source_id=j.source_id and b.user_id=j.user_id and b.kind=j.kind and b.object_id=j.object_id),'BOOKING','PADLHUB',null,channel,payload->>'service',
  case when payload->>'attendance'='NO_SHOW' then 'ABSENT' else payload->>'state' end,null,(payload->>'start')::timestamptz
@@ -197,12 +198,21 @@ export function evaluateCustomerSegment(
             !facts.some((f) => f.kind === 'UNKNOWN' && inRange(f.day, from, until))));
       return { count, match: known ? count >= min !== exclude : null };
     });
-    const decisive = rule.mode === 'any';
-    const value = counts.some((c) => c.match === decisive)
-      ? decisive
-      : counts.some((c) => c.match === null)
-        ? null
-        : !decisive;
+    // Explicit groups use the opposite operator to the outer list. Keep
+    // ungrouped conditions independent, including saved rules from CL-07.
+    const reduce = (values: (boolean | null)[], any: boolean) =>
+      values.includes(any) ? any : values.includes(null) ? null : !any;
+    const groups = new Map<number, (boolean | null)[]>();
+    counts.forEach(({ match }, i) => {
+      const key = rule.conditions[i]?.group ?? -i;
+      const parts = groups.get(key) ?? [];
+      parts.push(match);
+      groups.set(key, parts);
+    });
+    const value = reduce(
+      [...groups.values()].map((parts) => reduce(parts, rule.mode === 'all')),
+      rule.mode === 'any',
+    );
     return {
       person,
       link: facts.find((f) => f.kind === 'REGISTER')?.status,
@@ -422,18 +432,28 @@ export function startCustomerSegments(
   report: (changed: number | null) => void,
 ) {
   let running = false;
+  let previous = '';
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      report(await recalculateCustomerSegments(pool, tenant, station, 'TIME'));
+      const currentDay = today();
+      report(
+        await recalculateCustomerSegments(
+          pool,
+          tenant,
+          station,
+          currentDay === previous ? 'FACT' : 'TIME',
+        ),
+      );
+      previous = currentDay;
     } catch {
       report(null);
     } finally {
       running = false;
     }
   };
-  const timer = setInterval(() => void tick(), 300000);
+  const timer = setInterval(() => void tick(), 60000);
   timer.unref();
   void tick();
   return () => clearInterval(timer);

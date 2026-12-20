@@ -4,7 +4,11 @@ import { isAbsolute } from 'node:path';
 import { createServer, type TLSSocket } from 'node:tls';
 import { z } from 'zod';
 import { createDatabasePool } from '@phub/database';
-import { createCustomerReceiver, startCustomerSegments } from '@phub/database/customers';
+import {
+  runCustomerAutomation,
+  createCustomerReceiver,
+  startCustomerSegments,
+} from '@phub/database/customers';
 
 const settings = z.strictObject({
   databaseUrl: z.string().regex(/^postgres(?:ql)?:\/\//),
@@ -16,6 +20,17 @@ const settings = z.strictObject({
   cert: z.string().min(1),
   key: z.string().min(1),
   peer: z.string().regex(/^[a-f0-9]{64}$/),
+  automationWorkers: z
+    .array(
+      z.strictObject({
+        staff: z.string().regex(/^[a-f0-9]{64}$/),
+        team: z.uuid(),
+        rule: z.uuid(),
+        version: z.int().positive(),
+      }),
+    )
+    .max(30)
+    .optional(),
   segmentTimer: z.literal(true).optional(),
   analyticsSites: z.array(z.uuid()).min(2).max(32).optional(),
   signingPublicKey: z.string().min(1),
@@ -91,6 +106,10 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
   try {
     const role = await pool.query<{ safe: boolean }>(
       `select not rolsuper and not rolbypassrls
+       and (select count(*)=3 from pg_class where oid in ('integration.customer_rules'::regclass,
+         'integration.customer_rule_steps'::regclass,'integration.customer_rule_commands'::regclass)
+         and relrowsecurity and relforcerowsecurity and row_security_active(oid)
+         and not has_any_column_privilege(oid,'UPDATE') and not has_table_privilege(oid,'DELETE,TRUNCATE,TRIGGER'))
        and (select count(*)=5 from pg_class where oid in ('integration.customer_segments'::regclass,
          'integration.customer_membership'::regclass,'integration.customer_owner_receipts'::regclass,
          'integration.customer_coverage'::regclass,'integration.customer_cohorts'::regclass)
@@ -160,9 +179,48 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
           if (changed === null) unavailable();
         })
       : undefined;
+    let stopping = false;
+    const runRules = async () => {
+      for (const rule of config.automationWorkers ?? []) {
+        if (stopping) break;
+        const permitted = () =>
+          Promise.resolve().then(() => {
+            if (stopping) return false;
+            const file = statSync(path);
+            if (!file.isFile() || file.mode & 0o077 || file.size > 262144) return false;
+            const actual = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
+            return JSON.stringify(actual) === JSON.stringify(config);
+          });
+        try {
+          const result = await runCustomerAutomation(pool, {
+            ...rule,
+            tenant: config.tenant,
+            station: config.station,
+            correlation: randomUUID(),
+            permitted,
+          });
+          if (!result.ok) unavailable();
+        } catch {
+          unavailable();
+        }
+      }
+    };
+    let active: Promise<void> | undefined;
+    const tick = () => {
+      if (!active && !stopping)
+        active = runRules().finally(() => {
+          active = undefined;
+        });
+    };
+    const timer = config.automationWorkers?.length ? setInterval(tick, 60000) : undefined;
+    timer?.unref();
+    if (timer) tick();
     return {
       close: async () => {
+        stopping = true;
+        clearInterval(timer);
         stop?.();
+        await active;
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await pool.end();
       },

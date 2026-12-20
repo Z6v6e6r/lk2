@@ -81,6 +81,8 @@ const rights = z.strictObject({
   version: revision,
   validFrom: date,
   validUntil: date,
+  // Optional owner attestation for this specific period. Absence is not a negative answer.
+  renewed: z.boolean().optional(),
   total: integer,
   spent: integer,
   restored: integer,
