@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { createServer, type TLSSocket } from 'node:tls';
 import { z } from 'zod';
 import { createDatabasePool } from '@phub/database';
-import { createCustomerReceiver } from '@phub/database/customers';
+import { createCustomerReceiver, startCustomerSegments } from '@phub/database/customers';
 
 const settings = z.strictObject({
   databaseUrl: z.string().regex(/^postgres(?:ql)?:\/\//),
@@ -16,6 +16,8 @@ const settings = z.strictObject({
   cert: z.string().min(1),
   key: z.string().min(1),
   peer: z.string().regex(/^[a-f0-9]{64}$/),
+  segmentTimer: z.literal(true).optional(),
+  analyticsSites: z.array(z.uuid()).min(2).max(32).optional(),
   signingPublicKey: z.string().min(1),
 });
 type Database = Parameters<typeof createCustomerReceiver>[0];
@@ -53,6 +55,7 @@ async function serve(socket: TLSSocket, config: z.infer<typeof settings>, pool: 
   const receive = createCustomerReceiver(pool, {
     tenant: config.tenant,
     station: config.station,
+    ...(config.analyticsSites ? { analyticsSites: config.analyticsSites } : {}),
     publicKey: createPublicKey(config.signingPublicKey),
     stillCurrent: async () => {
       if (socket.destroyed) return false;
@@ -86,12 +89,19 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
   const pool = createDatabasePool(config.databaseUrl, { max: 4 });
   pool.on('error', unavailable);
   try {
-    const role = await pool.query<{ safe: boolean }>(`select not rolsuper and not rolbypassrls
+    const role = await pool.query<{ safe: boolean }>(
+      `select not rolsuper and not rolbypassrls
+       and (select count(*)=5 from pg_class where oid in ('integration.customer_segments'::regclass,
+         'integration.customer_membership'::regclass,'integration.customer_owner_receipts'::regclass,
+         'integration.customer_coverage'::regclass,'integration.customer_cohorts'::regclass)
+         and relrowsecurity and relforcerowsecurity and row_security_active(oid))
        and (select count(*)=2 from pg_class where oid in ('integration.customer_team_members'::regclass,
          'integration.customer_team_history'::regclass) and relrowsecurity and relforcerowsecurity and row_security_active(oid))
        and exists(select 1 from pg_policy where polrelid='integration.customer_team_history'::regclass
          and polname='customer_team_erase_only' and polcmd='w' and not polpermissive and polroles='{0}'::oid[]
          and polqual is not null and polwithcheck is not null)
+       and not exists(select 1 from unnest(array['integration.customer_segments','integration.customer_membership','integration.customer_cohorts']) t(name)
+         where has_any_column_privilege(name,'UPDATE') or has_table_privilege(name,'DELETE,TRUNCATE,TRIGGER'))
        and not has_table_privilege('integration.customer_owner_requests','UPDATE,DELETE,TRUNCATE,TRIGGER')
        and not has_any_column_privilege('integration.customer_owner_requests','UPDATE')
        and not has_column_privilege('integration.customer_owner_actions','proof_id','SELECT')
@@ -109,10 +119,15 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
          'integration.customer_displays','integration.customer_incident_links','integration.customer_diagnostic_gaps',
          'integration.customer_event_subjects','integration.customer_journey','integration.customer_lunda_pages',
          'integration.customer_lunda_cursors','integration.customer_lunda_orders','integration.customer_owner_actions',
-         'integration.customer_display_grants']) t(name)
+         'integration.customer_display_grants','integration.customer_owner_receipts','integration.customer_coverage']) t(name)
          where has_any_column_privilege(name,'INSERT,UPDATE') or has_table_privilege(name,'DELETE,TRUNCATE,TRIGGER'))
+       and case when $1::boolean then
+         has_table_privilege('integration.customer_cohorts','INSERT') and has_table_privilege('integration.customer_membership','INSERT')
+         else not has_any_column_privilege('integration.customer_cohorts','INSERT') end
        and has_table_privilege('integration.customer_link_proofs','SELECT')
-       as safe from pg_roles where rolname=current_user`);
+       as safe from pg_roles where rolname=current_user`,
+      [config.segmentTimer === true],
+    );
     if (role.rows[0]?.safe !== true) throw new Error('CUSTOMER_BRIDGE_ROLE_INVALID');
     const server = createServer(
       {
@@ -140,8 +155,14 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
       });
     });
     server.on('error', unavailable);
+    const stop = config.segmentTimer
+      ? startCustomerSegments(pool, config.tenant, config.station, (changed) => {
+          if (changed === null) unavailable();
+        })
+      : undefined;
     return {
       close: async () => {
+        stop?.();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await pool.end();
       },

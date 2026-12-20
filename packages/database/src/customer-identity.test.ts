@@ -7,6 +7,8 @@ import {
   createCustomerReceiver,
   createCustomerLundaImporter,
   createCustomerOfferImporter,
+  createCustomerOwnerDelivery,
+  recalculateCustomerSegments,
   createCustomerJourneyWriter,
   createCustomerJourneyImporter,
   hashCustomerJourneyFact,
@@ -126,6 +128,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
  grant select,insert on integration.customer_journey,integration.customer_card_facts,integration.customer_link_receipts to ${role};
  grant select on integration.customer_team_members to ${role};
  grant select,insert,update(body) on integration.customer_team_history to ${role};
+ grant select on integration.customer_cohorts,integration.customer_coverage,integration.customer_owner_receipts to ${role};
+ grant select,insert on integration.customer_segments,integration.customer_membership to ${role};
  grant select,insert on integration.customer_lunda_orders,integration.customer_lunda_pages,integration.customer_owner_requests to ${role};
  grant select,insert,update on integration.customer_lunda_cursors to ${role};
  grant select(tenant_id,station_id,source_id,user_id,staff,team_id,plan_id,kind,target_id,revision,effects,created_at,expires_at)
@@ -829,6 +833,12 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         items: [{ data: { netMinor: null, flags: ['REFUND_UNBOUND'] } }],
       },
     });
+    const panel = { action: 'analytics', period: 'ALL' };
+    expect(await operator(panel)).toMatchObject({
+      data: {
+        current: { bookings: 2, cancelled: 1, money: [{ net: null, unknown: 1 }, { net: null }] },
+      },
+    });
     const results = await Promise.all([write(paid), write(paid)]);
     expect(results.map((x) => x.replayed).sort()).toEqual([false, true]);
     await expect(write({ ...paid, data: { ...paid.data, amountMinor: 1200 } })).rejects.toThrow(
@@ -847,6 +857,12 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(rowsOf(money).find((x) => x.seller === 'LUNDA')).toMatchObject({
       netMinor: 320000,
       flags: [],
+    });
+    expect(await operator(panel)).toMatchObject({
+      data: { current: { money: [{ net: 700000 }, { net: 320000 }] } },
+    });
+    expect(await operator({ ...panel, client: userId, seller: 'LUNDA' })).toMatchObject({
+      data: { current: { bookings: 0, money: [{ net: null }, { net: 320000 }] } },
     });
     // A malformed legacy import must not expand the response with unrecognised data.
     await admin.query(
@@ -1165,6 +1181,109 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         ])
       ).rowCount,
     ).toBe(1);
+    const requestId = (
+      await admin.query<{ request_id: string }>(
+        'select request_id from integration.customer_owner_requests where tenant_id=$1 and plan_id=$2',
+        [tenant, plan.plan],
+      )
+    ).rows[0]!.request_id;
+    let sent = 0,
+      settled = false;
+    const delivery = createCustomerOwnerDelivery(admin, {
+      ...base,
+      permitted: () => Promise.resolve(true),
+      execute: (job) => {
+        expect(job.proof).toBe(plan.proof);
+        sent++;
+        return Promise.reject(Error('lost receipt'));
+      },
+      lookup: () => Promise.resolve(settled ? 'APPLIED' : 'UNKNOWN'),
+    });
+    expect(await Promise.all([delivery(requestId), delivery(requestId)])).toEqual([
+      'UNKNOWN',
+      'UNKNOWN',
+    ]);
+    expect(sent).toBe(1);
+    expect(await run(offers)).toMatchObject({ data: { history: [{ state: 'CLAIMED' }] } });
+    settled = true;
+    expect(await delivery(requestId)).toBe('APPLIED');
+    expect(await delivery(requestId)).toBe('APPLIED');
+    expect(sent).toBe(1);
+    expect(await run(offers)).toMatchObject({ data: { history: [{ state: 'APPLIED' }] } });
+    const analytics = { action: 'analytics', period: 30 };
+    expect(await run(analytics)).toMatchObject({
+      ok: true,
+      data: { current: { players: 0, bookings: 0 }, segments: [] },
+    });
+    expect(
+      (await run({ ...analytics, action: 'networkAnalytics', sites: [site, station] })).ok,
+    ).toBe(false);
+    expect((await run({ ...analytics, client: payer })).ok).toBe(false);
+    const rule = { mode: 'all', conditions: [{ type: 'VISIT', days: 30, min: 1, exclude: true }] };
+    expect(await run({ action: 'segmentPreview', rule })).toMatchObject({
+      data: { count: 0, unknown: 1 },
+    });
+    const save = {
+      action: 'segmentSave',
+      segment: randomUUID(),
+      version: 0,
+      commandKey: randomUUID(),
+      name: 'Тест',
+      rule,
+      archive: false,
+    };
+    let checked = 0;
+    expect((await run(save, a, () => Promise.resolve(++checked < 2))).ok).toBe(false);
+    expect(await run(analytics)).toMatchObject({ data: { segments: [] } });
+    const pair = await Promise.all([run(save), run(save)]);
+    expect(pair[0]).toMatchObject({ ok: true, data: { version: 1 } });
+    expect(pair[0]).toEqual(pair[1]);
+    expect(await run({ ...save, name: 'Другое' })).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    expect(await run({ ...save, commandKey: randomUUID() })).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    expect(await recalculateCustomerSegments(admin, tenant, site, 'TIME')).toBe(0);
+    await admin.query(
+      "insert into integration.customer_coverage values($1,$2,'VISIT',current_date-45,current_date+1)",
+      [tenant, site],
+    );
+    expect(await recalculateCustomerSegments(admin, tenant, site, 'FACT')).toBe(1);
+    expect(await run({ ...analytics, client: player })).toMatchObject({
+      data: { history: [{ decision: 'IN', cause: 'FACT' }, { decision: 'UNKNOWN' }] },
+    });
+    expect(
+      await run({ ...save, commandKey: randomUUID(), version: 1, archive: true }),
+    ).toMatchObject({ ok: true });
+    expect(await run({ ...analytics, client: player })).toMatchObject({
+      data: {
+        segments: [],
+        history: [
+          { decision: 'OUT', cause: 'ARCHIVE' },
+          { decision: 'IN' },
+          { decision: 'UNKNOWN' },
+        ],
+      },
+    });
+    expect(await run({ ...analytics, period: 'ALL' })).toMatchObject({
+      data: { versions: [{ cause: 'TIME' }] },
+    });
+    let recheck = 0;
+    expect(
+      (
+        await run({ ...analytics, client: player }, a, async () => {
+          if (++recheck === 2)
+            await admin.query(
+              'update integration.customer_links set version=version+1 where tenant_id=$1 and station_id=$2',
+              [tenant, site],
+            );
+          return true;
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await run({ ...analytics, client: player })).toMatchObject({ data: { history: [] } });
+    expect((await run({ ...save, name: 'Группа 123-456' })).ok).toBe(false);
     const note = {
       ...card,
       action: 'noteAdd',

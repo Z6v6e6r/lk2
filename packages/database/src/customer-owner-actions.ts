@@ -234,7 +234,20 @@ export async function customerOwner(
         request: p.request,
       });
     }
-    return { ok: true as const, data: { items } };
+    const history = (
+      await db.query<{ request: string; state: string; created: Date }>(
+        `select r.request_id request,r.created_at created,
+ coalesce((select state from integration.customer_owner_receipts d where d.tenant_id=r.tenant_id and d.request_id=r.request_id order by step desc limit 1),'QUEUED') state
+ from integration.customer_owner_requests r join integration.customer_owner_actions a using(tenant_id,plan_id)
+ join integration.customer_team_members m using(tenant_id,station_id,staff,team_id)
+ join integration.customer_links l using(tenant_id,station_id,source_id,user_id)
+ join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id
+ where a.tenant_id=$1 and a.station_id=$2 and a.staff=$3 and a.source_id=$4 and a.user_id=$5 and a.kind=$6
+ and m.active and l.state='LINKED' and u.status='ACTIVE' order by r.created_at desc limit 10`,
+        args.slice(0, 6),
+      )
+    ).rows;
+    return { ok: true as const, data: { items, history } };
   }
   const p = rows[0];
   if (!p || effects.parse(p.effects).type !== c.kind || !(await eligible(p))) return denied;
@@ -245,12 +258,17 @@ export async function customerOwner(
       : conflict;
   }
   if (p.expires.getTime() <= Date.now()) return denied;
+  await db.query('select pg_advisory_xact_lock(hashtextextended($1,10))', [
+    tenant + station + p.target,
+  ]);
   await db.query('savepoint owner_request');
   const result = await db.query<{ request_id: string }>(
     `insert into integration.customer_owner_requests(tenant_id,plan_id,command_key,reason)
  select $1,$2,$3,$4 where not exists(select 1 from integration.customer_owner_requests r
  join integration.customer_owner_actions a using(tenant_id,plan_id)
- where a.tenant_id=$1 and a.station_id=$5 and a.target_id=$6 and a.revision=$7 and a.user_id=$8 and (a.kind<>'CONTACT' or a.effects->>'channel'=$9))
+ where a.tenant_id=$1 and a.station_id=$5 and a.target_id=$6 and a.revision=$7 and not exists(
+ select 1 from integration.customer_owner_receipts d where d.tenant_id=r.tenant_id and d.request_id=r.request_id and d.state='REJECTED')
+ and (a.kind<>'CONTACT' or a.effects->>'channel'=$8))
  on conflict do nothing returning request_id`,
     [
       tenant,
@@ -260,7 +278,6 @@ export async function customerOwner(
       station,
       p.target,
       p.version,
-      c.id,
       c.kind === 'CONTACT' ? (p.effects as { channel: string }).channel : null,
     ],
   );
@@ -281,4 +298,123 @@ export async function customerOwner(
     return denied;
   }
   return { ok: true as const, data: { request } };
+}
+
+// Trusted owner port, never a browser command. Only an authoritative refusal can release
+// the target revision. After any uncertain send the only allowed operation is lookup.
+type Delivery = Target & {
+  request: string;
+  plan: string;
+  team: string;
+  proof: string | null;
+  effects: Offer['effects'];
+  reason: string;
+  expires: Date;
+};
+type Outcome = 'APPLIED' | 'REJECTED' | 'UNKNOWN';
+export function createCustomerOwnerDelivery(
+  pool: Pool,
+  owner: {
+    tenant: string;
+    station: string;
+    kind: Offer['kind'];
+    permitted: (job: Readonly<Delivery>) => Promise<boolean>;
+    execute: (job: Readonly<Delivery>, signal: AbortSignal) => Promise<Outcome>;
+    lookup: (request: string, signal: AbortSignal) => Promise<Outcome>;
+  },
+) {
+  const { tenant, station, kind } = owner;
+  return async (request: string): Promise<Outcome> => {
+    const key = [tenant, station, kind, id.parse(request)];
+    const prepare = await withTenantTransaction(pool, tenant, async (db) => {
+      const row = (
+        await db.query<Delivery & { state: string | null }>(
+          `select a.tenant_id tenant,a.station_id station,a.kind,a.staff,a.team_id team,
+ a.source_id source,a.user_id id,a.target_id target,a.revision version,a.proof_id proof,a.effects,a.plan_id plan,
+ a.expires_at expires,r.request_id request,r.reason,
+ (select state from integration.customer_owner_receipts d where d.tenant_id=r.tenant_id and d.request_id=r.request_id order by step desc limit 1) state
+ from integration.customer_owner_requests r join integration.customer_owner_actions a using(tenant_id,plan_id)
+ where a.tenant_id=$1 and a.station_id=$2 and a.kind=$3 and r.request_id=$4`,
+          key,
+        )
+      ).rows[0];
+      if (!row) throw new Error('CUSTOMER_REQUEST_INVALID');
+      if (row.state) return { state: row.state, expires: row.expires };
+      const job = Object.freeze({ ...row, effects: Object.freeze(effects.parse(row.effects)) });
+      if (job.effects.type !== kind) throw new Error('CUSTOMER_REQUEST_INVALID');
+      const acquired = await db.query(
+        `insert into integration.customer_owner_receipts(tenant_id,request_id,step,state)
+ values ($1,$2,1,'CLAIMED') on conflict do nothing`,
+        [tenant, request],
+      );
+      if (!acquired.rowCount) return { state: 'BUSY' };
+      return { job };
+    });
+    if (prepare.state === 'APPLIED' || prepare.state === 'REJECTED') return prepare.state;
+    if (prepare.state === 'BUSY') return 'UNKNOWN';
+    const job = prepare.job;
+    let result: Outcome;
+    try {
+      const authorized =
+        job &&
+        (await owner.permitted(job)) === true &&
+        (await withTenantTransaction(
+          pool,
+          tenant,
+          async (db) => (await active(db, job)) === job.team,
+        )) &&
+        job.expires.getTime() > Date.now();
+      const stop = AbortSignal.timeout(5000);
+      const call = job
+        ? authorized
+          ? owner.execute(job, stop)
+          : Promise.resolve('REJECTED' as const)
+        : owner.lookup(request, stop);
+      result = await Promise.race([
+        call,
+        new Promise<'UNKNOWN'>((resolve) =>
+          stop.addEventListener('abort', () => resolve('UNKNOWN'), { once: true }),
+        ),
+      ]);
+    } catch {
+      return 'UNKNOWN';
+    }
+    // A competing reader cannot release a revision while the first caller could
+    // still execute. A terminal refusal must also act as a fence at the owner.
+    if (
+      !job &&
+      result === 'REJECTED' &&
+      (!prepare.expires || prepare.expires.getTime() > Date.now())
+    )
+      return 'UNKNOWN';
+    if (result !== 'APPLIED' && result !== 'REJECTED') return 'UNKNOWN';
+    return withTenantTransaction(pool, tenant, async (db) => {
+      const changed = await db.query(
+        `insert into integration.customer_owner_receipts(tenant_id,request_id,step,state)
+ values ($1,$2,2,$3) on conflict do nothing`,
+        [tenant, request, result],
+      );
+      if (!changed.rowCount) {
+        const existing = (
+          await db.query<{ state: string }>(
+            'select state from integration.customer_owner_receipts where tenant_id=$1 and request_id=$2 and step=2',
+            [tenant, request],
+          )
+        ).rows[0];
+        if (existing?.state !== result) throw new Error('CUSTOMER_RECEIPT_CONFLICT');
+      } else {
+        await db.query(
+          `insert into audit.audit_log(tenant_id,action,resource_type,resource_id,result,correlation_id,new_value)
+ values ($1,'customer.owner.resolved','customer_request',$2::uuid,'success',$2::uuid::text,$3)`,
+          [tenant, request, { station, kind, state: result }],
+        );
+        await db.query(
+          `insert into audit.outbox_events(tenant_id,event_type,aggregate_id,correlation_id,payload)
+ values ($1,'customer.owner.resolved.v1',$2::uuid,$2::uuid::text,$3)`,
+          [tenant, request, { station, kind, state: result }],
+        );
+      }
+      return result;
+    });
+  };
 }

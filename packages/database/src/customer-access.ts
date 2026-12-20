@@ -1,3 +1,4 @@
+import { analyticsCommands, customerAnalytics } from './customer-analytics.js';
 import { customerLundaBookings } from './customer-lunda.js';
 import { customerOwner, ownerCommands } from './customer-owner-actions.js';
 import { customerTeam, teamCommands } from './customer-team.js';
@@ -37,6 +38,7 @@ const schema = z.strictObject({
     searchSchema,
     ...teamCommands,
     ...ownerCommands,
+    ...analyticsCommands,
     z.strictObject({
       action: z.literal('lunda'),
       id,
@@ -84,6 +86,7 @@ type Claims = z.infer<typeof schema>;
 interface CustomerAuthority {
   readonly tenant: string;
   readonly station: string;
+  readonly analyticsSites?: readonly string[];
   readonly publicKey: KeyObject;
   readonly stillCurrent: (signed: string) => Promise<boolean>;
 }
@@ -111,6 +114,9 @@ function decode(authority: CustomerAuthority, signed: string): Claims | undefine
     const claims = result.data;
     if (
       claims.tenant !== authority.tenant ||
+      (claims.command.action === 'networkAnalytics' &&
+        (!authority.analyticsSites?.includes(claims.station) ||
+          JSON.stringify(claims.command.sites) !== JSON.stringify(authority.analyticsSites))) ||
       claims.station !== authority.station ||
       claims.expires - claims.issued !== 15000
     )
@@ -182,6 +188,13 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     const data = await customerDirectory(client, tenant, station, command);
     return data && (await fresh()) ? { ok: true as const, data } : denied;
   }
+  if (
+    command.action === 'analytics' ||
+    command.action === 'networkAnalytics' ||
+    command.action === 'segmentPreview' ||
+    command.action === 'segmentSave'
+  )
+    return customerAnalytics(client, claims, command, fresh);
   if (command.action === 'offers' || command.action === 'requestOwner')
     return customerOwner(client, claims, command, fresh);
   if (command.action === 'lunda') {

@@ -59,6 +59,8 @@ describe('fixed R1 tail inventory and admission', () => {
       '0136_customer_note_erasure.sql',
       '0137_customer_lunda.sql',
       '0138_customer_owner_actions.sql',
+      '0139_customer_segments.sql',
+      '0140_customer_cohort_versions.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(
