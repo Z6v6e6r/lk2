@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  createCustomerProofImporter,
   importCustomerChunk,
   previewCustomerImport,
 } from './customer-core.js';
@@ -99,6 +100,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
   const admin = new Pool(config);
   const role = 'customer_test_' + randomUUID().replaceAll('-', '');
   const password = randomUUID();
+  const importerRole = 'proof_test_' + randomUUID().replaceAll('-', '');
+  let importer: Pool;
   let pool: Pool;
   const receiver = (scope: string = station, check = () => Promise.resolve(true)) =>
     createCustomerReceiver(pool, { tenant, station: scope, publicKey, stillCurrent: check });
@@ -106,12 +109,22 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     await admin.query(
       `create role ${role} login password '${password}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit`,
     );
-    await admin.query(`grant usage on schema identity,integration,audit to ${role};
+    await admin.query(`grant usage on schema identity,integration,audit,profile to ${role};
+ grant select on profile.user_summaries,profile.contacts,integration.customer_link_proofs,
+ integration.customer_events,integration.customer_event_subjects to ${role};
+ grant select,insert on integration.customer_link_receipts to ${role};
  grant select on identity.users to ${role};
  grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
  grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
  grant insert on audit.audit_log,audit.outbox_events,audit.inbox_events to ${role}`);
     pool = new Pool({ ...config, user: role, password });
+    const isolatedPassword = randomUUID();
+    await admin.query(`create role ${importerRole} login password '${isolatedPassword}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit;
+    grant usage on schema integration,audit to ${importerRole};
+    grant select on integration.customer_links,integration.customer_facts to ${importerRole};
+    grant select,insert on integration.customer_link_proofs to ${importerRole};
+    grant insert on audit.audit_log to ${importerRole}`);
+    importer = new Pool({ ...config, user: importerRole, password: isolatedPassword });
     await admin.query(
       `insert into identity.tenants(id,tenant_key,display_name) values ($1,$2,'test'),($3,$4,'other')`,
       [tenant, 'test-' + tenant, other, 'test-' + other],
@@ -130,6 +143,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     }
   });
   afterAll(async () => {
+    await importer?.end();
+    await admin.query(`drop owned by ${importerRole}; drop role ${importerRole}`);
     await pool?.end();
     await admin.query(`drop owned by ${role}`);
     await admin.query(`drop role ${role}`);
@@ -193,8 +208,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       ),
     ).rejects.toMatchObject({ code: '42501' });
     await ingest([
-      { ...guest, account: 'another' },
-      { ...guest, provider: 'VIVA', kind: 'PROFILE' },
+      { ...guest, objectId: randomUUID(), account: 'another' },
+      { ...guest, objectId: randomUUID(), provider: 'VIVA', kind: 'PROFILE' },
     ]);
     expect((await sources(tenant)).length).toBe(3);
     expect(await receive(issue({ action: 'queue' }))).toEqual({
@@ -205,10 +220,63 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(details).toMatchObject({ data: { state: 'REVIEW', version: 4 } });
     expect(JSON.stringify(details)).not.toContain(guest.externalId);
     expect(JSON.stringify(details)).not.toContain(guest.account);
-    const confirm = {
+    const proof = async (
+      scope: string,
+      action: string,
+      revision: number,
+      candidate: string = player,
+    ) => {
+      const key = randomUUID();
+      await admin.query(
+        `insert into integration.customer_link_proofs(tenant_id,id,station_id,source_id,action,version,candidate_id,expires_at)
+      values ($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '10 minutes')`,
+        [tenant, key, scope, id, action, revision, candidate],
+      );
+      return key;
+    };
+    const signing = generateKeyPairSync('ed25519');
+    await expect(
+      importer.query('update integration.customer_links set version=version where false'),
+    ).rejects.toMatchObject({ code: '42501' });
+    const importProof = createCustomerProofImporter(importer, {
+      tenant,
+      station,
+      verifier: signing.publicKey,
+    });
+    const issued = Date.now();
+    const attestation = {
+      purpose: 'customer.link.evidence.v1',
+      tenant,
+      station,
+      source: id,
       action: 'confirm',
       candidate: player,
+      version: 4,
       proof: randomUUID(),
+      issued,
+      expires: issued + 60000,
+    };
+    const attest = (value: unknown) =>
+      sign(null, Buffer.from(JSON.stringify(value)), signing.privateKey).toString('base64url');
+    const signature = attest(attestation);
+    const payload = JSON.stringify(attestation);
+    await expect(
+      importProof(payload, sign(null, Buffer.from(payload), privateKey).toString('base64url')),
+    ).rejects.toThrow('CUSTOMER_EVIDENCE_INVALID');
+    await expect(
+      importProof(JSON.stringify({ ...attestation, candidate: payer }), signature),
+    ).rejects.toThrow('CUSTOMER_EVIDENCE_INVALID');
+    const expired = { ...attestation, issued: issued - 5000, expires: issued - 1 };
+    await expect(importProof(JSON.stringify(expired), attest(expired))).rejects.toThrow(
+      'CUSTOMER_EVIDENCE_INVALID',
+    );
+    expect((await importProof(payload, signature)).replayed).toBe(false);
+    expect((await importProof(payload, signature)).replayed).toBe(true);
+    const confirm = {
+      commandKey: randomUUID(),
+      action: 'confirm',
+      candidate: player,
+      proof: attestation.proof,
       version: 4,
       id,
       reason: 'SOURCE_VERIFIED',
@@ -216,14 +284,63 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     const history = { action: 'history', id: player };
     expect((await receive(issue({ ...confirm, candidate: randomUUID() }))).ok).toBe(false);
     expect((await receive(issue({ ...confirm, reason: '' }))).ok).toBe(false);
+    await expect(
+      withTenantTransaction(pool, tenant, async (db) =>
+        db.query(
+          'update integration.customer_link_proofs set expires_at=now() where tenant_id=$1',
+          [tenant],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    expect((await receive(issue({ ...confirm, proof: randomUUID() }))).ok).toBe(false);
+    expect(
+      (await receive(issue({ ...confirm, proof: await proof(station, 'confirm', 4, payer) }))).ok,
+    ).toBe(false);
+    expect(
+      (await receive(issue({ ...confirm, proof: await proof(second, 'confirm', 4) }))).ok,
+    ).toBe(false);
+    const search = { action: 'search', query: 'shared@example.invalid' };
+    expect(await receive(issue(search))).toMatchObject({ data: { total: 0 } });
+    expect(await receive(issue({ action: 'search', kind: 'GUEST', query: '' }))).toMatchObject({
+      data: { total: 2 },
+    });
+    expect(
+      (
+        await receiver(second)(
+          issue({ action: 'card', id: (await sources(other))[0]!.id }, { station: second }),
+        )
+      ).ok,
+    ).toBe(false);
     let checks = 0;
     expect(
       (await receiver(station, () => Promise.resolve(++checks === 1))(issue(confirm))).ok,
     ).toBe(false);
-    const race = await Promise.all([receive(issue(confirm)), receive(issue(confirm))]);
+    const alt = { ...confirm, commandKey: randomUUID() };
+    const race = await Promise.all([receive(issue(confirm)), receive(issue(alt))]);
+    const accepted = race[0].ok ? confirm : alt;
     expect(race.filter((result) => result.ok)).toHaveLength(1);
     expect(await compare()).toMatchObject({
       data: { state: 'LINKED', version: 5, user_id: player },
+    });
+    expect(await receive(issue(accepted))).toEqual({ ok: true, data: { version: 5 } });
+    expect((await receive(issue(accepted, { staff: 'b'.repeat(64) }))).ok).toBe(false);
+    expect((await receive(issue({ ...accepted, candidate: payer }))).ok).toBe(false);
+    expect((await receive(issue({ ...accepted, version: 5 }))).ok).toBe(false);
+    expect(await receive(issue(search))).toMatchObject({
+      data: { total: 1, items: [{ id, userId: player }] },
+    });
+    expect(await receive(issue({ action: 'events', id: player }))).toMatchObject({
+      ok: true,
+      data: { items: [] },
+    });
+    expect(await receive(issue({ action: 'card', id }))).toMatchObject({
+      data: { id, userId: player, state: 'LINKED' },
+    });
+    expect(await receive(issue({ ...search, query: fact.objectId }))).toMatchObject({
+      data: { total: 1 },
+    });
+    expect(await receive(issue({ ...search, query: different.objectId }))).toMatchObject({
+      data: { total: 0 },
     });
     await ingest([{ ...guest, objectId: randomUUID(), participant: 'BENEFICIARY' }]);
     expect(await receive(issue(history))).toEqual({
@@ -231,9 +348,51 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       data: [{ object_id: fact.objectId, participant: 'PLAYER' }],
     });
     expect((await receive(issue({ ...history, id: payer }))).ok).toBe(false);
+    await admin.query("update identity.users set status='DISABLED' where tenant_id=$1 and id=$2", [
+      tenant,
+      player,
+    ]);
+    expect(await receive(issue(search))).toMatchObject({ data: { total: 0 } });
+    expect((await compare()).ok).toBe(false);
+    for (const read of [history, { action: 'card', id }, { action: 'events', id: player }]) {
+      expect((await receive(issue(read))).ok).toBe(false);
+    }
+    await admin.query("update identity.users set status='ACTIVE' where tenant_id=$1 and id=$2", [
+      tenant,
+      player,
+    ]);
+    await admin.query(
+      "insert into profile.user_summaries(tenant_id,user_id,display_name) values ($1,$2,'private@example.invalid')",
+      [tenant, player],
+    );
+    expect(await receive(issue({ ...search, query: 'private' }))).toMatchObject({
+      data: { total: 0 },
+    });
+    expect(JSON.stringify(await receive(issue({ action: 'card', id })))).not.toContain('private@');
+    await admin.query(
+      "update profile.user_summaries set display_name='АрИна Тест' where tenant_id=$1 and user_id=$2",
+      [tenant, player],
+    );
+    expect(await receive(issue({ ...search, query: 'арина' }))).toMatchObject({
+      data: { total: 1 },
+    });
     const elsewhere = receiver(second);
     expect((await elsewhere(issue(history, { station: second }))).ok).toBe(false);
-    expect((await elsewhere(issue({ ...confirm, version: 2 }, { station: second }))).ok).toBe(true);
+    expect(
+      (
+        await elsewhere(
+          issue(
+            {
+              ...confirm,
+              commandKey: randomUUID(),
+              proof: await proof(second, 'confirm', 2),
+              version: 2,
+            },
+            { station: second },
+          ),
+        )
+      ).ok,
+    ).toBe(true);
     expect(await elsewhere(issue(history, { station: second }))).toEqual({
       ok: true,
       data: [{ object_id: batch[3]!.objectId, participant: 'PLAYER' }],
@@ -241,17 +400,29 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     const revoke = {
       action: 'revoke',
       id,
-      proof: randomUUID(),
+      commandKey: randomUUID(),
+      proof: await proof(station, 'revoke', 6),
       version: 6,
       reason: 'WRONG_PERSON',
     };
     expect((await receive(issue(revoke))).ok).toBe(true);
+    expect(await receive(issue(accepted))).toEqual({ ok: true, data: { version: 5 } });
+    expect(await receive(issue(revoke))).toEqual({ ok: true, data: { version: 7 } });
+    expect(await receive(issue(search))).toMatchObject({ data: { total: 0 } });
+    expect((await receive(issue({ action: 'events', id: player }))).ok).toBe(false);
     await ingest(batch);
     expect((await receive(issue(history))).ok).toBe(false);
     expect(await compare()).toMatchObject({
       data: { state: 'REVOKED', version: 7, user_id: null },
     });
     expect((await elsewhere(issue(history, { station: second }))).ok).toBe(true);
+    expect(
+      (
+        await admin.query('select display_name from profile.user_summaries where tenant_id=$1', [
+          tenant,
+        ])
+      ).rows,
+    ).toEqual([{ display_name: 'АрИна Тест' }]);
     const audit = await admin.query(
       'select action,result,new_value from audit.audit_log where tenant_id=$1',
       [tenant],
@@ -276,7 +447,6 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       'integration.external_identity_map',
       'identity.player_identity_links',
       'integration.external_entity_map',
-      'profile.user_summaries',
     ]) {
       expect(
         (await admin.query(`select 1 from ${table} where tenant_id=$1`, [tenant])).rows,

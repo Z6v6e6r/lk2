@@ -1,3 +1,4 @@
+import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
@@ -1612,8 +1613,17 @@ const app = await buildApp({
   rateLimitRedis: redis,
 });
 
+const reportCustomerUnavailable = () => logger.warn('Customer receiver unavailable');
+const customerBridge = await startCustomerBridge(
+  process.env.CUSTOMER_RECEIVER_FILE,
+  reportCustomerUnavailable,
+).catch(() => {
+  reportCustomerUnavailable();
+  return undefined;
+});
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
+  await customerBridge?.close();
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
   await pool.end();

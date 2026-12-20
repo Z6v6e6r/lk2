@@ -1,11 +1,14 @@
-import { randomUUID, verify, type KeyObject } from 'node:crypto';
+import { createHash, randomUUID, verify, type KeyObject } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTenantTransaction } from './connection.js';
 import { recordCustomerChange } from './customer-import.js';
 
+import { customerDirectory, searchSchema } from './customer-directory.js';
+import { listCustomerEvents } from './customer-events.js';
+
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
-const change = { id, version: z.int().positive(), proof: id };
+const change = { id, version: z.int().positive(), proof: id, commandKey: id };
 const schema = z.strictObject({
   aud: z.literal('lk2.customers.v1'),
   purpose: z.literal('customer-support'),
@@ -17,6 +20,16 @@ const schema = z.strictObject({
   issued: z.int(),
   expires: z.int(),
   command: z.discriminatedUnion('action', [
+    searchSchema,
+    z.strictObject({ action: z.literal('card'), id }),
+    z.strictObject({
+      action: z.literal('events'),
+      id,
+      after: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,512}$/)
+        .optional(),
+    }),
     z.strictObject({ action: z.literal('queue'), after: id.optional() }),
     z.strictObject({ action: z.literal('compare'), id }),
     z.strictObject({ action: z.literal('history'), id }),
@@ -41,7 +54,7 @@ interface CustomerAuthority {
 function decode(authority: CustomerAuthority, signed: string): Claims | undefined {
   if (
     typeof signed !== 'string' ||
-    signed.length > 2048 ||
+    signed.length > 4096 ||
     !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(signed)
   )
     return;
@@ -82,6 +95,7 @@ async function audit(
   claims?: Claims,
   success = false,
   previous?: string | null,
+  replay = false,
 ) {
   const command = claims?.command;
   const mutation = command?.action === 'confirm' || command?.action === 'revoke';
@@ -89,7 +103,7 @@ async function audit(
     ? {
         staff: claims.staff,
         station: claims.station,
-        ...(success && mutation
+        ...(success && mutation && !replay
           ? {
               previous,
               current: command.action === 'confirm' ? command.candidate : null,
@@ -104,8 +118,8 @@ async function audit(
  values ($1,$2,'customer',$3,$4,$5,$6,$7)`,
     [
       tenant,
-      'customer.' + (command?.action ?? 'access'),
-      command && command.action !== 'queue' ? command.id : null,
+      'customer.' + (command?.action ?? 'access') + (replay ? '.replayed' : ''),
+      command && 'id' in command ? command.id : null,
       success ? 'success' : 'denied',
       success && mutation ? command.reason : null,
       claims?.correlation ?? randomUUID(),
@@ -126,6 +140,26 @@ const denied = { ok: false, error: 'CUSTOMER_ACCESS_DENIED' } as const;
 async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<boolean>) {
   const { tenant, station, command } = claims;
   const scope = [tenant, station];
+  if (command.action === 'search' || command.action === 'card') {
+    const data = await customerDirectory(client, tenant, station, command);
+    return data && (await fresh()) ? { ok: true as const, data } : denied;
+  }
+  if (command.action === 'events') {
+    const allowed = await client.query(
+      `select 1 from integration.customer_links l join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id
+      where l.tenant_id=$1 and l.station_id=$2 and l.user_id=$3 and l.state='LINKED' and u.status='ACTIVE' limit 1`,
+      [tenant, station, command.id],
+    );
+    if (!allowed.rowCount) return denied;
+    try {
+      const data = await listCustomerEvents(client, tenant, station, command.id, command.after);
+      return (await fresh()) ? { ok: true as const, data } : denied;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'CUSTOMER_EVENT_CURSOR_INVALID')
+        return denied;
+      throw error;
+    }
+  }
   if (command.action === 'queue') {
     const rows = await client.query<{ source_id: string; version: number }>(
       `select source_id,version from integration.customer_links
@@ -141,6 +175,7 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
       `select distinct f.object_id,f.participant
  from integration.customer_links l join integration.customer_facts f using (tenant_id,station_id,source_id)
  where l.tenant_id=$1 and l.station_id=$2 and l.user_id=$3 and l.state='LINKED'
+ and exists (select 1 from identity.users u where u.tenant_id=l.tenant_id and u.id=l.user_id and u.status='ACTIVE')
  and f.candidate_id=l.user_id
  and not exists (select 1 from integration.customer_facts other
  where (other.tenant_id,other.station_id,other.source_id,other.object_id,other.participant)=
@@ -162,9 +197,17 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
   ).rows[0];
   if (!link || !timely(claims)) return denied;
   if (command.action === 'compare') {
+    if (link.user_id) {
+      const active = await client.query(
+        "select 1 from identity.users where tenant_id=$1 and id=$2 and status='ACTIVE'",
+        [tenant, link.user_id],
+      );
+      if (!active.rowCount) return denied;
+    }
     const candidates = await client.query<{ candidate_id: string; participant: string }>(
       `select distinct candidate_id,participant
- from integration.customer_facts where tenant_id=$1 and station_id=$2 and source_id=$3 and candidate_id is not null
+ from integration.customer_facts f where tenant_id=$1 and station_id=$2 and source_id=$3 and candidate_id is not null
+ and exists (select 1 from identity.users u where u.tenant_id=f.tenant_id and u.id=f.candidate_id and u.status='ACTIVE')
  order by candidate_id,participant limit 101`,
       key,
     );
@@ -174,6 +217,24 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
       ok: true as const,
       data: { state, version, user_id, provider, kind, candidates: candidates.rows },
     };
+  }
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([tenant, station, claims.staff, command]))
+    .digest('hex');
+  // A fresh grant and the same exact command can recover a lost reply. Serialise
+  // command keys even across different source rows to close concurrent key reuse.
+  await client.query('select pg_advisory_xact_lock(hashtextextended($1,1))', [
+    tenant + ':' + command.commandKey,
+  ]);
+  const receipt = (
+    await client.query<{ fingerprint: string; result_version: number }>(
+      'select fingerprint,result_version from integration.customer_link_receipts where tenant_id=$1 and command_key=$2',
+      [tenant, command.commandKey],
+    )
+  ).rows[0];
+  if (receipt) {
+    if (receipt.fingerprint !== fingerprint || !(await fresh())) return denied;
+    return { ok: true as const, data: { version: receipt.result_version }, replay: true as const };
   }
   if (link.version !== command.version) return denied;
   const confirm = command.action === 'confirm';
@@ -193,10 +254,28 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
   const updated = await client.query(
     `update integration.customer_links set state=$4,user_id=$5,proof_id=$6,
  version=version+1,changed_at=clock_timestamp() where tenant_id=$1 and station_id=$2 and source_id=$3
- and version=$7 and clock_timestamp()<to_timestamp($8::double precision/1000)`,
-    [...key, confirm ? 'LINKED' : 'REVOKED', next, command.proof, command.version, claims.expires],
+ and version=$7 and clock_timestamp()<to_timestamp($8::double precision/1000)
+ and exists(select 1 from integration.customer_link_proofs p
+ where p.tenant_id=$1 and p.station_id=$2 and p.source_id=$3 and p.id=$6
+ and p.action=$9 and p.version=$7 and p.candidate_id=$10
+ and p.verified_at<=clock_timestamp() and p.expires_at>clock_timestamp())`,
+    [
+      ...key,
+      confirm ? 'LINKED' : 'REVOKED',
+      next,
+      command.proof,
+      command.version,
+      claims.expires,
+      command.action,
+      confirm ? command.candidate : link.user_id,
+    ],
   );
   if (!updated.rowCount) return denied;
+  await client.query(
+    `insert into integration.customer_link_receipts(tenant_id,command_key,fingerprint,proof_id,result_version)
+    values ($1,$2,$3,$4,$5)`,
+    [tenant, command.commandKey, fingerprint, command.proof, link.version + 1],
+  );
   await recordCustomerChange(
     client,
     tenant,
@@ -233,6 +312,7 @@ export function createCustomerReceiver(pool: Pool, authority: CustomerAuthority)
         await audit(client, authority.tenant, claims);
         return denied;
       }
+      await client.query("set local statement_timeout='10s'");
       const consumed = await client.query(
         `insert into audit.inbox_events(consumer_name,event_id,tenant_id,processed_at)
  values ('customer.staff.v1',$1,$2,now()) on conflict do nothing`,
@@ -246,6 +326,7 @@ export function createCustomerReceiver(pool: Pool, authority: CustomerAuthority)
         claims,
         result.ok,
         'previous' in result ? result.previous : null,
+        'replay' in result,
       );
       if (!result.ok) return denied;
       return { ok: true as const, data: result.data };
