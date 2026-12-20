@@ -421,29 +421,42 @@ export function createCustomerOwnerDelivery(
 
 // Separate owner pool. Keep new requests moving even if some old responses remain unknown.
 // Two independent cursors avoid starving unresolved jobs or retrying external operations.
-export function createCustomerOwnerQueue(pool:Pool,owner:Parameters<typeof createCustomerOwnerDelivery>[1]){
- const {tenant,station,kind}=owner;
- const deliver=createCustomerOwnerDelivery(pool,owner);
- let after:string|null=null;
- async function drain(){
- const batch=await withTenantTransaction(pool,tenant,async db=>{
- const jobs=await db.query<{request:string;claimed:boolean}>(`with jobs as (
+export function createCustomerOwnerQueue(
+  pool: Pool,
+  owner: Parameters<typeof createCustomerOwnerDelivery>[1],
+) {
+  const { tenant, station, kind } = owner;
+  const deliver = createCustomerOwnerDelivery(pool, owner);
+  let after: string | null = null;
+  async function drain() {
+    const batch = await withTenantTransaction(pool, tenant, async (db) => {
+      const jobs = await db.query<{ request: string; claimed: boolean }>(
+        `with jobs as (
  select r.request_id request,r.created_at,exists(select 1 from integration.customer_owner_receipts d
  where d.tenant_id=r.tenant_id and d.request_id=r.request_id and d.step=1) claimed
  from integration.customer_owner_requests r join integration.customer_owner_actions a using(tenant_id,plan_id)
  where r.tenant_id=$1 and a.station_id=$2 and a.kind=$3 and not exists(
  select 1 from integration.customer_owner_receipts d where d.tenant_id=r.tenant_id and d.request_id=r.request_id and d.step=2))
  (select request,claimed from jobs where not claimed order by created_at,request limit 10)
- union all (select request,claimed from jobs where claimed order by (request<=$4::uuid),request limit 10)`,[tenant,station,kind,after]);
- return jobs.rows;
- });
- const counts={APPLIED:0,REJECTED:0,UNKNOWN:0,errors:0};
- for(const row of batch){
- if(row.claimed)after=row.request;
- try{counts[await deliver(row.request)]++;}catch{counts.errors++;}
- }
- return counts;
- }
- let running:ReturnType<typeof drain>|undefined;
- return ()=>running??=drain().finally(()=>{running=undefined;});
+ union all (select request,claimed from jobs where claimed order by (request<=$4::uuid),request limit 10)`,
+        [tenant, station, kind, after],
+      );
+      return jobs.rows;
+    });
+    const counts = { APPLIED: 0, REJECTED: 0, UNKNOWN: 0, errors: 0 };
+    for (const row of batch) {
+      if (row.claimed) after = row.request;
+      try {
+        counts[await deliver(row.request)]++;
+      } catch {
+        counts.errors++;
+      }
+    }
+    return counts;
+  }
+  let running: ReturnType<typeof drain> | undefined;
+  return () =>
+    (running ??= drain().finally(() => {
+      running = undefined;
+    }));
 }
