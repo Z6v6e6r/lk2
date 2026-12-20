@@ -1,0 +1,286 @@
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { Pool, type PoolConfig } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { withTenantTransaction } from './connection.js';
+import { createCustomerReceiver } from './customer-access.js';
+import { importCustomerChunk, previewCustomerImport } from './customer-import.js';
+
+const tenant = randomUUID(),
+  other = randomUUID(),
+  station = randomUUID(),
+  second = randomUUID(),
+  player = randomUUID(),
+  payer = randomUUID();
+const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+const guest = {
+  provider: 'LUNDA',
+  account: 'demo-account',
+  kind: 'GUEST',
+  externalId: 'example-guest',
+  stationId: station,
+  objectId: randomUUID(),
+  participant: 'PLAYER',
+  candidateId: null,
+};
+const fact = { ...guest, candidateId: player };
+const different = { ...guest, objectId: randomUUID(), candidateId: payer, participant: 'PAYER' };
+const batch = [guest, fact, different, { ...fact, stationId: second, objectId: randomUUID() }];
+
+function issue(command: unknown, overrides: Record<string, unknown> = {}) {
+  const issued = Date.now();
+  const data = Buffer.from(
+    JSON.stringify({
+      aud: 'lk2.customers.v1',
+      purpose: 'customer-support',
+      staff: 'a'.repeat(64),
+      tenant,
+      station,
+      nonce: randomUUID(),
+      correlation: randomUUID(),
+      issued,
+      expires: issued + 15000,
+      command,
+      ...overrides,
+    }),
+  ).toString('base64url');
+  return data + '.' + sign(null, Buffer.from(data), privateKey).toString('base64url');
+}
+
+it('previews without a database, rejects personal fields and canonicalizes UUIDs', () => {
+  expect(previewCustomerImport(batch)).toMatchObject({ rows: 4, stationLinks: 2, conflicts: 1 });
+  expect(previewCustomerImport([fact])).toEqual(
+    previewCustomerImport([{ ...fact, candidateId: player.toUpperCase() }]),
+  );
+  expect(() => previewCustomerImport([{ ...guest, phone: 'shared' }])).toThrow(
+    'CUSTOMER_BATCH_INVALID',
+  );
+});
+
+function disposable(): PoolConfig | undefined {
+  const socket = process.env.CUSTOMER_TEST_SOCKET;
+  if (socket) {
+    if (
+      !/^\/tmp\/cl01-[a-z0-9]+-sock$/.test(socket) ||
+      process.env.CUSTOMER_TEST_ACK !== 'disposable-cl01'
+    )
+      throw new Error('ISOLATED_DATABASE_REQUIRED');
+    return { host: socket, port: 55437, user: 'cl01', database: 'postgres' };
+  }
+  if (
+    process.env.GITHUB_ACTIONS === 'true' &&
+    process.env.APP_ENV === 'ci' &&
+    process.env.DATABASE_URL
+  ) {
+    const url = new URL(process.env.DATABASE_URL);
+    if (
+      !['localhost', '127.0.0.1'].includes(url.hostname) ||
+      url.port !== '5432' ||
+      url.pathname !== '/phub' ||
+      url.username !== 'phub' ||
+      url.search
+    )
+      throw new Error('CI_DATABASE_REQUIRED');
+    return {
+      host: url.hostname,
+      port: 5432,
+      database: 'phub',
+      user: 'phub',
+      password: url.password,
+    };
+  }
+  return undefined;
+}
+
+const config = disposable();
+describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () => {
+  const admin = new Pool(config);
+  const role = 'customer_test_' + randomUUID().replaceAll('-', '');
+  const password = randomUUID();
+  let pool: Pool;
+  const receiver = (scope: string = station, check = () => Promise.resolve(true)) =>
+    createCustomerReceiver(pool, { tenant, station: scope, publicKey, stillCurrent: check });
+  beforeAll(async () => {
+    await admin.query(
+      `create role ${role} login password '${password}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit`,
+    );
+    await admin.query(`grant usage on schema identity,integration,audit to ${role};
+ grant select on identity.users to ${role};
+ grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
+ grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
+ grant insert on audit.audit_log,audit.outbox_events,audit.inbox_events to ${role}`);
+    pool = new Pool({ ...config, user: role, password });
+    await admin.query(
+      `insert into identity.tenants(id,tenant_key,display_name) values ($1,$2,'test'),($3,$4,'other')`,
+      [tenant, 'test-' + tenant, other, 'test-' + other],
+    );
+    await admin.query(`insert into identity.users(tenant_id,id) values ($1,$2),($1,$3)`, [
+      tenant,
+      player,
+      payer,
+    ]);
+    for (const user of [player, payer]) {
+      await admin.query(
+        `insert into profile.contacts(tenant_id,user_id,type,normalized_value,source_kind,created_by_actor_id,updated_by_actor_id)
+ values ($1,$2,'EMAIL','shared@example.invalid','LOCAL',$2,$2)`,
+        [tenant, user],
+      );
+    }
+  });
+  afterAll(async () => {
+    await pool?.end();
+    await admin.query(`drop owned by ${role}`);
+    await admin.query(`drop role ${role}`);
+    await admin.end();
+  });
+
+  it('rejects invalid signatures, wrong audience, station, tenant, expired grants, revoked access, replay and attachment access', async () => {
+    const receive = receiver();
+    const queue = { action: 'queue' },
+      valid = issue(queue);
+    const old = Date.now() - 20000;
+    for (const invalid of [
+      'x-user-id',
+      valid + 'x',
+      issue(queue, { tenant: other }),
+      issue(queue, { station: second }),
+      issue(queue, { purpose: 'debug' }),
+      issue(queue, { aud: 'other' }),
+      issue(queue, { issued: old, expires: old + 15000 }),
+      issue({ action: 'attachment', id: player }),
+    ]) {
+      expect((await receive(invalid)).ok).toBe(false);
+    }
+    expect((await receiver(station, () => Promise.resolve(false))(issue(queue))).ok).toBe(false);
+    expect((await receive(valid)).ok).toBe(true);
+    expect((await receive(valid)).ok).toBe(false);
+  });
+  it('resumes guests, isolates tenants and stations, resolves races, revokes and rebuilds without leaking payer or login rights', async () => {
+    const run = randomUUID();
+    const ingest = (rows: unknown, id: string = randomUUID()) =>
+      importCustomerChunk(pool, tenant, id, rows);
+    const sources = (org: string) =>
+      withTenantTransaction(
+        pool,
+        org,
+        async (db) =>
+          (await db.query<{ id: string }>('select id from integration.customer_sources')).rows,
+      );
+    await importCustomerChunk(pool, tenant, run, batch, 1);
+    const id = (await sources(tenant))[0]!.id;
+    const receive = receiver();
+    const compare = () => receive(issue({ action: 'compare', id }));
+    expect(await compare()).toMatchObject({ ok: true, data: { state: 'GUEST', user_id: null } });
+    await expect(ingest([guest], run)).rejects.toThrow('CUSTOMER_BATCH_CHANGED');
+    expect(await ingest(batch, run)).toEqual({ next: 4, complete: true });
+    await Promise.all([ingest(batch, run), ingest(batch), ingest(batch)]);
+    expect(await sources(tenant)).toEqual([{ id }]);
+    expect(await sources(other)).toEqual([]);
+    await importCustomerChunk(pool, other, run, [guest]);
+    expect((await sources(other))[0]!.id).not.toEqual(id);
+    await expect(importCustomerChunk(pool, other, randomUUID(), [fact])).rejects.toMatchObject({
+      code: '23503',
+    });
+    expect((await pool.query('select 1 from integration.customer_links')).rowCount).toBe(0);
+    await expect(
+      withTenantTransaction(pool, tenant, async (db) =>
+        db.query(
+          'insert into integration.customer_imports(tenant_id,batch_id,digest) values($1,$2,$3)',
+          [other, randomUUID(), 'a'.repeat(64)],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await ingest([
+      { ...guest, account: 'another' },
+      { ...guest, provider: 'VIVA', kind: 'PROFILE' },
+    ]);
+    expect((await sources(tenant)).length).toBe(3);
+    expect(await receive(issue({ action: 'queue' }))).toEqual({
+      ok: true,
+      data: [{ source_id: id, version: 4 }],
+    });
+    const details = await compare();
+    expect(details).toMatchObject({ data: { state: 'REVIEW', version: 4 } });
+    expect(JSON.stringify(details)).not.toContain(guest.externalId);
+    expect(JSON.stringify(details)).not.toContain(guest.account);
+    const confirm = {
+      action: 'confirm',
+      candidate: player,
+      proof: randomUUID(),
+      version: 4,
+      id,
+      reason: 'SOURCE_VERIFIED',
+    };
+    const history = { action: 'history', id: player };
+    expect((await receive(issue({ ...confirm, candidate: randomUUID() }))).ok).toBe(false);
+    expect((await receive(issue({ ...confirm, reason: '' }))).ok).toBe(false);
+    let checks = 0;
+    expect(
+      (await receiver(station, () => Promise.resolve(++checks === 1))(issue(confirm))).ok,
+    ).toBe(false);
+    const race = await Promise.all([receive(issue(confirm)), receive(issue(confirm))]);
+    expect(race.filter((result) => result.ok)).toHaveLength(1);
+    expect(await compare()).toMatchObject({
+      data: { state: 'LINKED', version: 5, user_id: player },
+    });
+    await ingest([{ ...guest, objectId: randomUUID(), participant: 'BENEFICIARY' }]);
+    expect(await receive(issue(history))).toEqual({
+      ok: true,
+      data: [{ object_id: fact.objectId, participant: 'PLAYER' }],
+    });
+    expect((await receive(issue({ ...history, id: payer }))).ok).toBe(false);
+    const elsewhere = receiver(second);
+    expect((await elsewhere(issue(history, { station: second }))).ok).toBe(false);
+    expect((await elsewhere(issue({ ...confirm, version: 2 }, { station: second }))).ok).toBe(true);
+    expect(await elsewhere(issue(history, { station: second }))).toEqual({
+      ok: true,
+      data: [{ object_id: batch[3]!.objectId, participant: 'PLAYER' }],
+    });
+    const revoke = {
+      action: 'revoke',
+      id,
+      proof: randomUUID(),
+      version: 6,
+      reason: 'WRONG_PERSON',
+    };
+    expect((await receive(issue(revoke))).ok).toBe(true);
+    await ingest(batch);
+    expect((await receive(issue(history))).ok).toBe(false);
+    expect(await compare()).toMatchObject({
+      data: { state: 'REVOKED', version: 7, user_id: null },
+    });
+    expect((await elsewhere(issue(history, { station: second }))).ok).toBe(true);
+    const audit = await admin.query(
+      'select action,result,new_value from audit.audit_log where tenant_id=$1',
+      [tenant],
+    );
+    expect(audit.rows).toContainEqual(
+      expect.objectContaining({ action: 'customer.access', result: 'denied' }),
+    );
+    expect(audit.rows).toContainEqual(
+      expect.objectContaining({ action: 'customer.revoke', result: 'success' }),
+    );
+    expect(JSON.stringify(audit.rows)).not.toMatch(
+      /example-guest|demo-account|example.invalid|nonce|signature|command|token/,
+    );
+    const events = await admin.query(
+      'select payload from audit.outbox_events where tenant_id=$1 and aggregate_id=$2',
+      [tenant, id],
+    );
+    expect(events.rows).toContainEqual({
+      payload: { previous: player, current: null, station, version: 7 },
+    });
+    for (const table of [
+      'integration.external_identity_map',
+      'identity.player_identity_links',
+      'integration.external_entity_map',
+      'profile.user_summaries',
+    ]) {
+      expect(
+        (await admin.query(`select 1 from ${table} where tenant_id=$1`, [tenant])).rows,
+      ).toEqual([]);
+    }
+    expect(
+      (await admin.query('select 1 from identity.users where tenant_id=$1', [tenant])).rowCount,
+    ).toBe(2);
+  });
+});

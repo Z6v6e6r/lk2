@@ -280,6 +280,7 @@ describe('closed migration custody validators', () => {
       '0126_lk1_reservation_checkout.sql',
       '0127_player_identity_links.sql',
       '0128_profile_onboarding.sql',
+      '0129_customer_identity.sql',
     ]); // gitleaks:allow - public migration filenames, not credentials
     expect(() => validateApiWorkerLedger(currentPackage, currentPackage)).toThrow(
       'API_WORKER_LEDGER',
