@@ -1,5 +1,8 @@
 export { createCustomerPurchaseObserver } from './customer-purchase.js';
 export { reconcileCustomerObject } from './customer-reconcile.js';
+export { createCustomerJourneyImporter } from './customer-journey-import.js';
+export { createCustomerJourneyWriter } from './customer-journey-writer.js';
+export { hashCustomerJourneyFact } from './customer-journey-facts.js';
 export { createCustomerReceiver } from './customer-access.js';
 export { previewCustomerImport, importCustomerChunk } from './customer-import.js';
 export { createCustomerCardWriter, hashCustomerCardFact } from './customer-card.js';

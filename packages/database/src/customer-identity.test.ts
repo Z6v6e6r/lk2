@@ -1,9 +1,13 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { Pool, type PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  createCustomerJourneyWriter,
+  createCustomerJourneyImporter,
+  hashCustomerJourneyFact,
   createCustomerCardWriter,
   hashCustomerCardFact,
   createCustomerProofImporter,
@@ -116,8 +120,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     await admin.query(`grant usage on schema identity,integration,audit,profile to ${role};
  grant select on profile.user_summaries,profile.contacts,integration.customer_link_proofs,
  integration.customer_displays,integration.customer_incident_links,integration.customer_diagnostic_gaps,
- integration.customer_card_current,integration.customer_events,integration.customer_event_subjects to ${role};
- grant select,insert on integration.customer_card_facts,integration.customer_link_receipts to ${role};
+ integration.customer_card_current,integration.customer_journey_visible,integration.customer_events,integration.customer_event_subjects to ${role};
+ grant select,insert on integration.customer_journey,integration.customer_card_facts,integration.customer_link_receipts to ${role};
  grant select on identity.users to ${role};
  grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
  grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
@@ -603,5 +607,255 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await read({ action: 'search', query: 'ORD-401' })).toMatchObject({
       data: { total: 0 },
     });
+  });
+
+  it('retains the original limit evidence, reconciles each seller once and rechecks every lookup', async () => {
+    const site = randomUUID(),
+      sourceId = randomUUID(),
+      userId = player;
+    const data = journeyFixture({ tenant, station: site, sourceId, userId });
+    const {
+      first,
+      second,
+      q17,
+      cancel,
+      q18,
+      sport,
+      order,
+      paid,
+      refund,
+      lunda,
+      other: external,
+    } = data;
+    await admin.query(
+      "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values ($1,$2,'VIVA','test','PROFILE',$3)",
+      [tenant, sourceId, sourceId],
+    );
+    await admin.query(
+      "insert into integration.customer_links(tenant_id,station_id,source_id,user_id,state,proof_id) values($1,$2,$3,$4,'LINKED',gen_random_uuid())",
+      [tenant, site, sourceId, userId],
+    );
+    const bind = (objectId: string, role: string) =>
+      admin.query(
+        'insert into integration.customer_facts(tenant_id,station_id,source_id,object_id,participant,candidate_id) values($1,$2,$3,$4,$5,$6)',
+        [tenant, site, sourceId, objectId, role, userId],
+      );
+    for (const x of [first, second, q17, sport, order, lunda]) await bind(x.id, x.participant);
+    const write = (fact: unknown, origin: 'CUP' | 'LUNDA' | 'VIVA' = 'CUP') =>
+      createCustomerJourneyWriter(pool, {
+        tenant,
+        station: site,
+        origin,
+        authorize: (d) => Promise.resolve(d === hashCustomerJourneyFact(fact)),
+      })(fact);
+    const read = (action: string, after?: string) =>
+      receiver(site)(issue({ action, id: userId, after }, { station: site }));
+    await expect(write({ ...first, id: randomUUID() })).rejects.toThrow('UNBOUND');
+    await expect(write({ ...first, station: station })).rejects.toThrow('DENIED');
+    await expect(write(q17, 'VIVA')).rejects.toThrow('UNBOUND');
+    await write(first);
+    await write(second);
+    const importer = createCustomerJourneyImporter(pool, {
+      tenant,
+      station: site,
+      origin: 'VIVA',
+      kinds: ['RIGHT'],
+      verifier: publicKey,
+      stillCurrent: () => Promise.resolve(true),
+    });
+    const envelope = {
+      purpose: 'customer.journey.v1',
+      issued: Date.now(),
+      expires: Date.now() + 60000,
+      fact: q17,
+    };
+    const payload = JSON.stringify(envelope);
+    const signature = (text: string) =>
+      sign(null, Buffer.from(text), privateKey).toString('base64url');
+    expect(await importer(payload, signature(payload))).toEqual({ replayed: false });
+    await expect(importer(payload + ' ', signature(payload))).rejects.toThrow('EVIDENCE_INVALID');
+    for (const override of [
+      { purpose: 'other' },
+      { expires: 1 },
+      { fact: sport },
+      { fact: { ...q17, station: second.id } },
+    ]) {
+      const raw = JSON.stringify({ ...envelope, ...override });
+      await expect(importer(raw, signature(raw))).rejects.toThrow('EVIDENCE_INVALID');
+    }
+    const search = (query: string) =>
+      receiver(site)(issue({ action: 'search', query }, { station: site }));
+    expect(await search('Q-17')).toMatchObject({ data: { total: 1 } });
+    expect(await search('B-405')).toMatchObject({ data: { total: 1 } });
+    const original = await read('rights');
+    expect(original).toMatchObject({
+      ok: true,
+      data: {
+        items: [
+          {
+            data: {
+              free: 4,
+              used: 2,
+              bookings: [{ ref: 'B-401' }, { ref: 'B-405' }],
+              quote: { priceMinor: 380000 },
+            },
+          },
+        ],
+      },
+    });
+    await write(cancel);
+    await write(q18, 'VIVA');
+    expect(await write(q17, 'VIVA')).toEqual({ replayed: true });
+    const rights = await read('rights');
+    if (!rights.ok || !original.ok) throw new Error('missing rights');
+    const list = (rights.data as { items: unknown[] }).items;
+    expect(list[0]).toMatchObject({ data: { free: 5, used: 1, quote: { priceMinor: 0 } } });
+    expect(list[1]).toEqual((original.data as { items: unknown[] }).items[0]);
+    await expect(
+      write(
+        {
+          ...q17,
+          revision: 3,
+          occurredAt: q18.occurredAt,
+          checkedAt: q18.checkedAt,
+          operationId: randomUUID(),
+        },
+        'VIVA',
+      ),
+    ).rejects.toThrow('UNBOUND');
+    await expect(write({ ...q18, revision: 3 }, 'VIVA')).rejects.toThrow('CONFLICT');
+    const rowsOf = (response: Awaited<ReturnType<typeof read>>) => {
+      if (!response.ok) throw new Error('section unavailable');
+      return (
+        response.data as { items: { ref: string; data: Record<string, unknown> }[] }
+      ).items.map((x) => x.data);
+    };
+    expect(rowsOf(await read('activities'))[0]).toMatchObject({
+      state: 'CANCELLED',
+      occupied: 7,
+      courtState: 'HELD',
+      attendance: 'UNKNOWN',
+    });
+    await write(sport);
+    expect(await read('sport')).toMatchObject({
+      data: {
+        items: [
+          {
+            occurredAt: sport.occurredAt,
+            data: { after: 'C+', deliveredAt: sport.data.deliveredAt },
+          },
+        ],
+      },
+    });
+    await expect(write(paid)).rejects.toThrow('UNBOUND');
+    const incoming = createCustomerJourneyImporter(pool, {
+      tenant,
+      station: site,
+      origin: 'CUP',
+      kinds: ['ORDER', 'MONEY'],
+      accountIds: [order.accountId],
+      verifier: publicKey,
+      stillCurrent: () => Promise.resolve(true),
+    });
+    const deliver = (fact: unknown) => {
+      const body = JSON.stringify({ ...envelope, fact });
+      return incoming(body, signature(body));
+    };
+    await expect(deliver({ ...order, accountId: randomUUID() })).rejects.toThrow(
+      'EVIDENCE_INVALID',
+    );
+    await deliver(order);
+    await deliver(refund);
+    expect(await read('finance')).toMatchObject({
+      data: {
+        items: [{ data: { netMinor: null, flags: ['REFUND_UNBOUND'] } }],
+      },
+    });
+    const results = await Promise.all([write(paid), write(paid)]);
+    expect(results.map((x) => x.replayed).sort()).toEqual([false, true]);
+    await expect(write({ ...paid, data: { ...paid.data, amountMinor: 1200 } })).rejects.toThrow(
+      'CONFLICT',
+    );
+    await expect(write({ ...paid, operationId: randomUUID() })).rejects.toThrow('CONFLICT');
+    await write(lunda, 'LUNDA');
+    await write(external, 'LUNDA');
+    expect(await search('z-590')).toMatchObject({ data: { total: 1 } });
+    const money = await read('finance');
+    expect(rowsOf(money).find((x) => x.seller === 'PADLHUB')).toMatchObject({
+      netMinor: 700000,
+      flags: ['PAID_WITHOUT_SERVICE'],
+      review: 'OPEN',
+    });
+    expect(rowsOf(money).find((x) => x.seller === 'LUNDA')).toMatchObject({
+      netMinor: 320000,
+      flags: [],
+    });
+    // A malformed legacy import must not expand the response with unrecognised data.
+    await admin.query(
+      "update integration.customer_journey set payload=payload||jsonb_build_object('memo','PRIVATE_VALUE') where tenant_id=$1 and operation_id=$2",
+      [tenant, paid.operationId],
+    );
+    expect(JSON.stringify(await read('finance'))).not.toContain('PRIVATE_VALUE');
+    expect(JSON.stringify(money)).not.toContain(order.accountId);
+    await write({
+      ...order,
+      revision: 2,
+      data: { ...order.data, service: 'ISSUED', reconciled: true },
+    });
+    expect(rowsOf(await read('finance')).find((x) => x.seller === 'PADLHUB')).toMatchObject({
+      review: 'RESOLVED',
+      netMinor: 700000,
+    });
+    for (let n = 2; n <= 8; n++) await write({ ...sport, revision: n });
+    const page = await read('sport');
+    if (!page.ok) throw new Error('page');
+    const { items, next } = page.data as { items: { revision: number }[]; next: string };
+    expect(items.map((i) => i.revision)).toEqual([8, 7, 6, 5, 4, 3]);
+    expect(await read('sport', next)).toMatchObject({
+      data: { items: [{ revision: 2 }, { revision: 1 }], next: null },
+    });
+    expect((await read('rights', next)).ok).toBe(false);
+    expect((await receiver()(issue({ action: 'finance', id: userId }))).ok).toBe(false);
+    let calls = 0;
+    const refused = createCustomerJourneyWriter(pool, {
+      tenant,
+      station: site,
+      origin: 'CUP',
+      authorize: () => Promise.resolve(++calls === 1),
+    });
+    await expect(refused({ ...sport, revision: 9 })).rejects.toThrow('DENIED');
+    expect(
+      (
+        await admin.query(
+          'select 1 from integration.customer_journey where tenant_id=$1 and station_id=$2 and revision=9',
+          [tenant, site],
+        )
+      ).rowCount,
+    ).toBe(0);
+    await withTenantTransaction(pool, other, async (client) => {
+      expect(
+        (
+          await client.query('select 1 from integration.customer_journey where tenant_id=$1', [
+            tenant,
+          ])
+        ).rowCount,
+      ).toBe(0);
+    });
+    await admin.query(
+      "insert into integration.customer_facts(tenant_id,station_id,source_id,object_id,participant,candidate_id) values($1,$2,$3,$4,'PLAYER',$5)",
+      [tenant, site, sourceId, second.id, payer],
+    );
+    const hidden = await read('rights');
+    expect(JSON.stringify(hidden)).not.toContain('B-405');
+    expect(await search('B-405')).toMatchObject({ data: { total: 0 } });
+    expect(hidden).toMatchObject({
+      data: { partial: true, items: [{ data: { hidden: 0 } }, { data: { hidden: 1, used: 2 } }] },
+    });
+    await admin.query(
+      "update integration.customer_links set state='REVOKED',user_id=null where tenant_id=$1 and station_id=$2 and source_id=$3",
+      [tenant, site, sourceId],
+    );
+    expect((await read('finance')).ok).toBe(false);
+    await expect(write(paid)).rejects.toThrow('UNBOUND');
   });
 });

@@ -50,6 +50,21 @@ export async function customerDirectory(
 ) {
   const search = command.action === 'search' ? command : undefined;
   const query = search?.query.trim() ?? '';
+  // Old reader roles still support ordinary directory searches during the grants rollout.
+  const journey =
+    /^(?:B|TRN|GAME|L|A|SUB|Q|Z|ORDER|ORD)-[0-9]{1,9}$/i.test(query) &&
+    (
+      await client.query(
+        `select 1 where has_table_privilege('integration.customer_journey_visible','SELECT')
+   and has_table_privilege('integration.customer_journey','SELECT')`,
+      )
+    ).rowCount;
+  const byReference = journey
+    ? `or exists(select 1 from integration.customer_journey_visible j
+   where j.tenant_id=l.tenant_id and j.station_id=l.station_id and j.user_id=l.user_id
+   and j.kind<>'MONEY' and (j.reference=upper($6) or
+    (j.kind='RIGHT' and j.payload->'quote'->>'ref'=upper($6))))`
+    : '';
   const result = await client.query<{ items: CustomerRow[]; total: number }>(
     `with eligible as (
  select l.source_id id,l.user_id "userId",l.state,s.provider,l.version,l.changed_at "updatedAt",
@@ -72,6 +87,7 @@ export async function customerDirectory(
  from integration.customer_card_current c where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='VISIT'))
  and ($6='' or exists(select 1 from integration.customer_card_current c where c.tenant_id=l.tenant_id
  and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($6))
+ ${byReference}
  or l.user_id in (select s.user_id from integration.customer_event_subjects s
  join integration.customer_events e on (e.tenant_id,e.id)=(s.tenant_id,s.event_id)
  ${eligible}

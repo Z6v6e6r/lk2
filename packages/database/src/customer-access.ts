@@ -5,6 +5,7 @@ import { withTenantTransaction } from './connection.js';
 import { recordCustomerChange } from './customer-import.js';
 
 import { customerDirectory, searchSchema } from './customer-directory.js';
+import { customerJourney } from './customer-journey.js';
 import { customerFacts, customerOverview } from './customer-card.js';
 import {
   customerEventFilters,
@@ -14,6 +15,10 @@ import {
 } from './customer-events.js';
 
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
+const pageCursor = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,512}$/)
+  .optional();
 const change = { id, version: z.int().positive(), proof: id, commandKey: id };
 const schema = z.strictObject({
   aud: z.literal('lk2.customers.v1'),
@@ -27,6 +32,10 @@ const schema = z.strictObject({
   expires: z.int(),
   command: z.discriminatedUnion('action', [
     searchSchema,
+    z.strictObject({ action: z.literal('activities'), id, after: pageCursor }),
+    z.strictObject({ action: z.literal('sport'), id, after: pageCursor }),
+    z.strictObject({ action: z.literal('rights'), id, after: pageCursor }),
+    z.strictObject({ action: z.literal('finance'), id, after: pageCursor }),
     z.strictObject({ action: z.literal('diagnostics') }),
     z.strictObject({ action: z.literal('incidents'), id }),
     z.strictObject({ action: z.literal('overview'), id, days: z.literal([7, 30, 90]) }),
@@ -160,6 +169,10 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     return (await fresh()) ? { ok: true as const, data } : denied;
   }
   if (
+    command.action === 'activities' ||
+    command.action === 'sport' ||
+    command.action === 'rights' ||
+    command.action === 'finance' ||
     command.action === 'events' ||
     command.action === 'overview' ||
     command.action === 'facts' ||
@@ -173,27 +186,35 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     if (!allowed.rowCount) return denied;
     try {
       const data =
-        command.action === 'events'
-          ? await listCustomerEvents(
-              client,
-              tenant,
-              station,
-              command.id,
-              command.after,
-              command.filters,
-            )
-          : command.action === 'incidents'
-            ? await listCustomerIncidents(client, tenant, station, command.id)
-            : await (command.action === 'facts' ? customerFacts : customerOverview)(
+        command.action === 'activities' ||
+        command.action === 'sport' ||
+        command.action === 'rights' ||
+        command.action === 'finance'
+          ? await customerJourney(client, tenant, station, command.id, command)
+          : command.action === 'events'
+            ? await listCustomerEvents(
                 client,
                 tenant,
                 station,
                 command.id,
-                command.days,
-              );
+                command.after,
+                command.filters,
+              )
+            : command.action === 'incidents'
+              ? await listCustomerIncidents(client, tenant, station, command.id)
+              : await (command.action === 'facts' ? customerFacts : customerOverview)(
+                  client,
+                  tenant,
+                  station,
+                  command.id,
+                  command.days,
+                );
       return (await fresh()) ? { ok: true as const, data } : denied;
     } catch (error) {
-      if (error instanceof Error && error.message === 'CUSTOMER_EVENT_CURSOR_INVALID')
+      if (
+        error instanceof Error &&
+        ['CUSTOMER_EVENT_CURSOR_INVALID', 'CUSTOMER_JOURNEY_CURSOR_INVALID'].includes(error.message)
+      )
         return denied;
       throw error;
     }
