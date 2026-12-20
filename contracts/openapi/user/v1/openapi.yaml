@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.29.0
+  version: 1.30.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -32,6 +32,70 @@ tags:
   - name: subscriptions
     description: Authenticated subscription checks and actor-bound original monthly purchase custody.
 paths:
+  /{tenantKey}/customer-displays:
+    parameters:
+      - $ref: '../../common/components.yaml#/components/parameters/TenantKey'
+      - $ref: '../../common/components.yaml#/components/parameters/CorrelationId'
+    post:
+      operationId: submitCustomerDisplay
+      tags: [subscriptions]
+      summary: Issue or acknowledge an opaque receipt for a displayed monthly purchase status
+      description: Requires the original active client session and an enabled observer. No purchase, payment or entitlement changes. Receipts expire after 15 minutes. A repeat is bound to the same decision and session.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-App-Platform
+          in: header
+          required: true
+          schema: { type: string, enum: [web, ios, android] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action, operationId]
+                  properties:
+                    action: { type: string, const: issue }
+                    operationId: { type: string, format: uuid }
+                - type: object
+                  additionalProperties: false
+                  required: [action, receiptId, templateCode, locale]
+                  properties:
+                    action: { type: string, const: confirm }
+                    receiptId: { type: string, format: uuid }
+                    templateCode: { type: string, const: PAID }
+                    locale: { type: string, const: ru-RU }
+      responses:
+        '200':
+          description: A display receipt or an acknowledged display fact.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [receiptId, templateCode, locale, expiresAt]
+                    properties:
+                      receiptId: { type: string, format: uuid }
+                      templateCode: { type: string, const: PAID }
+                      locale: { type: string, const: ru-RU }
+                      expiresAt: { type: string, format: date-time }
+                  - type: object
+                    additionalProperties: false
+                    required: [id, replayed]
+                    properties:
+                      id: { type: string, format: uuid }
+                      replayed: { type: boolean }
+        '400': { $ref: '../../common/components.yaml#/components/responses/BadRequest' }
+        '401': { $ref: '../../common/components.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../../common/components.yaml#/components/responses/Forbidden' }
+        '404': { $ref: '../../common/components.yaml#/components/responses/NotFound' }
+        '503': { $ref: '../../common/components.yaml#/components/responses/ServiceUnavailable' }
   /{tenantKey}/subscription-purchase-operations/capability:
     $ref: ./monthly-purchase.yaml#/paths/~1{tenantKey}~1subscription-purchase-operations~1capability
   /{tenantKey}/subscription-purchase-operations/quote:

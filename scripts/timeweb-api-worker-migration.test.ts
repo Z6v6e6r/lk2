@@ -244,7 +244,7 @@ describe('closed migration custody validators', () => {
         filename,
         checksum: hash(readFileSync(`packages/database/migrations/${filename}`)),
       }));
-    expect(currentPackage).toHaveLength(frozenLedger.length + 33);
+    expect(currentPackage).toHaveLength(frozenLedger.length + 35);
     expect(
       currentPackage
         .filter((row) => !frozenLedger.some((approved) => approved.filename === row.filename))
@@ -283,6 +283,8 @@ describe('closed migration custody validators', () => {
       '0129_customer_identity.sql',
       '0130_customer_link_decisions.sql',
       '0131_customer_events.sql',
+      '0132_customer_card_facts.sql',
+      '0133_customer_diagnostics.sql',
     ]); // gitleaks:allow - public migration filenames, not credentials
     expect(() => validateApiWorkerLedger(currentPackage, currentPackage)).toThrow(
       'API_WORKER_LEDGER',

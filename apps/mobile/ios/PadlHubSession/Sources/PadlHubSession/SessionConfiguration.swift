@@ -36,7 +36,7 @@ public struct SessionConfiguration: Sendable {
 }
 
 public enum SessionOperation: String, Sendable {
-  case challenge, verify, refresh, logout, context, read, notification, monthlyPurchase, quarterCreate, gameCancel, stationMessage, stationStream, tournamentChat, tournament, messaging, training, selfLeave, gameJoin, profileSettings
+  case challenge, verify, refresh, logout, context, read, notification, customerDisplay, monthlyPurchase, quarterCreate, gameCancel, stationMessage, stationStream, tournamentChat, tournament, messaging, training, selfLeave, gameJoin, profileSettings
 }
 
 public struct SessionRequest: Sendable {
@@ -160,6 +160,9 @@ public struct SessionRequest: Sendable {
     case .context:
       path = "/user/api/v1/\(configuration.tenant)/context"
       method = "GET"
+    case .customerDisplay:
+      path = "/user/api/v1/\(configuration.tenant)/customer-displays"
+      method = "POST"
     case .notification:
       guard let notification else {throw SessionFailure.request}
       path = try notification.path(configuration: configuration)
@@ -194,7 +197,25 @@ public struct SessionRequest: Sendable {
       else { throw SessionFailure.request }
       normalized[name] = value
     }
-    if operation == .messaging {
+    if operation == .customerDisplay {
+      let uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+      func matches(_ value: String, _ pattern: String) -> Bool {
+        value.range(of: pattern, options: .regularExpression) == value.startIndex..<value.endIndex
+      }
+      // Only the SDK's exact serialization, including the fixed Russian PAID template.
+      guard normalized["content-type"] == "application/json", normalized["x-app-platform"] == "ios",
+        let key = normalized["idempotency-key"], matches(key, uuid),
+        let correlation = normalized["x-correlation-id"], matches(correlation, uuid),
+        let bearer = normalized["authorization"], matches(bearer, "Bearer [A-Za-z0-9._-]{8,8192}"),
+        let body, body.utf8.count <= 1024,
+        matches(body, #"\{"action":"issue","operationId":"\#(uuid)"\}"#) ||
+          matches(body, #"\{"action":"confirm","receiptId":"\#(uuid)","templateCode":"PAID","locale":"ru-RU"\}"#)
+      else { throw SessionFailure.request }
+      request.setValue(bearer, forHTTPHeaderField: "Authorization")
+      request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = Data(body.utf8)
+    } else if operation == .messaging {
       guard let authorization = normalized["authorization"],
         authorization.range(of: "^Bearer \\S+$", options: .regularExpression) != nil
       else { throw SessionFailure.request }
@@ -264,7 +285,7 @@ public struct SessionRequest: Sendable {
     } else if operation == .notification {
       request.httpBody = try notification?.validatedBody(body)
       if request.httpBody != nil {request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
-    } else if body != nil {
+    } else if body != nil && operation != .customerDisplay {
       throw SessionFailure.request
     }
     return request

@@ -3,6 +3,15 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTenantTransaction } from './connection.js';
 
+import { current, eligible, lockTimeline, nextOrdinal } from './customer-events-common.js';
+export { createCustomerDisplay } from './customer-events-display.js';
+export {
+  createCustomerIncidentBinder,
+  listCustomerIncidents,
+  listStationDiagnostics,
+  recordCustomerGap,
+} from './customer-events-diagnostics.js';
+
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
 const timestamp = z.iso
   .datetime({ precision: 3 })
@@ -32,6 +41,7 @@ const eventSchema = z.strictObject({
   appVersion: z.string().regex(/^(UNKNOWN|[0-9]{1,4}(\.[0-9]{1,4}){2})$/),
   eventType: z.enum(['ATTEMPT', 'FAILURE', 'DECISION']),
   code: z.string().max(64),
+  ticketId: id.optional(),
   subjects: z
     .array(
       z.strictObject({
@@ -59,6 +69,15 @@ function parse(input: unknown): Fact {
   const key = (s: Fact['subjects'][number]) => s.customerId + ':' + s.role;
   if (
     !validCode ||
+    (e.ticketId &&
+      ![
+        'TECHNICAL',
+        'OUTCOME_UNKNOWN',
+        'BANK_DECLINED',
+        'INVALID_INPUT',
+        'ACTIVE_SERVICES_LIMIT_REACHED',
+        'SLOT_TAKEN',
+      ].includes(e.code)) ||
     e.occurredAt > e.receivedAt ||
     owners.length !== 1 ||
     owners[0]?.customerId !== e.customerId ||
@@ -85,19 +104,6 @@ interface EventAuthority {
   readonly authorize: (digest: string) => Promise<boolean>;
 }
 
-// Current, unambiguous membership from CL-01, including the participant on this exact object.
-// No inference from account, phone, shared game, or the actor paying on behalf of another player.
-const eligible = `
-  join integration.customer_facts f on (f.tenant_id,f.station_id,f.source_id,f.object_id,f.participant,f.candidate_id)
-    = (s.tenant_id,s.station_id,s.source_id,s.object_id,s.participant,s.user_id)
-  join integration.customer_links l on (l.tenant_id,l.station_id,l.source_id,l.user_id)
-    = (s.tenant_id,s.station_id,s.source_id,s.user_id) and l.state='LINKED'
-  join identity.users u on u.tenant_id=s.tenant_id and u.id=s.user_id and u.status='ACTIVE'
-  where not exists (select 1 from integration.customer_facts other
-    where (other.tenant_id,other.station_id,other.source_id,other.object_id,other.participant)
-      = (s.tenant_id,s.station_id,s.source_id,s.object_id,s.participant)
-      and other.candidate_id<>s.user_id)`;
-
 async function persist(client: PoolClient, e: Fact) {
   const { tenantId, stationId, operationId, actorId, customerId, objectType, objectId, subjects } =
     e;
@@ -115,6 +121,11 @@ async function persist(client: PoolClient, e: Fact) {
       throw new Error('CUSTOMER_EVENT_CONFLICT');
     return { id: e.eventId, replayed: true };
   }
+  const shown = await client.query(
+    'select 1 from integration.customer_displays where tenant_id=$1 and id=$2',
+    [tenantId, e.eventId],
+  );
+  if (shown.rowCount) throw new Error('CUSTOMER_EVENT_CONFLICT');
   const op = await client.query<{ operation_digest: string }>(
     'select operation_digest from integration.customer_events where tenant_id=$1 and operation_id=$2 limit 1',
     [tenantId, operationId],
@@ -127,7 +138,7 @@ async function persist(client: PoolClient, e: Fact) {
       (tenant_id,station_id,operation_id,actor_id,requester_id,object_type,object_id,id,source,source_event_id,
        request_id,object_version,occurred_at,received_at,channel,app_version,event_type,code,digest,operation_digest,schema_version,ordinal)
     select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,1,
-       (select coalesce(max(ordinal),0)+1 from integration.customer_events where tenant_id=$1 and station_id=$2)
+       ${nextOrdinal}
     where exists (select 1 from identity.users where tenant_id=$1 and id=$4 and status='ACTIVE')
     on conflict do nothing`,
     [
@@ -167,6 +178,15 @@ async function persist(client: PoolClient, e: Fact) {
     ],
   );
   if (linked.rowCount !== subjects.length) throw new Error('CUSTOMER_EVENT_UNBOUND');
+  if (e.ticketId) {
+    const ticket = await client.query(
+      `insert into integration.customer_incident_links (tenant_id,station_id,event_id,object_id,ticket_id)
+       select $1,$2,$3,$4,t.id from support.tickets t
+       where t.tenant_id=$1 and t.id=$5 and t.owner_user_id=$6 and not t.internal_only`,
+      [tenantId, stationId, e.eventId, objectId, e.ticketId, customerId],
+    );
+    if (!ticket.rowCount) throw new Error('CUSTOMER_EVENT_UNBOUND');
+  }
   await client.query(
     `insert into audit.audit_log(tenant_id,action,resource_type,resource_id,result,correlation_id,new_value)
      values ($1,'customer.event.recorded','customer_event',$2,'success',$3,$4)`,
@@ -181,19 +201,7 @@ export function createCustomerEventWriter(pool: Pool, authority: EventAuthority)
   return async (input: unknown) => {
     const event = parse(input);
     const digest = hash(event);
-    const allowed = async () => {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const deadline = new Promise<boolean>((resolve) => {
-          timeout = setTimeout(() => resolve(false), 1500);
-        });
-        return (await Promise.race([authorize(digest), deadline])) === true;
-      } catch {
-        return false;
-      } finally {
-        if (timeout) clearTimeout(timeout);
-      }
-    };
+    const allowed = () => current(() => authorize(digest));
     if (
       event.tenantId !== tenant ||
       event.stationId !== station ||
@@ -202,12 +210,7 @@ export function createCustomerEventWriter(pool: Pool, authority: EventAuthority)
     )
       throw new Error('CUSTOMER_EVENT_DENIED');
     return withTenantTransaction(pool, tenant, async (client) => {
-      // Serialize one tenant's writers through commit, including dedupe and the pagination watermark.
-      await client.query("set local lock_timeout='2s'");
-      await client.query(
-        "select pg_advisory_xact_lock(hashtextextended('customer-event:' || $1::uuid::text,0))",
-        [tenant],
-      );
+      await lockTimeline(client, tenant);
       if (!(await allowed())) throw new Error('CUSTOMER_EVENT_DENIED');
       return persist(client, event);
     });
@@ -225,6 +228,16 @@ export interface CustomerEventItem {
   objectType: string;
   objectVersion: number;
   participant: string;
+  requestId: string | null;
+  receivedAt: string | null;
+  appVersion: string | null;
+  source: string | null;
+  decisionId: string | null;
+  locale: string | null;
+  shown: boolean | null;
+  retry: boolean;
+  late: boolean;
+  correction: boolean;
 }
 export interface CustomerEventPage {
   items: CustomerEventItem[];
@@ -251,6 +264,39 @@ function decode(value: string, scope: string) {
   throw new Error('CUSTOMER_EVENT_CURSOR_INVALID');
 }
 
+const filterTime = z.iso
+  .datetime()
+  .refine(
+    (value) =>
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value) &&
+      Number.isFinite(Date.parse(value)),
+  );
+export const customerEventFilters = z
+  .strictObject({
+    from: filterTime.optional(),
+    to: filterTime.optional(),
+    channel: eventSchema.shape.channel.optional(),
+    objectType: eventSchema.shape.objectType.optional(),
+    code: z
+      .enum([
+        'STARTED',
+        'TECHNICAL',
+        'OUTCOME_UNKNOWN',
+        'ACTIVE_SERVICES_LIMIT_REACHED',
+        'DISCOUNT_APPLIED',
+        'BOOKED',
+        'CANCELLED',
+        'SLOT_TAKEN',
+        'INVALID_INPUT',
+        'PAID',
+        'BANK_DECLINED',
+      ])
+      .optional(),
+    operationId: id.optional(),
+    eventId: id.optional(),
+  })
+  .refine((value) => !value.from || !value.to || Date.parse(value.from) < Date.parse(value.to));
+
 // Called by the checked staff receiver in its tenant transaction. The cursor is not a permission.
 export async function listCustomerEvents(
   client: PoolClient,
@@ -258,8 +304,12 @@ export async function listCustomerEvents(
   station: string,
   userId: string,
   after?: string,
+  filters?: unknown,
 ): Promise<CustomerEventPage> {
-  const scope = hash([tenant, station, userId]);
+  const validated = customerEventFilters.safeParse(filters === undefined ? {} : filters);
+  if (!validated.success) throw new Error('CUSTOMER_EVENT_FILTER_INVALID');
+  const filter = validated.data;
+  const scope = hash([tenant, station, userId, filter]);
   const page = after === undefined ? undefined : decode(after, scope);
   const result = await client.query<CustomerEventItem & { ceiling: string }>(
     `with visible as (
@@ -272,21 +322,69 @@ export async function listCustomerEvents(
         or (ev.event_type='DECISION' and ((s.participant='PLAYER' and ev.object_type='BOOKING')
          or (s.participant='PAYER' and ev.object_type='PAYMENT'))))
       group by s.event_id
+
+    ), facts as (
+      select e.id,e.operation_id,e.occurred_at,e.received_at,e.ordinal,e.request_id,e.event_type,e.code,
+      e.object_id,e.object_type,e.object_version,e.channel,e.app_version,e.source,v.participant,
+      d.id as shown_id,d.ordinal as shown_ordinal,d.shown_at,d.locale
+      from visible v join integration.customer_events e on e.id=v.event_id and e.tenant_id=$1 and e.station_id=$2
+      left join integration.customer_displays d on d.tenant_id=e.tenant_id and d.decision_id=e.id
+        and v.participant='LOGIN_ACTOR'
+    ), stream as (
+      select f.*,f.id as step_id,f.ordinal as seq,f.occurred_at as at,f.received_at as received,f.event_type as kind from facts f
+      union all
+      select f.*,f.shown_id,f.shown_ordinal,f.shown_at,f.shown_at,'SHOWN' from facts f where f.shown_id is not null
     ), upper_bound as (
-      select e.id,e.ordinal from integration.customer_events e join visible v on v.event_id=e.id
-      where e.tenant_id=$1 and e.station_id=$2 and ($4::uuid is null or e.id=$4)
-      order by e.ordinal desc limit 1
+      select step_id,seq from stream where $4::uuid is null or step_id=$4 order by seq desc limit 1
+    ), steps as (
+      select t.*,b.step_id as ceiling,b.seq as cutoff,
+      min(case when t.kind='DECISION' then t.object_version end) over op as first_version,
+      first_value(t.request_id) over(partition by t.operation_id
+        order by (t.kind='ATTEMPT') desc,t.at,t.step_id) as first_request,
+      bool_or(t.kind='ATTEMPT') over(partition by t.operation_id,t.request_id) as has_attempt,
+      min(t.received) over(partition by t.operation_id order by t.at desc,t.step_id desc
+        rows between unbounded preceding and 1 preceding) as prior_received
+      from stream t cross join upper_bound b where t.seq<=b.seq
+      window op as (partition by t.operation_id)
     )
-    select e.id, case when v.participant='LOGIN_ACTOR' then e.operation_id end as "operationId",
-      to_char(e.occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "occurredAt",
-      e.code,case when v.participant='LOGIN_ACTOR' then e.channel else 'HIDDEN' end as channel,
-      e.event_type as "eventType",e.object_id as "objectId",e.object_type as "objectType",
-      e.object_version as "objectVersion",v.participant,b.id as ceiling
-    from visible v join integration.customer_events e on v.event_id=e.id cross join upper_bound b
-    where e.tenant_id=$1 and e.station_id=$2 and e.ordinal<=b.ordinal
-    and ($5::timestamptz is null or (e.occurred_at,e.id)<($5,$6::uuid))
-    order by e.occurred_at desc,e.id desc limit 51`,
-    [tenant, station, userId, page?.ceiling ?? null, page?.at ?? null, page?.id ?? null],
+    select step_id as id, case when participant='LOGIN_ACTOR' then operation_id end as "operationId",
+      to_char(at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "occurredAt",
+      code,case when participant='LOGIN_ACTOR' then channel else 'HIDDEN' end as channel,
+      kind as "eventType",object_id as "objectId",object_type as "objectType",
+      object_version as "objectVersion",participant,ceiling,
+      case when participant='LOGIN_ACTOR' then request_id end as "requestId",
+      case when participant='LOGIN_ACTOR' then to_char(received at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "receivedAt",
+      case when participant='LOGIN_ACTOR' then app_version end as "appVersion",
+      case when participant='LOGIN_ACTOR' then case when kind='SHOWN' then 'DISPLAY' else source end end as source,
+      case when kind='SHOWN' then id end as "decisionId",
+      case when kind='SHOWN' then locale end as locale,
+      case when participant='LOGIN_ACTOR' and kind in ('DECISION','SHOWN') then coalesce(shown_ordinal<=cutoff,false) end as shown,
+      participant='LOGIN_ACTOR' and has_attempt and request_id<>first_request as retry,
+      participant='LOGIN_ACTOR' and coalesce(received>prior_received,false) as late,
+      participant='LOGIN_ACTOR' and kind='DECISION' and object_version>first_version as correction
+    from steps
+    where ($5::timestamptz is null or (at,step_id)<($5,$6::uuid))
+    and ($7::timestamptz is null or at>=$7) and ($8::timestamptz is null or at<$8)
+    and ($9::text is null or (participant='LOGIN_ACTOR' and channel=$9))
+    and ($10::text is null or object_type=$10) and ($11::text is null or code=$11)
+    and ($12::uuid is null or (participant='LOGIN_ACTOR' and operation_id=$12))
+    and ($13::uuid is null or step_id=$13)
+    order by at desc,step_id desc limit 51`,
+    [
+      tenant,
+      station,
+      userId,
+      page?.ceiling ?? null,
+      page?.at ?? null,
+      page?.id ?? null,
+      filter.from ?? null,
+      filter.to ?? null,
+      filter.channel ?? null,
+      filter.objectType ?? null,
+      filter.code ?? null,
+      filter.operationId ?? null,
+      filter.eventId ?? null,
+    ],
   );
   // We issue a cursor only when another row was visible. A disappeared watermark
   // or revoked remainder is a stale page, not an ordinary end of history.
@@ -309,6 +407,16 @@ export async function listCustomerEvents(
     objectType: row.objectType,
     objectVersion: row.objectVersion,
     participant: row.participant,
+    requestId: row.requestId,
+    receivedAt: row.receivedAt,
+    source: row.source,
+    appVersion: row.appVersion,
+    decisionId: row.decisionId,
+    locale: row.locale,
+    shown: row.shown,
+    retry: row.retry,
+    late: row.late,
+    correction: row.correction,
   }));
   return { items, next };
 }

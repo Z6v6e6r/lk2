@@ -1,4 +1,4 @@
-import type { MonthlyPurchaseGateway } from './monthly-purchase-attempt.js';
+import { monthlyDisplayReporter, type MonthlyPurchaseGateway } from './monthly-purchase-attempt.js';
 import type { CupReplyPage, CupReplySource } from './chats-ui/CupSupportChat.js';
 import {
   profileSettingsCommand,
@@ -3023,6 +3023,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       ? {
           monthlyPurchase: {
             monthlyPurchasePrincipal: quarterCreatePrincipal,
+            reportPaidDisplay: monthlyDisplayReporter(client, quarterCreatePrincipal),
             getSubscriptionPurchaseCapability: () =>
               monthlyCall(() => client.getSubscriptionPurchaseCapability()),
             quoteSubscriptionPurchase: (offer, key) =>

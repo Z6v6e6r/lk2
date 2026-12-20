@@ -16,6 +16,7 @@ public actor SessionTransport {
   private let store: CredentialStore
   private let send: (URLRequest) async throws -> (Data, HTTPURLResponse)
   private var tail: Task<Void, Never>?
+  private var displayPending = false
 
   public init(configuration: SessionConfiguration, bundleID: String) throws {
     let settings = Self.urlSessionConfiguration()
@@ -54,6 +55,21 @@ public actor SessionTransport {
   }
 
   public func request(_ input: SessionRequest) async throws -> SessionResponse {
+    // Display evidence never enters the credential FIFO or writes to the keychain.
+    if input.operation == .customerDisplay {
+      guard !displayPending else { throw SessionFailure.request }
+      var request = try input.urlRequest(configuration: configuration)
+      request.timeoutInterval = 3
+      guard let credential = try store.read(), credential.scope == configuration.keychainScope,
+        credential.expiresAt > Date(), credential.logoutKey == nil, credential.refreshKey == nil
+      else { return .signedOut }
+      displayPending = true
+      defer { displayPending = false }
+      let (data, response) = try await checkedSend(request)
+      guard data.count <= 1024, credential.expiresAt > Date(), try store.read() == credential
+      else { throw SessionFailure.request }
+      return try bridgeResponse(data, response)
+    }
     // Journal logout before waiting behind an in-flight read/rotation. A process death
     // during that wait must still finish revocation on the next launch.
     if input.operation == .logout {
@@ -100,6 +116,7 @@ public actor SessionTransport {
         try acceptCookie(response, previous: nil, accountHash:accountHash)
       }
       return try bridgeResponse(data, response)
+    case .customerDisplay: throw SessionFailure.request
     case .context, .read, .notification, .monthlyPurchase, .quarterCreate, .gameCancel, .stationMessage, .stationStream, .tournamentChat, .tournament, .messaging, .training, .selfLeave, .gameJoin, .profileSettings:
       guard let credential = try currentCredential(), credential.logoutKey == nil else {
         return .signedOut

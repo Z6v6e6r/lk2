@@ -132,6 +132,10 @@ public final class PadlHubSessionPlugin: CAPPlugin, CAPBridgedPlugin {
       call.reject("Native request is unavailable", SessionFailure.request.rawValue)
       return
     }
+    if operation == .customerDisplay {
+      guard Set(call.options.keys) == Set(["operation", "headers", "body"]), call.options["body"] is String
+      else { call.reject("Native request is unavailable", SessionFailure.request.rawValue); return }
+    }
     var tournamentChat: TournamentChatRequest?
     if operation == .tournamentChat {
       guard Set(call.options.keys).isSubset(of:Set(["operation","resource","resourceId","requestId","query","headers","body"])),

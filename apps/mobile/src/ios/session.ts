@@ -1,4 +1,8 @@
-import type { MonthlyPurchaseGateway } from '../../../web/src/monthly-purchase-attempt.js';
+import { customerDisplayRequest } from '../native-customer-display.js';
+import {
+  monthlyDisplayReporter,
+  type MonthlyPurchaseGateway,
+} from '../../../web/src/monthly-purchase-attempt.js';
 import { monthlyRequest } from '../native-monthly-purchase-request.js';
 import { nativeProfileSettingsRequest } from '../native-profile-settings-request.js';
 import {
@@ -60,6 +64,7 @@ interface NativeRequest {
     | 'context'
     | 'read'
     | 'notification'
+    | 'customerDisplay'
     | 'monthlyPurchase'
     | 'quarterCreate'
     | 'gameCancel'
@@ -127,6 +132,7 @@ export function createIOSFetch(
     const stream = stationStreamRequest(value, init, config);
     const station = stream ?? stationRequest(value, init, config);
     const cancel = gameCancelRequest(value, init, config);
+    const display = customerDisplayRequest(value, init, config, 'ios');
     const monthly = monthlyRequest(value, init, config);
     const quarter = quarterRequest(value, init, config);
     const tournament = tournamentChat
@@ -176,6 +182,7 @@ export function createIOSFetch(
     else if (tournamentChat) operation = 'tournamentChat';
     else if (station) operation = stream ? 'stationStream' : 'stationMessage';
     else if (cancel) operation = 'gameCancel';
+    else if (display) operation = 'customerDisplay';
     else if (monthly) operation = 'monthlyPurchase';
     else if (quarter) operation = 'quarterCreate';
     else if (tournament) operation = 'tournament';
@@ -247,6 +254,7 @@ export function createIOSFetch(
     if (read && init?.body != null) throw rejectedRequest();
     if (settings && (cancellationClosed || canDispatchProfileSettings?.(settings) !== true))
       throw rejectedRequest();
+    if (display && cancellationClosed) throw rejectedRequest();
     if (monthly && (cancellationClosed || canDispatchMonthly?.() !== true)) throw rejectedRequest();
     if (init?.signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
     try {
@@ -270,7 +278,11 @@ export function createIOSFetch(
         headers: Object.fromEntries(new Headers(init?.headers).entries()),
         ...(typeof init?.body === 'string' ? { body: init.body } : {}),
       });
-      if (monthly && (cancellationClosed || originalCancellationEpoch !== cancellationEpoch))
+      if (display) customerDisplayRequest(value, init, config, 'ios');
+      if (
+        (monthly || display) &&
+        (cancellationClosed || originalCancellationEpoch !== cancellationEpoch)
+      )
         throw new DOMException('Session changed', 'AbortError');
       if (
         settings &&
@@ -456,6 +468,7 @@ export class IOSSession {
   public monthlyPurchaseGateway(): MonthlyPurchaseGateway {
     return {
       monthlyPurchasePrincipal: () => this.quarterCreatePrincipal(),
+      reportPaidDisplay: monthlyDisplayReporter(this.api, () => this.quarterCreatePrincipal()),
       getSubscriptionPurchaseCapability: () =>
         this.monthlyCall(() => this.api.getSubscriptionPurchaseCapability()),
       quoteSubscriptionPurchase: (offer, key) =>

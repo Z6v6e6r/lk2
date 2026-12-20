@@ -19,6 +19,9 @@ import static ru.padlhub.app.AndroidSessionPolicy.Failure;
 @CapacitorPlugin(name = "PadlHubAndroidSession")
 public final class PadlHubAndroidSessionPlugin extends Plugin {
     private final ThreadPoolExecutor queue = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64));
+    private final ThreadPoolExecutor displaySender = new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
+        new java.util.concurrent.SynchronousQueue<>(), new ThreadPoolExecutor.AbortPolicy());
+    private final java.util.concurrent.atomic.AtomicBoolean displayPending = new java.util.concurrent.atomic.AtomicBoolean();
     private AndroidSessionPolicy policy;
     private AndroidSessionEngine engine;
     private AndroidHttpSender sender;
@@ -106,6 +109,12 @@ public final class PadlHubAndroidSessionPlugin extends Plugin {
                 // Reject malformed requests before they occupy the serial lifecycle queue.
                 if (binaryBody == null) policy.request(path, method, headers, body);
                 else policy.requestBinary(path, method, headers, binaryBody);
+                if ((policy.userRoot + "/customer-displays").equals(path)) {
+                    if (call.getData().length() != 4 || body == null || !displayPending.compareAndSet(false, true))
+                        throw AndroidSessionPolicy.rejected();
+                    dispatchDisplay(call, headers, body);
+                    return;
+                }
                 if ("DELETE".equals(method) && (policy.authRoot + "/session").equals(path)) {
                     // Cancel a long native-only refresh before it reaches the serial queue.
                     upcomingRefreshEpoch++;
@@ -142,6 +151,38 @@ public final class PadlHubAndroidSessionPlugin extends Plugin {
                 call.reject("Native request rejected", "NATIVE_REQUEST_REJECTED");
             }
         });
+    }
+
+    private void dispatchDisplay(PluginCall call, Map<String,String> headers, String body) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        Runnable reject = () -> {
+            displayPending.set(false);
+            call.reject("Native display unavailable", "NATIVE_REQUEST_REJECTED");
+        };
+        try {
+            // Only the existing OAuth check and credential snapshot run on the lifecycle queue.
+            queue.execute(() -> {
+                try {
+                    if (oauth == null || callbackStorageFailed || System.nanoTime() - deadline >= 0)
+                        throw AndroidSessionPolicy.rejected();
+                    oauth.beforeRequest(AndroidSessionPolicy.Operation.API);
+                    AndroidSessionEngine.NativeAccess access = engine.nativeAccess();
+                    displaySender.execute(() -> {
+                        try {
+                            AndroidSessionEngine.Response response = engine.reportDisplay(access, headers, body, deadline);
+                            JSObject result = new JSObject().put("status", response.status)
+                                .put("headers", new JSObject().put("content-type", "application/json"))
+                                .put("body", Base64.encodeToString(response.body, Base64.NO_WRAP));
+                            getActivity().runOnUiThread(() -> {
+                                displayPending.set(false);
+                                if (trustedPage() && !callbackStorageFailed) call.resolve(result);
+                                else call.reject("Native display unavailable", "NATIVE_REQUEST_REJECTED");
+                            });
+                        } catch (Exception ignored) { reject.run(); }
+                    });
+                } catch (Exception ignored) { reject.run(); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { reject.run(); }
     }
 
     @PluginMethod public void refreshUpcomingBookings(PluginCall call) {
@@ -299,6 +340,7 @@ public final class PadlHubAndroidSessionPlugin extends Plugin {
         profileRefreshEpoch++;
         queue.shutdownNow();
         nativeMetrics.shutdownNow();
+        displaySender.shutdownNow();
         if (sender != null) sender.close();
     }
 }

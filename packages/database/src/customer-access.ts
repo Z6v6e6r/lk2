@@ -5,7 +5,13 @@ import { withTenantTransaction } from './connection.js';
 import { recordCustomerChange } from './customer-import.js';
 
 import { customerDirectory, searchSchema } from './customer-directory.js';
-import { listCustomerEvents } from './customer-events.js';
+import { customerFacts, customerOverview } from './customer-card.js';
+import {
+  customerEventFilters,
+  listCustomerIncidents,
+  listStationDiagnostics,
+  listCustomerEvents,
+} from './customer-events.js';
 
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
 const change = { id, version: z.int().positive(), proof: id, commandKey: id };
@@ -21,9 +27,14 @@ const schema = z.strictObject({
   expires: z.int(),
   command: z.discriminatedUnion('action', [
     searchSchema,
+    z.strictObject({ action: z.literal('diagnostics') }),
+    z.strictObject({ action: z.literal('incidents'), id }),
+    z.strictObject({ action: z.literal('overview'), id, days: z.literal([7, 30, 90]) }),
+    z.strictObject({ action: z.literal('facts'), id, days: z.literal([7, 30, 90]) }),
     z.strictObject({ action: z.literal('card'), id }),
     z.strictObject({
       action: z.literal('events'),
+      filters: customerEventFilters.optional(),
       id,
       after: z
         .string()
@@ -144,7 +155,16 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     const data = await customerDirectory(client, tenant, station, command);
     return data && (await fresh()) ? { ok: true as const, data } : denied;
   }
-  if (command.action === 'events') {
+  if (command.action === 'diagnostics') {
+    const data = await listStationDiagnostics(client, tenant, station);
+    return (await fresh()) ? { ok: true as const, data } : denied;
+  }
+  if (
+    command.action === 'events' ||
+    command.action === 'overview' ||
+    command.action === 'facts' ||
+    command.action === 'incidents'
+  ) {
     const allowed = await client.query(
       `select 1 from integration.customer_links l join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id
       where l.tenant_id=$1 and l.station_id=$2 and l.user_id=$3 and l.state='LINKED' and u.status='ACTIVE' limit 1`,
@@ -152,7 +172,25 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
     );
     if (!allowed.rowCount) return denied;
     try {
-      const data = await listCustomerEvents(client, tenant, station, command.id, command.after);
+      const data =
+        command.action === 'events'
+          ? await listCustomerEvents(
+              client,
+              tenant,
+              station,
+              command.id,
+              command.after,
+              command.filters,
+            )
+          : command.action === 'incidents'
+            ? await listCustomerIncidents(client, tenant, station, command.id)
+            : await (command.action === 'facts' ? customerFacts : customerOverview)(
+                client,
+                tenant,
+                station,
+                command.id,
+                command.days,
+              );
       return (await fresh()) ? { ok: true as const, data } : denied;
     } catch (error) {
       if (error instanceof Error && error.message === 'CUSTOMER_EVENT_CURSOR_INVALID')

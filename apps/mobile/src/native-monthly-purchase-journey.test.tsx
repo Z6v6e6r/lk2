@@ -33,6 +33,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
 });
@@ -59,7 +60,20 @@ async function setup(platform: 'android' | 'ios', lost = true, locks = true) {
     expect(input.operationId).toMatch(/^[a-f0-9-]{36}$/);
     return Promise.resolve({ opened: true as const });
   });
+  const receiptId = crypto.randomUUID();
+  const display = vi.fn((_headers: Record<string, string>, body?: string) =>
+    body?.includes('"action":"issue"')
+      ? {
+          receiptId,
+          templateCode: 'PAID',
+          locale: 'ru-RU',
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        }
+      : { id: crypto.randomUUID(), replayed: false },
+  );
+  let reads = 0;
   async function monthly(resource: string, key: string) {
+    if (resource === 'byKey') reads++;
     if (resource === 'capability')
       return {
         contractVersion: 1,
@@ -115,7 +129,9 @@ async function setup(platform: 'android' | 'ios', lost = true, locks = true) {
     if (platform === 'android') {
       const request: AndroidSessionPlugin['request'] = async (v) => {
         let value: unknown;
-        if (v.path.includes('/subscription-purchase-operations')) {
+        if (v.path === '/user/api/v1/' + config.tenantKey + '/customer-displays')
+          value = display(v.headers, v.body);
+        else if (v.path.includes('/subscription-purchase-operations')) {
           const suffix = v.path.split('/subscription-purchase-operations')[1]!,
             resource =
               suffix === ''
@@ -162,11 +178,13 @@ async function setup(platform: 'android' | 'ios', lost = true, locks = true) {
     } else {
       const session = syntheticSession(
         async (v) =>
-          v.operation === 'monthlyPurchase'
-            ? nativeResult(
-                await monthly(v.resource!, new Headers(v.headers).get('idempotency-key') ?? ''),
-              )
-            : fixtureReply(v),
+          v.operation === 'customerDisplay'
+            ? nativeResult(display(v.headers, v.body))
+            : v.operation === 'monthlyPurchase'
+              ? nativeResult(
+                  await monthly(v.resource!, new Headers(v.headers).get('idempotency-key') ?? ''),
+                )
+              : fixtureReply(v),
         opened,
       );
       await session.restore();
@@ -182,6 +200,9 @@ async function setup(platform: 'android' | 'ios', lost = true, locks = true) {
   return {
     open,
     opened,
+    reads: () => reads,
+    display,
+    receiptId,
     purchases: () => purchaseCount,
     reconciles: () => reconciles,
     paid: () => {
@@ -189,6 +210,72 @@ async function setup(platform: 'android' | 'ios', lost = true, locks = true) {
     },
   };
 }
+it.each(['android', 'ios'] as const)(
+  '%s only a visible PAID message produces the isolated display requests',
+  async (platform) => {
+    vi.stubEnv('VITE_CUSTOMER_DISPLAY', '1');
+    let show: ((intersecting: boolean) => void) | undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+        observe(node: Element) {
+          if (
+            node.getAttribute('role') !== 'status' ||
+            !node.textContent?.startsWith('Оплата подтверждена')
+          )
+            return;
+          vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 160, 50));
+          show = (intersecting) =>
+            this.callback([
+              { isIntersecting: intersecting, intersectionRatio: intersecting ? 1 : 0 },
+            ]);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const f = await setup(platform, false);
+    fireEvent.click(await screen.findByRole('button', { name: 'Узнать стоимость' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить покупку' }));
+    await screen.findByText('Покупка ожидает оплаты.');
+    expect(f.display).not.toHaveBeenCalled();
+    f.paid();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить статус покупки' }));
+    await screen.findByText(/Оплата подтверждена/);
+    const c = loadMonthlyCustody(localStorage, principal)!;
+    await waitFor(() => expect(show).toBeDefined());
+    show!(false);
+    expect(f.display).not.toHaveBeenCalled();
+    show!(true);
+    expect(f.display).not.toHaveBeenCalled();
+    await waitFor(() => expect(f.display).toHaveBeenCalledTimes(2));
+    show!(true);
+    const [issue, confirm] = f.display.mock.calls;
+    expect(issue![1]).toEqual(
+      JSON.stringify({ action: 'issue', operationId: c.quote!.operationId }),
+    );
+    expect(confirm![1]).toEqual(
+      JSON.stringify({
+        action: 'confirm',
+        receiptId: f.receiptId,
+        templateCode: 'PAID',
+        locale: 'ru-RU',
+      }),
+    );
+    for (const [headers] of f.display.mock.calls) {
+      expect(headers['x-app-platform']).toBe(platform);
+      expect(headers['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/);
+      expect(headers['idempotency-key']).not.toBe(c.key);
+    }
+    expect(issue![0]['idempotency-key']).not.toEqual(confirm![0]['idempotency-key']);
+    expect(f.reads()).toBe(0);
+    expect(f.purchases()).toBe(1);
+    expect(f.reconciles()).toBe(1);
+    expect(f.opened).not.toHaveBeenCalled();
+    expect(localStorage.getItem(monthlyStorageKey(principal))).not.toContain(f.receiptId);
+  },
+);
 it.each(['android', 'ios'] as const)(
   '%s lost purchase response survives relaunch without another purchase; explicit recovery and one-use launch',
   async (platform) => {

@@ -1,6 +1,8 @@
 import { publicPlayerName } from '@phub/domain';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
+import { cardChannel, customerLevel, entitlementCode } from './customer-card.js';
+import { eligible } from './customer-events-common.js';
 
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
 export const searchSchema = z.strictObject({
@@ -10,6 +12,10 @@ export const searchSchema = z.strictObject({
     .max(120)
     .regex(/^[^\p{Cc}]*$/u),
   after: id.optional(),
+  level: customerLevel.optional(),
+  entitlement: entitlementCode.optional(),
+  channel: cardChannel.optional(),
+  activity: z.enum(['ACTIVE', 'INACTIVE']).optional(),
   kind: z.enum(['GUEST', 'LINKED', 'REVIEW', 'REVOKED']).optional(),
   provider: z.enum(['LUNDA', 'VIVA']).optional(),
 });
@@ -56,7 +62,21 @@ export async function customerDirectory(
  and (l.user_id is null or exists(select 1 from identity.users u
  where u.tenant_id=l.tenant_id and u.id=l.user_id and u.status='ACTIVE'))
  and ($4::text is null or l.state=$4) and ($5::text is null or s.provider=$5)
- and ($6='' or l.source_id::text=lower($6) or l.user_id::text=lower($6)
+ and ($10::text is null or $10=(select level_label from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='LEVEL' order by occurred_at desc,object_id limit 1))
+ and ($11::text is null or exists(select 1 from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='SUBSCRIPTION' and status='ACTIVE' and entitlement=$11))
+ and ($12::text is null or exists(select 1 from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and channel=$12))
+ and ($13::text is null or ($13='ACTIVE')=(select bool_or(status='ATTENDED' and occurred_at between now()-interval '30 days' and now())
+ from integration.customer_card_current c where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='VISIT'))
+ and ($6='' or exists(select 1 from integration.customer_card_current c where c.tenant_id=l.tenant_id
+ and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($6))
+ or l.user_id in (select s.user_id from integration.customer_event_subjects s
+ join integration.customer_events e on (e.tenant_id,e.id)=(s.tenant_id,s.event_id)
+ ${eligible}
+ and s.tenant_id=$1 and s.station_id=$2 and s.participant='LOGIN_ACTOR' and e.requester_id=s.user_id and e.operation_id::text=lower($6))
+ or l.source_id::text=lower($6) or l.user_id::text=lower($6)
  or (normalize(p.display_name,NFKC) !~ '[0-9@_[:cntrl:]]'
  and strpos(translate(lower(normalize(p.display_name,NFKC)),
  'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ','абвгдеёжзийклмнопрстуфхцчшщъыьэюя'),$9)>0) or p.phone_e164=$7 or lower(p.email)=$7
@@ -80,6 +100,10 @@ export async function customerDirectory(
       normalizeContact(query),
       search?.after ?? null,
       query.normalize('NFKC').toLowerCase(),
+      search?.level ?? null,
+      search?.entitlement ?? null,
+      search?.channel ?? null,
+      search?.activity ?? null,
     ],
   );
   const { items, total } = result.rows[0]!;

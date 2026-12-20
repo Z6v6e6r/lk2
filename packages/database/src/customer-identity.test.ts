@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  createCustomerCardWriter,
+  hashCustomerCardFact,
   createCustomerProofImporter,
   importCustomerChunk,
   previewCustomerImport,
@@ -97,7 +99,8 @@ function disposable(): PoolConfig | undefined {
 
 const config = disposable();
 describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () => {
-  const admin = new Pool(config);
+  // Grants and DROP OWNED change the same PostgreSQL catalog rows across these suites.
+  const admin = new Pool({ ...config, max: 1, idleTimeoutMillis: 0 });
   const role = 'customer_test_' + randomUUID().replaceAll('-', '');
   const password = randomUUID();
   const importerRole = 'proof_test_' + randomUUID().replaceAll('-', '');
@@ -106,13 +109,15 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
   const receiver = (scope: string = station, check = () => Promise.resolve(true)) =>
     createCustomerReceiver(pool, { tenant, station: scope, publicKey, stillCurrent: check });
   beforeAll(async () => {
+    await admin.query("select pg_advisory_lock(hashtextextended('customer-test-roles-v1',0))");
     await admin.query(
       `create role ${role} login password '${password}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit`,
     );
     await admin.query(`grant usage on schema identity,integration,audit,profile to ${role};
  grant select on profile.user_summaries,profile.contacts,integration.customer_link_proofs,
- integration.customer_events,integration.customer_event_subjects to ${role};
- grant select,insert on integration.customer_link_receipts to ${role};
+ integration.customer_displays,integration.customer_incident_links,integration.customer_diagnostic_gaps,
+ integration.customer_card_current,integration.customer_events,integration.customer_event_subjects to ${role};
+ grant select,insert on integration.customer_card_facts,integration.customer_link_receipts to ${role};
  grant select on identity.users to ${role};
  grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
  grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
@@ -455,5 +460,148 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(
       (await admin.query('select 1 from identity.users where tenant_id=$1', [tenant])).rowCount,
     ).toBe(2);
+  });
+
+  it('finds a unique order among namesakes, masks contacts and keeps stale rights out of totals', async () => {
+    const site = randomUUID(),
+      sourceId = randomUUID(),
+      userId = randomUUID();
+    for (const [src, uid] of [
+      [sourceId, userId],
+      [randomUUID(), randomUUID()],
+    ]) {
+      await admin.query('insert into identity.users(tenant_id,id) values($1,$2)', [tenant, uid]);
+      await admin.query(
+        "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164) values($1,$2,'Алла Примерова',$3)",
+        [tenant, uid, uid === userId ? '+' + '7'.padEnd(10, '0') + '7' : null],
+      );
+      await admin.query(
+        "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values($1,$2,'VIVA','test','PROFILE',$3)",
+        [tenant, src, src],
+      );
+      await admin.query(
+        "insert into integration.customer_links(tenant_id,station_id,source_id,user_id,state,proof_id) values($1,$2,$3,$4,'LINKED',gen_random_uuid())",
+        [tenant, site, src, uid],
+      );
+    }
+    const now = new Date(Date.now() - 10000).toISOString(),
+      past = new Date(Date.now() - 172800000).toISOString();
+    const make = async (
+      participant: string,
+      kind: string,
+      status: string,
+      more: Record<string, unknown> = {},
+      origin: 'CUP' | 'VIVA' | 'LUNDA' = 'CUP',
+    ) => {
+      const id = randomUUID();
+      await admin.query(
+        'insert into integration.customer_facts(tenant_id,station_id,source_id,object_id,participant,candidate_id) values($1,$2,$3,$4,$5,$6)',
+        [tenant, site, sourceId, id, participant, userId],
+      );
+      const input = {
+        tenant,
+        station: site,
+        userId,
+        sourceId,
+        id,
+        revision: 1,
+        participant,
+        origin,
+        kind,
+        status,
+        occurredAt: now,
+        checkedAt: now,
+        channel: 'LK1',
+        ...more,
+      };
+      const write = createCustomerCardWriter(pool, {
+        tenant,
+        station: site,
+        origin,
+        authorize: (digest) => Promise.resolve(digest === hashCustomerCardFact(input)),
+      });
+      expect(await write(input)).toEqual({ replayed: false });
+      return { write, input };
+    };
+    const { write, input } = await make('PAYER', 'PAYMENT', 'PAID_WITHOUT_SERVICE', {
+      ref: 'ORD-401',
+      seller: 'PADLHUB',
+      amountMinor: 4000,
+    });
+    expect(await write(input)).toEqual({ replayed: true });
+    await expect(write({ ...input, ref: '70000000000' })).rejects.toThrow('INVALID');
+    await expect(write({ ...input, seller: 'LUNDA' })).rejects.toThrow('INVALID');
+    await expect(write({ ...input, userId: payer })).rejects.toThrow('DENIED');
+    let checks = 0;
+    const revoked = createCustomerCardWriter(pool, {
+      tenant,
+      station: site,
+      origin: 'CUP',
+      authorize: () => Promise.resolve(++checks === 1),
+    });
+    await expect(revoked({ ...input, revision: 2, status: 'PAID' })).rejects.toThrow('DENIED');
+    await make('PAYER', 'REFUND', 'REFUNDED', { seller: 'PADLHUB', amountMinor: 900 });
+    await make('PAYER', 'PAYMENT', 'PAID', { seller: 'LUNDA', amountMinor: 999 }, 'LUNDA');
+    await make('PLAYER', 'BOOKING', 'UNCONFIRMED');
+    await make('PLAYER', 'VISIT', 'ATTENDED');
+    await make('PLAYER', 'LEVEL', 'RECORDED', { level: 'C+' });
+    await make(
+      'PLAYER',
+      'SUBSCRIPTION',
+      'ACTIVE',
+      { entitlement: 'CLUB', remaining: 4, checkedAt: past, occurredAt: past },
+      'VIVA',
+    );
+    await make('LOGIN_ACTOR', 'LOGIN', 'READY', {}, 'VIVA');
+    const read = (command: unknown) => receiver(site)(issue(command, { station: site }));
+    expect(await read({ action: 'search', query: 'примерова' })).toMatchObject({
+      ok: true,
+      data: { total: 2 },
+    });
+    expect(
+      await read({
+        action: 'search',
+        query: 'ord-401',
+        level: 'C+',
+        entitlement: 'CLUB',
+        activity: 'ACTIVE',
+        channel: 'LK1',
+      }),
+    ).toMatchObject({ ok: true, data: { total: 1, items: [{ userId, contact: '•• 07' }] } });
+    const command = { action: 'overview', id: userId, days: 30 };
+    expect(await read(command)).toMatchObject({
+      ok: true,
+      data: {
+        paidMinor: 3100,
+        remaining: null,
+        viva: 'STALE',
+        loginReady: true,
+        visits: 1,
+        priority: 'PAID_WITHOUT_SERVICE',
+        bookings: 0,
+      },
+    });
+    expect(await read({ ...command, action: 'facts' })).toMatchObject({
+      ok: true,
+      data: { truncated: false },
+    });
+    expect(await read({ action: 'incidents', id: userId })).toMatchObject({
+      ok: true,
+      data: { total: 0 },
+    });
+    expect(await read({ action: 'diagnostics' })).toMatchObject({
+      ok: true,
+      data: { affectedCustomers: 0 },
+    });
+    expect((await receiver()(issue(command))).ok).toBe(false);
+    expect((await read({ ...command, days: 365 })).ok).toBe(false);
+    await admin.query(
+      "update integration.customer_links set state='REVOKED',user_id=null where tenant_id=$1 and station_id=$2 and source_id=$3",
+      [tenant, site, sourceId],
+    );
+    expect((await read(command)).ok).toBe(false);
+    expect(await read({ action: 'search', query: 'ORD-401' })).toMatchObject({
+      data: { total: 0 },
+    });
   });
 });
