@@ -142,6 +142,11 @@ export async function customerTeam(
     (await fresh()) && (await member())?.team_id === actor.team_id && (await linked());
   const kind = kindOf(c.action);
   if (!('commandKey' in c)) {
+    if (
+      (c.action === 'notes' && c.item && c.query) ||
+      (c.action === 'preferences' && c.includeQuotes)
+    )
+      return denied;
     const queue = c.action === 'taskQueue';
     const item = 'item' in c ? c.item : null;
     const offset = c.offset ?? 0;
@@ -196,10 +201,39 @@ export async function customerTeam(
             )
           ).rows.map((x) => x.alias)
         : [];
+    // Resolve every returned source against the original subject again, including queue entries.
+    // Avoid returning the old text if erasure finished while this page was being assembled.
+    const shown = rows.rows.slice(0, 20) as {
+      item: string;
+      source: string;
+      version: number;
+      body: string | null;
+    }[];
+    const valid = await db.query(
+      `select 1 from unnest($3::uuid[],$4::uuid[],$5::integer[],$6::boolean[]) r(item,source,version,has_body)
+       join integration.customer_team_history h on h.tenant_id=$1 and h.station_id=$2 and h.item_id=r.item and h.version=r.version
+       join integration.customer_links l on l.tenant_id=h.tenant_id and l.station_id=h.station_id and l.source_id=r.source
+         and l.user_id=h.user_id and l.state='LINKED'
+       join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id and u.status='ACTIVE'
+       where (h.body is not null)=r.has_body`,
+      [
+        ...base,
+        shown.map((r) => r.item),
+        shown.map((r) => r.source),
+        shown.map((r) => r.version),
+        shown.map((r) => r.body !== null),
+      ],
+    );
+    if (
+      valid.rowCount !== shown.length ||
+      (await member())?.team_id !== actor.team_id ||
+      !(await linked())
+    )
+      return denied;
     return {
       ok: true as const,
       data: {
-        items: rows.rows.slice(0, 20),
+        items: shown,
         members,
         next: rows.rows.length > 20 ? offset + 20 : null,
       },

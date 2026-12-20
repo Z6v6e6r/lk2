@@ -87,6 +87,11 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
   pool.on('error', unavailable);
   try {
     const role = await pool.query<{ safe: boolean }>(`select not rolsuper and not rolbypassrls
+       and (select count(*)=2 from pg_class where oid in ('integration.customer_team_members'::regclass,
+         'integration.customer_team_history'::regclass) and relrowsecurity and relforcerowsecurity and row_security_active(oid))
+       and exists(select 1 from pg_policy where polrelid='integration.customer_team_history'::regclass
+         and polname='customer_team_erase_only' and polcmd='w' and not polpermissive and polroles='{0}'::oid[]
+         and polqual is not null and polwithcheck is not null)
        and not has_table_privilege('integration.customer_team_members','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
        and not has_any_column_privilege('integration.customer_team_members','INSERT,UPDATE')
        and not has_table_privilege('integration.customer_team_history','UPDATE,DELETE,TRUNCATE,TRIGGER')
