@@ -2,8 +2,11 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { Pool, type PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withTenantTransaction } from './connection.js';
-import { createCustomerReceiver } from './customer-access.js';
-import { importCustomerChunk, previewCustomerImport } from './customer-import.js';
+import {
+  createCustomerReceiver,
+  importCustomerChunk,
+  previewCustomerImport,
+} from './customer-core.js';
 
 const tenant = randomUUID(),
   other = randomUUID(),
