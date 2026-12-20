@@ -5,6 +5,8 @@ import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  createCustomerLundaImporter,
+  createCustomerOfferImporter,
   createCustomerJourneyWriter,
   createCustomerJourneyImporter,
   hashCustomerJourneyFact,
@@ -124,6 +126,10 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
  grant select,insert on integration.customer_journey,integration.customer_card_facts,integration.customer_link_receipts to ${role};
  grant select on integration.customer_team_members to ${role};
  grant select,insert,update(body) on integration.customer_team_history to ${role};
+ grant select,insert on integration.customer_lunda_orders,integration.customer_lunda_pages,integration.customer_owner_requests to ${role};
+ grant select,insert,update on integration.customer_lunda_cursors to ${role};
+ grant select(tenant_id,station_id,source_id,user_id,staff,team_id,plan_id,kind,target_id,revision,effects,created_at,expires_at)
+ on integration.customer_owner_actions to ${role};
  grant select on identity.users to ${role};
  grant select,insert on integration.customer_facts,integration.customer_sources to ${role};
  grant select,insert,update on integration.customer_links,integration.customer_imports to ${role};
@@ -711,7 +717,51 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         ],
       },
     });
+    const reviewer = 'f'.repeat(64);
+    await admin.query(
+      "insert into integration.customer_team_members(tenant_id,station_id,staff,team_id,alias,active) values($1,$2,$3,$4,'SHIFT',true)",
+      [tenant, site, reviewer, randomUUID()],
+    );
+    const preview = { action: 'offers', id: userId, source: sourceId, kind: 'CANCEL' };
+    const offer = {
+      purpose: 'customer.offer.v1',
+      tenant,
+      station: site,
+      staff: reviewer,
+      id: userId,
+      source: sourceId,
+      kind: 'CANCEL',
+      target: second.id,
+      version: 1,
+      proof: null,
+      issued: Date.now(),
+      expires: Date.now() + 45000,
+      plan: randomUUID(),
+      effects: { type: 'CANCEL', start: second.data.start },
+    };
+    const publishOffer = createCustomerOfferImporter(admin, {
+      tenant,
+      station: site,
+      verifier: publicKey,
+      kind: 'CANCEL',
+      stillCurrent: () => Promise.resolve(true),
+    });
+    const inputOffer = JSON.stringify(offer);
+    await publishOffer(inputOffer, signature(inputOffer));
+    const operator = (cmd: object) =>
+      receiver(site)(issue(cmd, { station: site, staff: reviewer }));
+    expect(await operator(preview)).toMatchObject({
+      data: { items: [{ plan: offer.plan, target: second.id }] },
+    });
     await write(cancel);
+    const stale = {
+      ...preview,
+      action: 'requestOwner',
+      plan: offer.plan,
+      commandKey: randomUUID(),
+      reason: 'CUSTOMER_REQUEST',
+    };
+    expect((await operator(stale)).ok).toBe(false);
     await write(q18, 'VIVA');
     expect(await write(q17, 'VIVA')).toEqual({ replayed: true });
     const rights = await read('rights');
@@ -867,6 +917,157 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     await expect(write(paid)).rejects.toThrow('UNBOUND');
   });
 
+  it('commits verified Lunda pages once, keeps the cursor atomic and isolates guests and amounts', async () => {
+    const account = randomUUID(),
+      site = randomUUID(),
+      court = randomUUID(),
+      userId = randomUUID();
+    const binding = {
+      tenant,
+      station: site,
+      account,
+      courts: [court],
+      verifier: publicKey,
+      stillCurrent: () => Promise.resolve(true),
+    };
+    const importPage = createCustomerLundaImporter(pool, binding);
+    const instant = (n: number) => '2026-01-0' + n + 'T00:00:00.000000Z';
+    const first = {
+      booking: 'a'.repeat(64),
+      updated: instant(1),
+      guest: null,
+      status: 'PAID',
+      slots: [{ court, start: '2026-01-15T10:00:00.000Z', minutes: 90 }],
+      paidMinor: 340000,
+      refundedMinor: 20000,
+      netMinor: 320000,
+    };
+    const input = {
+      tenant,
+      station: site,
+      account,
+      page: randomUUID(),
+      purpose: 'cup.lunda.v1',
+      issued: Date.now(),
+      position: { before: null, after: instant(1) },
+      orders: [first],
+    };
+    function signed(value: unknown, run = importPage) {
+      const raw = JSON.stringify(value);
+      return run(raw, sign(null, Buffer.from(raw), privateKey).toString('base64url'));
+    }
+    await expect(importPage('{}', 'invalid')).rejects.toThrow('INVALID');
+    for (const bad of [
+      { ...input, account: randomUUID() },
+      { ...input, station: second },
+      { ...input, orders: [{ ...first, phone: 'private' }] },
+      { ...input, orders: [{ ...first, guest: 'd'.repeat(64) }] },
+      { ...input, orders: [{ ...first, slots: [{ ...first.slots[0], court: randomUUID() }] }] },
+    ])
+      await expect(signed(bad)).rejects.toThrow('INVALID');
+    let checked = 0;
+    await expect(
+      signed(
+        input,
+        createCustomerLundaImporter(pool, {
+          ...binding,
+          stillCurrent: () => Promise.resolve(++checked === 1),
+        }),
+      ),
+    ).rejects.toThrow('INVALID');
+    const race = await Promise.all([signed(input), signed(input)]);
+    expect(race.filter((x) => x.replayed)).toHaveLength(1);
+    const page = {
+      ...input,
+      page: randomUUID(),
+      position: { before: instant(1), after: instant(2) },
+    };
+    await expect(
+      signed({ ...page, orders: [{ ...first, netMinor: 310000, refundedMinor: 30000 }] }),
+    ).rejects.toThrow('VERSION_CONFLICT');
+    const cancel = { ...first, status: 'CANCELLED', slots: [], updated: instant(2) };
+    expect(await signed({ ...page, orders: [cancel] })).toMatchObject({ applied: 1 });
+    await expect(signed({ ...page, page: randomUUID() })).rejects.toThrow('CURSOR_CONFLICT');
+    const snapshot = { ...input, page: randomUUID(), position: null };
+    expect(await signed(snapshot)).toMatchObject({ stale: 1 });
+    const list = () =>
+      admin.query<{ source_id: string; object_id: string }>(
+        'select distinct source_id,object_id from integration.customer_lunda_orders where tenant_id=$1 and station_id=$2',
+        [tenant, site],
+      );
+    const rows = await list();
+    expect(rows.rowCount).toBe(1);
+    const source = rows.rows[0]!.source_id;
+    const call = (cmd: object, check = () => Promise.resolve(true)) =>
+      receiver(site, check)(issue(cmd, { station: site }));
+    const command = { action: 'lunda', id: source, userId: null };
+    expect(await call(command)).toMatchObject({
+      data: { total: 1, items: [{ cancelled: true, temporary: true, money: null }] },
+    });
+    const answer = await call({ ...command, money: true });
+    expect(answer).toMatchObject({
+      data: { missing: 0, items: [{ money: { netMinor: 320000, refundedMinor: 20000 } }] },
+    });
+    expect(JSON.stringify(answer)).not.toContain(first.booking);
+    expect((await call({ ...command, userId: player })).ok).toBe(false);
+    const stable = {
+      ...first,
+      guest: 'e'.repeat(64),
+      booking: 'b'.repeat(64),
+      paidMinor: null,
+      refundedMinor: null,
+      netMinor: null,
+    };
+    const otherOrder = { ...stable, booking: 'c'.repeat(64) };
+    const trusted = createCustomerLundaImporter(pool, { ...binding, allowVerifiedGuests: true });
+    await signed({ ...snapshot, page: randomUUID(), orders: [stable, otherOrder] }, trusted);
+    const stableRows = (await list()).rows.filter((row) => row.source_id !== source);
+    expect(stableRows).toHaveLength(2);
+    expect(stableRows[0]!.source_id).toBe(stableRows[1]!.source_id);
+    await expect(
+      signed({
+        ...snapshot,
+        page: randomUUID(),
+        orders: [{ ...stable, updated: instant(3), guest: null }],
+      }),
+    ).rejects.toThrow('GUEST_REVIEW');
+    const id = stableRows[0]!.source_id;
+    expect(await call({ ...command, id, money: true })).toMatchObject({
+      data: { total: 2, missing: 2 },
+    });
+    await admin.query('insert into identity.users(tenant_id,id) values($1,$2)', [tenant, userId]);
+    await admin.query(
+      "update integration.customer_links set user_id=$3,state='LINKED',proof_id=gen_random_uuid() where tenant_id=$1 and station_id=$2",
+      [tenant, site, userId],
+    );
+    expect((await call(command)).ok).toBe(false);
+    expect(await call({ ...command, userId, money: true })).toMatchObject({
+      data: { total: 3, missing: 2 },
+    });
+    let tries = 0;
+    expect(
+      (
+        await call({ ...command, userId }, async () => {
+          if (++tries === 2)
+            await admin.query(
+              "update integration.customer_links set state='REVOKED',user_id=null where tenant_id=$1 and station_id=$2",
+              [tenant, site],
+            );
+          return true;
+        })
+      ).ok,
+    ).toBe(false);
+    await withTenantTransaction(pool, other, async (client) => {
+      expect(
+        (
+          await client.query('select 1 from integration.customer_lunda_orders where tenant_id=$1', [
+            tenant,
+          ])
+        ).rowCount,
+      ).toBe(0);
+    });
+  });
+
   it('isolates private work, preserves history, redacts and rolls back a revoked command', async () => {
     const site = randomUUID(),
       team = randomUUID(),
@@ -890,6 +1091,80 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     const card = { id: player, source };
     const run = (cmd: object, staff = a, check = () => Promise.resolve(true)) =>
       receiver(site, check)(issue(cmd, { station: site, staff }));
+    const base = {
+      tenant,
+      station: site,
+      kind: 'CONTACT' as const,
+      verifier: publicKey,
+      stillCurrent: () => Promise.resolve(true),
+    };
+    const publish = createCustomerOfferImporter(admin, base);
+    const plan = {
+      ...card,
+      tenant,
+      station: site,
+      staff: a,
+      kind: 'CONTACT',
+      purpose: 'customer.offer.v1',
+      target: player,
+      version: 1,
+      proof: randomUUID(),
+      plan: randomUUID(),
+      issued: Date.now(),
+      expires: Date.now() + 45000,
+      effects: { type: 'CONTACT', channel: 'PHONE', verified: true },
+    };
+    const issuePlan = (p: object) => {
+      const raw = JSON.stringify(p);
+      return publish(raw, sign(null, Buffer.from(raw), privateKey).toString('base64url'));
+    };
+    for (const bad of [
+      { ...plan, proof: null },
+      { ...plan, kind: 'LEVEL' },
+      { ...plan, staff: 'c'.repeat(64) },
+      { ...plan, effects: { ...plan.effects, email: 'private' } },
+      { ...plan, expires: plan.issued - 1 },
+    ])
+      await expect(issuePlan(bad)).rejects.toThrow('OFFER_INVALID');
+    expect((await issuePlan(plan)).replayed).toBe(false);
+    expect((await issuePlan(plan)).replayed).toBe(true);
+    await expect(issuePlan({ ...plan, plan: randomUUID() })).rejects.toThrow('OFFER_INVALID');
+    const offers = { ...card, action: 'offers', kind: 'CONTACT' };
+    const prepared = await run(offers);
+    expect(prepared).toMatchObject({
+      data: { items: [{ effects: plan.effects, plan: plan.plan }] },
+    });
+    expect(JSON.stringify(prepared)).not.toContain(plan.proof);
+    expect(await run(offers, b)).toMatchObject({ data: { items: [] } });
+    const submit = {
+      ...offers,
+      action: 'requestOwner',
+      plan: plan.plan,
+      commandKey: randomUUID(),
+      reason: 'CUSTOMER_REQUEST',
+    };
+    let auth = 0;
+    expect((await run(submit, a, () => Promise.resolve(++auth === 1))).ok).toBe(false);
+    expect((await run(submit, b)).ok).toBe(false);
+    expect((await run({ ...submit, proof: plan.proof })).ok).toBe(false);
+    const receipts = await Promise.all([run(submit), run(submit)]);
+    expect(receipts[0]).toMatchObject({ ok: true });
+    expect(receipts[0]).toEqual(receipts[1]);
+    expect(await run({ ...submit, commandKey: randomUUID() })).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    const nextPlan = { ...plan, plan: randomUUID(), proof: randomUUID() };
+    await issuePlan(nextPlan);
+    expect(await run({ ...submit, plan: nextPlan.plan, commandKey: randomUUID() })).toMatchObject({
+      error: 'CUSTOMER_VERSION_CONFLICT',
+    });
+    expect(
+      (
+        await admin.query('select 1 from integration.customer_owner_requests where tenant_id=$1', [
+          tenant,
+        ])
+      ).rowCount,
+    ).toBe(1);
     const note = {
       ...card,
       action: 'noteAdd',

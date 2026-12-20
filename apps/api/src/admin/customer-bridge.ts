@@ -92,6 +92,9 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
        and exists(select 1 from pg_policy where polrelid='integration.customer_team_history'::regclass
          and polname='customer_team_erase_only' and polcmd='w' and not polpermissive and polroles='{0}'::oid[]
          and polqual is not null and polwithcheck is not null)
+       and not has_table_privilege('integration.customer_owner_requests','UPDATE,DELETE,TRUNCATE,TRIGGER')
+       and not has_any_column_privilege('integration.customer_owner_requests','UPDATE')
+       and not has_column_privilege('integration.customer_owner_actions','proof_id','SELECT')
        and not has_table_privilege('integration.customer_team_members','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
        and not has_any_column_privilege('integration.customer_team_members','INSERT,UPDATE')
        and not has_table_privilege('integration.customer_team_history','UPDATE,DELETE,TRUNCATE,TRIGGER')
@@ -104,7 +107,9 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
        and not has_any_column_privilege('integration.customer_display_grants','SELECT,INSERT,UPDATE')
        and not exists(select 1 from unnest(array['integration.customer_card_facts','integration.customer_events',
          'integration.customer_displays','integration.customer_incident_links','integration.customer_diagnostic_gaps',
-         'integration.customer_event_subjects','integration.customer_journey','integration.customer_display_grants']) t(name)
+         'integration.customer_event_subjects','integration.customer_journey','integration.customer_lunda_pages',
+         'integration.customer_lunda_cursors','integration.customer_lunda_orders','integration.customer_owner_actions',
+         'integration.customer_display_grants']) t(name)
          where has_any_column_privilege(name,'INSERT,UPDATE') or has_table_privilege(name,'DELETE,TRUNCATE,TRIGGER'))
        and has_table_privilege('integration.customer_link_proofs','SELECT')
        as safe from pg_roles where rolname=current_user`);

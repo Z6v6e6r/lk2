@@ -1,3 +1,5 @@
+import { customerLundaBookings } from './customer-lunda.js';
+import { customerOwner, ownerCommands } from './customer-owner-actions.js';
 import { customerTeam, teamCommands } from './customer-team.js';
 import { createHash, randomUUID, verify, type KeyObject } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -34,6 +36,14 @@ const schema = z.strictObject({
   command: z.discriminatedUnion('action', [
     searchSchema,
     ...teamCommands,
+    ...ownerCommands,
+    z.strictObject({
+      action: z.literal('lunda'),
+      id,
+      userId: id.nullable(),
+      offset: z.int().min(0).max(100000).optional(),
+      money: z.literal(true).optional(),
+    }),
     z.strictObject({ action: z.literal('activities'), id, after: pageCursor }),
     z.strictObject({ action: z.literal('sport'), id, after: pageCursor }),
     z.strictObject({
@@ -129,6 +139,7 @@ async function audit(
   const metadata = claims
     ? {
         staff: claims.staff,
+        ...(command?.action === 'lunda' ? { money: !!command.money } : {}),
         station: claims.station,
         ...(success && mutation && !replay
           ? {
@@ -170,6 +181,14 @@ async function execute(client: PoolClient, claims: Claims, fresh: () => Promise<
   if (command.action === 'search' || command.action === 'card') {
     const data = await customerDirectory(client, tenant, station, command);
     return data && (await fresh()) ? { ok: true as const, data } : denied;
+  }
+  if (command.action === 'offers' || command.action === 'requestOwner')
+    return customerOwner(client, claims, command, fresh);
+  if (command.action === 'lunda') {
+    const data = await customerLundaBookings(client, tenant, station, command);
+    if (!data || !(await fresh())) return denied;
+    const verified = await customerLundaBookings(client, tenant, station, command);
+    return verified && timely(claims) ? { ok: true as const, data: verified } : denied;
   }
   if (command.action === 'diagnostics') {
     const data = await listStationDiagnostics(client, tenant, station);

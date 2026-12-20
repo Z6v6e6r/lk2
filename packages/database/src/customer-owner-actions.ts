@@ -1,0 +1,284 @@
+import { verify, type KeyObject } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
+import { withTenantTransaction } from './connection.js';
+import { customerLevel } from './customer-card.js';
+
+const id = z.uuid().regex(/^[a-f0-9-]+$/);
+const kinds = z.enum(['CONTACT', 'LEVEL', 'MOVE', 'CANCEL', 'RESTORE']);
+const scope = { id, source: id, kind: kinds };
+export const ownerCommands = [
+  z.strictObject({ action: z.literal('offers'), ...scope }),
+  z.strictObject({
+    action: z.literal('requestOwner'),
+    ...scope,
+    plan: id,
+    commandKey: id,
+    reason: z.enum(['CUSTOMER_REQUEST', 'CORRECTION']),
+  }),
+] as const;
+type Command = z.infer<(typeof ownerCommands)[number]>;
+const effects = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('CONTACT'),
+    channel: z.enum(['PHONE', 'EMAIL']),
+    verified: z.literal(true),
+  }),
+  z.strictObject({
+    type: z.literal('LEVEL'),
+    before: customerLevel.nullable(),
+    after: customerLevel,
+  }),
+  z
+    .strictObject({
+      type: z.literal('MOVE'),
+      start: z.iso.datetime({ precision: 3 }),
+      end: z.iso.datetime({ precision: 3 }),
+    })
+    .refine((v) => v.start < v.end),
+  z.strictObject({ type: z.literal('CANCEL'), start: z.iso.datetime({ precision: 3 }) }),
+  z.strictObject({ type: z.literal('RESTORE'), visits: z.int().min(1).max(100) }),
+]);
+const offer = z
+  .strictObject({
+    purpose: z.literal('customer.offer.v1'),
+    tenant: id,
+    station: id,
+    staff: z.string().regex(/^[a-f0-9]{64}$/),
+    ...scope,
+    plan: id,
+    target: id,
+    version: z.int().min(1).max(2147483647),
+    proof: id.nullable(),
+    effects,
+    issued: z.int().positive(),
+    expires: z.int().positive(),
+  })
+  .refine(
+    (p) =>
+      p.kind === p.effects.type &&
+      (p.kind === 'CONTACT') === (p.proof !== null) &&
+      p.expires > p.issued &&
+      p.expires - p.issued <= 60000,
+  );
+type Offer = z.infer<typeof offer>;
+type Authority = { tenant: string; station: string; staff: string };
+type Target = Authority & {
+  source: string;
+  id: string;
+  kind: Offer['kind'];
+  target: string;
+  version: number;
+};
+
+async function active(db: PoolClient, p: Target) {
+  const k = {
+    LEVEL: 'SPORT',
+    CANCEL: 'ACTIVITY',
+    MOVE: 'ACTIVITY',
+    RESTORE: 'RIGHT',
+    CONTACT: 'PROFILE',
+  }[p.kind];
+  return (
+    await db.query<{ team_id: string }>(
+      `select m.team_id from integration.customer_team_members m
+ join integration.customer_links l using(tenant_id,station_id)
+ join identity.users u on u.tenant_id=l.tenant_id and u.id=l.user_id
+ where m.tenant_id=$1 and m.station_id=$2 and m.staff=$3 and m.active and l.source_id=$4 and l.user_id=$5 and l.state='LINKED' and u.status='ACTIVE'
+ and (case when $6='PROFILE' then $7::uuid=l.user_id and l.version=$8 else exists(
+ select 1 from integration.customer_journey_visible j where j.tenant_id=l.tenant_id and j.station_id=l.station_id and j.user_id=l.user_id
+ and j.kind=$6 and j.object_id=$7 and j.revision=$8 and j.origin<>'LUNDA'
+ and (j.kind<>'ACTIVITY' or j.payload->>'state' in ('CONFIRMED','MOVED'))
+ and not exists(select 1 from integration.customer_journey n where n.tenant_id=j.tenant_id and n.station_id=j.station_id
+ and n.kind=j.kind and n.object_id=j.object_id and n.revision>j.revision)) end)`,
+      [p.tenant, p.station, p.staff, p.source, p.id, k, p.target, p.version],
+    )
+  ).rows[0]?.team_id;
+}
+
+// Only the owning module can prepare a plan. The proof points at a verified channel in that module,
+// never a password, token, phone or email. Money-changing offers are not part of this contract.
+export function createCustomerOfferImporter(
+  pool: Pool,
+  policy: {
+    tenant: string;
+    station: string;
+    kind: Offer['kind'];
+    verifier: KeyObject;
+    stillCurrent: () => Promise<boolean>;
+  },
+) {
+  const { tenant, station, kind, verifier, stillCurrent } = policy;
+  return async (payload: string, signature: string) => {
+    const invalid = new Error('CUSTOMER_OFFER_INVALID');
+    if (
+      typeof payload !== 'string' ||
+      Buffer.byteLength(payload) > 4096 ||
+      typeof signature !== 'string' ||
+      !/^[A-Za-z0-9_-]{86}$/.test(signature) ||
+      verifier.type !== 'public' ||
+      verifier.asymmetricKeyType !== 'ed25519' ||
+      !verify(null, Buffer.from(payload), verifier, Buffer.from(signature, 'base64url'))
+    )
+      throw invalid;
+    let p: Offer;
+    try {
+      p = offer.parse(JSON.parse(payload));
+    } catch {
+      throw invalid;
+    }
+    if (
+      p.kind !== kind ||
+      p.station !== station ||
+      p.tenant !== tenant ||
+      p.issued > Date.now() ||
+      Date.now() >= p.expires ||
+      !(await stillCurrent())
+    )
+      throw invalid;
+    return withTenantTransaction(pool, tenant, async (db) => {
+      const team = await active(db, p);
+      if (!team) throw invalid;
+      const args = [
+        tenant,
+        station,
+        p.source,
+        p.id,
+        p.staff,
+        team,
+        p.plan,
+        kind,
+        p.target,
+        p.version,
+        p.proof,
+        p.effects,
+        p.expires,
+      ];
+      const stored = await db.query(
+        `insert into integration.customer_owner_actions
+ (tenant_id,station_id,source_id,user_id,staff,team_id,plan_id,kind,target_id,revision,proof_id,effects,expires_at)
+ values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,to_timestamp($13::double precision/1000)) on conflict do nothing`,
+        args,
+      );
+      if (
+        !stored.rowCount &&
+        !(
+          await db.query(
+            `select 1 from integration.customer_owner_actions where
+ tenant_id=$1 and station_id=$2 and source_id=$3 and user_id=$4 and staff=$5 and team_id=$6 and plan_id=$7 and kind=$8
+ and target_id=$9 and revision=$10 and proof_id is not distinct from $11 and effects=$12 and expires_at=to_timestamp($13::double precision/1000)`,
+            args,
+          )
+        ).rowCount
+      )
+        throw invalid;
+      if (!(await stillCurrent()) || Date.now() >= p.expires) throw invalid;
+      return { plan: p.plan, replayed: !stored.rowCount };
+    });
+  };
+}
+type Plan = {
+  plan: string;
+  target: string;
+  version: number;
+  expires: Date;
+  effects: unknown;
+  team_id: string;
+  request: string | null;
+  command_key: string | null;
+  reason: string | null;
+};
+const denied = { ok: false, error: 'CUSTOMER_ACCESS_DENIED' } as const;
+const conflict = { ok: false, error: 'CUSTOMER_VERSION_CONFLICT' } as const;
+
+export async function customerOwner(
+  db: PoolClient,
+  actor: Authority & { correlation: string },
+  c: Command,
+  fresh: () => Promise<boolean>,
+) {
+  const { tenant, station, staff, correlation } = actor;
+  const write = c.action === 'requestOwner';
+  const args = [tenant, station, staff, c.source, c.id, c.kind, write ? c.plan : null];
+  if (write) {
+    await db.query("set local lock_timeout='2s'");
+    await db.query('select pg_advisory_xact_lock(hashtextextended($1,8))', [
+      tenant + station + c.id,
+    ]);
+  }
+  const rows = (
+    await db.query<Plan>(
+      `select a.plan_id plan,a.target_id target,a.revision version,a.expires_at expires,a.effects,a.team_id,
+ r.request_id request,r.command_key,r.reason from integration.customer_owner_actions a
+ left join integration.customer_owner_requests r using(tenant_id,plan_id)
+ where a.tenant_id=$1 and a.station_id=$2 and a.staff=$3 and a.source_id=$4 and a.user_id=$5 and a.kind=$6
+ and (a.plan_id=$7 or ($7::uuid is null and a.expires_at>clock_timestamp())) order by a.created_at desc limit 5`,
+      args,
+    )
+  ).rows;
+  const eligible = async (p: Plan) =>
+    p.team_id === (await active(db, { ...actor, ...c, target: p.target, version: p.version }));
+  if (!write) {
+    if (!(await fresh())) return denied;
+    const items = [];
+    for (const p of rows) {
+      if (!(await eligible(p)) || p.expires.getTime() <= Date.now()) continue;
+      const details = effects.parse(p.effects);
+      if (details.type !== c.kind) return denied;
+      items.push({
+        plan: p.plan,
+        target: p.target,
+        version: p.version,
+        expires: p.expires,
+        effects: details,
+        request: p.request,
+      });
+    }
+    return { ok: true as const, data: { items } };
+  }
+  const p = rows[0];
+  if (!p || effects.parse(p.effects).type !== c.kind || !(await eligible(p))) return denied;
+  if (p.request) {
+    if (!(await fresh()) || !(await eligible(p))) return denied;
+    return p.command_key === c.commandKey && p.reason === c.reason
+      ? { ok: true as const, replay: true as const, data: { request: p.request } }
+      : conflict;
+  }
+  if (p.expires.getTime() <= Date.now()) return denied;
+  await db.query('savepoint owner_request');
+  const result = await db.query<{ request_id: string }>(
+    `insert into integration.customer_owner_requests(tenant_id,plan_id,command_key,reason)
+ select $1,$2,$3,$4 where not exists(select 1 from integration.customer_owner_requests r
+ join integration.customer_owner_actions a using(tenant_id,plan_id)
+ where a.tenant_id=$1 and a.station_id=$5 and a.target_id=$6 and a.revision=$7 and a.user_id=$8 and (a.kind<>'CONTACT' or a.effects->>'channel'=$9))
+ on conflict do nothing returning request_id`,
+    [
+      tenant,
+      c.plan,
+      c.commandKey,
+      c.reason,
+      station,
+      p.target,
+      p.version,
+      c.id,
+      c.kind === 'CONTACT' ? (p.effects as { channel: string }).channel : null,
+    ],
+  );
+  const request = result.rows[0]?.request_id;
+  if (!request) return (await fresh()) ? conflict : denied;
+  await db.query(
+    `insert into audit.outbox_events(tenant_id,event_type,aggregate_id,correlation_id,payload)
+ values($1,'customer.owner.requested.v1',$2,$3,$4)`,
+    [tenant, request, correlation, { station, request, kind: c.kind }],
+  );
+  await db.query(
+    `insert into audit.audit_log(tenant_id,action,resource_type,resource_id,result,correlation_id,new_value)
+ values ($1,'customer.owner.queued','customer_request',$2,'success',$3,$4)`,
+    [tenant, request, correlation, { station, staff, kind: c.kind, reason: c.reason }],
+  );
+  if (!(await fresh()) || !(await eligible(p)) || p.expires.getTime() <= Date.now()) {
+    await db.query('rollback to savepoint owner_request');
+    return denied;
+  }
+  return { ok: true as const, data: { request } };
+}
