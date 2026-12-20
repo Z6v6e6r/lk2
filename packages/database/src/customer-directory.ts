@@ -7,6 +7,7 @@ import { eligible } from './customer-events-common.js';
 const id = z.uuid().regex(/^[a-f0-9-]+$/);
 export const searchSchema = z.strictObject({
   action: z.literal('search'),
+  directoryOnly: z.literal(true).optional(),
   query: z
     .string()
     .max(120)
@@ -50,8 +51,14 @@ export async function customerDirectory(
 ) {
   const search = command.action === 'search' ? command : undefined;
   const query = search?.query.trim() ?? '';
+  // Signed only by the station bridge. Even an exact operational reference
+  // must not disclose a relationship to someone with directory access only.
+  const limited = search?.directoryOnly === true;
+  if (limited && (search.activity || search.level || search.channel || search.entitlement))
+    return null;
   // Old reader roles still support ordinary directory searches during the grants rollout.
   const journey =
+    !limited &&
     /^(?:B|TRN|GAME|L|A|SUB|Q|Z|ORDER|ORD)-[0-9]{1,9}$/i.test(query) &&
     (
       await client.query(
@@ -86,19 +93,19 @@ export async function customerDirectory(
  and ($13::text is null or ($13='ACTIVE')=(select bool_or(status='ATTENDED' and occurred_at between now()-interval '30 days' and now())
  from integration.customer_card_current c where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='VISIT'))
  and ($6='' or exists(select 1 from integration.customer_card_current c where c.tenant_id=l.tenant_id
- and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($6))
+ and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($14::text))
  ${byReference}
  or l.user_id in (select s.user_id from integration.customer_event_subjects s
  join integration.customer_events e on (e.tenant_id,e.id)=(s.tenant_id,s.event_id)
  ${eligible}
- and s.tenant_id=$1 and s.station_id=$2 and s.participant='LOGIN_ACTOR' and e.requester_id=s.user_id and e.operation_id::text=lower($6))
+ and s.tenant_id=$1 and s.station_id=$2 and s.participant='LOGIN_ACTOR' and e.requester_id=s.user_id and e.operation_id::text=lower($14::text))
  or l.source_id::text=lower($6) or l.user_id::text=lower($6)
  or (normalize(p.display_name,NFKC) !~ '[0-9@_[:cntrl:]]'
  and strpos(translate(lower(normalize(p.display_name,NFKC)),
  'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ','абвгдеёжзийклмнопрстуфхцчшщъыьэюя'),$9)>0) or p.phone_e164=$7 or lower(p.email)=$7
  or exists(select 1 from profile.contacts c where c.tenant_id=l.tenant_id and c.user_id=l.user_id and c.normalized_value=$7)
  or exists(select 1 from integration.customer_facts f where f.tenant_id=l.tenant_id and f.station_id=l.station_id
- and f.source_id=l.source_id and f.object_id::text=lower($6) and
+ and f.source_id=l.source_id and f.object_id::text=lower($14::text) and
  ((l.state='GUEST' and f.candidate_id is null) or (f.candidate_id=l.user_id and not exists(
  select 1 from integration.customer_facts x where (x.tenant_id,x.station_id,x.source_id,x.object_id,x.participant)=
  (f.tenant_id,f.station_id,f.source_id,f.object_id,f.participant) and x.candidate_id<>l.user_id)))))
@@ -120,6 +127,7 @@ export async function customerDirectory(
       search?.entitlement ?? null,
       search?.channel ?? null,
       search?.activity ?? null,
+      limited ? null : query,
     ],
   );
   const { items, total } = result.rows[0]!;

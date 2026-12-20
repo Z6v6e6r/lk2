@@ -595,6 +595,21 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         channel: 'LK1',
       }),
     ).toMatchObject({ ok: true, data: { total: 1, items: [{ userId, contact: '•• 07' }] } });
+    const limited = { action: 'search', directoryOnly: true };
+    expect(await read({ ...limited, query: 'ord-401' })).toMatchObject({
+      ok: true,
+      data: { total: 0 },
+    });
+    expect(await read({ ...limited, query: userId })).toMatchObject({
+      ok: true,
+      data: { total: 1 },
+    });
+    expect(await read({ ...limited, query: 'примерова' })).toMatchObject({
+      ok: true,
+      data: { total: 2 },
+    });
+    expect((await read({ ...limited, query: '', level: 'C+' })).ok).toBe(false);
+    expect((await read({ ...limited, query: 'ord-401', directoryOnly: false })).ok).toBe(false);
     const command = { action: 'overview', id: userId, days: 30 };
     expect(await read(command)).toMatchObject({
       ok: true,
