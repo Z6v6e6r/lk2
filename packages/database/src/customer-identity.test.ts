@@ -1283,6 +1283,24 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         [tenant, plan.plan],
       )
     ).rows[0]!.request_id;
+    const paused = {
+      ...base,
+      signal: AbortSignal.abort(),
+      permitted: () => {
+        throw Error('stopped permission check');
+      },
+      execute: () => {
+        throw Error('stopped send');
+      },
+      lookup: () => {
+        throw Error('stopped lookup');
+      },
+    };
+    const stopped = createCustomerOwnerQueue(admin, paused);
+    const idle = { APPLIED: 0, REJECTED: 0, UNKNOWN: 0, errors: 0 };
+    expect(await stopped()).toEqual(idle);
+    expect(await stopped('RECONCILE')).toEqual(idle);
+    expect(await createCustomerOwnerDelivery(admin, paused)(requestId)).toBe('UNKNOWN');
     const reviewQueue = createCustomerOwnerQueue(admin, {
       ...base,
       permitted: () => Promise.resolve(true),
@@ -1304,10 +1322,11 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       ),
     ).toMatchObject({ rowCount: 0 });
     let sent = 0,
+      permissionChecks = 0,
       settled = false;
     const delivery = createCustomerOwnerDelivery(admin, {
       ...base,
-      permitted: () => Promise.resolve(true),
+      permitted: () => Promise.resolve(++permissionChecks <= 2),
       execute: (job) => {
         expect(job.proof).toBe(plan.proof);
         sent++;
@@ -1320,6 +1339,8 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       'UNKNOWN',
     ]);
     expect(sent).toBe(1);
+    expect(permissionChecks).toBe(2);
+    expect(await stopped('RECONCILE')).toEqual(idle);
     expect(await run(offers)).toMatchObject({ data: { history: [{ state: 'CLAIMED' }] } });
     settled = true;
     const queue = createCustomerOwnerQueue(admin, {
@@ -1337,6 +1358,29 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await delivery(requestId)).toBe('APPLIED');
     expect(sent).toBe(1);
     expect(await run(offers)).toMatchObject({ data: { history: [{ state: 'APPLIED' }] } });
+    const another = {
+      ...plan,
+      plan: randomUUID(),
+      proof: randomUUID(),
+      effects: { ...plan.effects, channel: 'EMAIL' },
+    };
+    await issuePlan(another);
+    expect(await run({ ...submit, plan: another.plan, commandKey: randomUUID() })).toMatchObject({
+      ok: true,
+    });
+    let dispatchChecks = 0;
+    const revoked = createCustomerOwnerQueue(admin, {
+      ...base,
+      permitted: () => Promise.resolve(++dispatchChecks === 1),
+      execute: () => {
+        sent++;
+        return Promise.resolve('APPLIED');
+      },
+      lookup: () => Promise.resolve('UNKNOWN'),
+    });
+    expect(await revoked()).toEqual({ ...idle, REJECTED: 1 });
+    expect(dispatchChecks).toBe(2);
+    expect(sent).toBe(1);
     const analytics = { action: 'analytics', period: 30 };
     expect(await run(analytics)).toMatchObject({
       ok: true,

@@ -318,6 +318,8 @@ export function createCustomerOwnerDelivery(
     tenant: string;
     station: string;
     kind: Offer['kind'];
+    // Process-local stop for this owner. A stopped worker is never restarted with the same signal.
+    signal?: AbortSignal;
     permitted: (job: Readonly<Delivery>) => Promise<boolean>;
     execute: (job: Readonly<Delivery>, signal: AbortSignal) => Promise<Outcome>;
     lookup: (request: string, signal: AbortSignal) => Promise<Outcome>;
@@ -325,6 +327,7 @@ export function createCustomerOwnerDelivery(
 ) {
   const { tenant, station, kind } = owner;
   return async (request: string): Promise<Outcome> => {
+    if (owner.signal?.aborted) return 'UNKNOWN';
     const key = [tenant, station, kind, id.parse(request)];
     const prepare = await withTenantTransaction(pool, tenant, async (db) => {
       const row = (
@@ -342,6 +345,7 @@ export function createCustomerOwnerDelivery(
       if (row.state) return { state: row.state, expires: row.expires };
       const job = Object.freeze({ ...row, effects: Object.freeze(effects.parse(row.effects)) });
       if (job.effects.type !== kind) throw new Error('CUSTOMER_REQUEST_INVALID');
+      if (owner.signal?.aborted) return { state: 'BUSY' };
       const acquired = await db.query(
         `insert into integration.customer_owner_receipts(tenant_id,request_id,step,state)
  values ($1,$2,1,'CLAIMED') on conflict do nothing`,
@@ -355,16 +359,23 @@ export function createCustomerOwnerDelivery(
     const job = prepare.job;
     let result: Outcome;
     try {
+      if (!job && owner.signal?.aborted) return 'UNKNOWN';
       const authorized =
         job &&
+        !owner.signal?.aborted &&
         (await owner.permitted(job)) === true &&
         (await withTenantTransaction(
           pool,
           tenant,
           async (db) => (await active(db, job)) === job.team,
         )) &&
+        // A revocation can race the database check. Recheck before dispatch.
+        !owner.signal?.aborted &&
+        (await owner.permitted(job)) === true &&
+        !owner.signal?.aborted &&
         job.expires.getTime() > Date.now();
-      const stop = AbortSignal.timeout(5000);
+      const timeout = AbortSignal.timeout(5000);
+      const stop = owner.signal ? AbortSignal.any([owner.signal, timeout]) : timeout;
       const call = job
         ? authorized
           ? owner.execute(job, stop)
@@ -373,7 +384,9 @@ export function createCustomerOwnerDelivery(
       result = await Promise.race([
         call,
         new Promise<'UNKNOWN'>((resolve) =>
-          stop.addEventListener('abort', () => resolve('UNKNOWN'), { once: true }),
+          stop.aborted
+            ? resolve('UNKNOWN')
+            : stop.addEventListener('abort', () => resolve('UNKNOWN'), { once: true }),
         ),
       ]);
     } catch {
@@ -430,6 +443,8 @@ export function createCustomerOwnerQueue(
   let after: string | null = null;
   type Mode = 'RUN' | 'RECONCILE';
   async function drain(mode: Mode) {
+    const counts = { APPLIED: 0, REJECTED: 0, UNKNOWN: 0, errors: 0 };
+    if (owner.signal?.aborted) return counts;
     const batch = await withTenantTransaction(pool, tenant, async (db) => {
       const jobs = await db.query<{ request: string; claimed: boolean }>(
         `with jobs as (
@@ -444,8 +459,8 @@ export function createCustomerOwnerQueue(
       );
       return jobs.rows;
     });
-    const counts = { APPLIED: 0, REJECTED: 0, UNKNOWN: 0, errors: 0 };
     for (const row of batch) {
+      if (owner.signal?.aborted) break;
       if (row.claimed) after = row.request;
       try {
         counts[await deliver(row.request)]++;
