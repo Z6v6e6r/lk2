@@ -7,7 +7,7 @@ import {
   verify,
 } from 'node:crypto';
 import { Pool, type PoolConfig } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
@@ -1425,6 +1425,35 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
       }
       expect(await pending()).toEqual(idle);
       expect(sent).toBe(1);
+    }
+    // Simulate a delayed event loop without sleeping or letting a real timer fire.
+    for (const slowCheck of [1, 2]) {
+      const queued = { ...another, plan: randomUUID(), proof: randomUUID() };
+      await issuePlan(queued);
+      expect(await run({ ...submit, plan: queued.plan, commandKey: randomUUID() })).toMatchObject({
+        ok: true,
+      });
+      let checks = 0;
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+      try {
+        const slow = createCustomerOwnerQueue(admin, {
+          ...base,
+          permitted: () => {
+            if (++checks === slowCheck) clock.mockReturnValue(5010);
+            return Promise.resolve(true);
+          },
+          execute: () => {
+            sent++;
+            return Promise.resolve('APPLIED');
+          },
+          lookup: () => Promise.resolve('UNKNOWN'),
+        });
+        expect(await slow()).toEqual({ ...idle, REJECTED: 1 });
+        expect(checks).toBe(slowCheck);
+        expect(sent).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
     }
     const analytics = { action: 'analytics', period: 30 };
     expect(await run(analytics)).toMatchObject({

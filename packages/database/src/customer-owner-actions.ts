@@ -327,6 +327,7 @@ export function createCustomerOwnerDelivery(
 ) {
   const { tenant, station, kind } = owner;
   async function permitted(job: Readonly<Delivery>) {
+    const deadline = performance.now() + 5000;
     const timeout = AbortSignal.timeout(5000);
     const signal = owner.signal ? AbortSignal.any([owner.signal, timeout]) : timeout;
     if (signal.aborted) return false;
@@ -338,7 +339,8 @@ export function createCustomerOwnerDelivery(
     try {
       // A late permission is never a reason to dispatch after cancellation.
       const allowed = await Promise.race([owner.permitted(job, signal), stopped]);
-      return allowed === true && !signal.aborted;
+      // Timer callbacks may be delayed while synchronous work blocks the event loop.
+      return allowed === true && !signal.aborted && performance.now() < deadline ? deadline : false;
     } catch {
       return false;
     } finally {
@@ -379,7 +381,7 @@ export function createCustomerOwnerDelivery(
     let result: Outcome;
     try {
       if (!job && owner.signal?.aborted) return 'UNKNOWN';
-      const authorized =
+      const authorizedUntil =
         job &&
         !owner.signal?.aborted &&
         (await permitted(job)) &&
@@ -390,13 +392,14 @@ export function createCustomerOwnerDelivery(
         )) &&
         // A revocation can race the database check. Recheck before dispatch.
         !owner.signal?.aborted &&
-        (await permitted(job)) &&
-        !owner.signal?.aborted &&
-        job.expires.getTime() > Date.now();
+        (await permitted(job));
       const timeout = AbortSignal.timeout(5000);
       const stop = owner.signal ? AbortSignal.any([owner.signal, timeout]) : timeout;
       const call = job
-        ? authorized
+        ? authorizedUntil &&
+          !stop.aborted &&
+          performance.now() < authorizedUntil &&
+          job.expires.getTime() > Date.now()
           ? owner.execute(job, stop)
           : Promise.resolve('REJECTED' as const)
         : owner.lookup(request, stop);
