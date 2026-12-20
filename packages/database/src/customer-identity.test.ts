@@ -1086,6 +1086,17 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect(await call({ ...command, userId, money: true })).toMatchObject({
       data: { total: 3, missing: 2 },
     });
+    // A provider booking ID cannot certify the person on its next revision.
+    const changed = {
+      ...page,
+      page: randomUUID(),
+      position: { before: instant(2), after: instant(3) },
+      orders: [{ ...first, updated: instant(3) }],
+    };
+    await expect(signed(changed)).rejects.toThrow('GUEST_REVIEW');
+    expect(await signed({ ...snapshot, page: randomUUID(), orders: [cancel] })).toMatchObject({
+      duplicate: 1,
+    });
     let tries = 0;
     expect(
       (
@@ -1099,6 +1110,65 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
         })
       ).ok,
     ).toBe(false);
+    // Revocation keeps the journal importable without disclosing it to the old user.
+    const candidateLock = "hashtextextended('customer-import:' || $1::uuid::text,0)";
+    let checks = 0;
+    const guarded = createCustomerLundaImporter(pool, {
+      ...binding,
+      stillCurrent: async () => {
+        if (++checks === 2) {
+          const attempt = await admin.query<{ acquired: boolean }>(
+            `select pg_try_advisory_xact_lock(${candidateLock}) acquired`,
+            [tenant],
+          );
+          expect(attempt.rows[0]?.acquired).toBe(false);
+        }
+        return true;
+      },
+    });
+    expect(await signed(changed, guarded)).toMatchObject({ applied: 1 });
+    expect(checks).toBe(2);
+    expect((await call({ ...command, userId })).ok).toBe(false);
+    const review = {
+      ...changed,
+      page: randomUUID(),
+      position: { before: instant(3), after: instant(4) },
+      orders: [{ ...cancel, updated: instant(4) }],
+    };
+    const writer = await admin.connect();
+    try {
+      await writer.query('begin');
+      await writer.query(`select pg_advisory_xact_lock(${candidateLock})`, [tenant]);
+      await writer.query(
+        "update integration.customer_links set state='REVIEW',proof_id=null,version=version+1 where tenant_id=$1 and station_id=$2 and source_id=$3",
+        [tenant, site, source],
+      );
+      const delivery = signed(review).catch((err: Error) => err);
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i++) {
+        const locks = await writer.query<{ waiting: boolean }>(
+          'select exists(select 1 from pg_locks where pg_backend_pid()=any(pg_blocking_pids(pid)) and not granted) waiting',
+        );
+        waiting = !!locks.rows[0]?.waiting;
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      await writer.query('commit');
+      expect(await delivery).toMatchObject({ message: 'CUSTOMER_LUNDA_GUEST_REVIEW' });
+      const receipt = await writer.query(
+        'select 1 from integration.customer_lunda_pages where tenant_id=$1 and page_id=$2',
+        [tenant, review.page],
+      );
+      expect(receipt.rowCount).toBe(0);
+      const cursor = await writer.query(
+        'select 1 from integration.customer_lunda_cursors where tenant_id=$1 and station_id=$2 and account_id=$3 and position=$4',
+        [tenant, site, account, instant(3)],
+      );
+      expect(cursor.rowCount).toBe(1);
+    } finally {
+      await writer.query('rollback');
+      writer.release();
+    }
     await withTenantTransaction(pool, other, async (client) => {
       expect(
         (

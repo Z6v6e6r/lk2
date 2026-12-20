@@ -102,6 +102,16 @@ async function apply(db: PoolClient, p: Page, r: Order) {
       [p.tenant, p.station, source, objectId],
     );
   }
+  // The key of a temporary source identifies a booking, not its current player.
+  // Never attribute another revision to a previously selected person by default.
+  if (r.guest === null) {
+    const unassigned = await db.query(
+      `select 1 from integration.customer_links where tenant_id=$1 and station_id=$2 and source_id=$3
+       and user_id is null and state in ('GUEST','REVOKED')`,
+      [p.tenant, p.station, source],
+    );
+    if (!unassigned.rowCount) throw new Error('CUSTOMER_LUNDA_GUEST_REVIEW');
+  }
   await db.query(
     `insert into integration.customer_lunda_orders
  (tenant_id,station_id,account_id,booking_hash,object_id,source_id,temporary,updated_at,payment_state,slots,paid_minor,refunded_minor,net_minor,digest)
@@ -183,6 +193,17 @@ export function createCustomerLundaImporter(
       const args = [tenant, station, account];
       await db.query("set local lock_timeout='3s'");
       await db.query("set local statement_timeout='8s'");
+      // Serialize guest eligibility with the importer that can move GUEST to REVIEW.
+      // Confirmation requires REVIEW and cannot race a still-unassigned source.
+      if (p.orders.some((r) => r.guest === null)) {
+        const guard = await db.query<{ fresh: boolean }>(
+          `select current_setting('transaction_isolation')='read committed' fresh,
+           pg_advisory_xact_lock_shared(hashtextextended('customer-import:' || $1::uuid::text,0))`,
+          [tenant],
+        );
+        // A transaction-wide snapshot taken before the lock can miss a just-committed link.
+        if (!guard.rows[0]?.fresh) throw denied();
+      }
       await db.query('select pg_advisory_xact_lock(hashtextextended($1,7))', [args.join(':')]);
       const receipt = await db.query<{ digest: string }>(
         'select digest from integration.customer_lunda_pages where tenant_id=$1 and station_id=$2 and account_id=$3 and page_id=$4',
