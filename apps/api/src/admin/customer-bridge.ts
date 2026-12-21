@@ -7,6 +7,7 @@ import { createDatabasePool } from '@phub/database';
 import {
   runCustomerAutomation,
   createCustomerReceiver,
+  customerReceiverRoleSafe,
   startCustomerSegments,
 } from '@phub/database/customers';
 
@@ -54,8 +55,14 @@ async function* lines(socket: TLSSocket) {
 
 // One command per mutually authenticated connection. No callback address or credential
 // is supplied by the browser. Each recheck belongs to this socket and a new challenge.
-async function serve(socket: TLSSocket, config: z.infer<typeof settings>, pool: Database) {
+async function serve(
+  socket: TLSSocket,
+  config: z.infer<typeof settings>,
+  pool: Database,
+  currentPolicy: () => boolean,
+) {
   if (
+    !currentPolicy() ||
     !socket.authorized ||
     socket.getPeerCertificate().fingerprint256.replaceAll(':', '').toLowerCase() !== config.peer
   ) {
@@ -73,16 +80,17 @@ async function serve(socket: TLSSocket, config: z.infer<typeof settings>, pool: 
     ...(config.analyticsSites ? { analyticsSites: config.analyticsSites } : {}),
     publicKey: createPublicKey(config.signingPublicKey),
     stillCurrent: async () => {
-      if (socket.destroyed) return false;
+      if (socket.destroyed || !currentPolicy()) return false;
       const challenge = randomUUID();
       socket.write(JSON.stringify({ check: challenge }) + '\n');
       const reply = z
         .strictObject({ challenge: z.literal(challenge), current: z.boolean() })
         .parse((await frames.next()).value);
-      return reply.current && !socket.destroyed;
+      return reply.current && !socket.destroyed && currentPolicy();
     },
   });
   const result = await receive(signed);
+  if (!currentPolicy()) return socket.destroy();
   if (!socket.destroyed) socket.end(JSON.stringify({ result }) + '\n');
 }
 
@@ -104,50 +112,16 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
   const pool = createDatabasePool(config.databaseUrl, { max: 4 });
   pool.on('error', unavailable);
   try {
-    const role = await pool.query<{ safe: boolean }>(
-      `select not rolsuper and not rolbypassrls
-       and (select count(*)=3 from pg_class where oid in ('integration.customer_rules'::regclass,
-         'integration.customer_rule_steps'::regclass,'integration.customer_rule_commands'::regclass)
-         and relrowsecurity and relforcerowsecurity and row_security_active(oid)
-         and not has_any_column_privilege(oid,'UPDATE') and not has_table_privilege(oid,'DELETE,TRUNCATE,TRIGGER'))
-       and (select count(*)=5 from pg_class where oid in ('integration.customer_segments'::regclass,
-         'integration.customer_membership'::regclass,'integration.customer_owner_receipts'::regclass,
-         'integration.customer_coverage'::regclass,'integration.customer_cohorts'::regclass)
-         and relrowsecurity and relforcerowsecurity and row_security_active(oid))
-       and (select count(*)=2 from pg_class where oid in ('integration.customer_team_members'::regclass,
-         'integration.customer_team_history'::regclass) and relrowsecurity and relforcerowsecurity and row_security_active(oid))
-       and exists(select 1 from pg_policy where polrelid='integration.customer_team_history'::regclass
-         and polname='customer_team_erase_only' and polcmd='w' and not polpermissive and polroles='{0}'::oid[]
-         and polqual is not null and polwithcheck is not null)
-       and not exists(select 1 from unnest(array['integration.customer_segments','integration.customer_membership','integration.customer_cohorts']) t(name)
-         where has_any_column_privilege(name,'UPDATE') or has_table_privilege(name,'DELETE,TRUNCATE,TRIGGER'))
-       and not has_table_privilege('integration.customer_owner_requests','UPDATE,DELETE,TRUNCATE,TRIGGER')
-       and not has_any_column_privilege('integration.customer_owner_requests','UPDATE')
-       and not has_column_privilege('integration.customer_owner_actions','proof_id','SELECT')
-       and not has_table_privilege('integration.customer_team_members','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
-       and not has_any_column_privilege('integration.customer_team_members','INSERT,UPDATE')
-       and not has_table_privilege('integration.customer_team_history','UPDATE,DELETE,TRUNCATE,TRIGGER')
-       and not exists(select 1 from pg_attribute where attrelid='integration.customer_team_history'::regclass
-         and attnum>0 and not attisdropped and attname<>'body' and has_column_privilege(attrelid,attnum,'UPDATE'))
-       and not has_table_privilege('integration.customer_link_proofs','INSERT,UPDATE,DELETE,TRUNCATE')
-       and not has_any_column_privilege('integration.customer_link_proofs','INSERT,UPDATE')
-       and not has_any_column_privilege('integration.customer_link_receipts','UPDATE')
-       and not has_table_privilege('integration.customer_link_receipts','UPDATE,DELETE,TRUNCATE')
-       and not has_any_column_privilege('integration.customer_display_grants','SELECT,INSERT,UPDATE')
-       and not exists(select 1 from unnest(array['integration.customer_card_facts','integration.customer_events',
-         'integration.customer_displays','integration.customer_incident_links','integration.customer_diagnostic_gaps',
-         'integration.customer_event_subjects','integration.customer_journey','integration.customer_lunda_pages',
-         'integration.customer_lunda_cursors','integration.customer_lunda_orders','integration.customer_owner_actions',
-         'integration.customer_display_grants','integration.customer_owner_receipts','integration.customer_coverage']) t(name)
-         where has_any_column_privilege(name,'INSERT,UPDATE') or has_table_privilege(name,'DELETE,TRUNCATE,TRIGGER'))
-       and case when $1::boolean then
-         has_table_privilege('integration.customer_cohorts','INSERT') and has_table_privilege('integration.customer_membership','INSERT')
-         else not has_any_column_privilege('integration.customer_cohorts','INSERT') end
-       and has_table_privilege('integration.customer_link_proofs','SELECT')
-       as safe from pg_roles where rolname=current_user`,
-      [config.segmentTimer === true],
-    );
-    if (role.rows[0]?.safe !== true) throw new Error('CUSTOMER_BRIDGE_ROLE_INVALID');
+    if (!(await customerReceiverRoleSafe(pool, config.segmentTimer === true)))
+      throw new Error('CUSTOMER_BRIDGE_ROLE_INVALID');
+    let stopping = false;
+    const currentPolicy = () => {
+      if (stopping) return false;
+      const file = statSync(path);
+      if (!file.isFile() || file.mode & 0o077 || file.size > 262144) return false;
+      const actual = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
+      return JSON.stringify(actual) === JSON.stringify(config);
+    };
     const server = createServer(
       {
         ca: config.ca,
@@ -162,7 +136,7 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
         const deadline = setTimeout(() => socket.destroy(), 15000);
         socket.once('close', () => clearTimeout(deadline));
         socket.on('error', () => socket.destroy());
-        void serve(socket, config, pool).catch(() => socket.destroy());
+        void serve(socket, config, pool, currentPolicy).catch(() => socket.destroy());
       },
     );
     server.maxConnections = 12;
@@ -174,14 +148,6 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
       });
     });
     server.on('error', unavailable);
-    let stopping = false;
-    const currentPolicy = () => {
-      if (stopping) return false;
-      const file = statSync(path);
-      if (!file.isFile() || file.mode & 0o077 || file.size > 262144) return false;
-      const actual = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
-      return JSON.stringify(actual) === JSON.stringify(config);
-    };
     const stop = config.segmentTimer
       ? startCustomerSegments(
           pool,
@@ -227,8 +193,8 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
         stopping = true;
         clearInterval(timer);
         stop?.();
-        await active;
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+        await Promise.all([active, closed]);
         await pool.end();
       },
     };

@@ -12,6 +12,7 @@ import { journeyFixture } from './customer-journey.fixture.js';
 import { withTenantTransaction } from './connection.js';
 import {
   createCustomerReceiver,
+  customerReceiverRoleSafe,
   createCustomerPilotSnapshot,
   runCustomerAutomation,
   createCustomerLundaImporter,
@@ -204,6 +205,67 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     expect((await receive(valid)).ok).toBe(true);
     expect((await receive(valid)).ok).toBe(false);
   });
+  it('scopes replay protection to the issuing tenant', async () => {
+    const nonce = randomUUID();
+    for (const org of [tenant, other]) {
+      const receive = createCustomerReceiver(pool, {
+        tenant: org,
+        station,
+        publicKey,
+        stillCurrent: () => Promise.resolve(true),
+      });
+      const signed = issue({ action: 'queue' }, { tenant: org, nonce });
+      expect((await receive(signed)).ok).toBe(true);
+      expect((await receive(signed)).ok).toBe(false);
+    }
+  });
+
+  it('accepts a directory role and rejects weakened isolation or unusable audit grants', async () => {
+    const client = await admin.connect();
+    const reader = 'directory_test_' + randomUUID().replaceAll('-', '');
+    try {
+      await client.query('begin');
+      await client.query(`create role ${reader} noinherit;
+        grant usage on schema identity,profile,integration,audit to ${reader};
+        grant select(tenant_id,id,status) on identity.users to ${reader};
+        grant select(tenant_id,user_id,normalized_value) on profile.contacts to ${reader};
+        grant select(tenant_id,user_id,display_name,phone_e164,email) on profile.user_summaries to ${reader};
+        grant select(tenant_id,id,provider) on integration.customer_sources to ${reader};
+        grant select on integration.customer_links,integration.customer_facts,
+          integration.customer_card_current,integration.customer_card_facts,integration.customer_events,
+          integration.customer_event_subjects,integration.customer_link_proofs to ${reader};
+        grant insert on audit.audit_log,audit.inbox_events to ${reader}`);
+      const check = async () => {
+        await client.query(`set local role ${reader}`);
+        const safe = await customerReceiverRoleSafe(client, false);
+        await client.query('reset role');
+        return safe;
+      };
+      expect(await check()).toBe(true);
+      for (const change of [
+        'alter table integration.customer_links no force row level security',
+        'alter policy customer_sources_tenant on integration.customer_sources using (true)',
+        'create policy extra on integration.customer_imports using (true)',
+        'alter view integration.customer_card_current set (security_invoker=false)',
+        `grant insert(account) on integration.customer_sources to ${reader}`,
+        `grant delete on integration.customer_links to ${reader}`,
+        `grant truncate on audit.inbox_events to ${reader}`,
+        `grant update(email) on profile.user_summaries to ${reader}`,
+        `revoke select(normalized_value) on profile.contacts from ${reader}`,
+        `revoke insert on audit.audit_log from ${reader}`,
+        `revoke select on integration.customer_facts from ${reader}`,
+      ]) {
+        await client.query('savepoint original');
+        await client.query(change);
+        expect(await check(), change).toBe(false);
+        await client.query('rollback to original');
+      }
+    } finally {
+      await client.query('rollback');
+      client.release();
+    }
+  });
+
   it('resumes guests, isolates tenants and stations, resolves races, revokes and rebuilds without leaking payer or login rights', async () => {
     const run = randomUUID();
     const ingest = (rows: unknown, id: string = randomUUID()) =>

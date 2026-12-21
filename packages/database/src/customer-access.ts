@@ -426,7 +426,7 @@ export function createCustomerReceiver(pool: Pool, authority: CustomerAuthority)
       await client.query("set local statement_timeout='10s'");
       const consumed = await client.query(
         `insert into audit.inbox_events(consumer_name,event_id,tenant_id,processed_at)
- values ('customer.staff.v1',$1,$2,now()) on conflict do nothing`,
+ values ('customer.staff.v1:' || $2::uuid::text,$1,$2,now()) on conflict do nothing`,
         [claims.nonce, claims.tenant],
       );
       const result =

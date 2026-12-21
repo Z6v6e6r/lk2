@@ -1,3 +1,4 @@
+export { customerReceiverRoleSafe } from './customer-receiver-role.js';
 export { createCustomerPilotSnapshot } from './customer-pilot.js';
 export { runCustomerAutomation } from './customer-automations.js';
 export { createLundaCursorReader } from './customer-lunda-cursor.js';
