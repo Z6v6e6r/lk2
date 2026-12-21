@@ -17,7 +17,12 @@ with ledger as (
       or has_table_privilege('phub_runtime',oid,'DELETE,TRUNCATE,TRIGGER')) as runtime_access
   from objects
 ), risks as (
-  select (select count(*) from pg_default_acl d cross join lateral aclexplode(d.defaclacl) a
+  select has_any_column_privilege('phub_runtime','public.schema_migrations','INSERT,UPDATE,REFERENCES')
+       or has_table_privilege('phub_runtime','public.schema_migrations','DELETE,TRUNCATE,TRIGGER')
+       or exists (select from pg_roles where rolname='phub_runtime' and (rolsuper or rolbypassrls or rolcreaterole
+         or exists (select from pg_auth_members where member=pg_roles.oid)
+         or pg_has_role(oid,(select relowner from pg_class where oid='public.schema_migrations'::regclass),'MEMBER'))) as runtime_ledger_unsafe,
+    (select count(*) from pg_default_acl d cross join lateral aclexplode(d.defaclacl) a
     where d.defaclrole=current_user::regrole and d.defaclobjtype='r'
       and d.defaclnamespace in (0,'integration'::regnamespace) and a.grantee<>d.defaclrole) as default_grants,
     (select count(*) from pg_roles where rolname='phub_customer_directory') as directory_roles,
@@ -26,7 +31,7 @@ with ledger as (
 )
 select case
   when pg_is_in_recovery() or current_setting('server_version_num')::integer/10000 <> 16
-    or runtime_access<>0 or default_grants<>0 or migration_locks<>0 then 'STOP'
+    or runtime_ledger_unsafe or runtime_access<>0 or default_grants<>0 or migration_locks<>0 then 'STOP'
   when files=132 and digest='8038d783699356b56ddb9e7ae8919ec5daf572ca2889b3b4f2ea8176d86352fa'
     and relations=0 and directory_roles=0 then 'BASE_0128'
   when files=145 and digest='5d52478e2b2e6251a1a89f947ea86ea5ce7f04583da4ce783725a0965b4a6f31'

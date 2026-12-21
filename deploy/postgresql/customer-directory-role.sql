@@ -9,6 +9,11 @@ begin
        is distinct from '5d52478e2b2e6251a1a89f947ea86ea5ce7f04583da4ce783725a0965b4a6f31'
      or (select count(*) from pg_class where relnamespace='integration'::regnamespace
        and left(relname,9)='customer_' and relkind='r' and relrowsecurity and relforcerowsecurity) <> 29
+     or exists (select from pg_roles r where r.rolname='phub_runtime' and (
+       r.rolsuper or r.rolbypassrls or r.rolcreaterole or exists (select from pg_auth_members where member=r.oid)
+       or pg_has_role(r.oid,(select relowner from pg_class where oid='public.schema_migrations'::regclass),'MEMBER')
+       or has_any_column_privilege(r.oid,'public.schema_migrations','INSERT,UPDATE,REFERENCES')
+       or has_table_privilege(r.oid,'public.schema_migrations','DELETE,TRUNCATE,TRIGGER')))
      or exists (select from pg_class c join pg_roles r on r.rolname='phub_runtime'
        where c.relnamespace='integration'::regnamespace and left(c.relname,9)='customer_'
        and c.relkind in ('r','v') and (has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
