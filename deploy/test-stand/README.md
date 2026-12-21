@@ -34,6 +34,16 @@ Secrets are generated on the first run into `.secrets/` (mode 0700) and never le
 Images are pulled from `ghcr.io/z6v6e6r/phub-*:<sha>`; the workflow logs the host in to GHCR for
 each deploy.
 
+## Customers transition
+
+The stand excludes integration.customer_* tables and views from runtime grants. Before applying
+0129, the script retires legacy default table grants for the integration schema. On rollback to
+`cf42c4775c7bc9b48ceda6d26b60fc5f9e9dd349`, only an exact 0128 or 0141 ledger is accepted.
+Keep the running dependencies and Caddy, existing secrets and all four previous application
+images locally. This path does not pull, migrate, change grants or seed data. It records the
+target after the readiness checks succeed. An incomplete ledger requires investigation.
+The script does not perform production rollback or restore a database.
+
 ## What runs
 
 PostgreSQL 16, Redis, RabbitMQ, MinIO (built from upstream source, see `minio.Dockerfile`), API, Worker, Realtime, Web and Caddy (automatic HTTPS).

@@ -6,6 +6,7 @@ import {
   sign,
   verify,
 } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Pool, type PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { journeyFixture } from './customer-journey.fixture.js';
@@ -263,6 +264,87 @@ describe.skipIf(!config)('customer core with a disposable PostgreSQL role', () =
     } finally {
       await client.query('rollback');
       client.release();
+    }
+  });
+
+  it('limits the station directory to column grants, signed search and card', async () => {
+    const pilotTenant = randomUUID();
+    await admin.query(
+      "insert into identity.tenants(id,tenant_key,display_name) values ($1,$2,'pilot')",
+      [pilotTenant, 'pilot-' + pilotTenant],
+    );
+    const roleName = 'pilot_' + randomUUID().replaceAll('-', '');
+    const script = readFileSync(
+      new URL('../../../deploy/postgresql/customer-directory-role.sql', import.meta.url),
+      'utf8',
+    ).replaceAll('phub_customer_directory', roleName);
+    const secret = randomUUID();
+    await admin.query(script);
+    const pilot = new Pool({ ...config, user: roleName, password: secret });
+    try {
+      await expect(admin.query(script)).rejects.toMatchObject({ code: '42710' });
+      await admin.query(`alter role ${roleName} login password '${secret}'`);
+      expect(await customerReceiverRoleSafe(pilot, false, true)).toBe(true);
+      expect(await customerReceiverRoleSafe(pilot, true, true)).toBe(false);
+      expect(await customerReceiverRoleSafe(pilot, false)).toBe(false);
+      const receive = createCustomerReceiver(pilot, {
+        tenant: pilotTenant,
+        station,
+        publicKey,
+        directoryOnly: true,
+        stillCurrent: () => Promise.resolve(true),
+      });
+      const send = (command: unknown) => receive(issue(command, { tenant: pilotTenant }));
+      const id = randomUUID();
+      await admin.query(
+        "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values ($1,$2,'LUNDA','pilot','GUEST',$3)",
+        [pilotTenant, id, randomUUID()],
+      );
+      await admin.query(
+        'insert into integration.customer_links(tenant_id,source_id,station_id) values ($1,$2,$3)',
+        [pilotTenant, id, station],
+      );
+      expect(await send({ action: 'search', directoryOnly: true, query: id })).toMatchObject({
+        ok: true,
+        data: { total: 1 },
+      });
+      expect(await send({ action: 'card', id })).toMatchObject({ ok: true, data: { id } });
+      for (const command of [
+        { action: 'queue' },
+        { action: 'history', id },
+        { action: 'search', query: '' },
+        { action: 'search', query: '', directoryOnly: true, activity: 'ACTIVE' },
+      ]) {
+        expect((await send(command)).ok).toBe(false);
+      }
+      await expect(
+        pilot.query('select external_id from integration.customer_sources'),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(pilot.query('select * from integration.customer_events')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        pilot.query('update integration.customer_links set version=version'),
+      ).rejects.toMatchObject({ code: '42501' });
+      for (const grant of [
+        'select(external_id) on integration.customer_sources',
+        'select on integration.customer_links',
+        'insert on audit.outbox_events',
+        'select on audit.audit_log',
+        'update(version) on integration.customer_links',
+      ]) {
+        await admin.query(`grant ${grant} to ${roleName}`);
+        expect(await customerReceiverRoleSafe(pilot, false, true), grant).toBe(false);
+        await admin.query(`revoke ${grant} from ${roleName}`);
+        if (grant === 'select on integration.customer_links')
+          await admin.query(
+            `grant select(tenant_id,source_id,station_id,user_id,state,version,changed_at) on integration.customer_links to ${roleName}`,
+          );
+        expect(await customerReceiverRoleSafe(pilot, false, true), grant).toBe(true);
+      }
+    } finally {
+      await pilot.end();
+      await admin.query(`drop owned by ${roleName}; drop role ${roleName}`);
     }
   });
 

@@ -53,8 +53,12 @@ export async function customerDirectory(
   const query = search?.query.trim() ?? '';
   // Signed only by the station bridge. Even an exact operational reference
   // must not disclose a relationship to someone with directory access only.
-  const limited = search?.directoryOnly === true;
-  if (limited && (search.activity || search.level || search.channel || search.entitlement))
+  const limited = command.action === 'card' || search?.directoryOnly === true;
+  if (
+    limited &&
+    search &&
+    (search.activity || search.level || search.channel || search.entitlement)
+  )
     return null;
   // Old reader roles still support ordinary directory searches during the grants rollout.
   const journey =
@@ -72,6 +76,31 @@ export async function customerDirectory(
    and j.kind<>'MONEY' and (j.reference=upper($6) or
     (j.kind='RIGHT' and j.payload->'quote'->>'ref'=upper($6))))`
     : '';
+  // Unused SQL branches still require SELECT. Do not reference operational data in the pilot.
+  const filters = limited
+    ? ''
+    : ` and ($10::text is null or $10=(select level_label from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='LEVEL' order by occurred_at desc,object_id limit 1))
+ and ($11::text is null or exists(select 1 from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='SUBSCRIPTION' and status='ACTIVE' and entitlement=$11))
+ and ($12::text is null or exists(select 1 from integration.customer_card_current c
+ where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and channel=$12))
+ and ($13::text is null or ($13='ACTIVE')=(select bool_or(status='ATTENDED' and occurred_at between now()-interval '30 days' and now())
+ from integration.customer_card_current c where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='VISIT'))`;
+  const references = limited
+    ? ''
+    : ` or exists(select 1 from integration.customer_card_current c where c.tenant_id=l.tenant_id
+ and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($14::text))
+ ${byReference}
+ or l.user_id in (select s.user_id from integration.customer_event_subjects s
+ join integration.customer_events e on (e.tenant_id,e.id)=(s.tenant_id,s.event_id)
+ ${eligible}
+ and s.tenant_id=$1 and s.station_id=$2 and s.participant='LOGIN_ACTOR' and e.requester_id=s.user_id and e.operation_id::text=lower($14::text))
+ or exists(select 1 from integration.customer_facts f where f.tenant_id=l.tenant_id and f.station_id=l.station_id
+ and f.source_id=l.source_id and f.object_id::text=lower($14::text) and
+ ((l.state='GUEST' and f.candidate_id is null) or (f.candidate_id=l.user_id and not exists(
+ select 1 from integration.customer_facts x where (x.tenant_id,x.station_id,x.source_id,x.object_id,x.participant)=
+ (f.tenant_id,f.station_id,f.source_id,f.object_id,f.participant) and x.candidate_id<>l.user_id))))`;
   const result = await client.query<{ items: CustomerRow[]; total: number }>(
     `with eligible as (
  select l.source_id id,l.user_id "userId",l.state,s.provider,l.version,l.changed_at "updatedAt",
@@ -84,31 +113,13 @@ export async function customerDirectory(
  and (l.user_id is null or exists(select 1 from identity.users u
  where u.tenant_id=l.tenant_id and u.id=l.user_id and u.status='ACTIVE'))
  and ($4::text is null or l.state=$4) and ($5::text is null or s.provider=$5)
- and ($10::text is null or $10=(select level_label from integration.customer_card_current c
- where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='LEVEL' order by occurred_at desc,object_id limit 1))
- and ($11::text is null or exists(select 1 from integration.customer_card_current c
- where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='SUBSCRIPTION' and status='ACTIVE' and entitlement=$11))
- and ($12::text is null or exists(select 1 from integration.customer_card_current c
- where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and channel=$12))
- and ($13::text is null or ($13='ACTIVE')=(select bool_or(status='ATTENDED' and occurred_at between now()-interval '30 days' and now())
- from integration.customer_card_current c where c.tenant_id=l.tenant_id and c.station_id=l.station_id and c.user_id=l.user_id and kind='VISIT'))
- and ($6='' or exists(select 1 from integration.customer_card_current c where c.tenant_id=l.tenant_id
- and c.station_id=l.station_id and c.user_id=l.user_id and lower(c.ref)=lower($14::text))
- ${byReference}
- or l.user_id in (select s.user_id from integration.customer_event_subjects s
- join integration.customer_events e on (e.tenant_id,e.id)=(s.tenant_id,s.event_id)
- ${eligible}
- and s.tenant_id=$1 and s.station_id=$2 and s.participant='LOGIN_ACTOR' and e.requester_id=s.user_id and e.operation_id::text=lower($14::text))
- or l.source_id::text=lower($6) or l.user_id::text=lower($6)
+ ${filters}
+ and ($6='' ${references} or l.source_id::text=lower($6) or l.user_id::text=lower($6)
  or (normalize(p.display_name,NFKC) !~ '[0-9@_[:cntrl:]]'
  and strpos(translate(lower(normalize(p.display_name,NFKC)),
  'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ','абвгдеёжзийклмнопрстуфхцчшщъыьэюя'),$9)>0) or p.phone_e164=$7 or lower(p.email)=$7
  or exists(select 1 from profile.contacts c where c.tenant_id=l.tenant_id and c.user_id=l.user_id and c.normalized_value=$7)
- or exists(select 1 from integration.customer_facts f where f.tenant_id=l.tenant_id and f.station_id=l.station_id
- and f.source_id=l.source_id and f.object_id::text=lower($14::text) and
- ((l.state='GUEST' and f.candidate_id is null) or (f.candidate_id=l.user_id and not exists(
- select 1 from integration.customer_facts x where (x.tenant_id,x.station_id,x.source_id,x.object_id,x.participant)=
- (f.tenant_id,f.station_id,f.source_id,f.object_id,f.participant) and x.candidate_id<>l.user_id)))))
+)
  ), cards as (
  select distinct on (coalesce("userId",id)) * from eligible order by coalesce("userId",id),id
  ), page as (select * from cards where $8::uuid is null or id>$8 order by id limit 31)
@@ -123,11 +134,15 @@ export async function customerDirectory(
       normalizeContact(query),
       search?.after ?? null,
       query.normalize('NFKC').toLowerCase(),
-      search?.level ?? null,
-      search?.entitlement ?? null,
-      search?.channel ?? null,
-      search?.activity ?? null,
-      limited ? null : query,
+      ...(limited
+        ? []
+        : [
+            search?.level ?? null,
+            search?.entitlement ?? null,
+            search?.channel ?? null,
+            search?.activity ?? null,
+            query,
+          ]),
     ],
   );
   const { items, total } = result.rows[0]!;

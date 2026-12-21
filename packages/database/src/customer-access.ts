@@ -86,6 +86,7 @@ const schema = z.strictObject({
 type Claims = z.infer<typeof schema>;
 
 interface CustomerAuthority {
+  readonly directoryOnly?: boolean;
   readonly tenant: string;
   readonly station: string;
   readonly analyticsSites?: readonly string[];
@@ -116,6 +117,9 @@ function decode(authority: CustomerAuthority, signed: string): Claims | undefine
     const claims = result.data;
     if (
       claims.tenant !== authority.tenant ||
+      (authority.directoryOnly &&
+        claims.command.action !== 'card' &&
+        !(claims.command.action === 'search' && claims.command.directoryOnly === true)) ||
       (claims.command.action === 'networkAnalytics' &&
         (!authority.analyticsSites?.includes(claims.station) ||
           JSON.stringify(claims.command.sites) !== JSON.stringify(authority.analyticsSites))) ||

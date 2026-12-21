@@ -43,7 +43,12 @@ const tables = [
 const tenantPredicate =
   "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
 
-export async function customerReceiverRoleSafe(db: Pool | PoolClient, segmentTimer: boolean) {
+export async function customerReceiverRoleSafe(
+  db: Pool | PoolClient,
+  segmentTimer: boolean,
+  directoryOnly = false,
+) {
+  if (directoryOnly && segmentTimer) return false;
   const role = await db.query<{ safe: boolean }>(
     `with inventory as (
        select name, name::regclass as id from unnest($1::text[]) t(name)
@@ -83,6 +88,44 @@ export async function customerReceiverRoleSafe(db: Pool | PoolClient, segmentTim
          else not has_any_column_privilege('integration.customer_cohorts','INSERT') end
        and not exists (select 1 from unnest(array['integration','identity','profile','audit']) t(name)
          where not has_schema_privilege(name,'USAGE') or has_schema_privilege(name,'CREATE'))
+       and case when $6::boolean then (
+         current_user=session_user and current_setting('role')='none'
+         and rolcanlogin and rolconnlimit between 1 and 4 and not rolinherit and not rolreplication and not rolcreatedb
+         and not exists(select from pg_auth_members where member=pg_roles.oid or roleid=pg_roles.oid)
+         and not exists(select from pg_database where datname=current_database() and datdba=pg_roles.oid)
+         and not has_database_privilege(current_database(),'CREATE')
+         and not exists(select from pg_namespace where nspname !~ '^pg_' and has_schema_privilege(oid,'CREATE'))
+         and not exists(select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+           where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and p.prosecdef
+             and has_schema_privilege(n.oid,'USAGE') and has_function_privilege(p.oid,'EXECUTE'))
+         and not exists(
+           select from pg_class c join pg_namespace n on n.oid=c.relnamespace
+           where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and c.relkind in ('r','p','v','m','f','S')
+             and (c.relowner=pg_roles.oid or has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+               or has_any_column_privilege(c.oid,'UPDATE,REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION')
+               or (c.relkind='S' and has_sequence_privilege(c.oid,'USAGE'))))
+         and not exists (
+           with expected(name, op, cols) as (values
+             ('identity.users','SELECT',array['tenant_id','id','status']),
+             ('profile.contacts','SELECT',array['tenant_id','user_id','normalized_value']),
+             ('profile.user_summaries','SELECT',array['tenant_id','user_id','display_name','phone_e164','email']),
+             ('integration.customer_sources','SELECT',array['tenant_id','id','provider']),
+             ('integration.customer_links','SELECT',array['tenant_id','source_id','station_id','user_id','state','version','changed_at']),
+             ('audit.audit_log','INSERT',array['tenant_id','action','resource_type','resource_id','result','reason','correlation_id','new_value']),
+             ('audit.inbox_events','INSERT',array['consumer_name','event_id','tenant_id','processed_at'])
+           ), wanted as (select name::regclass as id,op,unnest(cols) as col from expected),
+           actual as (
+             select c.oid as id,op,a.attname::text as col
+             from pg_class c join pg_namespace n on n.oid=c.relnamespace
+             join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
+             cross join (values ('SELECT'),('INSERT')) actions(op)
+             where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and c.relkind in ('r','p','v','m','f')
+               and has_column_privilege(c.oid,a.attnum,op)
+           )
+           select from wanted full join actual using(id,op,col) where wanted.id is null or actual.id is null
+         )
+       ) else (
+         true
        and has_table_privilege('audit.audit_log','INSERT') and has_table_privilege('audit.inbox_events','INSERT')
        and not exists (select 1 from (values
          ('identity.users',array['tenant_id','id','status']),
@@ -97,6 +140,7 @@ export async function customerReceiverRoleSafe(db: Pool | PoolClient, segmentTim
        and not exists (select 1 from unnest(array['integration.customer_facts',
          'integration.customer_card_current','integration.customer_card_facts','integration.customer_link_proofs']) t(name)
          where not has_table_privilege(name,'SELECT'))
+       ) end
        as safe from pg_roles where rolname=current_user`,
     [
       tables,
@@ -104,6 +148,7 @@ export async function customerReceiverRoleSafe(db: Pool | PoolClient, segmentTim
       segmentTimer,
       "((kind = 'NOTE'::text) AND (body IS NOT NULL))",
       "((kind = 'NOTE'::text) AND (body IS NULL))",
+      directoryOnly,
     ],
   );
   return role.rows[0]?.safe === true;

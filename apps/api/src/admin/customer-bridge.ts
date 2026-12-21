@@ -32,6 +32,7 @@ const settings = z.strictObject({
     )
     .max(30)
     .optional(),
+  directoryOnly: z.literal(true).optional(),
   segmentTimer: z.literal(true).optional(),
   analyticsSites: z.array(z.uuid()).min(2).max(32).optional(),
   signingPublicKey: z.string().min(1),
@@ -77,6 +78,7 @@ async function serve(
   const receive = createCustomerReceiver(pool, {
     tenant: config.tenant,
     station: config.station,
+    ...(config.directoryOnly ? { directoryOnly: true } : {}),
     ...(config.analyticsSites ? { analyticsSites: config.analyticsSites } : {}),
     publicKey: createPublicKey(config.signingPublicKey),
     stillCurrent: async () => {
@@ -101,6 +103,11 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
       if (!isAbsolute(path) || !statSync(path).isFile() || (statSync(path).mode & 0o077) !== 0)
         throw new Error();
       const value = settings.parse(JSON.parse(readFileSync(path, 'utf8')));
+      if (
+        value.directoryOnly &&
+        (value.segmentTimer || value.automationWorkers || value.analyticsSites)
+      )
+        throw new Error();
       if (createPublicKey(value.signingPublicKey).asymmetricKeyType !== 'ed25519')
         throw new Error();
       return value;
@@ -112,7 +119,13 @@ export async function startCustomerBridge(path: string | undefined, unavailable:
   const pool = createDatabasePool(config.databaseUrl, { max: 4 });
   pool.on('error', unavailable);
   try {
-    if (!(await customerReceiverRoleSafe(pool, config.segmentTimer === true)))
+    if (
+      !(await customerReceiverRoleSafe(
+        pool,
+        config.segmentTimer === true,
+        config.directoryOnly === true,
+      ))
+    )
       throw new Error('CUSTOMER_BRIDGE_ROLE_INVALID');
     let stopping = false;
     const currentPolicy = () => {
