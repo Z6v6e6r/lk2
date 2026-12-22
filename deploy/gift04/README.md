@@ -47,7 +47,7 @@
 ## Интерфейс
 
 Закрытый POST /orders через /run/padlhub-gift04/orders.sock принимает JSON
-tenantId, orderId, amountMinor (500000–100000000), currency RUB, email.
+tenantId, orderId, amountMinor (79000–100000000), currency RUB, email.
 Только доверенный сервер после проверки заказа и номинала. Стабильный
 orderId обязателен на всё оформление. Подпись X-Gift-Signature в base64
 является HMAC-SHA256 отдельным 32-байтным ключом по X-Gift-Time (Unix ms),

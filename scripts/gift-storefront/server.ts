@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   controlDenomination,
   previewMediaType,
+  storefrontCustomAmountMinimumMinor,
   storefrontOrder,
   storefrontStatus,
 } from '../../packages/gift-certificates/src/storefront.js';
@@ -45,7 +46,9 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
   if (
     !gatewayKey &&
     rt.catalog.denominations.some(
-      (d) => d.amountMinor < 500000 && !(rt.publicHundred && d.amountMinor === controlDenomination),
+      (d) =>
+        d.amountMinor < storefrontCustomAmountMinimumMinor &&
+        !(rt.publicHundred && d.amountMinor === controlDenomination),
     )
   )
     throw Error('OWNER_GATE_REQUIRED');
@@ -85,7 +88,7 @@ export async function storefrontServer(rt: Shop, gatewayKey?: Gate) {
       !gatewayKey &&
       !rt.published &&
       !rt.publicHundred &&
-      value?.denominations.some((d) => d.amountMinor < 500000)
+      value?.denominations.some((d) => d.amountMinor < storefrontCustomAmountMinimumMinor)
     )
       return;
     return value;

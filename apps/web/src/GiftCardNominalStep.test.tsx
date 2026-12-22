@@ -96,4 +96,27 @@ describe('GiftCardNominalStep', () => {
     expect(amount).toHaveAttribute('aria-invalid', 'false');
     expect(changed).toHaveBeenLastCalledWith('denomination-10000');
   });
+
+  it('shows the 790 ruble custom floor and passes the boundary amount upward', () => {
+    const onCustom = vi.fn();
+    render(
+      <GiftPopupNominalStep
+        denominations={denominations}
+        value={null}
+        disabled={false}
+        onChange={() => {}}
+        onCustom={onCustom}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Свой' }));
+    expect(
+      screen.getByText('Введите от 790 до 1 000 000 ₽, до двух знаков после запятой.'),
+    ).toBeInTheDocument();
+    const amount = screen.getByRole('textbox', { name: 'Свой номинал, ₽' });
+    fireEvent.change(amount, { target: { value: '790' } });
+    expect(onCustom).toHaveBeenLastCalledWith(79000);
+    fireEvent.change(amount, { target: { value: '789.99' } });
+    expect(onCustom).toHaveBeenLastCalledWith(undefined);
+  });
 });

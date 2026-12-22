@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 export const storefrontAmounts = [500000, 1000000, 1500000, 2000000, 3000000, 5000000] as const;
-const amount = z.number().int().min(500000).max(100000000);
+export const storefrontCustomAmountMinimumMinor = 79_000;
+const amount = z.number().int().min(storefrontCustomAmountMinimumMinor).max(100000000);
 
 // Retained for the static checkout. Only a published preset may go below the custom floor.
 export const controlDenomination = 10000;

@@ -751,3 +751,36 @@ it('accepts signed CUP presets only for ffc and prices receipts in RUB', async (
     name: 'ZodError',
   });
 });
+
+it('accepts a custom certificate from 790 rubles and rejects the amount below it', async () => {
+  const reached = new Error('DB_REACHED');
+  const unavailablePool = {
+    connect: () => Promise.reject(reached),
+  } as unknown as Pool;
+  const custom = sales(
+    unavailablePool,
+    config,
+    () => Promise.resolve(null),
+    () => Promise.resolve(null),
+    secret,
+  );
+  await expect(custom.start({ ...command, amountMinor: 78999 })).rejects.toMatchObject({
+    name: 'ZodError',
+  });
+  await expect(custom.start({ ...command, amountMinor: 79000 })).rejects.toBe(reached);
+  expect(income(shop, orderId, { inn, email }, 79000).CustomerReceipt.Amounts.Electronic).toBe(790);
+  expect(() => income(shop, orderId, { inn, email }, 78999)).toThrow();
+  const ffc = sales(
+    unavailablePool,
+    { ...config, route: { ...config.route, merchant: 'ffc' } },
+    () => Promise.resolve(null),
+    () => Promise.resolve(null),
+    secret,
+  );
+  await expect(
+    ffc.start({ ...command, amountMinor: 79000, fixedDenominationId: randomUUID() }),
+  ).rejects.toThrow('INVALID_DENOMINATION');
+  await expect(
+    ffc.start({ ...command, amountMinor: 78999, fixedDenominationId: randomUUID() }),
+  ).rejects.toBe(reached);
+});
