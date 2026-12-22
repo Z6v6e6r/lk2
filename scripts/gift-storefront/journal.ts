@@ -10,6 +10,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import {
   controlDenomination,
+  storefrontCustomAmountMinimumMinor,
   storefrontOrder,
   storefrontCatalog,
   type StorefrontStatus,
@@ -275,7 +276,11 @@ export function storefront(rt: Integration): Shop & {
       return false;
     const { customAmountMinor, denominationId } = sale.order;
     if (customAmountMinor !== undefined)
-      return !denominationId && customAmountMinor === sale.amount && customAmountMinor >= 500000;
+      return (
+        !denominationId &&
+        customAmountMinor === sale.amount &&
+        customAmountMinor >= storefrontCustomAmountMinimumMinor
+      );
     const preset = version.denominations.find((d) => d.id === denominationId);
     // Only a sealed in-flight order may reference the pinned 100 RUB item from
     // the previous release, which was absent from the archived CUP catalogue.
@@ -287,7 +292,7 @@ export function storefront(rt: Integration): Shop & {
         denominationId === small?.id
       );
     if (preset.amountMinor !== sale.amount) return false;
-    if (sale.amount >= 500000) return true;
+    if (sale.amount >= storefrontCustomAmountMinimumMinor) return true;
     if (control) return sale.amount === controlDenomination && preset.id === small?.id;
     return (
       c.route.merchant === 'ffc' &&
@@ -299,7 +304,7 @@ export function storefront(rt: Integration): Shop & {
       tenantId: tenant,
       orderId,
       amountMinor: sale.amount,
-      ...(!control && sale.amount < 500000
+      ...(!control && sale.amount < storefrontCustomAmountMinimumMinor
         ? { fixedDenominationId: sale.order.denominationId }
         : {}),
       currency: 'RUB',

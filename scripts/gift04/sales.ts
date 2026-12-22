@@ -17,6 +17,7 @@ import {
 } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
+import { storefrontCustomAmountMinimumMinor } from '../../packages/gift-certificates/src/storefront.js';
 import { checkDevice, hash, inspection, hex, type transport } from './device.js';
 import { declineReader, declineRequest } from './decline.js';
 import { acceptedAlfaForm } from './form.js';
@@ -145,7 +146,7 @@ export function sales(
       (v.fixedHundred ||
         c.route.merchant !== 'ffc' ||
         c.route.bankFiscalization !== 'DISABLED' ||
-        v.amountMinor >= 500000)
+        v.amountMinor >= storefrontCustomAmountMinimumMinor)
     )
       throw Error('INVALID_DENOMINATION');
     if (

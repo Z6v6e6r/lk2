@@ -58,16 +58,17 @@ const order = {
   documents: catalog.documents,
 };
 it('validates minor units and does not round invalid text', () => {
-  expect(['5000', '5000.01', '5123,45', '1000000'].map(parseGiftAmount)).toEqual([
-    500000, 500001, 512345, 100000000,
-  ]);
-  for (const value of ['4999.99', '1e4', '-5000', '5000.001', '1000000.01', '10', ''])
+  expect(
+    ['790', '790.00', '790.01', '5000', '5000.01', '5123,45', '1000000'].map(parseGiftAmount),
+  ).toEqual([79000, 79000, 79001, 500000, 500001, 512345, 100000000]);
+  for (const value of ['789.99', '1e4', '-5000', '5000.001', '1000000.01', '10', ''])
     expect(parseGiftAmount(value)).toBeUndefined();
   expect(
     storefrontCatalog.safeParse({ ...catalog, denominations: catalog.denominations.slice(1) })
       .success,
   ).toBe(true);
   expect(storefrontCatalog.safeParse({ ...catalog, denominations: [] }).success).toBe(false);
+  expect(storefrontOrder.safeParse({ ...order, customAmountMinor: 79000 }).success).toBe(true);
   for (const change of [
     { senderPhone: '+7000' },
     { senderName: ' ' },
@@ -77,6 +78,7 @@ it('validates minor units and does not round invalid text', () => {
     { publicOfferAccepted: false },
     { personalDataPolicyAccepted: false },
     { customAmountMinor: 1000 },
+    { customAmountMinor: 78999 },
     { customAmountMinor: 500000.1 },
     { denominationId: randomUUID() },
     { provider: 'ALFA_TEST' },
@@ -202,8 +204,19 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     expect((await post({ orderId, order, openingId: event })).statusCode).toBe(200);
     expect(rows.get(orderId)?.openingHash).toBe(opened.mock.calls[0]?.at(0));
     expect(rows.get(orderId)?.owner).toBe(hash(cookie.split('=')[1]!));
+    const floorOrderId = randomUUID();
+    expect(
+      (
+        await post({
+          orderId: floorOrderId,
+          order: { ...order, customAmountMinor: 79000 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(rows.get(floorOrderId)?.amount).toBe(79000);
     for (const patch of [
       { customAmountMinor: 1 },
+      { customAmountMinor: 78999 },
       { documents: { ...catalog.documents, offerVersion: 'v0' } },
       { designId: randomUUID() },
       { personalDataPolicyAccepted: false },
@@ -214,7 +227,7 @@ it('prices all six options server-side, fails closed, keeps owned reads in drain
     expect((await post({ orderId, order }, 'https://example.test')).statusCode).toBe(422);
     active = false;
     expect((await post({ orderId, order })).statusCode).toBe(422);
-    expect(start).toHaveBeenCalledTimes(7);
+    expect(start).toHaveBeenCalledTimes(8);
     expect((await app.inject({ url: url + '/catalog' })).statusCode).toBe(503);
     const path = url + '/orders/' + orderId;
     expect((await app.inject({ url: path })).statusCode).toBe(404);
@@ -336,6 +349,37 @@ it('keeps small static presets private and rejects invalid fixed prices', async 
       download: () => Promise.resolve(undefined),
     }),
   ).rejects.toThrow('OWNER_GATE_REQUIRED');
+  const belowFloor = storefrontCatalog.parse({
+    ...catalog,
+    denominations: [
+      ...catalog.denominations,
+      { id: randomUUID(), amountMinor: 78999, currency: 'RUB' as const },
+    ],
+  });
+  await expect(
+    storefrontServer({
+      catalog: belowFloor,
+      allowed: () => true,
+      start: async () => {},
+      status: () => Promise.resolve(undefined),
+      download: () => Promise.resolve(undefined),
+    }),
+  ).rejects.toThrow('OWNER_GATE_REQUIRED');
+  const atFloor = storefrontCatalog.parse({
+    ...catalog,
+    denominations: [
+      ...catalog.denominations,
+      { id: randomUUID(), amountMinor: 79000, currency: 'RUB' as const },
+    ],
+  });
+  const floorServer = await storefrontServer({
+    catalog: atFloor,
+    allowed: () => true,
+    start: async () => {},
+    status: () => Promise.resolve(undefined),
+    download: () => Promise.resolve(undefined),
+  });
+  await floorServer.close();
 });
 
 it('keeps Alfa diagnostics in the private detail and still returns the ID when lookup fails', async () => {
@@ -415,7 +459,7 @@ it('keeps Alfa diagnostics in the private detail and still returns the ID when l
 });
 
 const host = process.env.GIFT04_TEST_SOCKET;
-it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset'])(
+it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset', 'floor'])(
   'Postgres: protected preview and PDF precede fiscal and SMTP completion (%s)',
   async (scenario) => {
     if (!host || !/^\/tmp\/gift04\.[a-zA-Z0-9]{8}$/.test(host)) throw Error('test socket');
@@ -436,7 +480,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         'grants',
       ])
         await owner.query(readFileSync(new URL(file + '.sql', import.meta.url), 'utf8'));
-      if (scenario === 'hundred' || scenario === 'preset') {
+      if (scenario === 'hundred' || scenario === 'preset' || scenario === 'floor') {
         const migration = readFileSync(new URL('control-100.sql', import.meta.url), 'utf8');
         await owner.query(
           migration.replace(
@@ -454,7 +498,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
       await owner.query(readFileSync(new URL('service.sql', import.meta.url), 'utf8'));
       for (let i = 0; i < 2; i++)
         await owner.query(readFileSync(new URL('analytics.sql', import.meta.url), 'utf8'));
-      if (scenario === 'preset') {
+      if (scenario === 'preset' || scenario === 'floor') {
         const upgrade = readFileSync(
           new URL('approved-prices.sql', import.meta.url),
           'utf8',
@@ -497,7 +541,13 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         denominations: [{ id: randomUUID(), amountMinor: 1000, currency: 'RUB' as const }],
       };
       const amount =
-          scenario === 'hundred' ? 10000 : scenario === 'preset' ? 1000 : order.customAmountMinor,
+          scenario === 'hundred'
+            ? 10000
+            : scenario === 'preset'
+              ? 1000
+              : scenario === 'floor'
+                ? 79000
+                : order.customAmountMinor,
         bankId = randomUUID();
       let number = '';
       const fiscal = vi.fn(() => Promise.reject(Error('offline')));
@@ -628,6 +678,7 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
           ...(scenario === 'hundred'
             ? { customAmountMinor: undefined, denominationId: hundred.id }
             : {}),
+          ...(scenario === 'floor' ? { customAmountMinor: 79000 } : {}),
           sendToRecipient: scenario === 'legacy' ? undefined : true,
           recipientEmail:
             scenario === 'same' ? order.buyerEmail.toUpperCase() : order.recipientEmail,
@@ -685,7 +736,8 @@ it.skipIf(!host).each(['both', 'same', 'legacy', 'partial', 'hundred', 'preset']
         scenario === 'both' ||
         scenario === 'partial' ||
         scenario === 'hundred' ||
-        scenario === 'preset';
+        scenario === 'preset' ||
+        scenario === 'floor';
       expect(mail.mock.calls.map((c) => c[1])).toEqual(
         both ? [order.buyerEmail, order.recipientEmail] : [order.buyerEmail],
       );

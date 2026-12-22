@@ -1,6 +1,9 @@
 import { useId, useState } from 'react';
 
-import { parseGiftAmount } from '../../../packages/gift-certificates/src/storefront.js';
+import {
+  parseGiftAmount,
+  storefrontCustomAmountMinimumMinor,
+} from '../../../packages/gift-certificates/src/storefront.js';
 import styles from './GiftCardNominalStep.module.css';
 
 export interface GiftCardNominalOption {
@@ -86,7 +89,7 @@ export function GiftPopupNominalStep(
             />
             <p id={`${selectorId}-amount-help`} aria-live="polite">
               {props.onCustom
-                ? 'Введите от 5 000 до 1 000 000 ₽, до двух знаков после запятой.'
+                ? `Введите от ${storefrontCustomAmountMinimumMinor / 100} до 1 000 000 ₽, до двух знаков после запятой.`
                 : invalid
                   ? 'Такой суммы нет в каталоге.'
                   : 'Можно ввести сумму из опубликованного каталога.'}

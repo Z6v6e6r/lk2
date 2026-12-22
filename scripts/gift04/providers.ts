@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { z } from 'zod';
 import { hash, digits, type inspection } from './device.js';
+import { storefrontCustomAmountMinimumMinor } from '../../packages/gift-certificates/src/storefront.js';
 export const uuid = z
   .string()
   .uuid()
   .refine((v) => v === v.toLowerCase());
-export const amount = z.number().int().min(500000).max(100000000);
+export const amount = z.number().int().min(storefrontCustomAmountMinimumMinor).max(100000000);
 export const saleAmount = z.number().int().min(1000).max(100000000);
 type Method = 'register.do' | 'getOrderStatusExtended.do';
 export type Bank = (method: Method, fields: URLSearchParams) => Promise<unknown>;
