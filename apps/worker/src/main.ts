@@ -1,3 +1,4 @@
+import { customerProjection } from './customer-projection.js';
 import { TournamentMessageNotificationRepository } from '@phub/database/tournament-message-notifications';
 import { createTournamentNotificationRecipientResolver } from '@phub/database/tournament-notifications';
 import { tournamentNotificationOwnerFromEnvironment } from './tournament-chat-notification-owner.js';
@@ -700,6 +701,14 @@ const fcmForwardProgress = activeFcmRuntime
   : undefined;
 let webPushTenantFailuresLastCycle = 0;
 let webPushRoundsLastCycle = 0;
+const projectionFailure = () => logger.warn('Customer projection unavailable');
+const projection = await customerProjection(
+  process.env.CUSTOMER_PROJECTION_FILE,
+  projectionFailure,
+).catch(() => {
+  projectionFailure();
+  return undefined;
+});
 const handleRabbitFailure = createRabbitFailureHandler({
   logger,
   isShuttingDown: () => shuttingDown,
@@ -1740,6 +1749,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
     consumerChannel.close(),
     channel.close(),
     connection.close(),
+    projection?.close(),
     pool.end(),
     lifecycleRedis?.quit(),
     telemetry?.shutdown(),

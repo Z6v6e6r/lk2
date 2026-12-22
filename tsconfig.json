@@ -43,6 +43,7 @@
       "@phub/database/managed-self-leave": [
         "packages/database/src/managed-self-leave-repository.ts"
       ],
+      "@phub/database/customers": ["packages/database/src/customer-core.ts"],
       "@phub/database/contacts": ["packages/database/src/contact-reader.ts"],
       "@phub/database/password-login": ["packages/database/src/local-password-login-repository.ts"],
       "@phub/database/support-tickets": ["packages/database/src/support-ticket-repository.ts"],

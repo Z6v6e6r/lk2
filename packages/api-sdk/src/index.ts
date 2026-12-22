@@ -1964,6 +1964,55 @@ export class PadlHubApiClient {
     );
   }
 
+  public issueCustomerDisplay(
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<{
+    receiptId: string;
+    templateCode: 'PAID';
+    locale: 'ru-RU';
+    expiresAt: string;
+  }> {
+    if (this.options.sessionMode === 'memory' || !this.accessToken)
+      return Promise.reject(this.sessionChangedError());
+    return this.request('/customer-displays', {
+      method: 'POST',
+      idempotencyKey: crypto.randomUUID(),
+      body: jsonRequestBody({ action: 'issue', operationId }),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      retryOnUnauthorized: false,
+      signal,
+    });
+  }
+
+  public confirmCustomerDisplay(
+    receiptId: string,
+    signal: AbortSignal,
+  ): Promise<{
+    id: string;
+    replayed: boolean;
+  }> {
+    if (this.options.sessionMode === 'memory' || !this.accessToken)
+      return Promise.reject(this.sessionChangedError());
+    return this.request('/customer-displays', {
+      method: 'POST',
+      idempotencyKey: crypto.randomUUID(),
+      body: jsonRequestBody({
+        action: 'confirm',
+        receiptId,
+        templateCode: 'PAID',
+        locale: 'ru-RU',
+      }),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      retryOnUnauthorized: false,
+      signal,
+    });
+  }
+
   /**
    * Managed commercial (paid) CREATE. The caller owns the idempotency key: a lost response is
    * recovered by reading the same operation, never by a new POST with a different key. Network

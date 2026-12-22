@@ -9,6 +9,7 @@ import {
   registerJoinableSubscriptionsRoutes,
   type JoinableSubscriptionsOptions,
 } from './subscriptions/joinable-subscriptions-routes.js';
+import { registerCustomerDisplay, type Observer } from './admin/customer-display.js';
 import { registerMonthlyPurchaseRoutes } from './subscriptions/monthly-purchase-routes.js';
 import type { MonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-runtime.js';
 import { registerTournamentChatRoutes } from './tournaments/tournament-chat-routes.js';
@@ -542,6 +543,7 @@ export interface BuildAppOptions {
   readonly gameCommercialCreate?: GameCommercialCreateOptions;
   readonly gameWholeCourt?: WholeCourtRuntime;
   readonly gameQuarterCreate?: QuarterCreateRuntime;
+  readonly customerObserver?: Observer;
   readonly monthlyPurchase?: MonthlyPurchaseRuntime;
   readonly subscriptionRuntimeQuoteClient?: Pick<ManagedSubscriptionRuntimeQuoteClient, 'quote'>;
   readonly bookedOperationRead?: Omit<
@@ -1666,6 +1668,12 @@ export async function buildApp(options: BuildAppOptions) {
       rating: userRuntimeCapabilities.communityReadRating,
     },
   });
+  if (options.customerObserver)
+    registerCustomerDisplay(app as unknown as FastifyInstance, options.customerObserver, [
+      authenticate,
+      resolveTenant,
+      requireIdempotencyKey,
+    ]);
   registerMonthlyPurchaseRoutes(app as unknown as FastifyInstance, {
     ...(options.monthlyPurchase ? { runtime: options.monthlyPurchase } : {}),
     readHandlers: [authenticate, resolveTenant],

@@ -14,6 +14,79 @@ final class MonthlyPurchaseRequestTests:XCTestCase {
  var headers:[String:String]{["Authorization":"Bearer synthetic-access","Idempotency-Key":key]}
  var body:String{"{\"offerId\":\"\(offer)\",\"expectedRevision\":\"sha256:\(String(repeating:"a",count:64))\",\"amountMinor\":100000,\"currency\":\"RUB\"}"}
  func command()->SessionRequest{SessionRequest(operation:.monthlyPurchase,headers:headers,body:body,monthlyPurchase:MonthlyPurchaseRequest(resource:"purchase"))}
+ private var displayHeaders: [String:String] {
+   ["Authorization":"Bearer synthetic-access","Idempotency-Key":UUID().uuidString.lowercased(),
+    "X-App-Platform":"ios","X-Correlation-ID":id,"Content-Type":"application/json"]
+ }
+ private var issue: String { #"{"action":"issue","operationId":"\#(id)"}"# }
+ private var confirm: String { #"{"action":"confirm","receiptId":"\#(id)","templateCode":"PAID","locale":"ru-RU"}"# }
+
+ func testCustomerDisplayAcceptsOnlyClosedCommands() throws {
+   for body in [issue, confirm] {
+     let request = try SessionRequest(operation:.customerDisplay,headers:displayHeaders,body:body).urlRequest(configuration:config())
+     XCTAssertEqual(request.url?.absoluteString, "https://lk2.padlhub.su/user/api/v1/synthetic/customer-displays")
+     XCTAssertEqual(request.httpMethod,"POST")
+     XCTAssertFalse(request.httpShouldHandleCookies)
+     XCTAssertEqual(request.value(forHTTPHeaderField:"X-App-Platform"),"ios")
+     XCTAssertEqual(request.httpBody,Data(body.utf8))
+   }
+   for body in [self.body,issue+"\n",issue.replacingOccurrences(of:id,with:"unknown"),
+                String(issue.dropLast())+#", "operationId":"other"}"#, String(repeating:"x", count:1025),
+                confirm.replacingOccurrences(of:"PAID",with:"UNKNOWN"),
+                confirm.replacingOccurrences(of:"ru-RU",with:"en-US")] {
+     XCTAssertThrowsError(try SessionRequest(operation:.customerDisplay,headers:displayHeaders,body:String(body)).urlRequest(configuration:config()))
+   }
+   for (name,value) in ["Authorization":"", "Idempotency-Key":key,"Cookie":"x","X-Session-Intent":"refresh","X-App-Platform":"android","Content-Type":"text/plain"] {
+     var h = displayHeaders
+     h[name] = value
+     XCTAssertThrowsError(try SessionRequest(operation:.customerDisplay,headers:h,body:issue).urlRequest(configuration:config()))
+   }
+   XCTAssertThrowsError(try SessionRequest(operation:.customerDisplay,headers:displayHeaders,body:issue,read:CabinetRead(resource:.home)).urlRequest(configuration:config()))
+ }
+
+ func testCustomerDisplayMissingSessionAndFailureDoNotRetry() async throws {
+   let store = MonthlyMemoryStore()
+   let input = SessionRequest(operation:.customerDisplay, headers:displayHeaders, body:issue)
+   var sent = 0
+   let transport = SessionTransport(configuration:try config(),store:store) { request in
+     sent += 1
+     return (Data("{}".utf8), HTTPURLResponse(url:request.url!,statusCode:401,httpVersion:nil,headerFields:[:])!)
+   }
+   let absent = try await transport.request(input)
+   XCTAssertEqual(absent.status,401)
+   XCTAssertEqual(sent,0)
+   store.value=RefreshCredential(version:1,scope:try config().keychainScope,value:String(repeating:"s",count:40),expiresAt:Date().addingTimeInterval(3600))
+   let failed = try await transport.request(input)
+   XCTAssertEqual(failed.status,401)
+   XCTAssertEqual(sent,1)
+   XCTAssertNotNil(store.value)
+ }
+ func testDisplayDoesNotJoinPaymentFIFOAndDropsRetiredSession() async throws {
+   let store = MonthlyMemoryStore()
+   store.value=RefreshCredential(version:1,scope:try config().keychainScope,value:String(repeating:"s",count:40),expiresAt:Date().addingTimeInterval(3600))
+   let entered = expectation(description:"display entered")
+   let payment = expectation(description:"purchase completed before display")
+   var release: CheckedContinuation<Void, Never>?
+   let transport = SessionTransport(configuration:try config(),store:store) { request in
+     if request.url?.lastPathComponent == "customer-displays" {
+       XCTAssertEqual(request.timeoutInterval,3)
+       await withCheckedContinuation { release = $0; entered.fulfill() }
+     } else {
+       payment.fulfill()
+     }
+     return (Data("{}".utf8), HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:[:])!)
+   }
+   let input = SessionRequest(operation:.customerDisplay,headers:displayHeaders,body:issue)
+   let display = Task { try await transport.request(input) }
+   await fulfillment(of:[entered], timeout:2)
+   let purchase = Task { try await transport.request(command()) }
+   await fulfillment(of:[payment], timeout:2)
+   store.value = nil
+   release?.resume()
+   _ = try await purchase.value
+   do { _ = try await display.value; XCTFail("Accepted retired session") }
+   catch { XCTAssertEqual(error as? SessionFailure, .request) }
+ }
  func testSixClosedResourcesAndOriginalKey()throws{
   let cap=try SessionRequest(operation:.monthlyPurchase,headers:["Authorization":"Bearer synthetic-access"],monthlyPurchase:MonthlyPurchaseRequest(resource:"capability")).urlRequest(configuration:config());XCTAssertEqual(cap.httpMethod,"GET");XCTAssertNil(cap.httpBody)
   let read=try SessionRequest(operation:.monthlyPurchase,headers:headers,monthlyPurchase:MonthlyPurchaseRequest(resource:"byKey")).urlRequest(configuration:config());XCTAssertEqual(read.url?.path,"/user/api/v1/synthetic/subscription-purchase-operations/by-key")

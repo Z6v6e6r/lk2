@@ -98,6 +98,7 @@ final class AndroidSessionPolicy {
         boolean station = stationStream || AndroidStationMessageRequest.matches(relativePath);
         if (!station && !tournamentChat && !validQuery(relativePath, method, (relativePath.startsWith("/games") || relativePath.startsWith("/trainings/")) ? uri.getRawQuery() : uri.getQuery())) throw rejected();
         String gameUuid = "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}";
+        boolean display = relativePath.equals("/customer-displays") && "POST".equals(method);
         boolean monthly = relativePath.startsWith("/subscription-purchase-operations");
         boolean quarter = relativePath.startsWith("/game-create-operations");
         boolean gameResult = "POST".equals(method) && relativePath.matches("/games/" + TRAINING_UUID + "/result-submissions(?:/" + TRAINING_UUID + "/(?:confirm|dispute))?");
@@ -126,7 +127,7 @@ final class AndroidSessionPolicy {
             boolean notificationWrite = "PUT".equals(method) && (cleanPath.equals(userRoot + "/notifications/read-cursor")
                 || cleanPath.equals(userRoot + "/notifications/preferences"));
             if (!("GET".equals(method) && allowedRead(relativePath))
-                && !station && !tournamentChat && !gameResult && !gameCancel && !quarter && !monthly && !notificationWrite && !gameJoin && !gameReconcile && !trainingRegistration && !allowedMessagingWrite(relativePath, method)) throw rejected();
+                && !station && !tournamentChat && !gameResult && !gameCancel && !quarter && !monthly && !display && !notificationWrite && !gameJoin && !gameReconcile && !trainingRegistration && !allowedMessagingWrite(relativePath, method)) throw rejected();
             operation = Operation.API;
         }
         boolean auth = operation != Operation.API && operation != Operation.PUBLIC;
@@ -158,6 +159,18 @@ final class AndroidSessionPolicy {
         if (tournamentChat) AndroidTournamentChatRequest.validate(relativePath, uri.getRawQuery(), method, headers, textBody, binaryBody);
         if (stationStream) AndroidStationStreamRequest.validate(relativePath, uri.getRawQuery(), method, headers, textBody, binaryBody);
         else if (station) AndroidStationMessageRequest.validate(relativePath, uri.getRawQuery(), method, headers, textBody, binaryBody);
+        if (display) {
+            // Fixed SDK serialization. Unknown, duplicate and escaped fields are never forwarded.
+            String uuid = AndroidMonthlyPurchaseRequest.UUID;
+            if (uri.getRawQuery() != null || binaryBody != null || textBody == null || textBody.length() > 1024
+                || !"android".equals(headers.get("x-app-platform"))
+                || !"application/json".equals(headers.get("content-type"))
+                || !headers.get("idempotency-key").matches(uuid)
+                || !headers.getOrDefault("x-correlation-id", "").matches(uuid)
+                || !(textBody.matches("\\{\"action\":\"issue\",\"operationId\":\"" + uuid + "\"\\}")
+                     || textBody.matches("\\{\"action\":\"confirm\",\"receiptId\":\"" + uuid + "\",\"templateCode\":\"PAID\",\"locale\":\"ru-RU\"\\}")))
+                throw rejected();
+        }
         if (monthly) AndroidMonthlyPurchaseRequest.validate(relativePath, uri.getRawQuery(), method, headers, textBody);
         if (quarter) AndroidQuarterCreateRequest.validate(relativePath, uri.getRawQuery(), method, headers, textBody);
         String intent = operation == Operation.REFRESH ? "refresh" : operation == Operation.LOGOUT ? "logout" : null;

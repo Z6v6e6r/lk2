@@ -1,3 +1,5 @@
+import { customerObserver } from './admin/customer-display.js';
+import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
@@ -1369,7 +1371,16 @@ const legacyDiscovery =
       })
     : undefined;
 const levelChanges = createLevelChanges(config, pool);
+const failedObservation = () => logger.warn('Customer observer unavailable');
+const observation = await customerObserver(
+  process.env.CUSTOMER_OBSERVER_FILE,
+  failedObservation,
+).catch(() => {
+  failedObservation();
+  return undefined;
+});
 const app = await buildApp({
+  ...(observation ? { customerObserver: observation.observer } : {}),
   ...(levelChanges ? { levelChanges } : {}),
   ...(legacyDiscovery ? { legacyDiscovery } : {}),
   monthlyPurchase,
@@ -1612,8 +1623,18 @@ const app = await buildApp({
   rateLimitRedis: redis,
 });
 
+const reportCustomerUnavailable = () => logger.warn('Customer receiver unavailable');
+const customerBridge = await startCustomerBridge(
+  process.env.CUSTOMER_RECEIVER_FILE,
+  reportCustomerUnavailable,
+).catch(() => {
+  reportCustomerUnavailable();
+  return undefined;
+});
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
+  await customerBridge?.close();
+  await observation?.close();
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
   await pool.end();
