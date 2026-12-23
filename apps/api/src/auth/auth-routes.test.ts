@@ -2626,6 +2626,7 @@ const directYandexProvider: YandexOAuthProviderPort = {
       issuer: 'https://login.yandex.ru',
       subject: 'yandex-user-1',
       displayName: 'Yandex User',
+      phoneE164: '+79990000001',
     }),
 };
 
@@ -2634,6 +2635,15 @@ describe('direct Yandex OAuth', () => {
     const repository = new FakeRepository();
     const config = directYandexConfig();
     const stateStore = new MemoryVivaOAuthStateStore();
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn().mockResolvedValue(false),
+      lookup: vi.fn().mockResolvedValue({
+        kind: 'MATCHED',
+        providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      }),
+      link: vi.fn().mockResolvedValue('linked'),
+    };
     const service = new AuthService({
       config,
       repository,
@@ -2641,6 +2651,7 @@ describe('direct Yandex OAuth', () => {
       providers: new Map([['VIVA', provider]]),
       yandexOAuthProvider: directYandexProvider,
       vivaOAuthStateStore: stateStore,
+      vivaProfilePhoneLink: profileLink,
     });
 
     const started = await service.startYandexOAuth({
@@ -2675,6 +2686,16 @@ describe('direct Yandex OAuth', () => {
     expect(repository.identityUpserts).toBe(0);
     expect(repository.legalAcceptances).toBe(1);
     expect(repository.vivaDelegationSaves).toBe(0);
+    expect(profileLink.lookup).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
+      correlationId: 'direct-yandex-complete',
+    });
+    expect(profileLink.link).toHaveBeenCalledWith({
+      tenantId: binding.tenantId,
+      userId: user.id,
+      providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      correlationId: 'direct-yandex-complete',
+    });
   });
 
   it('uses a dedicated yandex browser-cookie path and rejects a callback without it', async () => {

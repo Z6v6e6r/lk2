@@ -1,4 +1,8 @@
-import { IdentityProviderError, type VerifiedExternalIdentity } from '@phub/auth';
+import {
+  IdentityProviderError,
+  normalizePhoneE164,
+  type VerifiedExternalIdentity,
+} from '@phub/auth';
 import { z } from 'zod';
 
 export const DIRECT_YANDEX_AUTHORIZATION_URL = 'https://oauth.yandex.ru/authorize';
@@ -46,6 +50,10 @@ const yandexUserInfoSchema = z
     real_name: z.string().optional(),
     first_name: z.string().optional(),
     last_name: z.string().optional(),
+    default_phone: z
+      .object({ number: z.string().min(1) })
+      .passthrough()
+      .optional(),
   })
   .passthrough();
 
@@ -218,10 +226,14 @@ export class YandexOAuthProvider implements YandexOAuthProviderPort {
       { operation: 'user_info', outcome: 'success', status: response.status, correlationId },
       startedAt,
     );
+    const phoneE164 = profile.data.default_phone
+      ? normalizePhoneE164(profile.data.default_phone.number)
+      : undefined;
     return {
       issuer: DIRECT_YANDEX_ISSUER,
       subject: profile.data.id,
       displayName,
+      ...(phoneE164 ? { phoneE164 } : {}),
     };
   }
 

@@ -21,8 +21,9 @@ URI above.
 - `YANDEX_OAUTH_CLIENT_ID` — the Yandex OAuth application client id
 - `YANDEX_OAUTH_CLIENT_SECRET` — secret, only from the runtime secret store
 - `YANDEX_OAUTH_REDIRECT_URI` — the exact callback above
-- `YANDEX_OAUTH_SCOPES` — optional, space-separated. Empty requests only the basic Yandex ID
-  response (`id` and `login`).
+- `YANDEX_OAUTH_SCOPES` — space-separated, default `login:phone`. The Yandex OAuth application must
+  have the phone-access permission enabled. The returned `default_phone.number` is used only for the
+  server-side Viva Admin lookup; the client never supplies a phone.
 - `YANDEX_OAUTH_TIMEOUT_MS` — provider timeout, default 3000
 - `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED` — enable only when creating a new PadlHub account for
   an unknown Yandex subject is intended
@@ -35,9 +36,12 @@ cookie scoped to the direct callback path.
 ## Identity and scope boundaries
 
 A direct Yandex `id` is not the Viva subject (issuer `https://login.yandex.ru`). It is stored in
-`integration.external_identity_map` with provider `YANDEX`. It is never linked to an existing
-account by phone or email. Unknown subjects are either rejected
-(`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
+`integration.external_identity_map` with provider `YANDEX`. When Yandex returns an exact phone,
+the existing ADR 0029 D5 `VivaClientPhoneLookupAdapter` Admin lookup runs and may write the
+canonical `VIVA/viva_profile` mapping for this PadlHub user (`VIVA_PROFILE_PHONE_LINK_ENABLED=true`,
+`VIVA_API_URL`, `VIVA_API_KEY` required). It never moves an existing `viva_profile` mapping to a
+different user and never merges two PadlHub users by phone or email. Unknown Yandex subjects are
+either rejected (`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
 `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true`.
 
 This login does not create a Viva delegation. Features that require a live Viva delegation keep

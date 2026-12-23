@@ -862,6 +862,20 @@ export class AuthService {
       personalDataPolicyVersion: pending.personalDataPolicyVersion,
       oauthStateHash: createHash('sha256').update(input.state).digest('hex'),
     });
+    if (identity.phoneE164) {
+      const profileLink = await this.linkVivaProfileByPhone({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        phoneE164: identity.phoneE164,
+        correlationId: input.correlationId,
+      });
+      await this.syncVivaSubscriptionMappings({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        correlationId: input.correlationId,
+        profileLink,
+      });
+    }
     const sessionId = this.deriveUuid('yandex-oauth-session', [
       input.tenantKey,
       input.state,

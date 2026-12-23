@@ -832,11 +832,21 @@ describe('Timeweb deployment contract', () => {
       expect(validate).toThrow('forbidden_key');
       delete values[other]!.VIVA_PLAYER_LOOKUP_API_KEY;
     }
-    for (const name of ['VIVA_API_KEY', 'VIVA_API_URL', 'VIVA_PLAYER_CLIENT_ID_CLAIM']) {
-      api[name] = key;
-      expect(validate).toThrow('unknown_key');
-      delete api[name];
-    }
+    const adminKey = 'synthetic-viva-admin-fixture-key';
+    api.VIVA_API_KEY = adminKey;
+    expect(validate).not.toThrow();
+    api.VIVA_API_URL = 'https://api.vivacrm.test';
+    expect(validate).not.toThrow();
+    api.VIVA_API_KEY = key;
+    expect(validate).toThrow('env_player_lookup_reused');
+    delete api.VIVA_API_KEY;
+    delete api.VIVA_API_URL;
+    api.VIVA_PROFILE_PHONE_LINK_ENABLED = 'true';
+    expect(validate).not.toThrow();
+    delete api.VIVA_PROFILE_PHONE_LINK_ENABLED;
+    api.VIVA_PLAYER_CLIENT_ID_CLAIM = key;
+    expect(validate).toThrow('unknown_key');
+    delete api.VIVA_PLAYER_CLIENT_ID_CLAIM;
     api.CUP_PLAYER_LOOKUP_SECRET = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
       'base64url',
     );

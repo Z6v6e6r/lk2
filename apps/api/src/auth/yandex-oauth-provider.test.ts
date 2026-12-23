@@ -51,6 +51,7 @@ describe('YandexOAuthProvider', () => {
           client_id: options.clientId,
           first_name: 'Иван',
           last_name: 'Петров',
+          default_phone: { number: '+79037659418' },
         }),
       );
     const provider = new YandexOAuthProvider({
@@ -69,6 +70,7 @@ describe('YandexOAuthProvider', () => {
       issuer: 'https://login.yandex.ru',
       subject: '1000034426',
       displayName: 'Иван Петров',
+      phoneE164: '+79037659418',
     });
 
     const [tokenUrl, tokenInit] = fetchImplementation.mock.calls[0] as [URL, RequestInit];
@@ -104,6 +106,30 @@ describe('YandexOAuthProvider', () => {
         correlationId: 'yandex-oauth-invalid-grant',
       }),
     ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+  });
+
+  it('uses the provider phone only as optional account-link evidence, not as a login key', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: '1000034426',
+          login: 'padel-user',
+          client_id: options.clientId,
+          default_phone: { number: '+7 (903) 765-94-18' },
+        }),
+      );
+    const provider = new YandexOAuthProvider({ ...options, fetchImplementation });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-phone',
+      }),
+    ).resolves.toMatchObject({ subject: '1000034426', phoneE164: '+79037659418' });
   });
 
   it('fails closed when user information belongs to another Yandex client', async () => {
