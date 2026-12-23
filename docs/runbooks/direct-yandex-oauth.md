@@ -39,7 +39,9 @@ A direct Yandex `id` is not the Viva subject (issuer `https://login.yandex.ru`).
 `integration.external_identity_map` with provider `YANDEX`. When Yandex returns an exact phone,
 the existing ADR 0029 D5 `VivaClientPhoneLookupAdapter` Admin lookup runs and may write the
 canonical `VIVA/viva_profile` mapping for this PadlHub user (`VIVA_PROFILE_PHONE_LINK_ENABLED=true`,
-`VIVA_API_URL`, `VIVA_API_KEY` required). It never moves an existing `viva_profile` mapping to a
+`VIVA_API_URL` plus either `VIVA_API_KEY` or the renewing `VIVA_SERVICE_TOKEN_URL`,
+`VIVA_SERVICE_CLIENT_ID`, `VIVA_SERVICE_USERNAME`, `VIVA_SERVICE_PASSWORD` credentials from the CUP
+service account). It never moves an existing `viva_profile` mapping to a
 different user and never merges two PadlHub users by phone or email. Unknown Yandex subjects are
 either rejected (`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
 `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true`.

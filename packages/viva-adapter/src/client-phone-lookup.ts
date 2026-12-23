@@ -50,7 +50,9 @@ export interface VivaClientPhoneLookupOptions {
   /** Server-side Viva Admin API origin, for example https://api.vivacrm.ru. */
   readonly apiBaseUrl: string;
   /** Server-only Viva credential. It is never accepted from a client. */
-  readonly apiKey: string;
+  readonly apiKey?: string;
+  /** Renewing bearer-token source for the Viva service account; server-only. */
+  readonly apiKeyProvider?: () => Promise<string>;
   readonly timeoutMs: number;
   readonly maxAttempts?: number;
   readonly retryBaseDelayMs?: number;
@@ -126,7 +128,7 @@ export class VivaClientPhoneLookupAdapter {
   public constructor(private readonly options: VivaClientPhoneLookupOptions) {
     if (
       (options.mode === 'sandbox' || options.mode === 'production') &&
-      (!options.apiBaseUrl || !options.apiKey)
+      (!options.apiBaseUrl || (!options.apiKey && !options.apiKeyProvider))
     ) {
       throw new Error('VIVA_CLIENT_PHONE_LOOKUP_CREDENTIALS_REQUIRED');
     }
@@ -281,13 +283,17 @@ export class VivaClientPhoneLookupAdapter {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
       try {
+        const apiKey = this.options.apiKeyProvider
+          ? await this.options.apiKeyProvider()
+          : this.options.apiKey;
+        if (!apiKey) throw new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_UNAVAILABLE');
         const response = await this.fetchImplementation(url, {
           method: 'GET',
           redirect: 'error',
           signal: controller.signal,
           headers: {
             Accept: 'application/json',
-            Authorization: `Bearer ${this.options.apiKey}`,
+            Authorization: `Bearer ${apiKey}`,
             'X-Correlation-ID': correlationId,
           },
         });

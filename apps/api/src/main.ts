@@ -122,6 +122,7 @@ import {
   VivaIdentityProvider,
   VivaExerciseRecommendationSourceAdapter,
   VivaClientPhoneLookupAdapter,
+  VivaServiceTokenClient,
   createPlayerPhoneLookup,
   VivaClientSubscriptionMappingError,
   VivaClientSubscriptionMappingSource,
@@ -344,10 +345,25 @@ const providerIdentityLink = config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
   ? (() => {
+      const vivaServiceToken =
+        config.VIVA_SERVICE_TOKEN_URL &&
+        config.VIVA_SERVICE_CLIENT_ID &&
+        config.VIVA_SERVICE_USERNAME &&
+        config.VIVA_SERVICE_PASSWORD
+          ? new VivaServiceTokenClient({
+              tokenUrl: config.VIVA_SERVICE_TOKEN_URL,
+              clientId: config.VIVA_SERVICE_CLIENT_ID,
+              username: config.VIVA_SERVICE_USERNAME,
+              password: config.VIVA_SERVICE_PASSWORD,
+              timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 5_000),
+              onMetric: (metric) => logger.info({ metric }, 'Viva service token'),
+            })
+          : undefined;
       const lookup = new VivaClientPhoneLookupAdapter({
         mode: config.VIVA_MODE,
         apiBaseUrl: config.VIVA_API_URL as string,
-        apiKey: config.VIVA_API_KEY as string,
+        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         // Runs inside the login request: keep each GET short and do not retry.
         timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
         maxAttempts: 1,

@@ -67,8 +67,11 @@ written by this path for review or reversal.
 ## Configuration
 
 `VIVA_PROFILE_PHONE_LINK_ENABLED=true` requires `VIVA_MODE=sandbox|production`, `VIVA_API_URL`
-and `VIVA_API_KEY` (startup refuses otherwise). Rollback: set the flag to `false`; written
-mappings stay valid canonical rows and need no cleanup.
+and either `VIVA_API_KEY` or a complete `VIVA_SERVICE_TOKEN_URL`, `VIVA_SERVICE_CLIENT_ID`,
+`VIVA_SERVICE_USERNAME`, `VIVA_SERVICE_PASSWORD` set (startup refuses otherwise). The service
+credentials use the Viva service-account Keycloak password grant; the access token is cached only
+in process memory and renewed before its seven-day expiry. Rollback: set the flag to `false`;
+written mappings stay valid canonical rows and need no cleanup.
 
 ## Evidence and gaps
 

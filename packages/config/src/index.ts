@@ -866,6 +866,11 @@ const environmentSchema = z.object({
   NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID: z.string().min(1).max(64).default('v1'),
   VIVA_API_URL: z.string().url().optional().or(z.literal('')),
   VIVA_API_KEY: z.string().optional(),
+  /** Renewing Viva service-account auth for the Admin phone lookup; values stay server-only. */
+  VIVA_SERVICE_TOKEN_URL: z.string().url().optional().or(z.literal('')),
+  VIVA_SERVICE_CLIENT_ID: z.string().optional(),
+  VIVA_SERVICE_USERNAME: z.string().optional(),
+  VIVA_SERVICE_PASSWORD: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
   LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: booleanFromEnvironment,
@@ -2011,8 +2016,21 @@ export function loadConfig(
     if (parsed.data.VIVA_MODE !== 'sandbox' && parsed.data.VIVA_MODE !== 'production') {
       throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_MODE=sandbox or production');
     }
-    if (!parsed.data.VIVA_API_URL || !parsed.data.VIVA_API_KEY) {
-      throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY');
+    const serviceCredentials = [
+      parsed.data.VIVA_SERVICE_TOKEN_URL,
+      parsed.data.VIVA_SERVICE_CLIENT_ID,
+      parsed.data.VIVA_SERVICE_USERNAME,
+      parsed.data.VIVA_SERVICE_PASSWORD,
+    ];
+    const someServiceCredentials = serviceCredentials.some(Boolean);
+    const completeServiceCredentials = serviceCredentials.every(Boolean);
+    if (someServiceCredentials && !completeServiceCredentials) {
+      throw new Error('VIVA_SERVICE_* credentials must be complete');
+    }
+    if (!parsed.data.VIVA_API_URL || (!parsed.data.VIVA_API_KEY && !completeServiceCredentials)) {
+      throw new Error(
+        'VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY or VIVA_SERVICE_* credentials',
+      );
     }
   }
   if (parsed.data.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLED) {

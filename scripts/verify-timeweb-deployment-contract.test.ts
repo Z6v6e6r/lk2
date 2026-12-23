@@ -844,6 +844,15 @@ describe('Timeweb deployment contract', () => {
     api.VIVA_PROFILE_PHONE_LINK_ENABLED = 'true';
     expect(validate).not.toThrow();
     delete api.VIVA_PROFILE_PHONE_LINK_ENABLED;
+    const serviceTokenFixture = {
+      VIVA_SERVICE_TOKEN_URL: 'https://kc.vivacrm.test/token',
+      VIVA_SERVICE_CLIENT_ID: 'synthetic-viva-service-client',
+      VIVA_SERVICE_USERNAME: 'synthetic-viva-service-user',
+      VIVA_SERVICE_PASSWORD: 'synthetic-viva-service-password',
+    };
+    Object.assign(api, serviceTokenFixture);
+    expect(validate).not.toThrow();
+    for (const name of Object.keys(serviceTokenFixture)) delete api[name];
     api.VIVA_PLAYER_CLIENT_ID_CLAIM = key;
     expect(validate).toThrow('unknown_key');
     delete api.VIVA_PLAYER_CLIENT_ID_CLAIM;
