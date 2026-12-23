@@ -53,16 +53,14 @@ function stringRequestBody(body: BodyInit | null | undefined): string {
 
 describe('PadlHubApiClient bot-auth methods', () => {
   it('creates a bot attempt with the browser cookie boundary and legal acceptance', async () => {
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        jsonResponse({
-          attemptId,
-          botUrl: 'https://t.me/bot?start=auth_x',
-          presenceCode: '123456',
-          expiresAt,
-        }),
-      );
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        attemptId,
+        botUrl: 'https://t.me/bot?start=auth_x',
+        presenceCode: '123456',
+        expiresAt,
+      }),
+    );
     const api = client(fetcher);
     await expect(
       api.createBotAuthAttempt({
@@ -71,7 +69,9 @@ describe('PadlHubApiClient bot-auth methods', () => {
       }),
     ).resolves.toMatchObject({ attemptId, presenceCode: '123456' });
     const [url, init] = fetcher.mock.calls[0]!;
-    expect(requestUrl(url)).toBe('https://api.padlhub.test/user/api/v1/local-padel/auth/bot/attempts');
+    expect(requestUrl(url)).toBe(
+      'https://api.padlhub.test/user/api/v1/local-padel/auth/bot/attempts',
+    );
     expect(init).toMatchObject({ method: 'POST', credentials: 'include' });
     expect(header(init, 'Idempotency-Key')).toBeTruthy();
     expect(JSON.parse(stringRequestBody(init?.body))).toEqual({
