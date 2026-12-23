@@ -217,6 +217,17 @@ const environmentSchema = z.object({
   AUTH_CHALLENGE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   AUTH_COOKIE_SECURE: booleanFromEnvironment,
   /**
+   * Вход через ботов МАКС и Телеграм. Выключено по умолчанию; активация — отдельное
+   * эксплуатационное решение. При выключении ранее созданные identity-связи не удаляются.
+   */
+  BOT_AUTH_ENABLED: booleanFromEnvironment,
+  BOT_AUTH_TELEGRAM_BOT_URL: z.string().url().optional().or(z.literal('')),
+  BOT_AUTH_MAX_BOT_URL: z.string().url().optional().or(z.literal('')),
+  BOT_AUTH_CUP_INTEGRATION_TOKEN: z.string().trim().min(32).optional(),
+  BOT_AUTH_ATTEMPT_TTL_SECONDS: z.coerce.number().int().min(120).max(900).default(600),
+  BOT_AUTH_PRESENCE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+  BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+  /**
    * Closed-beta testing switch: every client access token additionally carries
    * `FULL_CLIENT_PERMISSIONS`, and issuing a client token converges the stored
    * `identity.user_access_profiles` row with the same catalog. Owner: LK2 beta testing. Remove once
@@ -1759,6 +1770,22 @@ export function loadConfig(
   }
   if (parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED && !parsed.data.YANDEX_OAUTH_ENABLED) {
     throw new Error('YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED requires YANDEX_OAUTH_ENABLED=true');
+  }
+  if (parsed.data.BOT_AUTH_ENABLED) {
+    if (
+      !parsed.data.BOT_AUTH_TELEGRAM_BOT_URL ||
+      !parsed.data.BOT_AUTH_MAX_BOT_URL ||
+      !parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN
+    ) {
+      throw new Error('BOT_AUTH_ENABLED requires both bot URLs and BOT_AUTH_CUP_INTEGRATION_TOKEN');
+    }
+    if (
+      [parsed.data.JWT_ACCESS_SECRET, parsed.data.JWT_REFRESH_SECRET].some(
+        (credential) => credential && parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN === credential,
+      )
+    ) {
+      throw new Error('BOT_AUTH_CUP_INTEGRATION_TOKEN must be distinct from JWT secrets');
+    }
   }
   if (parsed.data.HOME_VIVA_SYNC_ENABLED) {
     throw new Error(

@@ -1,0 +1,158 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createIdentityAuthRepository } from './auth-repository.js';
+
+const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
+const userId = '22222222-2222-4222-8222-222222222222';
+const otherUserId = '33333333-3333-4333-8333-333333333333';
+const phone = '+79990000001';
+const vivaClientId = '11111111-1111-4111-8111-111111111111';
+
+function repo(handler: (text: string, values: readonly unknown[]) => unknown) {
+  const statements: string[] = [];
+  const query = vi.fn((text: string, values: readonly unknown[] = []) => {
+    if (text === 'begin' || text === 'commit' || text === 'rollback') {
+      statements.push(text);
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    }
+    if (text.includes("set_config('app.tenant_id'")) {
+      return Promise.resolve({ rows: [], rowCount: 1 });
+    }
+    statements.push(text);
+    return Promise.resolve(handler(text, values) as never);
+  });
+  const pool = {
+    connect: vi.fn().mockResolvedValue({ query, release: vi.fn() }),
+    query: vi.fn(),
+  };
+  return { repository: createIdentityAuthRepository(pool as never), statements, query };
+}
+
+function authUserRow(id: string, status = 'ACTIVE') {
+  return { id, tenant_id: tenantId, status, display_name: 'Игрок', phone_last_4: '0001' };
+}
+
+describe('bot-auth identity resolution', () => {
+  it('creates one new user and links a matched Viva client in the same transaction', async () => {
+    const { repository, statements } = repo((text, values) => {
+      if (text.includes('from integration.external_identity_map e')) return { rows: [] };
+      if (text.includes('p.phone_e164 = $2')) return { rows: [] };
+      if (text.includes('from integration.external_entity_map e')) return { rows: [] };
+      if (text.includes('insert into identity.users (tenant_id)'))
+        return { rows: [{ id: userId }] };
+      if (text.includes('insert into integration.external_identity_map')) {
+        return { rows: [{ user_id: userId }], rowCount: 1 };
+      }
+      if (text.includes('select external_id')) return { rows: [] };
+      if (text.includes('insert into integration.external_entity_map')) {
+        expect(values).toContain(vivaClientId);
+        return { rows: [{ internal_id: userId }], rowCount: 1 };
+      }
+      if (text.includes('and u.id = $2') && text.includes("u.status = 'ACTIVE'")) {
+        return { rows: [authUserRow(userId)] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    await expect(
+      repository.resolveBotAuthUser({
+        tenantId,
+        provider: 'TELEGRAM',
+        issuer: 'padlhub-bot:telegram',
+        subject: '777001',
+        phoneE164: phone,
+        displayName: 'Игрок из Telegram',
+        correlationId: 'bot-db-create',
+        vivaProfileClientId: vivaClientId,
+      }),
+    ).resolves.toMatchObject({ id: userId, tenantId });
+
+    expect(statements.some((text) => text.includes('insert into identity.users (tenant_id)'))).toBe(
+      true,
+    );
+    expect(
+      statements.some((text) => text.includes('insert into integration.external_entity_map')),
+    ).toBe(true);
+    expect(statements.some((text) => text.includes("external_system = 'VIVA'"))).toBe(true);
+    expect(statements).toContain('commit');
+  });
+
+  it('refuses to merge two distinct existing users selected by subject and phone', async () => {
+    const { repository, statements } = repo((text) => {
+      if (text.includes('from integration.external_identity_map e')) {
+        return { rows: [authUserRow(userId)] };
+      }
+      if (text.includes('p.phone_e164 = $2')) return { rows: [authUserRow(otherUserId)] };
+      if (text.includes('from integration.external_entity_map e')) return { rows: [] };
+      if (text.includes('and u.id = $2') && text.includes("u.status = 'ACTIVE'")) {
+        return { rows: [authUserRow(userId)] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    await expect(
+      repository.resolveBotAuthUser({
+        tenantId,
+        provider: 'MAX',
+        issuer: 'padlhub-bot:max',
+        subject: '777002',
+        phoneE164: phone,
+        displayName: 'Игрок из MAX',
+        correlationId: 'bot-db-conflict',
+      }),
+    ).rejects.toThrow('AUTH_CANONICAL_IDENTITY_CONFLICT');
+    expect(
+      statements.some(
+        (text) =>
+          text.includes('insert into identity.users') ||
+          text.includes('insert into integration.external_identity_map'),
+      ),
+    ).toBe(false);
+    expect(statements).toContain('rollback');
+  });
+
+  it('reuses the Viva-linked user and fills only a missing verified phone', async () => {
+    let phoneSet = false;
+    const { repository, statements } = repo((text) => {
+      if (text.includes('from integration.external_identity_map e')) return { rows: [] };
+      if (text.includes('p.phone_e164 = $2')) return { rows: [] };
+      if (text.includes('from integration.external_entity_map e')) {
+        return { rows: [authUserRow(userId)] };
+      }
+      if (text.includes('select phone_e164 from profile.user_summaries')) {
+        return { rows: [{ phone_e164: null }] };
+      }
+      if (text.includes('update profile.user_summaries set phone_e164')) {
+        phoneSet = true;
+        return { rows: [], rowCount: 1 };
+      }
+      if (text.includes('select external_id')) return { rows: [] };
+      if (text.includes('insert into integration.external_identity_map')) {
+        return { rows: [{ user_id: userId }], rowCount: 1 };
+      }
+      if (text.includes('insert into integration.external_entity_map')) {
+        return { rows: [{ internal_id: userId }], rowCount: 1 };
+      }
+      if (text.includes('and u.id = $2') && text.includes("u.status = 'ACTIVE'")) {
+        return { rows: [authUserRow(userId)] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    await expect(
+      repository.resolveBotAuthUser({
+        tenantId,
+        provider: 'MAX',
+        issuer: 'padlhub-bot:max',
+        subject: '777003',
+        phoneE164: phone,
+        displayName: 'Игрок из MAX',
+        correlationId: 'bot-db-viva-owner',
+        vivaProfileClientId: vivaClientId,
+      }),
+    ).resolves.toMatchObject({ id: userId });
+    expect(phoneSet).toBe(true);
+    expect(statements.some((text) => text.includes('insert into identity.users'))).toBe(false);
+    expect(statements).toContain('commit');
+  });
+});

@@ -176,6 +176,7 @@ import {
 } from './support/station-support-media.js';
 import { AuthService } from './auth/auth-service.js';
 import { RedisAuthChallengeStore } from './auth/challenge-store.js';
+import { RedisBotAuthAttemptStore } from './auth/bot-auth-attempt-store.js';
 import { RedisSubjectLinkChallengeStore } from './auth/subject-link-challenge-store.js';
 import { createCupPlayerLookup } from './auth/cup-player-lookup.js';
 import { PhoneSubjectLinkService } from './auth/phone-subject-link-service.js';
@@ -438,6 +439,7 @@ const authService = new AuthService({
   localPasswordRepository: createLocalPasswordLoginRepository(pool),
   passwordLoginLimiter: new RedisPasswordLoginLimiter(redis, config.JWT_REFRESH_SECRET),
   challengeStore: new RedisAuthChallengeStore(redis),
+  botAuthAttemptStore: new RedisBotAuthAttemptStore(redis),
   vivaOAuthProvider: vivaIdentityProvider,
   vivaOAuthStateStore: new RedisVivaOAuthStateStore(redis),
   ...(yandexOAuthProvider ? { yandexOAuthProvider } : {}),

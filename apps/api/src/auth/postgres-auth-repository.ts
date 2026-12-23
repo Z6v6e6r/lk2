@@ -58,7 +58,7 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly phoneE164?: string;
     };
     readonly correlationId: string;
-    readonly provider?: 'YANDEX';
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
     readonly linkToUserId?: string;
   }): Promise<AuthUser> {
     return this.repository.upsertExternalUser({
@@ -81,7 +81,7 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly subject: string;
     };
     readonly correlationId: string;
-    readonly provider?: 'YANDEX';
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
   }): Promise<AuthUser | undefined> {
     return this.repository.resolveExistingExternalUser({
       tenantId: input.binding.tenantId,
@@ -90,6 +90,19 @@ export class PostgresAuthRepository implements AuthRepository {
       subject: input.identity.subject,
       correlationId: input.correlationId,
     });
+  }
+
+  public resolveBotAuthUser(input: {
+    readonly tenantId: string;
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly issuer: string;
+    readonly subject: string;
+    readonly phoneE164: string;
+    readonly displayName: string;
+    readonly correlationId: string;
+    readonly vivaProfileClientId?: string;
+  }): Promise<AuthUser> {
+    return this.repository.resolveBotAuthUser(input);
   }
 
   public async createRefreshSession(input: {
@@ -610,6 +623,43 @@ export class PostgresAuthRepository implements AuthRepository {
         `insert into audit.audit_log (
            tenant_id, actor_id, action, resource_type, result, correlation_id
          ) values ($1, $2, 'PHONE_OTP_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
+                   'SUCCESS', $3)`,
+        [input.tenantId, input.userId, input.correlationId],
+      );
+    });
+  }
+
+  public recordBotLegalAcceptances(input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly correlationId: string;
+    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+  }): Promise<void> {
+    return this.withTenant(input.tenantId, async (client) => {
+      await client.query(
+        `
+          insert into legal.document_acceptances (
+            tenant_id, user_id, document_kind, document_version, correlation_id, source
+          ) values
+            ($1, $2, 'PUBLIC_OFFER', $3, $5, $6),
+            ($1, $2, 'PERSONAL_DATA_POLICY', $4, $5, $6)
+          on conflict (tenant_id, user_id, document_kind, document_version) do nothing
+        `,
+        [
+          input.tenantId,
+          input.userId,
+          input.publicOfferVersion,
+          input.personalDataPolicyVersion,
+          input.correlationId,
+          input.source,
+        ],
+      );
+      await client.query(
+        `insert into audit.audit_log (
+           tenant_id, actor_id, action, resource_type, result, correlation_id
+         ) values ($1, $2, 'BOT_AUTH_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
                    'SUCCESS', $3)`,
         [input.tenantId, input.userId, input.correlationId],
       );
