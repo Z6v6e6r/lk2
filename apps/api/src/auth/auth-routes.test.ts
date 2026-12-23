@@ -167,7 +167,10 @@ class FakeRepository implements AuthRepository {
     return Promise.resolve(this.existingSubjectUser);
   }
 
-  public upsertExternalIdentity(): Promise<AuthUser> {
+  public upsertExternalIdentity(
+    input: Parameters<AuthRepository['upsertExternalIdentity']>[0],
+  ): Promise<AuthUser> {
+    void input;
     this.identityUpsertCount += 1;
     if (this.rejectIdentityUpsertAsDisabled) {
       this.rejectIdentityUpsertAsDisabled = false;
@@ -2696,6 +2699,111 @@ describe('direct Yandex OAuth', () => {
       providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
       correlationId: 'direct-yandex-complete',
     });
+  });
+  it('links a Yandex subject to the existing phone-owner account after the unique-phone conflict', async () => {
+    const repository = new FakeRepository();
+    repository.setExistingSubjectUser(undefined);
+    let mapped = false;
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn(() => Promise.resolve(mapped)),
+      lookup: vi.fn().mockResolvedValue({
+        kind: 'MATCHED',
+        providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      }),
+      link: vi.fn(() => {
+        mapped = true;
+        return Promise.resolve('linked' as const);
+      }),
+    };
+    const upsert = vi.spyOn(repository, 'upsertExternalIdentity');
+    let attempts = 0;
+    upsert.mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error('AUTH_PHONE_ALREADY_BOUND'));
+      return Promise.resolve(user);
+    });
+    const service = new AuthService({
+      config: directYandexConfig(),
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      vivaProfilePhoneLink: profileLink,
+    });
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-link-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+    const completed = await service.completeYandexOAuth({
+      tenantKey: binding.tenantKey,
+      state,
+      code: 'direct-yandex-code',
+      correlationId: 'direct-yandex-link-complete',
+      idempotencyKey: state,
+      oauthBrowserNonce: started.browserNonce,
+    });
+
+    expect(completed.user.id).toBe(user.id);
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(upsert.mock.calls[0]?.[0].linkToUserId).toBeUndefined();
+    expect(upsert.mock.calls[1]?.[0]).toMatchObject({
+      provider: 'YANDEX',
+      linkToUserId: user.id,
+    });
+    expect(profileLink.lookup).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
+      correlationId: 'direct-yandex-link-complete',
+    });
+    expect(profileLink.link).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not link a phone-conflicting Yandex subject when Viva Admin cannot confirm a client', async () => {
+    const repository = new FakeRepository();
+    repository.setExistingSubjectUser(undefined);
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn().mockResolvedValue(false),
+      lookup: vi.fn().mockResolvedValue({ kind: 'NOT_FOUND' }),
+      link: vi.fn(),
+    };
+    const upsert = vi
+      .spyOn(repository, 'upsertExternalIdentity')
+      .mockRejectedValue(new Error('AUTH_PHONE_ALREADY_BOUND'));
+    const service = new AuthService({
+      config: directYandexConfig(),
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      vivaProfilePhoneLink: profileLink,
+    });
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-conflict-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+
+    await expect(
+      service.completeYandexOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'direct-yandex-code',
+        correlationId: 'direct-yandex-conflict-complete',
+        idempotencyKey: state,
+        oauthBrowserNonce: started.browserNonce,
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_PHONE_ALREADY_BOUND' });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(profileLink.link).not.toHaveBeenCalled();
+    expect(repository.legalAcceptances).toBe(0);
   });
 
   it('uses a dedicated yandex browser-cookie path and rejects a callback without it', async () => {

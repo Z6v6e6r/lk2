@@ -59,6 +59,7 @@ export class PostgresAuthRepository implements AuthRepository {
     };
     readonly correlationId: string;
     readonly provider?: 'YANDEX';
+    readonly linkToUserId?: string;
   }): Promise<AuthUser> {
     return this.repository.upsertExternalUser({
       tenantId: input.binding.tenantId,
@@ -69,6 +70,7 @@ export class PostgresAuthRepository implements AuthRepository {
       displayName: input.identity.displayName,
       ...(input.identity.phoneE164 ? { phoneE164: input.identity.phoneE164 } : {}),
       correlationId: input.correlationId,
+      ...(input.linkToUserId ? { linkToUserId: input.linkToUserId } : {}),
     });
   }
 

@@ -111,6 +111,8 @@ export interface AuthRepository {
     readonly identity: VerifiedExternalIdentity;
     readonly correlationId: string;
     readonly provider?: 'YANDEX';
+    /** Set only after the independent Viva Admin + phone-owner checks succeeded. */
+    readonly linkToUserId?: string;
   }): Promise<AuthUser>;
   createRefreshSession(input: {
     readonly sessionId: string;
@@ -474,6 +476,45 @@ export class AuthService {
       throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
     }
     throw error;
+  }
+
+  /**
+   * A new Yandex subject collided with the unique verified-phone owner. Link only after the
+   * existing user's phone owner is unambiguous and the Viva Admin phone lookup confirms the
+   * profile mapping; never merge two accounts or move a provider mapping on uncertainty.
+   */
+  private async linkYandexToExistingPhoneAccount(input: {
+    readonly binding: TenantAuthBinding;
+    readonly identity: VerifiedExternalIdentity;
+    readonly correlationId: string;
+  }): Promise<AuthUser> {
+    const phoneE164 = input.identity.phoneE164;
+    if (!phoneE164) throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    const existing = await this.options.repository.getUserByPhone?.(
+      input.binding.tenantId,
+      phoneE164,
+    );
+    if (!existing) throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    const outcome = await this.linkVivaProfileByPhone({
+      tenantId: input.binding.tenantId,
+      userId: existing.id,
+      phoneE164,
+      correlationId: input.correlationId,
+    });
+    if (outcome !== 'linked' && outcome !== 'unchanged' && outcome !== 'already_mapped') {
+      throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    }
+    try {
+      return await this.options.repository.upsertExternalIdentity({
+        binding: input.binding,
+        identity: input.identity,
+        correlationId: input.correlationId,
+        provider: 'YANDEX',
+        linkToUserId: existing.id,
+      });
+    } catch (error) {
+      this.mapIdentityRepositoryError(error);
+    }
   }
 
   private refreshTokenHash(token: string): string {
@@ -850,8 +891,16 @@ export class AuthService {
         });
       }
     } catch (error) {
-      if (error instanceof AuthServiceError) throw error;
-      this.mapIdentityRepositoryError(error);
+      if (error instanceof Error && error.message === 'AUTH_PHONE_ALREADY_BOUND') {
+        user = await this.linkYandexToExistingPhoneAccount({
+          binding,
+          identity,
+          correlationId: input.correlationId,
+        });
+      } else {
+        if (error instanceof AuthServiceError) throw error;
+        this.mapIdentityRepositoryError(error);
+      }
     }
     await this.options.repository.recordLegalAcceptances({
       tenantId: binding.tenantId,
