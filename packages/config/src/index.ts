@@ -895,7 +895,7 @@ const environmentSchema = z.object({
   YANDEX_OAUTH_CLIENT_ID: z.string().min(1).optional(),
   YANDEX_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
   YANDEX_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
-  YANDEX_OAUTH_SCOPES: z.string().default('login:phone'),
+  YANDEX_OAUTH_SCOPES: z.string().default('login:default_phone'),
   YANDEX_OAUTH_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: booleanFromEnvironment,
   VIVA_DELEGATION_ENCRYPTION_KEY: z.string().optional(),
