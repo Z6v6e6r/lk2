@@ -866,6 +866,11 @@ const environmentSchema = z.object({
   NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID: z.string().min(1).max(64).default('v1'),
   VIVA_API_URL: z.string().url().optional().or(z.literal('')),
   VIVA_API_KEY: z.string().optional(),
+  /** Renewing Viva service-account auth for the Admin phone lookup; values stay server-only. */
+  VIVA_SERVICE_TOKEN_URL: z.string().url().optional().or(z.literal('')),
+  VIVA_SERVICE_CLIENT_ID: z.string().optional(),
+  VIVA_SERVICE_USERNAME: z.string().optional(),
+  VIVA_SERVICE_PASSWORD: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
   LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: booleanFromEnvironment,
@@ -886,6 +891,13 @@ const environmentSchema = z.object({
   VIVA_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SUCCESS_REDIRECT_URL: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SCOPES: z.string().min(1).default('openid'),
+  YANDEX_OAUTH_ENABLED: booleanFromEnvironment,
+  YANDEX_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  YANDEX_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  YANDEX_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
+  YANDEX_OAUTH_SCOPES: z.string().default('login:phone'),
+  YANDEX_OAUTH_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
+  YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: booleanFromEnvironment,
   VIVA_DELEGATION_ENCRYPTION_KEY: z.string().optional(),
   VIVA_DELEGATION_KEY_VERSION: z.string().min(1).default('v1'),
   /** Exact Viva subscription product the operator created for client residency. */
@@ -1733,6 +1745,21 @@ export function loadConfig(
       throw new Error('Viva delegation encryption key must be 32-byte base64url');
     }
   }
+  if (parsed.data.YANDEX_OAUTH_ENABLED) {
+    if (
+      !parsed.data.YANDEX_OAUTH_CLIENT_ID ||
+      !parsed.data.YANDEX_OAUTH_CLIENT_SECRET ||
+      !parsed.data.YANDEX_OAUTH_REDIRECT_URI ||
+      !parsed.data.VIVA_OAUTH_SUCCESS_REDIRECT_URL
+    ) {
+      throw new Error(
+        'Yandex OAuth client, redirect URI and success redirect URL are required when YANDEX_OAUTH_ENABLED=true',
+      );
+    }
+  }
+  if (parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED && !parsed.data.YANDEX_OAUTH_ENABLED) {
+    throw new Error('YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED requires YANDEX_OAUTH_ENABLED=true');
+  }
   if (parsed.data.HOME_VIVA_SYNC_ENABLED) {
     throw new Error(
       'HOME_VIVA_SYNC_ENABLED is retired because Viva End User reads require client-assisted browser transport',
@@ -1989,8 +2016,21 @@ export function loadConfig(
     if (parsed.data.VIVA_MODE !== 'sandbox' && parsed.data.VIVA_MODE !== 'production') {
       throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_MODE=sandbox or production');
     }
-    if (!parsed.data.VIVA_API_URL || !parsed.data.VIVA_API_KEY) {
-      throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY');
+    const serviceCredentials = [
+      parsed.data.VIVA_SERVICE_TOKEN_URL,
+      parsed.data.VIVA_SERVICE_CLIENT_ID,
+      parsed.data.VIVA_SERVICE_USERNAME,
+      parsed.data.VIVA_SERVICE_PASSWORD,
+    ];
+    const someServiceCredentials = serviceCredentials.some(Boolean);
+    const completeServiceCredentials = serviceCredentials.every(Boolean);
+    if (someServiceCredentials && !completeServiceCredentials) {
+      throw new Error('VIVA_SERVICE_* credentials must be complete');
+    }
+    if (!parsed.data.VIVA_API_URL || (!parsed.data.VIVA_API_KEY && !completeServiceCredentials)) {
+      throw new Error(
+        'VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY or VIVA_SERVICE_* credentials',
+      );
     }
   }
   if (parsed.data.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLED) {

@@ -78,6 +78,37 @@ const lookup = (subject: VivaClientPhoneLookupAdapter, phoneE164 = PHONE) =>
   subject.lookup({ phoneE164, correlationId: 'corr-1' });
 
 describe('VivaClientPhoneLookupAdapter', () => {
+  it('requests the current short-lived Admin token through the renewing provider', async () => {
+    const provider = vi.fn().mockResolvedValue('rotating-viva-token');
+    const double = viva({
+      search: [OWNER],
+      cards: { [OWNER]: { id: OWNER, phone: PHONE.slice(1), deleted: false } },
+    });
+    const subject = new VivaClientPhoneLookupAdapter({
+      mode: 'production',
+      apiBaseUrl: 'https://viva.example.test',
+      apiKeyProvider: provider,
+      timeoutMs: 500,
+      maxAttempts: 2,
+      retryBaseDelayMs: 1,
+      circuitFailureThreshold: 5,
+      circuitResetMs: 30_000,
+      sleep: () => Promise.resolve(),
+      now: () => 0,
+      fetchImplementation: double.fetchImplementation,
+    });
+
+    await expect(lookup(subject)).resolves.toEqual({
+      kind: 'MATCHED',
+      providerClientId: OWNER,
+    });
+    expect(provider).toHaveBeenCalledTimes(2);
+    for (const [, init] of vi.mocked(double.fetchImplementation).mock.calls) {
+      expect(init).toMatchObject({
+        headers: { Authorization: 'Bearer rotating-viva-token' },
+      });
+    }
+  });
   it('pins the player credential to Viva client GETs without redirects or personal data in metrics', async () => {
     const key = 'synthetic-dedicated-player-lookup-fixture';
     const onMetric = vi.fn();

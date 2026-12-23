@@ -9,6 +9,7 @@ export * from './upcoming-booking-source.js';
 export * from './residency-source.js';
 export * from './client-admin-read-source.js';
 export * from './client-phone-lookup.js';
+export * from './viva-service-token-client.js';
 export * from './client-subscription-mapping-source.js';
 
 export interface InternalAvailableSlot {

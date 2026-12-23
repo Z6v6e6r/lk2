@@ -1027,6 +1027,85 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/yandex/authorize:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: createYandexOAuthAuthorization
+      summary: Start direct Yandex ID OAuth with PKCE
+      description: |
+        Starts PadlHub's own Yandex ID OAuth application, not the Viva Keycloak broker.
+        The response sets a short-lived HttpOnly browser-binding cookie for the direct callback.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YandexOAuthAuthorizationRequest'
+      responses:
+        '200':
+          description: Redirect URL for Yandex ID.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+            Set-Cookie:
+              $ref: '#/components/headers/OAuthBrowserCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VivaOAuthAuthorization'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/yandex/callback:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      operationId: completeYandexOAuthAuthorization
+      summary: Complete direct Yandex ID OAuth sign-in
+      description: |
+        Exchanges the one-time Yandex authorization code with PadlHub's own OAuth client and
+        sets the PadlHub refresh cookie. The browser-binding cookie must be present.
+      security: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '302':
+          description: The browser is redirected to the configured cabinet URL.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/OAuthCallbackCookies'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '409':
+          $ref: '#/components/responses/AuthIdentityConflict'
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+
   /{tenantKey}/auth/viva/authorize:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -8228,6 +8307,23 @@ components:
         redirectUrl:
           type: string
           format: uri
+    YandexOAuthAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [acceptance]
+      properties:
+        acceptance:
+          type: object
+          additionalProperties: false
+          required: [publicOfferAccepted, personalDataPolicyAccepted]
+          properties:
+            publicOfferAccepted:
+              type: boolean
+              const: true
+            personalDataPolicyAccepted:
+              type: boolean
+              const: true
+
     VivaOAuthRecoveryRequest:
       type: object
       additionalProperties: false

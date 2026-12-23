@@ -58,10 +58,11 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly phoneE164?: string;
     };
     readonly correlationId: string;
+    readonly provider?: 'YANDEX';
   }): Promise<AuthUser> {
     return this.repository.upsertExternalUser({
       tenantId: input.binding.tenantId,
-      provider: input.binding.provider,
+      provider: input.provider ?? input.binding.provider,
       issuer: input.identity.issuer,
       subject: input.identity.subject,
       ...(input.identity.providerUserId ? { providerUserId: input.identity.providerUserId } : {}),
@@ -78,10 +79,11 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly subject: string;
     };
     readonly correlationId: string;
+    readonly provider?: 'YANDEX';
   }): Promise<AuthUser | undefined> {
     return this.repository.resolveExistingExternalUser({
       tenantId: input.binding.tenantId,
-      provider: input.binding.provider,
+      provider: input.provider ?? input.binding.provider,
       issuer: input.identity.issuer,
       subject: input.identity.subject,
       correlationId: input.correlationId,
@@ -541,7 +543,7 @@ export class PostgresAuthRepository implements AuthRepository {
     readonly tenantId: string;
     readonly userId: string;
     readonly correlationId: string;
-    readonly source: 'VIVA_OAUTH';
+    readonly source: 'VIVA_OAUTH' | 'YANDEX_OAUTH';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
     readonly oauthStateHash: string;

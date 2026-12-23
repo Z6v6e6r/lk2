@@ -535,6 +535,7 @@ export interface AuthGateway {
     readonly provider: VivaOAuthProvider;
     readonly acceptance: LegalAcceptance;
   }) => Promise<void>;
+  readonly startYandexOAuth: (input: { readonly acceptance: LegalAcceptance }) => Promise<void>;
   readonly getVivaAccessToken: () => string | undefined;
   readonly refreshVivaAccessToken: () => Promise<string>;
   readonly issueCupSupportStagingHandoff?: (draft: string) => Promise<{ readonly proof: string }>;
@@ -2590,6 +2591,18 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
       });
       if (!response.redirectUrl) throw new Error('Viva OAuth redirect is unavailable');
+      window.location.assign(response.redirectUrl);
+    },
+
+    async startYandexOAuth(input) {
+      if (nativeClient) return nativeUnavailable();
+      if (!input.acceptance.publicOfferAccepted || !input.acceptance.personalDataPolicyAccepted) {
+        throw new Error('Required legal acceptance is missing');
+      }
+      const response = await client.createYandexOAuthAuthorization({
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      });
+      if (!response.redirectUrl) throw new Error('Yandex OAuth redirect is unavailable');
       window.location.assign(response.redirectUrl);
     },
 

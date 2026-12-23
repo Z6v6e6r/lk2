@@ -28,6 +28,7 @@ import {
   type VivaOAuthState,
   type VivaOAuthStateStore,
 } from './oauth-state-store.js';
+import type { YandexOAuthProviderPort } from './yandex-oauth-provider.js';
 
 const config = loadConfig({
   APP_ENV: 'ci',
@@ -2595,5 +2596,160 @@ describe('Viva profile phone link after OTP login (ADR 0029 D5)', () => {
     expect((await login(phoneLink().link, provider, sync.sync)).statusCode).toBe(200);
     expect(sync.sync.sync).not.toHaveBeenCalled();
     expect(sync.outcomes).toEqual([]);
+  });
+});
+
+const directYandexConfig = () =>
+  loadConfig({
+    APP_ENV: 'ci',
+    DATABASE_URL: 'postgresql://phub:test@localhost:5432/phub',
+    REDIS_URL: 'redis://localhost:6379',
+    RABBITMQ_URL: 'amqp://phub:test@localhost:5672',
+    JWT_ISSUER: 'phub-identity',
+    JWT_AUDIENCE: 'phub-api',
+    JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-characters',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-characters',
+    YANDEX_OAUTH_ENABLED: 'true',
+    YANDEX_OAUTH_CLIENT_ID: 'padlhub-yandex-client',
+    YANDEX_OAUTH_CLIENT_SECRET: 'synthetic-yandex-client-secret',
+    YANDEX_OAUTH_REDIRECT_URI:
+      'https://api.example.test/user/api/v1/local-padel/auth/yandex/callback',
+    VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+    YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+  });
+
+const directYandexProvider: YandexOAuthProviderPort = {
+  createAuthorizationUrl: (input) =>
+    `https://oauth.yandex.ru/authorize?state=${encodeURIComponent(input.state)}&code_challenge=${input.codeChallenge}`,
+  exchangeAuthorizationCode: () =>
+    Promise.resolve({
+      issuer: 'https://login.yandex.ru',
+      subject: 'yandex-user-1',
+      displayName: 'Yandex User',
+      phoneE164: '+79990000001',
+    }),
+};
+
+describe('direct Yandex OAuth', () => {
+  it('completes a browser-bound direct Yandex login without creating a Viva delegation', async () => {
+    const repository = new FakeRepository();
+    const config = directYandexConfig();
+    const stateStore = new MemoryVivaOAuthStateStore();
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn().mockResolvedValue(false),
+      lookup: vi.fn().mockResolvedValue({
+        kind: 'MATCHED',
+        providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      }),
+      link: vi.fn().mockResolvedValue('linked'),
+    };
+    const service = new AuthService({
+      config,
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: stateStore,
+      vivaProfilePhoneLink: profileLink,
+    });
+
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+    expect(new URL(started.redirectUrl).origin).toBe('https://oauth.yandex.ru');
+
+    await expect(
+      service.completeYandexOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'direct-yandex-code',
+        correlationId: 'direct-yandex-cross-browser',
+        idempotencyKey: state,
+        oauthBrowserNonce: 'wrong-browser-nonce',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_OAUTH_BROWSER_MISMATCH' });
+
+    const completed = await service.completeYandexOAuth({
+      tenantKey: binding.tenantKey,
+      state,
+      code: 'direct-yandex-code',
+      correlationId: 'direct-yandex-complete',
+      idempotencyKey: state,
+      oauthBrowserNonce: started.browserNonce,
+    });
+    expect(completed.user.id).toBe(user.id);
+    expect(repository.identityUpserts).toBe(0);
+    expect(repository.legalAcceptances).toBe(1);
+    expect(repository.vivaDelegationSaves).toBe(0);
+    expect(profileLink.lookup).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
+      correlationId: 'direct-yandex-complete',
+    });
+    expect(profileLink.link).toHaveBeenCalledWith({
+      tenantId: binding.tenantId,
+      userId: user.id,
+      providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      correlationId: 'direct-yandex-complete',
+    });
+  });
+
+  it('uses a dedicated yandex browser-cookie path and rejects a callback without it', async () => {
+    const config = directYandexConfig();
+    const repository = new FakeRepository();
+    const service = new AuthService({
+      config,
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+    });
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-direct-yandex-oauth-test', 'silent'),
+      authService: service,
+    });
+    apps.push(app);
+
+    const start = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/auth/yandex/authorize',
+      headers: { 'idempotency-key': 'direct-yandex-route-start-0001' },
+      payload: {
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      },
+    });
+    expect(start.statusCode).toBe(200);
+    const state =
+      new URL(start.json<{ redirectUrl: string }>().redirectUrl).searchParams.get('state') ?? '';
+    const startCookies = Array.isArray(start.headers['set-cookie'])
+      ? start.headers['set-cookie']
+      : [start.headers['set-cookie']];
+    const browserCookieHeader = startCookies.find((value) =>
+      value?.startsWith('phub_oauth_browser_'),
+    );
+    expect(browserCookieHeader).toContain('Path=/user/api/v1/local-padel/auth/yandex/callback');
+    const browserCookie = browserCookieHeader?.split(';')[0] ?? '';
+
+    const noCookie = await app.inject({
+      method: 'GET',
+      url: `/user/api/v1/local-padel/auth/yandex/callback?state=${encodeURIComponent(state)}&code=direct-code`,
+    });
+    expect(noCookie.statusCode).toBe(401);
+    expect(noCookie.json()).toMatchObject({ code: 'AUTH_OAUTH_BROWSER_MISMATCH' });
+
+    const completed = await app.inject({
+      method: 'GET',
+      url: `/user/api/v1/local-padel/auth/yandex/callback?state=${encodeURIComponent(state)}&code=direct-code`,
+      headers: { cookie: browserCookie },
+    });
+    expect(completed.statusCode).toBe(302);
+    expect(completed.headers.location).toBe('https://app.example.test/');
+    expect(String(completed.headers['set-cookie'] ?? '')).toContain('phub_refresh=');
   });
 });

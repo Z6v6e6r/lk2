@@ -32,6 +32,7 @@ import {
 } from './local-password.js';
 import type { PasswordLoginLimiter } from './password-login-limiter.js';
 import type { VivaOAuthStart, VivaOAuthStateStore } from './oauth-state-store.js';
+import type { YandexOAuthProviderPort } from './yandex-oauth-provider.js';
 import {
   ANDROID_OAUTH_REDIRECT,
   type AndroidOAuthBinding,
@@ -103,11 +104,13 @@ export interface AuthRepository {
     readonly binding: TenantAuthBinding;
     readonly identity: Pick<VerifiedExternalIdentity, 'issuer' | 'subject'>;
     readonly correlationId: string;
+    readonly provider?: 'YANDEX';
   }): Promise<AuthUser | undefined>;
   upsertExternalIdentity(input: {
     readonly binding: TenantAuthBinding;
     readonly identity: VerifiedExternalIdentity;
     readonly correlationId: string;
+    readonly provider?: 'YANDEX';
   }): Promise<AuthUser>;
   createRefreshSession(input: {
     readonly sessionId: string;
@@ -177,7 +180,7 @@ export interface AuthRepository {
     readonly tenantId: string;
     readonly userId: string;
     readonly correlationId: string;
-    readonly source: 'VIVA_OAUTH';
+    readonly source: 'VIVA_OAUTH' | 'YANDEX_OAUTH';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
     readonly oauthStateHash: string;
@@ -286,6 +289,7 @@ export interface AuthServiceOptions {
   readonly providers: ReadonlyMap<IdentityProviderKey, IdentityProviderPort>;
   readonly vivaOAuthProvider?: VivaOAuthProviderPort;
   readonly vivaOAuthStateStore?: VivaOAuthStateStore;
+  readonly yandexOAuthProvider?: YandexOAuthProviderPort;
   readonly androidOAuthStore?: AndroidOAuthStore;
   readonly playerCards?: {
     suspendSignedPlayer: (tenant: string, actor: string, correlationId: string) => Promise<void>;
@@ -711,6 +715,195 @@ export class AuthService {
   }
 
   /**
+   * Starts a direct Yandex ID OAuth 2.0 handshake owned by PadlHub. This login path does not
+   * request or store a Viva delegation and must not be mixed with the Viva Keycloak broker state.
+   */
+  public async startYandexOAuth(input: {
+    readonly tenantKey: string;
+    readonly publicOfferAccepted: boolean;
+    readonly personalDataPolicyAccepted: boolean;
+    readonly correlationId: string;
+  }): Promise<{ redirectUrl: string; state: string; browserNonce: string }> {
+    if (
+      !this.options.config.YANDEX_OAUTH_ENABLED ||
+      !this.options.yandexOAuthProvider ||
+      !this.options.vivaOAuthStateStore
+    ) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    if (!input.publicOfferAccepted || !input.personalDataPolicyAccepted) {
+      throw new AuthServiceError('LEGAL_ACCEPTANCE_REQUIRED');
+    }
+    if (!this.options.config.YANDEX_OAUTH_REDIRECT_URI) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    const binding = await this.binding(input.tenantKey);
+    const state = randomBytes(24).toString('base64url');
+    const codeVerifier = randomBytes(48).toString('base64url');
+    const browserNonce = randomBytes(32).toString('base64url');
+    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    const stateHash = createHash('sha256').update(state).digest('hex');
+    await this.options.repository.recordLegalAcceptanceIntent({
+      tenantId: binding.tenantId,
+      provider: 'yandex',
+      stateHash,
+      correlationId: input.correlationId,
+      publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
+      personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
+    });
+    await this.options.vivaOAuthStateStore.put(
+      {
+        state,
+        tenantKey: binding.tenantKey,
+        provider: 'yandex',
+        flow: 'DIRECT_YANDEX',
+        codeVerifier,
+        publicOfferAccepted: true,
+        personalDataPolicyAccepted: true,
+        publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
+        personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
+        browserNonceHash: this.oauthBrowserNonceHash(browserNonce),
+      },
+      this.options.config.AUTH_CHALLENGE_TTL_SECONDS,
+    );
+    return {
+      redirectUrl: this.options.yandexOAuthProvider.createAuthorizationUrl({
+        state,
+        codeChallenge,
+      }),
+      state,
+      browserNonce,
+    };
+  }
+
+  public async completeYandexOAuth(input: {
+    readonly tenantKey: string;
+    readonly state: string;
+    readonly code: string;
+    readonly correlationId: string;
+    readonly idempotencyKey: string;
+    readonly oauthBrowserNonce?: string;
+  }): Promise<AuthSessionResult> {
+    if (
+      !this.options.config.YANDEX_OAUTH_ENABLED ||
+      !this.options.yandexOAuthProvider ||
+      !this.options.vivaOAuthStateStore
+    ) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    const redirectUri = this.options.config.YANDEX_OAUTH_REDIRECT_URI;
+    if (!redirectUri) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    if (!input.code) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    const callbackClaim = await this.options.vivaOAuthStateStore.claimCallback({
+      state: input.state,
+      tenantKey: input.tenantKey,
+      ...(input.oauthBrowserNonce
+        ? { browserNonceHash: this.oauthBrowserNonceHash(input.oauthBrowserNonce) }
+        : {}),
+    });
+    if (callbackClaim.outcome !== 'claimed') {
+      if (callbackClaim.outcome === 'mismatch') {
+        throw new AuthServiceError('AUTH_OAUTH_BROWSER_MISMATCH');
+      }
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    const pending = callbackClaim.state;
+    if (
+      pending.state !== input.state ||
+      pending.tenantKey !== input.tenantKey ||
+      pending.provider !== 'yandex' ||
+      pending.flow !== 'DIRECT_YANDEX'
+    ) {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    const binding = await this.binding(input.tenantKey);
+    let identity: VerifiedExternalIdentity;
+    try {
+      identity = await this.options.yandexOAuthProvider.exchangeAuthorizationCode({
+        code: input.code,
+        codeVerifier: pending.codeVerifier,
+        redirectUri,
+        correlationId: input.correlationId,
+      });
+    } catch (error) {
+      this.mapProviderError(error);
+    }
+    let user: AuthUser;
+    try {
+      const existing = await this.options.repository.resolveExistingExternalIdentity({
+        binding,
+        identity,
+        correlationId: input.correlationId,
+        provider: 'YANDEX',
+      });
+      if (existing) {
+        user = existing;
+      } else {
+        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED) {
+          throw new AuthServiceError('AUTH_IDENTITY_LINK_REQUIRED');
+        }
+        user = await this.options.repository.upsertExternalIdentity({
+          binding,
+          identity,
+          correlationId: input.correlationId,
+          provider: 'YANDEX',
+        });
+      }
+    } catch (error) {
+      if (error instanceof AuthServiceError) throw error;
+      this.mapIdentityRepositoryError(error);
+    }
+    await this.options.repository.recordLegalAcceptances({
+      tenantId: binding.tenantId,
+      userId: user.id,
+      correlationId: input.correlationId,
+      source: 'YANDEX_OAUTH',
+      publicOfferVersion: pending.publicOfferVersion,
+      personalDataPolicyVersion: pending.personalDataPolicyVersion,
+      oauthStateHash: createHash('sha256').update(input.state).digest('hex'),
+    });
+    if (identity.phoneE164) {
+      const profileLink = await this.linkVivaProfileByPhone({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        phoneE164: identity.phoneE164,
+        correlationId: input.correlationId,
+      });
+      await this.syncVivaSubscriptionMappings({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        correlationId: input.correlationId,
+        profileLink,
+      });
+    }
+    const sessionId = this.deriveUuid('yandex-oauth-session', [
+      input.tenantKey,
+      input.state,
+      input.idempotencyKey,
+    ]);
+    const refreshToken = this.deriveRefreshToken('yandex-oauth-refresh', [
+      input.tenantKey,
+      input.state,
+      input.idempotencyKey,
+    ]);
+    await this.options.repository.createRefreshSession({
+      sessionId,
+      tenantId: binding.tenantId,
+      userId: user.id,
+      tokenHash: this.refreshTokenHash(refreshToken),
+      expiresAt: new Date(
+        this.now().getTime() + this.options.config.AUTH_REFRESH_TTL_SECONDS * 1000,
+      ),
+      correlationId: input.correlationId,
+    });
+    return this.sessionResult(
+      { sessionId, tenantId: binding.tenantId, tenantKey: binding.tenantKey, user },
+      refreshToken,
+      input.correlationId,
+    );
+  }
+
+  /**
    * Replaces an invalid Viva delegation without manufacturing a new legal
    * acceptance. The caller is already authenticated by PadlHub; the callback
    * is additionally bound to that exact user.
@@ -1023,6 +1216,9 @@ export class AuthService {
     }
     const pending = callbackClaim.state;
     if (pending.state !== input.state || pending.tenantKey !== input.tenantKey) {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    if (pending.flow === 'DIRECT_YANDEX') {
       throw new AuthServiceError('AUTH_CODE_EXPIRED');
     }
     if (!this.vivaOAuthProviderAllowed(pending.provider)) {
