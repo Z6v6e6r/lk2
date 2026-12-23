@@ -288,6 +288,19 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   return { kind: 'not-found' };
 }
 
+type BotAuthProviderName = 'MAX' | 'TELEGRAM';
+type BotAuthFlowStatus =
+  'CREATED' | 'PRESENCE_VERIFIED' | 'APPROVED' | 'CONSUMED' | 'CANCELLED' | 'FAILED' | 'EXPIRED';
+
+interface BotAuthFlow {
+  readonly provider: BotAuthProviderName;
+  readonly attemptId: string;
+  readonly botUrl: string;
+  readonly presenceCode: string;
+  readonly expiresAt: string;
+  readonly status: BotAuthFlowStatus;
+}
+
 interface AuthState {
   readonly view: View;
   readonly busy: BusyAction;
@@ -608,7 +621,7 @@ async function waitForChatAttachmentReady(
 
 function userMessage(
   error: unknown,
-  operation: 'restore' | 'request' | 'verify' | 'oauth' | 'logout',
+  operation: 'restore' | 'request' | 'verify' | 'oauth' | 'logout' | 'bot',
 ): string {
   switch (errorCode(error)) {
     case 'PHONE_INVALID':
@@ -629,7 +642,9 @@ function userMessage(
     case 'AUTH_TOKEN_INVALID':
       return 'Сессия завершилась. Войдите ещё раз.';
     case 'AUTH_PROVIDER_UNAVAILABLE':
-      return 'Вход через Viva сейчас недоступен. Проверьте настройку OAuth или повторите позже.';
+      return operation === 'bot'
+        ? 'Вход через бота сейчас недоступен. Попробуйте позже.'
+        : 'Вход через Viva сейчас недоступен. Проверьте настройку OAuth или повторите позже.';
     case 'LEGAL_ACCEPTANCE_REQUIRED':
       return 'Подтвердите публичную оферту и обработку персональных данных.';
   }
@@ -642,6 +657,9 @@ function userMessage(
   }
   if (operation === 'oauth') {
     return 'Не удалось открыть вход через Viva. Попробуйте ещё раз.';
+  }
+  if (operation === 'bot') {
+    return 'Не удалось начать вход через бота. Проверьте связь и попробуйте ещё раз.';
   }
   return operation === 'request'
     ? 'Не удалось отправить код. Проверьте связь и попробуйте снова.'
@@ -703,6 +721,29 @@ function VivaProviderIcon({
       aria-hidden="true"
     />
   );
+}
+
+function botAuthProviderLabel(provider: BotAuthProviderName): string {
+  return provider === 'MAX' ? 'МАКС' : 'Telegram';
+}
+
+function botAuthStatusMessage(status: BotAuthFlowStatus): string {
+  switch (status) {
+    case 'CREATED':
+      return 'Ждём, пока бот подтвердит код из окна входа.';
+    case 'PRESENCE_VERIFIED':
+      return 'Код принят. Подтвердите номер телефона в боте.';
+    case 'APPROVED':
+      return 'Телефон подтверждён. Завершаем вход…';
+    case 'CONSUMED':
+      return 'Вход уже завершён. Если страница не открылась, начните заново.';
+    case 'CANCELLED':
+      return 'Вход отменён. Можно начать заново.';
+    case 'FAILED':
+      return 'Не удалось подтвердить вход. Начните заново.';
+    case 'EXPIRED':
+      return 'Время входа истекло. Начните заново.';
+  }
 }
 
 export interface AppProps {
@@ -1111,6 +1152,11 @@ export function App({
           : 'phone'
         : preferredAuthEntryView(browserNavigator);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const [botAuthFlow, setBotAuthFlow] = useState<BotAuthFlow | null>(null);
+  const [botAuthError, setBotAuthError] = useState<string | null>(null);
+  const [botAuthCompletionCode, setBotAuthCompletionCode] = useState('');
+  const [botAuthStarting, setBotAuthStarting] = useState<BotAuthProviderName | null>(null);
+  const botAuthCompletingRef = useRef(false);
   const [homeBase, setHomeBase] = useState<HomeBase | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [homeReloadToken, setHomeReloadToken] = useState(0);
@@ -2368,10 +2414,80 @@ export function App({
   }, [state.busy, state.view]);
 
   useEffect(() => {
-    if (state.view !== 'otp' || !state.challenge) return;
+    if (!botAuthFlow) return;
+    const attemptId = botAuthFlow.attemptId;
+    if (botAuthFlow.status === 'APPROVED') {
+      const complete = gateway.completeBotAuth;
+      if (!complete || botAuthCompletingRef.current) return;
+      botAuthCompletingRef.current = true;
+      void complete({ attemptId }).then(
+        (session) => {
+          botAuthCompletingRef.current = false;
+          setBotAuthFlow(null);
+          setBotAuthError(null);
+          setBotAuthCompletionCode('');
+          dispatch({ type: 'verify-completed', session });
+        },
+        (error: unknown) => {
+          botAuthCompletingRef.current = false;
+          setBotAuthError(userMessage(error, 'verify'));
+        },
+      );
+      return;
+    }
+    if (botAuthFlow.status !== 'CREATED' && botAuthFlow.status !== 'PRESENCE_VERIFIED') return;
+    const getStatus = gateway.getBotAuthAttempt;
+    if (!getStatus) return;
+    let active = true;
+    const poll = (): void => {
+      void getStatus(attemptId).then(
+        (status) => {
+          if (!active) return;
+          setBotAuthFlow((current) => {
+            if (!current || current.attemptId !== attemptId) return current;
+            if (current.status === status.state && current.expiresAt === status.expiresAt) {
+              return current;
+            }
+            return { ...current, status: status.state, expiresAt: status.expiresAt };
+          });
+        },
+        (error: unknown) => {
+          if (!active) return;
+          if (errorCode(error) === 'AUTH_CODE_EXPIRED' || errorStatus(error) === 410) {
+            setBotAuthFlow((current) =>
+              current && current.attemptId === attemptId
+                ? { ...current, status: 'EXPIRED' }
+                : current,
+            );
+          }
+        },
+      );
+    };
+    poll();
+    const interval = window.setInterval(poll, 2_000);
+    const expiryDelay = Math.max(0, Date.parse(botAuthFlow.expiresAt) - Date.now());
+    const expiryTimer = window.setTimeout(() => {
+      if (!active) return;
+      setBotAuthFlow((current) =>
+        current &&
+        current.attemptId === attemptId &&
+        (current.status === 'CREATED' || current.status === 'PRESENCE_VERIFIED')
+          ? { ...current, status: 'EXPIRED' }
+          : current,
+      );
+    }, expiryDelay);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.clearTimeout(expiryTimer);
+    };
+  }, [botAuthFlow, gateway]);
+
+  useEffect(() => {
+    if ((state.view !== 'otp' || !state.challenge) && !botAuthFlow) return;
     const interval = window.setInterval(() => setCurrentTime(Date.now()), 1000);
     return () => window.clearInterval(interval);
-  }, [state.challenge, state.view]);
+  }, [state.challenge, state.view, botAuthFlow]);
 
   function requestCode(phoneE164: string): void {
     dispatch({ type: 'request-started' });
@@ -2482,6 +2598,89 @@ export function App({
   function handleCodeChange(event: ChangeEvent<HTMLInputElement>): void {
     const code = event.currentTarget.value.replace(/\D/g, '').slice(0, 4);
     dispatch({ type: 'code-changed', value: code });
+  }
+
+  function startBotAuth(provider: BotAuthProviderName): void {
+    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
+      dispatch({
+        type: 'operation-failed',
+        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
+      });
+      return;
+    }
+    const start = gateway.startBotAuth;
+    if (!start || botAuthStarting) return;
+    rememberAuthContinuation(window.location.href);
+    setBotAuthError(null);
+    setBotAuthStarting(provider);
+    void start({
+      provider,
+      acceptance: {
+        publicOfferAccepted: state.publicOfferAccepted,
+        personalDataPolicyAccepted: state.personalDataPolicyAccepted,
+      },
+    }).then(
+      (started) => {
+        setBotAuthStarting(null);
+        setBotAuthCompletionCode('');
+        setBotAuthFlow({
+          provider,
+          attemptId: started.attemptId,
+          botUrl: started.botUrl,
+          presenceCode: started.presenceCode,
+          expiresAt: started.expiresAt,
+          status: 'CREATED',
+        });
+      },
+      (error: unknown) => {
+        setBotAuthStarting(null);
+        dispatch({ type: 'operation-failed', message: userMessage(error, 'bot') });
+      },
+    );
+  }
+
+  function completeBotAuth(completionCode?: string): void {
+    if (!botAuthFlow || botAuthCompletingRef.current) return;
+    const complete = gateway.completeBotAuth;
+    if (!complete) return;
+    botAuthCompletingRef.current = true;
+    setBotAuthError(null);
+    void complete({
+      attemptId: botAuthFlow.attemptId,
+      ...(completionCode ? { completionCode } : {}),
+    }).then(
+      (session) => {
+        botAuthCompletingRef.current = false;
+        setBotAuthFlow(null);
+        setBotAuthError(null);
+        setBotAuthCompletionCode('');
+        dispatch({ type: 'verify-completed', session });
+      },
+      (error: unknown) => {
+        botAuthCompletingRef.current = false;
+        setBotAuthError(userMessage(error, 'verify'));
+      },
+    );
+  }
+
+  function handleBotAuthCodeSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (botAuthCompletionCode.length !== 6) {
+      setBotAuthError('Введите шестизначный код из сообщения бота.');
+      return;
+    }
+    completeBotAuth(botAuthCompletionCode);
+  }
+
+  function cancelBotAuth(): void {
+    const flow = botAuthFlow;
+    setBotAuthFlow(null);
+    setBotAuthError(null);
+    setBotAuthCompletionCode('');
+    setBotAuthStarting(null);
+    if (flow && gateway.cancelBotAuth) {
+      void gateway.cancelBotAuth(flow.attemptId).catch(() => undefined);
+    }
   }
 
   function handleLogout(): void {
@@ -3950,6 +4149,24 @@ export function App({
   const isRequesting = state.busy === 'request-code';
   const isVerifying = state.busy === 'verify-code';
   const isStartingViva = state.busy === 'start-viva';
+  const isStartingAuth = isStartingViva || botAuthStarting !== null;
+  const botLoginAvailable =
+    clientPlatform === 'web' &&
+    Boolean(
+      gateway.startBotAuth &&
+      gateway.getBotAuthAttempt &&
+      gateway.completeBotAuth &&
+      gateway.cancelBotAuth,
+    );
+  const botAuthRemainingSeconds = botAuthFlow
+    ? Math.max(0, Math.ceil((Date.parse(botAuthFlow.expiresAt) - currentTime) / 1000))
+    : 0;
+  const botAuthTerminal =
+    botAuthFlow !== null &&
+    (botAuthFlow.status === 'EXPIRED' ||
+      botAuthFlow.status === 'CANCELLED' ||
+      botAuthFlow.status === 'FAILED' ||
+      botAuthFlow.status === 'CONSUMED');
   const resendSeconds = state.challenge
     ? Math.max(0, Math.ceil((Date.parse(state.challenge.resendAt) - currentTime) / 1000))
     : 0;
@@ -3960,7 +4177,85 @@ export function App({
       <section className="auth-panel">
         <div className="auth-card">
           <Brand />
-          {state.view === 'oauth' ? (
+          {botAuthFlow ? (
+            <>
+              <span className="step-label">Вход через бота</span>
+              <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
+              <p className="form-lead">
+                Нажмите «Открыть бота», отправьте ему код из окна входа и поделитесь своим номером
+                телефона.
+              </p>
+              <p className="bot-auth-presence">
+                Код из окна входа: <strong>{botAuthFlow.presenceCode}</strong>
+              </p>
+              {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
+                <p className="field-help">
+                  Осталось {Math.floor(botAuthRemainingSeconds / 60)}:
+                  {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
+                </p>
+              ) : null}
+              {!botAuthTerminal ? (
+                <a
+                  className="primary-button bot-auth-open"
+                  href={botAuthFlow.botUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Открыть {botAuthProviderLabel(botAuthFlow.provider)}
+                </a>
+              ) : null}
+              <p className="notice-message" role="status" aria-live="polite">
+                {botAuthStatusMessage(botAuthFlow.status)}
+              </p>
+              {botAuthError ? (
+                <p id="auth-error" className="error-message" role="alert">
+                  {botAuthError}
+                </p>
+              ) : null}
+              {!botAuthTerminal ? (
+                <>
+                  {botAuthError && botAuthFlow.status === 'APPROVED' ? (
+                    <button className="text-button" type="button" onClick={() => completeBotAuth()}>
+                      Повторить завершение входа
+                    </button>
+                  ) : null}
+                  <form onSubmit={handleBotAuthCodeSubmit} noValidate>
+                    <label htmlFor="bot-auth-code">Код авторизации из бота</label>
+                    <input
+                      id="bot-auth-code"
+                      name="bot-auth-code"
+                      className="text-input otp-input"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={botAuthCompletionCode}
+                      disabled={botAuthFlow.status === 'EXPIRED'}
+                      onChange={(event) => {
+                        setBotAuthCompletionCode(
+                          event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
+                        );
+                        setBotAuthError(null);
+                      }}
+                    />
+                    <p className="field-help">
+                      Если вход не завершился автоматически, введите код из сообщения бота.
+                    </p>
+                    <button className="primary-button" type="submit">
+                      Войти по коду
+                    </button>
+                  </form>
+                </>
+              ) : null}
+              <button
+                className="text-button auth-alternative"
+                type="button"
+                onClick={cancelBotAuth}
+              >
+                {botAuthTerminal ? 'Вернуться ко входу' : 'Отмена'}
+              </button>
+            </>
+          ) : state.view === 'oauth' ? (
             <>
               <h1 id="auth-title" className="auth-badge">
                 Войти в личный кабинет
@@ -3980,7 +4275,7 @@ export function App({
                   className="viva-login-button"
                   type="button"
                   aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
-                  disabled={isStartingViva}
+                  disabled={isStartingAuth}
                   onClick={() =>
                     clientPlatform === 'web' ? startYandexOAuth() : startVivaOAuth('yandex')
                   }
@@ -3988,11 +4283,33 @@ export function App({
                   <VivaProviderIcon provider="yandex" />
                   <span>{nativeYandexLogin ? 'Войти с Яндекс ID' : 'Yandex'}</span>
                 </button>
+                {botLoginAvailable ? (
+                  <>
+                    <button
+                      className="viva-login-button"
+                      type="button"
+                      disabled={isStartingAuth || botAuthStarting !== null}
+                      onClick={() => startBotAuth('TELEGRAM')}
+                    >
+                      {botAuthStarting === 'TELEGRAM'
+                        ? 'Открываем Telegram…'
+                        : 'Войти через Telegram'}
+                    </button>
+                    <button
+                      className="viva-login-button"
+                      type="button"
+                      disabled={isStartingAuth || botAuthStarting !== null}
+                      onClick={() => startBotAuth('MAX')}
+                    >
+                      {botAuthStarting === 'MAX' ? 'Открываем МАКС…' : 'Войти через МАКС'}
+                    </button>
+                  </>
+                ) : null}
                 {iosWeb ? (
                   <button
                     className="viva-login-button"
                     type="button"
-                    disabled={isStartingViva}
+                    disabled={isStartingAuth}
                     onClick={() => dispatch({ type: 'edit-phone' })}
                   >
                     Войти по СМС
@@ -4005,7 +4322,7 @@ export function App({
                   <input
                     type="checkbox"
                     checked={state.publicOfferAccepted}
-                    disabled={isStartingViva}
+                    disabled={isStartingAuth}
                     onChange={() =>
                       dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })
                     }
@@ -4021,7 +4338,7 @@ export function App({
                   <input
                     type="checkbox"
                     checked={state.personalDataPolicyAccepted}
-                    disabled={isStartingViva}
+                    disabled={isStartingAuth}
                     onChange={() =>
                       dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })
                     }
@@ -4044,7 +4361,7 @@ export function App({
                 <button
                   className="text-button auth-alternative"
                   type="button"
-                  disabled={isStartingViva}
+                  disabled={isStartingAuth}
                   onClick={() => dispatch({ type: 'edit-phone' })}
                 >
                   {nativeYandexLogin ? 'Войти по СМС' : 'Войти по номеру телефона'}

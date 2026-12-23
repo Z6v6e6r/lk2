@@ -536,6 +536,31 @@ export interface AuthGateway {
     readonly acceptance: LegalAcceptance;
   }) => Promise<void>;
   readonly startYandexOAuth: (input: { readonly acceptance: LegalAcceptance }) => Promise<void>;
+  readonly startBotAuth?: (input: {
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly acceptance: LegalAcceptance;
+  }) => Promise<{
+    readonly attemptId: string;
+    readonly botUrl: string;
+    readonly presenceCode: string;
+    readonly expiresAt: string;
+  }>;
+  readonly getBotAuthAttempt?: (attemptId: string) => Promise<{
+    readonly state:
+      | 'CREATED'
+      | 'PRESENCE_VERIFIED'
+      | 'APPROVED'
+      | 'CONSUMED'
+      | 'CANCELLED'
+      | 'FAILED'
+      | 'EXPIRED';
+    readonly expiresAt: string;
+  }>;
+  readonly completeBotAuth?: (input: {
+    readonly attemptId: string;
+    readonly completionCode?: string;
+  }) => Promise<AuthenticatedSession>;
+  readonly cancelBotAuth?: (attemptId: string) => Promise<void>;
   readonly getVivaAccessToken: () => string | undefined;
   readonly refreshVivaAccessToken: () => Promise<string>;
   readonly issueCupSupportStagingHandoff?: (draft: string) => Promise<{ readonly proof: string }>;
@@ -1247,6 +1272,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   let currentTenantId: string | undefined;
   const subjectLinkStartKeys = new Map<string, string>();
   const subjectLinkVerifyKeys = new Map<string, string>();
+  const botCompletionKeys = new Map<string, string>();
   const resultPrincipals = new Map<string, { principal: string; token: string }>();
   const cancellationPrincipals = new Map<
     string,
@@ -1651,6 +1677,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       playerProfilePromises.clear();
       subjectLinkStartKeys.clear();
       subjectLinkVerifyKeys.clear();
+      botCompletionKeys.clear();
       vivaReauthorizationStarted = false;
       vivaAccessPromise = undefined;
       homeDashboardPromise = undefined;
@@ -2604,6 +2631,56 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       });
       if (!response.redirectUrl) throw new Error('Yandex OAuth redirect is unavailable');
       window.location.assign(response.redirectUrl);
+    },
+
+    async startBotAuth(input) {
+      if (nativeClient) return nativeUnavailable();
+      if (!input.acceptance.publicOfferAccepted || !input.acceptance.personalDataPolicyAccepted) {
+        throw new Error('Required legal acceptance is missing');
+      }
+      const started = await client.createBotAuthAttempt({
+        provider: input.provider,
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      });
+      return {
+        attemptId: started.attemptId,
+        botUrl: started.botUrl,
+        presenceCode: started.presenceCode,
+        expiresAt: started.expiresAt,
+      };
+    },
+
+    getBotAuthAttempt(attemptId) {
+      return client.getBotAuthAttempt(attemptId);
+    },
+
+    async completeBotAuth(input) {
+      const idempotencyKey = botCompletionKeys.get(input.attemptId) ?? createMessagingCommandId();
+      botCompletionKeys.set(input.attemptId, idempotencyKey);
+      const quarterAuthenticationOutsideClose = !quarterClosing;
+      const tournamentAuthenticationEpoch = tournamentSessionEpoch;
+      const tournamentAuthenticationOutsideLogout = tournamentLogoutPending === 0;
+      const session = await client.completeBotAuthAttempt(
+        input.attemptId,
+        input.completionCode ? { completionCode: input.completionCode } : {},
+        idempotencyKey,
+      );
+      const normalized = normalizeSession(session);
+      if (
+        tournamentAuthenticationOutsideLogout &&
+        tournamentAuthenticationEpoch === tournamentSessionEpoch &&
+        tournamentLogoutPending === 0
+      ) {
+        tournamentLogoutStarted = false;
+        if (quarterAuthenticationOutsideClose) quarterClosed = false;
+      }
+      botCompletionKeys.delete(input.attemptId);
+      return normalized;
+    },
+
+    async cancelBotAuth(attemptId) {
+      await client.cancelBotAuthAttempt(attemptId);
+      botCompletionKeys.delete(attemptId);
     },
 
     getVivaAccessToken() {

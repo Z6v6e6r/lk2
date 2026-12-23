@@ -753,6 +753,72 @@ async function openPhoneLogin(user: ReturnType<typeof userEvent.setup>): Promise
 }
 
 describe('PadlHub web authentication', () => {
+  it('offers MAX and Telegram login and completes an approved bot attempt', async () => {
+    const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const startBotAuth = vi.fn().mockResolvedValue({
+      attemptId,
+      botUrl: 'https://t.me/synthetic_padelhub_bot?start=auth_' + attemptId,
+      presenceCode: '123456',
+      expiresAt,
+    });
+    const getBotAuthAttempt = vi.fn().mockResolvedValue({ state: 'APPROVED', expiresAt });
+    const completeBotAuth = vi.fn().mockResolvedValue(session);
+    const gateway = createGateway({
+      startBotAuth,
+      getBotAuthAttempt,
+      completeBotAuth,
+      cancelBotAuth: vi.fn().mockResolvedValue(undefined),
+    });
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('button', { name: 'Войти через Telegram' })).toBeVisible();
+    await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
+    await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
+    await user.click(screen.getByRole('button', { name: 'Войти через Telegram' }));
+    expect(startBotAuth).toHaveBeenCalledWith({
+      provider: 'TELEGRAM',
+      acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+    });
+    expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
+    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId });
+  });
+
+  it('shows the bot presence code and completes the manual code path', async () => {
+    const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const startBotAuth = vi.fn().mockResolvedValue({
+      attemptId,
+      botUrl: 'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId,
+      presenceCode: '123456',
+      expiresAt,
+    });
+    const getBotAuthAttempt = vi.fn().mockResolvedValue({ state: 'CREATED', expiresAt });
+    const completeBotAuth = vi.fn().mockResolvedValue(session);
+    const gateway = createGateway({
+      startBotAuth,
+      getBotAuthAttempt,
+      completeBotAuth,
+      cancelBotAuth: vi.fn().mockResolvedValue(undefined),
+    });
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('button', { name: 'Войти через МАКС' })).toBeVisible();
+    await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
+    await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
+    await user.click(screen.getByRole('button', { name: 'Войти через МАКС' }));
+    expect(await screen.findByRole('heading', { name: 'МАКС' })).toBeVisible();
+    expect(screen.getByText('123456')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Открыть МАКС' })).toHaveAttribute(
+      'href',
+      'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId,
+    );
+    await user.type(screen.getByLabelText('Код авторизации из бота'), '654321');
+    await user.click(screen.getByRole('button', { name: 'Войти по коду' }));
+    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, completionCode: '654321' });
+    expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
+  });
+
   it.each([false, true])(
     'uses phone verification in local preview without OAuth (iPhone=%s)',
     async (iphone) => {

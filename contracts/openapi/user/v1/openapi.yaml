@@ -1662,6 +1662,158 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: createBotAuthAttempt
+      summary: Start a browser-bound MAX or Telegram bot sign-in
+      description: |
+        Creates a short-lived login attempt and returns an opaque bot deep link plus a six-digit
+        presence code shown only to the initiating browser. The response sets the attempt capability
+        HttpOnly cookie scoped to the bot auth path; it is not a PadlHub session. The capability and
+        presence code are both required before a session can be issued.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotAuthAttemptStartRequest'
+      responses:
+        '200':
+          description: The bot login attempt was created or safely replayed.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotAuthAttemptStart'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getBotAuthAttempt
+      summary: Read the state of the initiating browser's bot login attempt
+      description: |
+        Requires the attempt capability cookie set by createBotAuthAttempt. Returns only the
+        ephemeral state (never a phone, provider subject, user id or session credential).
+      security: []
+      responses:
+        '200':
+          description: Current ephemeral attempt state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotAuthAttemptStatus'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}/complete:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: completeBotAuthAttempt
+      summary: Exchange the approved bot attempt for the ordinary PadlHub session
+      description: |
+        Only the initiating browser with its attempt capability cookie may complete. The optional
+        six-digit completion code is required only for the manual path. On success the ordinary
+        rotating refresh cookie is set; the refresh credential never appears in the response body.
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotAuthAttemptCompleteRequest'
+      responses:
+        '200':
+          description: A PadlHub consumer session was created or safely replayed.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+            Set-Cookie:
+              $ref: '#/components/headers/RefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthenticatedSession'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}/cancel:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: cancelBotAuthAttempt
+      summary: Cancel a browser-bound MAX or Telegram bot sign-in attempt
+      description: Requires the attempt capability cookie. Does not revoke any already issued session.
+      security: []
+      responses:
+        '204':
+          description: The attempt was cancelled.
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/auth/session/refresh:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -8154,6 +8306,53 @@ components:
           maxItems: 200
           items:
             $ref: '#/components/schemas/ProfileLevelHistoryPoint'
+    BotAuthAttemptStartRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, acceptance]
+      properties:
+        provider:
+          type: string
+          enum: [MAX, TELEGRAM]
+        acceptance:
+          $ref: '#/components/schemas/VivaOAuthAuthorizationRequest/properties/acceptance'
+    BotAuthAttemptStart:
+      type: object
+      additionalProperties: false
+      required: [attemptId, botUrl, presenceCode, expiresAt]
+      properties:
+        attemptId:
+          type: string
+          format: uuid
+        botUrl:
+          type: string
+          format: uri
+          description: One-use bot deep link; contains no phone or account data.
+        presenceCode:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Code to enter in the bot; the originating browser cookie is still required.
+        expiresAt:
+          type: string
+          format: date-time
+    BotAuthAttemptStatus:
+      type: object
+      additionalProperties: false
+      required: [state, expiresAt]
+      properties:
+        state:
+          type: string
+          enum: [CREATED, PRESENCE_VERIFIED, APPROVED, CONSUMED, CANCELLED, FAILED, EXPIRED]
+        expiresAt:
+          type: string
+          format: date-time
+    BotAuthAttemptCompleteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        completionCode:
+          type: string
+          pattern: '^[0-9]{6}$'
     AuthChallengeRequest:
       type: object
       additionalProperties: false

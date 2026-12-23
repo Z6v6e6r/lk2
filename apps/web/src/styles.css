@@ -7330,6 +7330,23 @@ label {
   transform: translateY(-1px);
 }
 
+.bot-auth-presence {
+  margin: 18px 0 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f1f7ee;
+  font-size: 15px;
+}
+
+.bot-auth-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 18px;
+  color: #fff;
+  text-decoration: none;
+}
+
 .viva-login-options {
   display: grid;
   gap: 12px;
