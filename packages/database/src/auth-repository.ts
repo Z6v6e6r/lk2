@@ -55,6 +55,8 @@ export interface UpsertExternalUserInput {
   readonly email?: string;
   readonly photoUrl?: string;
   readonly correlationId: string;
+  /** Only after an independent verified-phone check; binds this subject to that existing user. */
+  readonly linkToUserId?: string;
 }
 
 export interface ResolveExistingExternalUserInput {
@@ -387,6 +389,34 @@ async function selectCanonicalProviderUserForUpdate(
   return row ? { user: mapAuthUser(row), status: row.status } : undefined;
 }
 
+async function selectLinkedPhoneOwnerForUpdate(
+  client: PoolClient,
+  input: UpsertExternalUserInput,
+): Promise<AuthUserWithStatus | undefined> {
+  if (!input.linkToUserId || !input.phoneE164) return undefined;
+  const row = await queryOne<AuthUserStatusRow>(
+    client,
+    `
+      select
+        u.id,
+        u.tenant_id,
+        u.status,
+        p.display_name,
+        case when p.phone_e164 is null then null else right(p.phone_e164, 4) end as phone_last_4
+      from identity.users u
+      join profile.user_summaries p
+        on p.tenant_id = u.tenant_id and p.user_id = u.id
+      where u.tenant_id = $1
+        and u.id = $2
+        and u.status = 'ACTIVE'
+        and p.phone_e164 = $3
+      for update of u, p
+    `,
+    [input.tenantId, input.linkToUserId, input.phoneE164],
+  );
+  return row ? { user: mapAuthUser(row), status: row.status } : undefined;
+}
+
 async function linkExternalIdentity(
   client: PoolClient,
   input: UpsertExternalUserInput,
@@ -517,7 +547,20 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
         if (identityUser && canonicalUser && identityUser.user.id !== canonicalUser.user.id) {
           throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
         }
-        const existing = (canonicalUser ?? identityUser)?.user;
+        const linkedPhoneOwner = input.linkToUserId
+          ? await selectLinkedPhoneOwnerForUpdate(client, input)
+          : undefined;
+        if (input.linkToUserId && !linkedPhoneOwner) {
+          throw new Error('AUTH_PHONE_ALREADY_BOUND');
+        }
+        if (
+          linkedPhoneOwner &&
+          ((identityUser && identityUser.user.id !== linkedPhoneOwner.user.id) ||
+            (canonicalUser && canonicalUser.user.id !== linkedPhoneOwner.user.id))
+        ) {
+          throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+        }
+        const existing = (canonicalUser ?? identityUser ?? linkedPhoneOwner)?.user;
         if (existing) {
           await linkExternalIdentity(client, input, existing.id);
           await ensureCanonicalProviderMapping(client, input, existing.id);
@@ -565,6 +608,16 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
             resourceId: existing.id,
             correlationId: input.correlationId,
           });
+          if (input.linkToUserId) {
+            await writeSecurityAudit(client, {
+              tenantId: input.tenantId,
+              actorId: existing.id,
+              action: 'AUTH_PHONE_VERIFIED_IDENTITY_LINKED',
+              resourceType: 'EXTERNAL_IDENTITY',
+              resourceId: existing.id,
+              correlationId: input.correlationId,
+            });
+          }
           return updated;
         }
 

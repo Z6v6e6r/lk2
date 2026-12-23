@@ -21,9 +21,11 @@ URI above.
 - `YANDEX_OAUTH_CLIENT_ID` — the Yandex OAuth application client id
 - `YANDEX_OAUTH_CLIENT_SECRET` — secret, only from the runtime secret store
 - `YANDEX_OAUTH_REDIRECT_URI` — the exact callback above
-- `YANDEX_OAUTH_SCOPES` — space-separated, default `login:phone`. The Yandex OAuth application must
+- `YANDEX_OAUTH_SCOPES` — space-separated, default `login:default_phone`. The Yandex OAuth application must
   have the phone-access permission enabled. The returned `default_phone.number` is used only for the
   server-side Viva Admin lookup; the client never supplies a phone.
+  Scope IDs are shown at `https://oauth.yandex.ru/client/<client_id>/info`; the phone right is
+  `login:default_phone`, while an invented `login:phone` is rejected with `invalid_scope`.
 - `YANDEX_OAUTH_TIMEOUT_MS` — provider timeout, default 3000
 - `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED` — enable only when creating a new PadlHub account for
   an unknown Yandex subject is intended
