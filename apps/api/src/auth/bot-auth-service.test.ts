@@ -82,9 +82,7 @@ function createHarness(
       user: AuthUser;
     }
   >();
-  const upserts: unknown[] = [];
   const resolutions: unknown[] = [];
-  const legal: unknown[] = [];
   const lookupCalls: unknown[] = [];
   let createRefreshCalls = 0;
   const lookupResult = input.lookup ?? { kind: 'NOT_FOUND' as const };
@@ -102,23 +100,12 @@ function createHarness(
     resolveTenantAuthBinding: async (tenantKey: string) =>
       tenantKey === binding.tenantKey ? binding : undefined,
     getUserByPhone: async (_tenantId: string, phoneE164: string) => phoneOwners.get(phoneE164),
-    upsertExternalIdentity: async (inputValue: {
-      readonly identity: { readonly phoneE164?: string };
-      readonly linkToUserId?: string;
-      readonly provider?: string;
-    }) => {
-      upserts.push(inputValue);
-      const owner = inputValue.linkToUserId ? context.get(inputValue.linkToUserId) : undefined;
-      if (!owner) throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
-      expect(inputValue.identity.phoneE164).toBe(phone);
-      return owner;
+    upsertExternalIdentity: async () => {
+      throw new Error('UNEXPECTED_LEGACY_UPSERT_PATH');
     },
-    resolveBotAuthUser: async (inputValue: unknown) => {
+    resolveBotAuthUser: async (inputValue: { readonly phoneE164: string }) => {
       resolutions.push(inputValue);
-      return resolved;
-    },
-    recordBotLegalAcceptances: async (inputValue: unknown) => {
-      legal.push(inputValue);
+      return phoneOwners.get(inputValue.phoneE164) ?? resolved;
     },
     getUserContext: async (_tenantId: string, userId: string) => context.get(userId),
     findRefreshSessionById: async (_tenantKey: string, sessionId: string) =>
@@ -164,9 +151,7 @@ function createHarness(
     service,
     context,
     sessions,
-    upserts,
     resolutions,
-    legal,
     lookupCalls,
     get createRefreshCalls() {
       return createRefreshCalls;
@@ -227,11 +212,14 @@ describe('bot-auth attempts in AuthService', () => {
     const h = createHarness({ phoneOwner: existingUser });
     const { attempt, approved } = await reachApproved(h);
     expect(h.lookupCalls).toHaveLength(0);
-    expect(h.upserts).toHaveLength(1);
-    expect(h.upserts[0]).toMatchObject({ provider: 'TELEGRAM', linkToUserId: existingUser.id });
-    expect(h.legal).toEqual([
-      expect.objectContaining({ source: 'TELEGRAM_BOT', userId: existingUser.id }),
-    ]);
+    expect(h.resolutions).toHaveLength(1);
+    expect(h.resolutions[0]).toMatchObject({
+      provider: 'TELEGRAM',
+      phoneE164: phone,
+      legalSource: 'TELEGRAM_BOT',
+    });
+    expect(h.resolutions[0]).toHaveProperty('publicOfferVersion');
+    expect(h.resolutions[0]).toHaveProperty('personalDataPolicyVersion');
     expect(approved.completionCode).toEqual(expect.any(String));
     const completed = await h.service.completeBotAuthAttempt({
       tenantKey: binding.tenantKey,
@@ -347,7 +335,8 @@ describe('bot-auth attempts in AuthService', () => {
     expect(status.state).toBe('FAILED');
   });
 
-  it('requires the same browser secret and enforces the one-time completion code', async () => {
+  it('binds completion to the browser secret and bounds optional manual-code attempts', async () => {
+    // The vetted phone plus the original browser capability is the proof; the code is a fallback.
     const h = createHarness({ phoneOwner: existingUser });
     const { attempt } = await reachApproved(h);
     await expect(

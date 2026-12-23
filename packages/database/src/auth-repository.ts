@@ -67,6 +67,9 @@ export interface ResolveBotAuthUserInput {
   readonly phoneE164: string;
   readonly displayName: string;
   readonly correlationId: string;
+  readonly publicOfferVersion: string;
+  readonly personalDataPolicyVersion: string;
+  readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
   /** A unique active Viva client matched by the server-side phone lookup, if any. */
   readonly vivaProfileClientId?: string;
 }
@@ -250,6 +253,44 @@ async function getAuthUserWithClient(
     [tenantId, userId],
   );
   return row ? mapAuthUser(row) : undefined;
+}
+
+async function writeBotLegalAcceptancesInTransaction(
+  client: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly correlationId: string;
+    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+  },
+): Promise<void> {
+  await client.query(
+    `
+      insert into legal.document_acceptances (
+        tenant_id, user_id, document_kind, document_version, correlation_id, source
+      ) values
+        ($1, $2, 'PUBLIC_OFFER', $3, $5, $6),
+        ($1, $2, 'PERSONAL_DATA_POLICY', $4, $5, $6)
+      on conflict (tenant_id, user_id, document_kind, document_version) do nothing
+    `,
+    [
+      input.tenantId,
+      input.userId,
+      input.publicOfferVersion,
+      input.personalDataPolicyVersion,
+      input.correlationId,
+      input.source,
+    ],
+  );
+  await client.query(
+    `insert into audit.audit_log (
+       tenant_id, actor_id, action, resource_type, result, correlation_id
+     ) values ($1, $2, 'BOT_AUTH_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
+               'SUCCESS', $3)`,
+    [input.tenantId, input.userId, input.correlationId],
+  );
 }
 
 async function writeSecurityAudit(
@@ -847,6 +888,14 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
             resourceId: chosen.user.id,
             correlationId: input.correlationId,
           });
+          await writeBotLegalAcceptancesInTransaction(client, {
+            tenantId: input.tenantId,
+            userId: chosen.user.id,
+            correlationId: input.correlationId,
+            source: input.legalSource,
+            publicOfferVersion: input.publicOfferVersion,
+            personalDataPolicyVersion: input.personalDataPolicyVersion,
+          });
           const updated = await getAuthUserWithClient(client, input.tenantId, chosen.user.id);
           if (!updated) throw new Error('AUTH_USER_NOT_ACTIVE');
           return updated;
@@ -886,6 +935,14 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
           resourceType: 'EXTERNAL_IDENTITY',
           resourceId: user.id,
           correlationId: input.correlationId,
+        });
+        await writeBotLegalAcceptancesInTransaction(client, {
+          tenantId: input.tenantId,
+          userId: user.id,
+          correlationId: input.correlationId,
+          source: input.legalSource,
+          publicOfferVersion: input.publicOfferVersion,
+          personalDataPolicyVersion: input.personalDataPolicyVersion,
         });
         return created;
       }).catch((error: unknown) => {

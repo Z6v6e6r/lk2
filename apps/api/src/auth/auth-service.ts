@@ -132,16 +132,11 @@ export interface AuthRepository {
     readonly phoneE164: string;
     readonly displayName: string;
     readonly correlationId: string;
-    readonly vivaProfileClientId?: string;
-  }): Promise<AuthUser>;
-  recordBotLegalAcceptances?(input: {
-    readonly tenantId: string;
-    readonly userId: string;
-    readonly correlationId: string;
-    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
-  }): Promise<void>;
+    readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly vivaProfileClientId?: string;
+  }): Promise<AuthUser>;
   createRefreshSession(input: {
     readonly sessionId: string;
     readonly tenantId: string;
@@ -2709,55 +2704,33 @@ export class AuthService {
       const displayName = Array.from(displayNameSource.trim() || 'Игрок ПадлХАБ')
         .slice(0, 200)
         .join('');
-      const identity = {
-        issuer: BOT_AUTH_ISSUER[input.provider],
-        subject: input.providerSubject,
-        displayName,
-        phoneE164: phone,
-      };
       let user: AuthUser | undefined;
       try {
         const phoneOwner = await this.options.repository.getUserByPhone?.(binding.tenantId, phone);
-        if (phoneOwner) {
-          user = await this.options.repository.upsertExternalIdentity({
-            binding,
-            identity,
-            correlationId: input.correlationId,
-            provider: input.provider,
-            linkToUserId: phoneOwner.id,
-          });
-        } else {
-          const vivaProfileClientId = await this.botAuthVivaLookup(phone, input.correlationId);
-          if (!this.options.repository.resolveBotAuthUser) {
-            throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
-          }
-          user = await this.options.repository.resolveBotAuthUser({
-            tenantId: binding.tenantId,
-            provider: input.provider,
-            issuer: BOT_AUTH_ISSUER[input.provider],
-            subject: input.providerSubject,
-            phoneE164: phone,
-            displayName,
-            correlationId: input.correlationId,
-            ...(vivaProfileClientId ? { vivaProfileClientId } : {}),
-          });
+        const vivaProfileClientId = phoneOwner
+          ? undefined
+          : await this.botAuthVivaLookup(phone, input.correlationId);
+        if (!this.options.repository.resolveBotAuthUser) {
+          throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
         }
+        user = await this.options.repository.resolveBotAuthUser({
+          tenantId: binding.tenantId,
+          provider: input.provider,
+          issuer: BOT_AUTH_ISSUER[input.provider],
+          subject: input.providerSubject,
+          phoneE164: phone,
+          displayName,
+          correlationId: input.correlationId,
+          publicOfferVersion: current.publicOfferVersion,
+          personalDataPolicyVersion: current.personalDataPolicyVersion,
+          legalSource: input.provider === 'MAX' ? 'MAX_BOT' : 'TELEGRAM_BOT',
+          ...(vivaProfileClientId ? { vivaProfileClientId } : {}),
+        });
       } catch (error) {
         if (error instanceof AuthServiceError) throw error;
         this.mapIdentityRepositoryError(error);
       }
       if (!user) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
-      if (!this.options.repository.recordBotLegalAcceptances) {
-        throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
-      }
-      await this.options.repository.recordBotLegalAcceptances({
-        tenantId: binding.tenantId,
-        userId: user.id,
-        correlationId: input.correlationId,
-        source: input.provider === 'MAX' ? 'MAX_BOT' : 'TELEGRAM_BOT',
-        publicOfferVersion: current.publicOfferVersion,
-        personalDataPolicyVersion: current.personalDataPolicyVersion,
-      });
       const next: BotAuthAttempt = {
         ...current,
         revision: current.revision + 1,

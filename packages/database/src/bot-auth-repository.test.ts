@@ -63,6 +63,9 @@ describe('bot-auth identity resolution', () => {
         phoneE164: phone,
         displayName: 'Игрок из Telegram',
         correlationId: 'bot-db-create',
+        publicOfferVersion: '2026-07-18',
+        personalDataPolicyVersion: '2026-07-18',
+        legalSource: 'TELEGRAM_BOT',
         vivaProfileClientId: vivaClientId,
       }),
     ).resolves.toMatchObject({ id: userId, tenantId });
@@ -74,7 +77,11 @@ describe('bot-auth identity resolution', () => {
       statements.some((text) => text.includes('insert into integration.external_entity_map')),
     ).toBe(true);
     expect(statements.some((text) => text.includes("external_system = 'VIVA'"))).toBe(true);
-    expect(statements).toContain('commit');
+    const legalIndex = statements.findIndex((text) =>
+      text.includes('insert into legal.document_acceptances'),
+    );
+    expect(legalIndex).toBeGreaterThan(-1);
+    expect(legalIndex).toBeLessThan(statements.indexOf('commit'));
   });
 
   it('refuses to merge two distinct existing users selected by subject and phone', async () => {
@@ -99,6 +106,9 @@ describe('bot-auth identity resolution', () => {
         phoneE164: phone,
         displayName: 'Игрок из MAX',
         correlationId: 'bot-db-conflict',
+        publicOfferVersion: '2026-07-18',
+        personalDataPolicyVersion: '2026-07-18',
+        legalSource: 'MAX_BOT',
       }),
     ).rejects.toThrow('AUTH_CANONICAL_IDENTITY_CONFLICT');
     expect(
@@ -148,11 +158,22 @@ describe('bot-auth identity resolution', () => {
         phoneE164: phone,
         displayName: 'Игрок из MAX',
         correlationId: 'bot-db-viva-owner',
+        publicOfferVersion: '2026-07-18',
+        personalDataPolicyVersion: '2026-07-18',
+        legalSource: 'MAX_BOT',
         vivaProfileClientId: vivaClientId,
       }),
     ).resolves.toMatchObject({ id: userId });
     expect(phoneSet).toBe(true);
     expect(statements.some((text) => text.includes('insert into identity.users'))).toBe(false);
+    expect(
+      statements.some(
+        (text) => text.includes('update profile.user_summaries') && text.includes('display_name'),
+      ),
+    ).toBe(false);
+    expect(statements.some((text) => text.includes('insert into legal.document_acceptances'))).toBe(
+      true,
+    );
     expect(statements).toContain('commit');
   });
 });

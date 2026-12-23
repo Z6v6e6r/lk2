@@ -100,6 +100,9 @@ export class PostgresAuthRepository implements AuthRepository {
     readonly phoneE164: string;
     readonly displayName: string;
     readonly correlationId: string;
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+    readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
     readonly vivaProfileClientId?: string;
   }): Promise<AuthUser> {
     return this.repository.resolveBotAuthUser(input);
@@ -623,43 +626,6 @@ export class PostgresAuthRepository implements AuthRepository {
         `insert into audit.audit_log (
            tenant_id, actor_id, action, resource_type, result, correlation_id
          ) values ($1, $2, 'PHONE_OTP_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
-                   'SUCCESS', $3)`,
-        [input.tenantId, input.userId, input.correlationId],
-      );
-    });
-  }
-
-  public recordBotLegalAcceptances(input: {
-    readonly tenantId: string;
-    readonly userId: string;
-    readonly correlationId: string;
-    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
-    readonly publicOfferVersion: string;
-    readonly personalDataPolicyVersion: string;
-  }): Promise<void> {
-    return this.withTenant(input.tenantId, async (client) => {
-      await client.query(
-        `
-          insert into legal.document_acceptances (
-            tenant_id, user_id, document_kind, document_version, correlation_id, source
-          ) values
-            ($1, $2, 'PUBLIC_OFFER', $3, $5, $6),
-            ($1, $2, 'PERSONAL_DATA_POLICY', $4, $5, $6)
-          on conflict (tenant_id, user_id, document_kind, document_version) do nothing
-        `,
-        [
-          input.tenantId,
-          input.userId,
-          input.publicOfferVersion,
-          input.personalDataPolicyVersion,
-          input.correlationId,
-          input.source,
-        ],
-      );
-      await client.query(
-        `insert into audit.audit_log (
-           tenant_id, actor_id, action, resource_type, result, correlation_id
-         ) values ($1, $2, 'BOT_AUTH_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
                    'SUCCESS', $3)`,
         [input.tenantId, input.userId, input.correlationId],
       );
