@@ -25,15 +25,15 @@
 
 ### Уже есть
 
-| Область | Что действует | Что важно для нового входа |
-| --- | --- | --- |
-| Телефонный OTP | `POST /user/api/v1/:tenantKey/auth/challenges` и `.../verify`: Viva/SMS, сессия, юридические согласия | Это отдельный поток; `profile.user_summaries.phone_e164` — проверенный телефон с уникальным индексом на tenant (0091) |
-| Яндекс | `POST .../auth/yandex/authorize` → callback → PadlHub session; #802 умеет привязать новый YANDEX subject к однозначному владельцу того же телефона | Совпадение телефона без доказательства владения не используется; конфликт не объединяет пользователей |
-| Email + пароль | 0097: `identity.local_email_credentials`; публичный `POST .../auth/password/login`; scrypt `phub-scrypt-v1`, 15–128 code points | Публичного enrollment нет. Таблица рассчитана на один email-кредитный вход, а не на телефон и почту как два идентификатора |
-| Восстановление | 0099: внутренний `LocalPasswordResetService` и proof-таблицы | Нет публичного маршрута, отправителя, SDK и UI. Это не готовая пользовательская функция |
-| Email-доставка | `YandexSmtpAdapter` в worker для уведомлений | Для кодов авторизации он не подключён; sender-контракт для auth ещё не определён |
-| Согласия | `legal.document_acceptances.source`: `VIVA_OAUTH`, `PHONE_OTP`, `YANDEX_OAUTH` | Новый способ входа потребует нового допустимого source в expand-миграции |
-| Внешние identity | `integration.external_identity_map` допускает `VIVA`, `LOCAL`, `YANDEX` | Для постоянной привязки ботов понадобятся новые provider-значения; без неё нельзя опознать сервис при восстановлении |
+| Область          | Что действует                                                                                                                                      | Что важно для нового входа                                                                                                 |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Телефонный OTP   | `POST /user/api/v1/:tenantKey/auth/challenges` и `.../verify`: Viva/SMS, сессия, юридические согласия                                              | Это отдельный поток; `profile.user_summaries.phone_e164` — проверенный телефон с уникальным индексом на tenant (0091)      |
+| Яндекс           | `POST .../auth/yandex/authorize` → callback → PadlHub session; #802 умеет привязать новый YANDEX subject к однозначному владельцу того же телефона | Совпадение телефона без доказательства владения не используется; конфликт не объединяет пользователей                      |
+| Email + пароль   | 0097: `identity.local_email_credentials`; публичный `POST .../auth/password/login`; scrypt `phub-scrypt-v1`, 15–128 code points                    | Публичного enrollment нет. Таблица рассчитана на один email-кредитный вход, а не на телефон и почту как два идентификатора |
+| Восстановление   | 0099: внутренний `LocalPasswordResetService` и proof-таблицы                                                                                       | Нет публичного маршрута, отправителя, SDK и UI. Это не готовая пользовательская функция                                    |
+| Email-доставка   | `YandexSmtpAdapter` в worker для уведомлений                                                                                                       | Для кодов авторизации он не подключён; sender-контракт для auth ещё не определён                                           |
+| Согласия         | `legal.document_acceptances.source`: `VIVA_OAUTH`, `PHONE_OTP`, `YANDEX_OAUTH`                                                                     | Новый способ входа потребует нового допустимого source в expand-миграции                                                   |
+| Внешние identity | `integration.external_identity_map` допускает `VIVA`, `LOCAL`, `YANDEX`                                                                            | Для постоянной привязки ботов понадобятся новые provider-значения; без неё нельзя опознать сервис при восстановлении       |
 
 ### Боты ЦУП сейчас — транспорт поддержки, а не вход
 
@@ -137,7 +137,7 @@
    исходной cookie: он опрашивает `GET .../auth/bot/attempts/:attemptId` и после `APPROVED`
    вызывает `POST .../attempts/:attemptId/complete` с `Idempotency-Key`. Сервер одноразово
    потребляет подтверждение, создаёт обычную refresh-сессию и отдаёт обычный `publicSession`
-   + refresh cookie. В URL не передаются access/refresh JWT и иные сессионные credentials.
+   вместе с refresh cookie. В URL не передаются access/refresh JWT и иные сессионные credentials.
 6. `returnTo` берётся только из серверного allowlist и не принимается из bot payload. После
    завершения ЛК2 открывает обычный следующий экран. Если вкладка потеряна, пользователь
    возвращается на вход и начинает новую попытку — перенос старой pop-up/браузерной capabilities
@@ -272,17 +272,17 @@ refresh-семейства отзываются, Viva delegation отзывае�
 
 ### Публичные (пользовательские) маршруты ЛК2
 
-| Операция | Смысл |
-| --- | --- |
-| `POST .../auth/bot/attempts` | Создать попытку, вернуть deep link/код, поставить attempt-cookie; acceptance + Idempotency-Key |
-| `GET .../auth/bot/attempts/:id` | Опрос состояния только с attempt-cookie, без PII |
-| `POST .../auth/bot/attempts/:id/complete` | Обменять APPROVED на обычную сессию; идемпотентно |
-| `POST .../auth/bot/attempts/:id/cancel` | Отменить ожидание, погасить start-token |
-| `POST .../auth/bot/attempts/:id/code` | (Если включён fallback) проверить одноразовый код из бота в исходном браузере |
-| `POST .../auth/password/enroll` | Установить первый пароль по свежему step-up; консумировать proof |
-| `POST .../auth/password/login` (расширение) | Войти по телефону+паролю; email+пароль после email-привязки |
-| `POST .../auth/email/challenges` + verify | Отправить/проверить код привязки почты или входа по почте |
-| `POST .../auth/password/recover/complete` | Потребовать step-up и выставить новый пароль; отозвать прежние сессии |
+| Операция                                    | Смысл                                                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST .../auth/bot/attempts`                | Создать попытку, вернуть deep link/код, поставить attempt-cookie; acceptance + Idempotency-Key |
+| `GET .../auth/bot/attempts/:id`             | Опрос состояния только с attempt-cookie, без PII                                               |
+| `POST .../auth/bot/attempts/:id/complete`   | Обменять APPROVED на обычную сессию; идемпотентно                                              |
+| `POST .../auth/bot/attempts/:id/cancel`     | Отменить ожидание, погасить start-token                                                        |
+| `POST .../auth/bot/attempts/:id/code`       | (Если включён fallback) проверить одноразовый код из бота в исходном браузере                  |
+| `POST .../auth/password/enroll`             | Установить первый пароль по свежему step-up; консумировать proof                               |
+| `POST .../auth/password/login` (расширение) | Войти по телефону+паролю; email+пароль после email-привязки                                    |
+| `POST .../auth/email/challenges` + verify   | Отправить/проверить код привязки почты или входа по почте                                      |
+| `POST .../auth/password/recover/complete`   | Потребовать step-up и выставить новый пароль; отозвать прежние сессии                          |
 
 ### Внутренний контракт ЦУП → ЛК2
 
