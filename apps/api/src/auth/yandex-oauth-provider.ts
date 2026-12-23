@@ -14,6 +14,9 @@ export interface YandexOAuthMetric {
   readonly operation: 'token_exchange' | 'user_info';
   readonly outcome: 'success' | 'invalid' | 'rate_limited' | 'unavailable';
   readonly status?: number;
+  readonly invalidReason?: 'schema' | 'client_id_mismatch';
+  /** Provider field names only; never raw profile values. */
+  readonly invalidPaths?: readonly string[];
   readonly correlationId?: string;
   readonly durationMs: number;
 }
@@ -45,15 +48,16 @@ const tokenResponseSchema = z.object({
 const yandexUserInfoSchema = z
   .object({
     id: z.union([z.string().min(1), z.number().finite()]).transform((value) => String(value)),
-    login: z.string().min(1),
-    client_id: z.string().min(1),
-    real_name: z.string().optional(),
-    first_name: z.string().optional(),
-    last_name: z.string().optional(),
+    // Yandex returns optional profile fields as omitted, null or empty depending on account/scopes.
+    login: z.string().nullish(),
+    client_id: z.string().nullish(),
+    real_name: z.string().nullish(),
+    first_name: z.string().nullish(),
+    last_name: z.string().nullish(),
     default_phone: z
-      .object({ number: z.string().min(1) })
+      .object({ number: z.string().min(1).nullish() })
       .passthrough()
-      .optional(),
+      .nullish(),
   })
   .passthrough();
 
@@ -205,8 +209,36 @@ export class YandexOAuthProvider implements YandexOAuthProviderPort {
       throw new IdentityProviderError('AUTH_PROVIDER_UNAVAILABLE');
     }
     const profile = yandexUserInfoSchema.safeParse(await response.json().catch(() => undefined));
-    if (!profile.success || profile.data.client_id !== this.options.clientId) {
-      this.emit({ operation: 'user_info', outcome: 'invalid', correlationId }, startedAt);
+    if (!profile.success) {
+      this.emit(
+        {
+          operation: 'user_info',
+          outcome: 'invalid',
+          invalidReason: 'schema',
+          invalidPaths: [
+            ...new Set(profile.error.issues.map((issue) => issue.path.join('.') || '$')),
+          ]
+            .sort()
+            .slice(0, 20),
+          correlationId,
+        },
+        startedAt,
+      );
+      throw new IdentityProviderError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    // The access token was obtained by our own confidential-client + PKCE code exchange.
+    // A present client_id must still be ours; accounts lacking that duplicate field are valid.
+    const tokenClientId = profile.data.client_id?.trim();
+    if (tokenClientId && tokenClientId !== this.options.clientId) {
+      this.emit(
+        {
+          operation: 'user_info',
+          outcome: 'invalid',
+          invalidReason: 'client_id_mismatch',
+          correlationId,
+        },
+        startedAt,
+      );
       throw new IdentityProviderError('AUTH_PROVIDER_UNAVAILABLE');
     }
     const displayName =
@@ -217,16 +249,13 @@ export class YandexOAuthProvider implements YandexOAuthProviderPort {
         .trim()
         .slice(0, 200) ||
       profile.data.real_name?.trim().slice(0, 200) ||
-      profile.data.login.trim().slice(0, 200);
-    if (!displayName) {
-      this.emit({ operation: 'user_info', outcome: 'invalid', correlationId }, startedAt);
-      throw new IdentityProviderError('AUTH_PROVIDER_UNAVAILABLE');
-    }
+      profile.data.login?.trim().slice(0, 200) ||
+      'Пользователь Яндекс';
     this.emit(
       { operation: 'user_info', outcome: 'success', status: response.status, correlationId },
       startedAt,
     );
-    const phoneE164 = profile.data.default_phone
+    const phoneE164 = profile.data.default_phone?.number
       ? normalizePhoneE164(profile.data.default_phone.number)
       : undefined;
     return {

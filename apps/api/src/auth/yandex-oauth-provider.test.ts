@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { YandexOAuthProvider, type YandexOAuthProviderOptions } from './yandex-oauth-provider.js';
+import {
+  YandexOAuthProvider,
+  type YandexOAuthMetric,
+  type YandexOAuthProviderOptions,
+} from './yandex-oauth-provider.js';
 
 const options: YandexOAuthProviderOptions = {
   clientId: 'padlhub-yandex-client',
@@ -132,7 +136,87 @@ describe('YandexOAuthProvider', () => {
     ).resolves.toMatchObject({ subject: '1000034426', phoneE164: '+79037659418' });
   });
 
-  it('fails closed when user information belongs to another Yandex client', async () => {
+  it('accepts nullable optional profile fields and synthesizes a non-empty display name', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 1000034426,
+          login: null,
+          client_id: null,
+          first_name: null,
+          last_name: null,
+          real_name: null,
+          default_phone: { number: null },
+        }),
+      );
+    const provider = new YandexOAuthProvider({ ...options, fetchImplementation });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-null-fields',
+      }),
+    ).resolves.toEqual({
+      issuer: 'https://login.yandex.ru',
+      subject: '1000034426',
+      displayName: 'Пользователь Яндекс',
+    });
+  });
+
+  it('accepts an absent duplicate client_id after our confidential code exchange', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(jsonResponse({ id: '1000034426', login: 'padel-user' }));
+    const provider = new YandexOAuthProvider({ ...options, fetchImplementation });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-no-client-id',
+      }),
+    ).resolves.toMatchObject({ subject: '1000034426', displayName: 'padel-user' });
+  });
+
+  it('logs only invalid field names and a stable reason when the profile shape is rejected', async () => {
+    const metrics: YandexOAuthMetric[] = [];
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(jsonResponse({ login: 'padel-user', client_id: options.clientId }));
+    const provider = new YandexOAuthProvider({
+      ...options,
+      fetchImplementation,
+      onMetric: (metric) => metrics.push(metric),
+    });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-missing-id',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_PROVIDER_UNAVAILABLE' });
+    expect(metrics).toContainEqual(
+      expect.objectContaining({
+        operation: 'user_info',
+        outcome: 'invalid',
+        invalidReason: 'schema',
+        invalidPaths: ['id'],
+        correlationId: 'yandex-oauth-missing-id',
+      }),
+    );
+  });
+
+  it('fails closed and records the reason when user information belongs to another Yandex client', async () => {
+    const metrics: YandexOAuthMetric[] = [];
     const fetchImplementation = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
@@ -142,6 +226,7 @@ describe('YandexOAuthProvider', () => {
     const provider = new YandexOAuthProvider({
       ...options,
       fetchImplementation,
+      onMetric: (metric) => metrics.push(metric),
     });
 
     await expect(
@@ -152,5 +237,13 @@ describe('YandexOAuthProvider', () => {
         correlationId: 'yandex-oauth-client-mismatch',
       }),
     ).rejects.toMatchObject({ code: 'AUTH_PROVIDER_UNAVAILABLE' });
+    expect(metrics).toContainEqual(
+      expect.objectContaining({
+        operation: 'user_info',
+        outcome: 'invalid',
+        invalidReason: 'client_id_mismatch',
+        correlationId: 'yandex-oauth-client-mismatch',
+      }),
+    );
   });
 });
