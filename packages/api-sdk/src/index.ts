@@ -58,6 +58,10 @@ import type { components, PublicApiComponents, UserApiV2Components } from '@phub
 export type AuthChallengeRequest = components['schemas']['AuthChallengeRequest'];
 export type AuthChallenge = components['schemas']['AuthChallenge'];
 export type VerifyAuthChallengeRequest = components['schemas']['VerifyAuthChallengeRequest'];
+export type BotAuthAttemptStartRequest = components['schemas']['BotAuthAttemptStartRequest'];
+export type BotAuthAttemptStart = components['schemas']['BotAuthAttemptStart'];
+export type BotAuthAttemptStatus = components['schemas']['BotAuthAttemptStatus'];
+export type BotAuthAttemptCompleteRequest = components['schemas']['BotAuthAttemptCompleteRequest'];
 export type IdentitySubjectLinkChallengeRequest =
   components['schemas']['IdentitySubjectLinkChallengeRequest'];
 export type IdentitySubjectLinkVerifyRequest =
@@ -862,6 +866,71 @@ export class PadlHubApiClient {
     this.assertSessionGeneration(generation);
     this.applyAuthenticatedSession(session);
     return session;
+  }
+
+  public createBotAuthAttempt(input: BotAuthAttemptStartRequest): Promise<BotAuthAttemptStart> {
+    const idempotencyKey = createCorrelationId();
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<BotAuthAttemptStart>('/auth/bot/attempts', {
+        method: 'POST',
+        auth: 'none',
+        credentials: 'include',
+        idempotencyKey,
+        body: jsonRequestBody(input),
+      }),
+    );
+  }
+
+  public getBotAuthAttempt(attemptId: string): Promise<BotAuthAttemptStatus> {
+    return this.request<BotAuthAttemptStatus>(
+      `/auth/bot/attempts/${encodeURIComponent(attemptId)}`,
+      {
+        method: 'GET',
+        auth: 'none',
+        credentials: 'include',
+        retryOnUnauthorized: false,
+      },
+    );
+  }
+
+  public async completeBotAuthAttempt(
+    attemptId: string,
+    input: BotAuthAttemptCompleteRequest = {},
+    idempotencyKey = createCorrelationId(),
+  ): Promise<AuthenticatedSession> {
+    if (this.ownsBrowserSession) this.clearAccessToken();
+    const generation = this.sessionGeneration;
+    const session = await this.retryOnceOnNetworkFailure(() => {
+      this.assertSessionGeneration(generation);
+      return this.request<AuthenticatedSession>(
+        `/auth/bot/attempts/${encodeURIComponent(attemptId)}/complete`,
+        {
+          method: 'POST',
+          auth: 'none',
+          credentials: 'include',
+          idempotencyKey,
+          body: jsonRequestBody(input),
+        },
+      );
+    });
+    this.assertSessionGeneration(generation);
+    this.applyAuthenticatedSession(session);
+    return session;
+  }
+
+  public cancelBotAuthAttempt(
+    attemptId: string,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<void> {
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<void>(`/auth/bot/attempts/${encodeURIComponent(attemptId)}/cancel`, {
+        method: 'POST',
+        auth: 'none',
+        credentials: 'include',
+        retryOnUnauthorized: false,
+        idempotencyKey,
+      }),
+    );
   }
 
   public createIdentitySubjectLinkChallenge(

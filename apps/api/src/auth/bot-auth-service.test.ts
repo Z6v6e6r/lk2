@@ -1,0 +1,540 @@
+/* eslint-disable @typescript-eslint/require-await -- Synthetic asynchronous bot and repository fixtures. */
+import { loadConfig } from '@phub/config';
+import { createLogger } from '@phub/observability';
+import { describe, expect, it } from 'vitest';
+
+import { buildAppWithActiveSession } from '../testing/build-test-app.js';
+
+import { MemoryAuthChallengeStore } from './challenge-store.js';
+import { MemoryBotAuthAttemptStore } from './bot-auth-attempt-store.js';
+import {
+  AuthService,
+  type AuthRepository,
+  type AuthUser,
+  type TenantAuthBinding,
+  type VivaProfilePhoneLink,
+  type VivaProfilePhoneLinkLookup,
+} from './auth-service.js';
+
+const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
+const binding: TenantAuthBinding = {
+  tenantId,
+  tenantKey: 'local-padel',
+  provider: 'VIVA',
+  providerTenantKey: 'iSkq6G',
+};
+const existingUser: AuthUser = {
+  id: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+  tenantId,
+  displayName: 'Игрок ПаделхАБ',
+  phoneLast4: '0001',
+};
+const newUser: AuthUser = {
+  id: '2f8f7e5a-7f20-4e5f-be1b-3be97377ae11',
+  tenantId,
+  displayName: 'Новый игрок',
+  phoneLast4: '0002',
+};
+const phone = '+79990000001';
+const subject = '777001';
+
+function botConfig() {
+  return loadConfig({
+    APP_ENV: 'ci',
+    DATABASE_URL: 'postgresql://phub:test@localhost:5432/phub',
+    REDIS_URL: 'redis://localhost:6379',
+    RABBITMQ_URL: 'amqp://phub:test@localhost:5672',
+    JWT_ISSUER: 'phub-identity',
+    JWT_AUDIENCE: 'phub-api',
+    JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-characters',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-characters',
+    BOT_AUTH_ENABLED: 'true',
+    BOT_AUTH_TELEGRAM_BOT_URL: 'https://t.me/synthetic_padelhub_bot',
+    BOT_AUTH_MAX_BOT_URL: 'https://max.ru/synthetic_padelhub_bot',
+    BOT_AUTH_CUP_INTEGRATION_TOKEN: 'synthetic-bot-auth-cup-token-at-least-32-characters',
+  });
+}
+
+function createHarness(
+  input: {
+    readonly phoneOwner?: AuthUser;
+    readonly newUser?: AuthUser;
+    readonly lookup?: VivaProfilePhoneLinkLookup;
+    readonly withVivaLink?: boolean;
+  } = {},
+) {
+  let nowMs = new Date('2026-12-23T10:00:00.000Z').getTime();
+  const context = new Map<string, AuthUser>();
+  const phoneOwners = new Map<string, AuthUser>();
+  if (input.phoneOwner) {
+    phoneOwners.set(phone, input.phoneOwner);
+    context.set(input.phoneOwner.id, input.phoneOwner);
+  }
+  const resolved = input.newUser ?? newUser;
+  context.set(resolved.id, resolved);
+  const sessions = new Map<
+    string,
+    {
+      sessionId: string;
+      familyId: string;
+      tenantId: string;
+      tenantKey: string;
+      user: AuthUser;
+    }
+  >();
+  const resolutions: unknown[] = [];
+  const lookupCalls: unknown[] = [];
+  let createRefreshCalls = 0;
+  const lookupResult = input.lookup ?? { kind: 'NOT_FOUND' as const };
+  const viva: VivaProfilePhoneLink = {
+    enabled: input.withVivaLink !== false,
+    hasMapping: async () => false,
+    lookup: async (lookupInput) => {
+      lookupCalls.push(lookupInput);
+      return lookupResult;
+    },
+    link: async () => 'linked',
+    lookupDeadlineMs: 50,
+  };
+  const repository = {
+    resolveTenantAuthBinding: async (tenantKey: string) =>
+      tenantKey === binding.tenantKey ? binding : undefined,
+    getUserByPhone: async (_tenantId: string, phoneE164: string) => phoneOwners.get(phoneE164),
+    upsertExternalIdentity: async () => {
+      throw new Error('UNEXPECTED_LEGACY_UPSERT_PATH');
+    },
+    resolveBotAuthUser: async (inputValue: { readonly phoneE164: string }) => {
+      resolutions.push(inputValue);
+      return phoneOwners.get(inputValue.phoneE164) ?? resolved;
+    },
+    getUserContext: async (_tenantId: string, userId: string) => context.get(userId),
+    findRefreshSessionById: async (_tenantKey: string, sessionId: string) =>
+      sessions.get(sessionId),
+    createRefreshSession: async (inputValue: {
+      readonly sessionId: string;
+      readonly tenantId: string;
+      readonly userId: string;
+      readonly tokenHash: string;
+      readonly expiresAt: Date;
+    }) => {
+      createRefreshCalls += 1;
+      const owner = context.get(inputValue.userId);
+      if (!owner) throw new Error('AUTH_USER_NOT_ACTIVE');
+      sessions.set(inputValue.sessionId, {
+        sessionId: inputValue.sessionId,
+        familyId: inputValue.sessionId,
+        tenantId: inputValue.tenantId,
+        tenantKey: binding.tenantKey,
+        user: owner,
+      });
+    },
+    rotateRefreshSession: async () => ({ outcome: 'invalid' as const }),
+    revokeRefreshSession: async () => false,
+    revokeSessionAndVivaDelegation: async () => false,
+    saveVivaDelegation: async () => undefined,
+    getVivaDelegation: async () => undefined,
+    recordLegalAcceptances: async () => undefined,
+    recordPhoneLegalAcceptances: async () => undefined,
+    recordLegalAcceptanceIntent: async () => undefined,
+    hasCurrentLegalAcceptances: async () => true,
+  } as unknown as AuthRepository;
+  const service = new AuthService({
+    config: botConfig(),
+    repository,
+    challengeStore: new MemoryAuthChallengeStore(),
+    botAuthAttemptStore: new MemoryBotAuthAttemptStore(),
+    providers: new Map(),
+    vivaProfilePhoneLink: viva,
+    now: () => new Date(nowMs),
+  });
+  return {
+    service,
+    context,
+    sessions,
+    resolutions,
+    lookupCalls,
+    get createRefreshCalls() {
+      return createRefreshCalls;
+    },
+    advance(ms: number) {
+      nowMs += ms;
+    },
+    get nowMs() {
+      return nowMs;
+    },
+  };
+}
+
+async function start(
+  service: AuthService,
+  overrides: Partial<{
+    provider: 'MAX' | 'TELEGRAM';
+    idempotencyKey: string;
+  }> = {},
+) {
+  return service.startBotAuthAttempt({
+    tenantKey: binding.tenantKey,
+    provider: overrides.provider ?? 'TELEGRAM',
+    publicOfferAccepted: true,
+    personalDataPolicyAccepted: true,
+    idempotencyKey: overrides.idempotencyKey ?? 'bot-start-key-1',
+    correlationId: 'bot-auth-test-correlation',
+  });
+}
+
+async function reachApproved(h: ReturnType<typeof createHarness>) {
+  const attempt = await start(h.service);
+  const verified = await h.service.verifyBotAuthPresence({
+    tenantKey: binding.tenantKey,
+    attemptId: attempt.attemptId,
+    provider: 'TELEGRAM',
+    providerSubject: subject,
+    providerDisplayName: 'Игрок из Telegram',
+    presenceCode: attempt.presenceCode,
+    correlationId: 'presence-correlation',
+  });
+  expect(verified.state).toBe('PRESENCE_VERIFIED');
+  const approved = await h.service.confirmBotAuthPhone({
+    tenantKey: binding.tenantKey,
+    attemptId: attempt.attemptId,
+    provider: 'TELEGRAM',
+    providerSubject: subject,
+    phoneE164: phone,
+    correlationId: 'phone-correlation',
+  });
+  expect(approved.state).toBe('APPROVED');
+  expect(approved.completionCode).toMatch(/^\d{6}$/);
+  return { attempt, approved };
+}
+
+describe('bot-auth attempts in AuthService', () => {
+  it('logs in the unambiguous phone owner and safely replays one created session', async () => {
+    const h = createHarness({ phoneOwner: existingUser });
+    const { attempt, approved } = await reachApproved(h);
+    expect(h.lookupCalls).toHaveLength(0);
+    expect(h.resolutions).toHaveLength(1);
+    expect(h.resolutions[0]).toMatchObject({
+      provider: 'TELEGRAM',
+      phoneE164: phone,
+      legalSource: 'TELEGRAM_BOT',
+    });
+    expect(h.resolutions[0]).toHaveProperty('publicOfferVersion');
+    expect(h.resolutions[0]).toHaveProperty('personalDataPolicyVersion');
+    expect(approved.completionCode).toEqual(expect.any(String));
+    const completed = await h.service.completeBotAuthAttempt({
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      idempotencyKey: 'bot-complete-key-1',
+      correlationId: 'complete-correlation',
+    });
+    expect(completed.user.id).toBe(existingUser.id);
+    expect(h.createRefreshCalls).toBe(1);
+    const replay = await h.service.completeBotAuthAttempt({
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      idempotencyKey: 'bot-complete-key-1',
+      correlationId: 'complete-replay-correlation',
+    });
+    expect(replay.user.id).toBe(existingUser.id);
+    expect(replay.refreshToken).toBe(completed.refreshToken);
+    expect(h.createRefreshCalls).toBe(1);
+    await expect(
+      h.service.completeBotAuthAttempt({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        browserSecret: attempt.browserSecret,
+        idempotencyKey: 'another-complete-key',
+        correlationId: 'conflicting-complete-correlation',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_SESSION_REVOKED' });
+  });
+
+  it('does the Viva lookup only after the phone proof and creates a new user when NOT_FOUND', async () => {
+    const h = createHarness();
+    expect(h.lookupCalls).toHaveLength(0);
+    const { attempt } = await reachApproved(h);
+    expect(h.lookupCalls).toHaveLength(1);
+    expect(h.resolutions).toEqual([
+      expect.objectContaining({
+        provider: 'TELEGRAM',
+        phoneE164: phone,
+        subject,
+        displayName: 'Игрок из Telegram',
+      }),
+    ]);
+    expect(h.resolutions[0]).not.toHaveProperty('vivaProfileClientId');
+    expect(h.service).toBeDefined();
+    expect(attempt.attemptId).toEqual(expect.any(String));
+  });
+
+  it('passes a unique matched Viva client into the atomic resolution and fails on ambiguity', async () => {
+    const clientId = '11111111-1111-4111-8111-111111111111';
+    const matched = createHarness({
+      lookup: { kind: 'MATCHED', providerClientId: clientId },
+    });
+    await reachApproved(matched);
+    expect(matched.resolutions[0]).toMatchObject({ vivaProfileClientId: clientId });
+
+    const ambiguous = createHarness({ lookup: { kind: 'AMBIGUOUS' } });
+    const attempt = await start(ambiguous.service);
+    await expect(
+      ambiguous.service.verifyBotAuthPresence({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        presenceCode: attempt.presenceCode,
+        correlationId: 'ambiguous-presence',
+      }),
+    ).resolves.toMatchObject({ state: 'PRESENCE_VERIFIED' });
+    await expect(
+      ambiguous.service.confirmBotAuthPhone({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        phoneE164: phone,
+        correlationId: 'ambiguous-phone',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CONFLICT' });
+    expect(ambiguous.resolutions).toHaveLength(0);
+  });
+
+  it('counts a wrong presence code and fails the attempt at the configured limit', async () => {
+    const h = createHarness();
+    const attempt = await start(h.service);
+    for (let i = 0; i < 4; i += 1) {
+      await expect(
+        h.service.verifyBotAuthPresence({
+          tenantKey: binding.tenantKey,
+          attemptId: attempt.attemptId,
+          provider: 'TELEGRAM',
+          providerSubject: subject,
+          presenceCode: '000000',
+          correlationId: 'wrong-code',
+        }),
+      ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    }
+    await expect(
+      h.service.verifyBotAuthPresence({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        presenceCode: '000000',
+        correlationId: 'wrong-code-last',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_RATE_LIMITED' });
+    const status = await h.service.getBotAuthAttemptStatus({
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+    });
+    expect(status.state).toBe('FAILED');
+  });
+
+  it('binds completion to the browser secret and bounds optional manual-code attempts', async () => {
+    // The vetted phone plus the original browser capability is the proof; the code is a fallback.
+    const h = createHarness({ phoneOwner: existingUser });
+    const { attempt } = await reachApproved(h);
+    await expect(
+      h.service.completeBotAuthAttempt({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        browserSecret: 'not-the-browser-secret',
+        idempotencyKey: 'wrong-secret',
+        correlationId: 'wrong-secret',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_EXPIRED' });
+    for (let i = 0; i < 4; i += 1) {
+      await expect(
+        h.service.completeBotAuthAttempt({
+          tenantKey: binding.tenantKey,
+          attemptId: attempt.attemptId,
+          browserSecret: attempt.browserSecret,
+          idempotencyKey: 'wrong-code',
+          correlationId: 'wrong-code',
+          completionCode: '000000',
+        }),
+      ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    }
+    await expect(
+      h.service.completeBotAuthAttempt({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        browserSecret: attempt.browserSecret,
+        idempotencyKey: 'wrong-code',
+        correlationId: 'wrong-code-final',
+        completionCode: '000000',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_RATE_LIMITED' });
+    const auto = await h.service.completeBotAuthAttempt({
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      idempotencyKey: 'auto-after-code-limit',
+      correlationId: 'auto-after-code-limit',
+    });
+    expect(auto.user.id).toBe(existingUser.id);
+  });
+
+  it('is idempotent for start, cancels, and expires the attempt without extending TTL', async () => {
+    const h = createHarness();
+    const first = await start(h.service);
+    const second = await start(h.service);
+    expect(second.attemptId).toBe(first.attemptId);
+    expect(second.presenceCode).toBe(first.presenceCode);
+    await expect(start(h.service, { provider: 'MAX' })).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_KEY_CONFLICT',
+    });
+    expect(first.botUrl).toContain('https://t.me/synthetic_padelhub_bot?start=auth_');
+    const cancelled = await h.service.cancelBotAuthAttempt({
+      tenantKey: binding.tenantKey,
+      attemptId: first.attemptId,
+      browserSecret: first.browserSecret,
+    });
+    expect(cancelled.state).toBe('CANCELLED');
+    await expect(
+      h.service.verifyBotAuthPresence({
+        tenantKey: binding.tenantKey,
+        attemptId: first.attemptId,
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        presenceCode: first.presenceCode,
+        correlationId: 'cancelled',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    const expiring = await start(h.service, { idempotencyKey: 'expires-key' });
+    h.advance(601_000);
+    const status = await h.service.getBotAuthAttemptStatus({
+      tenantKey: binding.tenantKey,
+      attemptId: expiring.attemptId,
+      browserSecret: expiring.browserSecret,
+    });
+    expect(status.state).toBe('EXPIRED');
+  });
+});
+
+describe('bot-auth browser and CUP integration routes', () => {
+  it('requires the CUP token and never exposes a session to the internal bot call', async () => {
+    const h = createHarness({ phoneOwner: existingUser });
+    const app = await buildAppWithActiveSession({
+      config: botConfig(),
+      logger: createLogger('bot-auth-route-test', 'silent'),
+      authService: h.service,
+    });
+    const started = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/auth/bot/attempts',
+      headers: { 'idempotency-key': 'route-start-key-at-least-24-chars' },
+      payload: {
+        provider: 'TELEGRAM',
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      },
+    });
+    expect(started.statusCode, started.body).toBe(200);
+    const body = started.json<{
+      attemptId: string;
+      botUrl: string;
+      presenceCode: string;
+      expiresAt: string;
+    }>();
+    expect(body).not.toHaveProperty('browserSecret');
+    expect(body.botUrl).toContain('https://t.me/synthetic_padelhub_bot?start=auth_');
+    const attemptCookie = started.cookies.find((cookie) => cookie.name === 'phub_bot_auth');
+    expect(attemptCookie).toBeDefined();
+    expect(attemptCookie?.httpOnly).toBe(true);
+    expect(attemptCookie?.path).toBe('/user/api/v1/local-padel/auth/bot');
+
+    const forbidden = await app.inject({
+      method: 'POST',
+      url: `/lk/integrations/v1/auth/bot-attempts/${body.attemptId}/presence`,
+      payload: {
+        tenantKey: 'local-padel',
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        presenceCode: body.presenceCode,
+      },
+    });
+    expect(forbidden.statusCode).toBe(403);
+
+    const tokenHeaders = {
+      'x-cup-bot-auth-token': 'synthetic-bot-auth-cup-token-at-least-32-characters',
+    };
+    const presence = await app.inject({
+      method: 'POST',
+      url: `/lk/integrations/v1/auth/bot-attempts/${body.attemptId}/presence`,
+      headers: tokenHeaders,
+      payload: {
+        tenantKey: 'local-padel',
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        providerDisplayName: 'Игрок из Telegram',
+        presenceCode: body.presenceCode,
+      },
+    });
+    expect(presence.statusCode, presence.body).toBe(200);
+    const phoneResponse = await app.inject({
+      method: 'POST',
+      url: `/lk/integrations/v1/auth/bot-attempts/${body.attemptId}/phone`,
+      headers: tokenHeaders,
+      payload: {
+        tenantKey: 'local-padel',
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        phoneE164: phone,
+      },
+    });
+    expect(phoneResponse.statusCode, phoneResponse.body).toBe(200);
+    expect(phoneResponse.json()).toMatchObject({ state: 'APPROVED' });
+    expect(phoneResponse.body).not.toContain(existingUser.id);
+
+    const cookie = `${attemptCookie!.name}=${attemptCookie!.value}`;
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/user/api/v1/local-padel/auth/bot/attempts/${body.attemptId}/complete`,
+      headers: { 'idempotency-key': 'route-complete-key-at-least-24-chars', cookie },
+      payload: {},
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.headers['cache-control']).toContain('no-store');
+    expect(completed.cookies.some((value) => value.name === 'phub_refresh')).toBe(true);
+    expect(completed.json<{ user: { id: string } }>().user.id).toBe(existingUser.id);
+    expect(h.createRefreshCalls).toBe(1);
+    await app.close();
+  });
+
+  it('rejects status and completion without the browser cookie', async () => {
+    const h = createHarness();
+    const app = await buildAppWithActiveSession({
+      config: botConfig(),
+      logger: createLogger('bot-auth-route-test', 'silent'),
+      authService: h.service,
+    });
+    const started = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/auth/bot/attempts',
+      headers: { 'idempotency-key': 'route-start-key-2-at-least-24-chars' },
+      payload: {
+        provider: 'MAX',
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      },
+    });
+    const body = started.json<{ attemptId: string }>();
+    const status = await app.inject({
+      method: 'GET',
+      url: `/user/api/v1/local-padel/auth/bot/attempts/${body.attemptId}`,
+    });
+    expect(status.statusCode).toBe(410);
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/user/api/v1/local-padel/auth/bot/attempts/${body.attemptId}/complete`,
+      headers: { 'idempotency-key': 'no-cookie-complete-key-at-least-24-chars' },
+      payload: {},
+    });
+    expect(completed.statusCode).toBe(410);
+    await app.close();
+  });
+});

@@ -15,7 +15,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { queryOne, withTenantTransaction } from './connection.js';
 
 export type TenantAuthProvider = 'VIVA' | 'LOCAL';
-export type ExternalIdentityProvider = TenantAuthProvider | 'YANDEX';
+export type ExternalIdentityProvider = TenantAuthProvider | 'YANDEX' | 'MAX' | 'TELEGRAM';
 
 export interface TenantAuthContext {
   readonly tenantId: string;
@@ -57,6 +57,21 @@ export interface UpsertExternalUserInput {
   readonly correlationId: string;
   /** Only after an independent verified-phone check; binds this subject to that existing user. */
   readonly linkToUserId?: string;
+}
+
+export interface ResolveBotAuthUserInput {
+  readonly tenantId: string;
+  readonly provider: 'MAX' | 'TELEGRAM';
+  readonly issuer: string;
+  readonly subject: string;
+  readonly phoneE164: string;
+  readonly displayName: string;
+  readonly correlationId: string;
+  readonly publicOfferVersion: string;
+  readonly personalDataPolicyVersion: string;
+  readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
+  /** A unique active Viva client matched by the server-side phone lookup, if any. */
+  readonly vivaProfileClientId?: string;
 }
 
 export interface ResolveExistingExternalUserInput {
@@ -103,6 +118,8 @@ export interface IdentityAuthRepository {
     input: ResolveExistingExternalUserInput,
   ): Promise<AuthUser | undefined>;
   upsertExternalUser(input: UpsertExternalUserInput): Promise<AuthUser>;
+  /** Phone/Viva-aware bot account resolution. Never merges two existing user UUIDs. */
+  resolveBotAuthUser(input: ResolveBotAuthUserInput): Promise<AuthUser>;
   createRefreshSession(input: CreateRefreshSessionInput): Promise<RefreshSession>;
   findActiveRefreshSession(input: {
     readonly tenantId: string;
@@ -236,6 +253,44 @@ async function getAuthUserWithClient(
     [tenantId, userId],
   );
   return row ? mapAuthUser(row) : undefined;
+}
+
+async function writeBotLegalAcceptancesInTransaction(
+  client: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly correlationId: string;
+    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+  },
+): Promise<void> {
+  await client.query(
+    `
+      insert into legal.document_acceptances (
+        tenant_id, user_id, document_kind, document_version, correlation_id, source
+      ) values
+        ($1, $2, 'PUBLIC_OFFER', $3, $5, $6),
+        ($1, $2, 'PERSONAL_DATA_POLICY', $4, $5, $6)
+      on conflict (tenant_id, user_id, document_kind, document_version) do nothing
+    `,
+    [
+      input.tenantId,
+      input.userId,
+      input.publicOfferVersion,
+      input.personalDataPolicyVersion,
+      input.correlationId,
+      input.source,
+    ],
+  );
+  await client.query(
+    `insert into audit.audit_log (
+       tenant_id, actor_id, action, resource_type, result, correlation_id
+     ) values ($1, $2, 'BOT_AUTH_LEGAL_ACCEPTANCE_RECORDED', 'LEGAL_ACCEPTANCE',
+               'SUCCESS', $3)`,
+    [input.tenantId, input.userId, input.correlationId],
+  );
 }
 
 async function writeSecurityAudit(
@@ -415,6 +470,105 @@ async function selectLinkedPhoneOwnerForUpdate(
     [input.tenantId, input.linkToUserId, input.phoneE164],
   );
   return row ? { user: mapAuthUser(row), status: row.status } : undefined;
+}
+
+async function selectVerifiedPhoneOwnerForUpdate(
+  client: PoolClient,
+  tenantId: string,
+  phoneE164: string,
+): Promise<AuthUserWithStatus | undefined> {
+  const result = await client.query<AuthUserStatusRow>(
+    `
+      select
+        u.id, u.tenant_id, u.status, p.display_name,
+        case when p.phone_e164 is null then null else right(p.phone_e164, 4) end as phone_last_4
+      from identity.users u
+      join profile.user_summaries p
+        on p.tenant_id = u.tenant_id and p.user_id = u.id
+      where u.tenant_id = $1 and p.phone_e164 = $2
+      order by u.id
+      limit 2
+      for update of u, p
+    `,
+    [tenantId, phoneE164],
+  );
+  if (result.rows.length > 1) throw new Error('AUTH_PHONE_ALREADY_BOUND');
+  const row = result.rows[0];
+  return row ? { user: mapAuthUser(row), status: row.status } : undefined;
+}
+
+async function selectVivaProfileOwnerForUpdate(
+  client: PoolClient,
+  tenantId: string,
+  providerClientId: string,
+): Promise<AuthUserWithStatus | undefined> {
+  const result = await client.query<AuthUserStatusRow>(
+    `
+      select
+        u.id, u.tenant_id, u.status, p.display_name,
+        case when p.phone_e164 is null then null else right(p.phone_e164, 4) end as phone_last_4
+      from integration.external_entity_map e
+      join identity.users u
+        on u.tenant_id = e.tenant_id and u.id = e.internal_id
+      join profile.user_summaries p
+        on p.tenant_id = u.tenant_id and p.user_id = u.id
+      where e.tenant_id = $1
+        and e.external_system = 'VIVA'
+        and e.entity_type = 'viva_profile'
+        and lower(e.external_id) = lower($2)
+      order by u.id
+      limit 2
+      for update of e, u, p
+    `,
+    [tenantId, providerClientId],
+  );
+  if (result.rows.length > 1) throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+  const row = result.rows[0];
+  return row ? { user: mapAuthUser(row), status: row.status } : undefined;
+}
+
+async function ensureVivaProfileForUser(
+  client: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly providerClientId: string;
+  },
+): Promise<void> {
+  const current = await client.query<{ external_id: string }>(
+    `
+      select external_id
+        from integration.external_entity_map
+       where tenant_id = $1 and external_system = 'VIVA' and entity_type = 'viva_profile'
+         and internal_id = $2
+       limit 2
+    `,
+    [input.tenantId, input.userId],
+  );
+  if (
+    current.rows.some(
+      (row) => row.external_id.toLowerCase() !== input.providerClientId.toLowerCase(),
+    )
+  ) {
+    throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+  }
+  if (current.rows.length > 0) return;
+  const inserted = await queryOne<{ internal_id: string } & QueryResultRow>(
+    client,
+    `
+      insert into integration.external_entity_map (
+        tenant_id, external_system, entity_type, internal_id, external_id,
+        last_synced_at, sync_status, sync_error_code
+      ) values ($1, 'VIVA', 'viva_profile', $2, $3, now(), 'synced', null)
+      on conflict (tenant_id, external_system, entity_type, external_id)
+      do update set last_synced_at = now(), sync_status = 'synced', sync_error_code = null
+      returning internal_id
+    `,
+    [input.tenantId, input.userId, input.providerClientId],
+  );
+  if (!inserted || inserted.internal_id !== input.userId) {
+    throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+  }
 }
 
 async function linkExternalIdentity(
@@ -667,6 +821,139 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
           correlationId: input.correlationId,
         });
         return created;
+      });
+    },
+
+    resolveBotAuthUser(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          externalSubjectAdvisoryKey(input),
+        ]);
+        if (input.vivaProfileClientId) {
+          await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            `${input.tenantId}\u001fVIVA\u001f${input.vivaProfileClientId.toLowerCase()}`,
+          ]);
+        }
+        const bySubject = await selectExternalUserForUpdate(client, input);
+        if (bySubject && bySubject.status !== 'ACTIVE') throw new Error('AUTH_USER_NOT_ACTIVE');
+        const byPhone = await selectVerifiedPhoneOwnerForUpdate(
+          client,
+          input.tenantId,
+          input.phoneE164,
+        );
+        if (byPhone && byPhone.status !== 'ACTIVE') throw new Error('AUTH_USER_NOT_ACTIVE');
+        const byViva = input.vivaProfileClientId
+          ? await selectVivaProfileOwnerForUpdate(client, input.tenantId, input.vivaProfileClientId)
+          : undefined;
+        if (byViva && byViva.status !== 'ACTIVE') throw new Error('AUTH_USER_NOT_ACTIVE');
+        const candidateIds = new Set(
+          [bySubject?.user.id, byPhone?.user.id, byViva?.user.id].filter((id): id is string =>
+            Boolean(id),
+          ),
+        );
+        if (candidateIds.size > 1) throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+        const chosen = bySubject ?? byPhone ?? byViva;
+        if (chosen) {
+          const phone = await queryOne<{ phone_e164: string | null } & QueryResultRow>(
+            client,
+            `select phone_e164 from profile.user_summaries where tenant_id = $1 and user_id = $2 for update`,
+            [input.tenantId, chosen.user.id],
+          );
+          if (phone?.phone_e164 && phone.phone_e164 !== input.phoneE164) {
+            throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT');
+          }
+          if (phone && !phone.phone_e164) {
+            await client.query(
+              `update profile.user_summaries set phone_e164 = $3, updated_at = now() where tenant_id = $1 and user_id = $2`,
+              [input.tenantId, chosen.user.id, input.phoneE164],
+            );
+          }
+          if (input.vivaProfileClientId) {
+            await ensureVivaProfileForUser(client, {
+              tenantId: input.tenantId,
+              userId: chosen.user.id,
+              providerClientId: input.vivaProfileClientId,
+            });
+          }
+          await linkExternalIdentity(client, input, chosen.user.id);
+          await client.query(
+            'update identity.users set updated_at = now() where tenant_id = $1 and id = $2',
+            [input.tenantId, chosen.user.id],
+          );
+          await writeSecurityAudit(client, {
+            tenantId: input.tenantId,
+            actorId: chosen.user.id,
+            action: 'AUTH_IDENTITY_SYNCED',
+            resourceType: 'EXTERNAL_IDENTITY',
+            resourceId: chosen.user.id,
+            correlationId: input.correlationId,
+          });
+          await writeBotLegalAcceptancesInTransaction(client, {
+            tenantId: input.tenantId,
+            userId: chosen.user.id,
+            correlationId: input.correlationId,
+            source: input.legalSource,
+            publicOfferVersion: input.publicOfferVersion,
+            personalDataPolicyVersion: input.personalDataPolicyVersion,
+          });
+          const updated = await getAuthUserWithClient(client, input.tenantId, chosen.user.id);
+          if (!updated) throw new Error('AUTH_USER_NOT_ACTIVE');
+          return updated;
+        }
+
+        const user = await queryOne<{ id: string } & QueryResultRow>(
+          client,
+          'insert into identity.users (tenant_id) values ($1) returning id',
+          [input.tenantId],
+        );
+        if (!user) throw new Error('AUTH_USER_CREATE_FAILED');
+        try {
+          await client.query(
+            `insert into profile.user_summaries (tenant_id, user_id, display_name, phone_e164) values ($1, $2, $3, $4)`,
+            [input.tenantId, user.id, input.displayName, input.phoneE164],
+          );
+        } catch (error) {
+          if (isVerifiedPhoneConflict(error)) {
+            throw new Error('AUTH_PHONE_ALREADY_BOUND', { cause: error });
+          }
+          throw error;
+        }
+        await linkExternalIdentity(client, input, user.id);
+        if (input.vivaProfileClientId) {
+          await ensureVivaProfileForUser(client, {
+            tenantId: input.tenantId,
+            userId: user.id,
+            providerClientId: input.vivaProfileClientId,
+          });
+        }
+        const created = await getAuthUserWithClient(client, input.tenantId, user.id);
+        if (!created) throw new Error('AUTH_USER_CREATE_FAILED');
+        await writeSecurityAudit(client, {
+          tenantId: input.tenantId,
+          actorId: user.id,
+          action: 'AUTH_IDENTITY_LINKED',
+          resourceType: 'EXTERNAL_IDENTITY',
+          resourceId: user.id,
+          correlationId: input.correlationId,
+        });
+        await writeBotLegalAcceptancesInTransaction(client, {
+          tenantId: input.tenantId,
+          userId: user.id,
+          correlationId: input.correlationId,
+          source: input.legalSource,
+          publicOfferVersion: input.publicOfferVersion,
+          personalDataPolicyVersion: input.personalDataPolicyVersion,
+        });
+        return created;
+      }).catch((error: unknown) => {
+        if (isVerifiedPhoneConflict(error)) {
+          throw new Error('AUTH_PHONE_ALREADY_BOUND', { cause: error });
+        }
+        const candidate = error as { readonly code?: unknown };
+        if (candidate?.code === '23505') {
+          throw new Error('AUTH_CANONICAL_IDENTITY_CONFLICT', { cause: error });
+        }
+        throw error;
       });
     },
 

@@ -58,7 +58,7 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly phoneE164?: string;
     };
     readonly correlationId: string;
-    readonly provider?: 'YANDEX';
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
     readonly linkToUserId?: string;
   }): Promise<AuthUser> {
     return this.repository.upsertExternalUser({
@@ -81,7 +81,7 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly subject: string;
     };
     readonly correlationId: string;
-    readonly provider?: 'YANDEX';
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
   }): Promise<AuthUser | undefined> {
     return this.repository.resolveExistingExternalUser({
       tenantId: input.binding.tenantId,
@@ -90,6 +90,22 @@ export class PostgresAuthRepository implements AuthRepository {
       subject: input.identity.subject,
       correlationId: input.correlationId,
     });
+  }
+
+  public resolveBotAuthUser(input: {
+    readonly tenantId: string;
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly issuer: string;
+    readonly subject: string;
+    readonly phoneE164: string;
+    readonly displayName: string;
+    readonly correlationId: string;
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+    readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly vivaProfileClientId?: string;
+  }): Promise<AuthUser> {
+    return this.repository.resolveBotAuthUser(input);
   }
 
   public async createRefreshSession(input: {

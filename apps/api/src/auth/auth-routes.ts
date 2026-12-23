@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { normalizePhoneE164 } from '@phub/auth';
 import type { AppConfig } from '@phub/config';
@@ -13,6 +13,7 @@ import type { PhoneSubjectLinkService } from './phone-subject-link-service.js';
 
 export const REFRESH_COOKIE_NAME = 'phub_refresh';
 export const OAUTH_BROWSER_COOKIE_NAME = 'phub_oauth_browser';
+export const BOT_AUTH_COOKIE_NAME = 'phub_bot_auth';
 
 const challengeBodySchema = z.object({
   method: z.literal('phone_otp'),
@@ -86,6 +87,44 @@ const subjectLinkVerifyBodySchema = z.union([
   subjectLinkCode,
   subjectLinkCode.extend(playerLinkFields),
 ]);
+const botAuthProviderSchema = z.enum(['MAX', 'TELEGRAM']);
+const botAuthStartBodySchema = z
+  .object({
+    provider: botAuthProviderSchema,
+    acceptance: z
+      .object({ publicOfferAccepted: z.literal(true), personalDataPolicyAccepted: z.literal(true) })
+      .strict(),
+  })
+  .strict();
+const botAuthAttemptParamsSchema = paramsSchema.extend({ attemptId: z.string().uuid() });
+const botAuthIntegrationParamsSchema = z.object({ attemptId: z.string().uuid() });
+const botAuthCompletionBodySchema = z
+  .object({
+    completionCode: z
+      .string()
+      .regex(/^\d{6}$/)
+      .optional(),
+  })
+  .strict();
+const botAuthIntegrationPresenceBodySchema = z
+  .object({
+    tenantKey: z.string().min(1).max(63),
+    provider: botAuthProviderSchema,
+    providerSubject: z.string().trim().min(1).max(500),
+    providerChatId: z.string().trim().min(1).max(500).optional(),
+    providerDisplayName: z.string().trim().max(200).optional(),
+    presenceCode: z.string().regex(/^\d{6}$/),
+  })
+  .strict();
+const botAuthIntegrationPhoneBodySchema = z
+  .object({
+    tenantKey: z.string().min(1).max(63),
+    provider: botAuthProviderSchema,
+    providerSubject: z.string().trim().min(1).max(500),
+    phoneE164: z.string().min(5).max(32),
+    providerDisplayName: z.string().trim().max(200).optional(),
+  })
+  .strict();
 
 function protectedRateKey(
   request: FastifyRequest,
@@ -258,6 +297,43 @@ function setRefreshCookie(
     path: `/user/api/v1/${tenantKey}/auth`,
     maxAge: config.AUTH_REFRESH_TTL_SECONDS,
   });
+}
+
+function botAuthCookiePath(tenantKey: string): string {
+  return `/user/api/v1/${tenantKey}/auth/bot`;
+}
+
+function setBotAuthCookie(
+  reply: FastifyReply,
+  config: AppConfig,
+  tenantKey: string,
+  browserSecret: string,
+): void {
+  reply.setCookie(BOT_AUTH_COOKIE_NAME, browserSecret, {
+    httpOnly: true,
+    secure: config.AUTH_COOKIE_SECURE,
+    sameSite: 'lax',
+    path: botAuthCookiePath(tenantKey),
+    maxAge: config.BOT_AUTH_ATTEMPT_TTL_SECONDS,
+  });
+}
+
+function clearBotAuthCookie(reply: FastifyReply, config: AppConfig, tenantKey: string): void {
+  reply.clearCookie(BOT_AUTH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: config.AUTH_COOKIE_SECURE,
+    sameSite: 'lax',
+    path: botAuthCookiePath(tenantKey),
+  });
+}
+
+function hasValidBotAuthIntegrationToken(request: FastifyRequest, config: AppConfig): boolean {
+  const expected = config.BOT_AUTH_CUP_INTEGRATION_TOKEN;
+  const provided = request.headers['x-cup-bot-auth-token'];
+  if (!expected || typeof provided !== 'string') return false;
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function clearRefreshCookie(reply: FastifyReply, config: AppConfig, tenantKey: string): void {
@@ -1051,6 +1127,216 @@ export function registerAuthRoutes(
         }
         clearRefreshCookie(reply, config, tenantKey);
         return reply.status(204).send();
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 10, timeWindow: '1 minute', groupId: 'auth-bot-start' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey } = paramsSchema.parse(request.params);
+        const body = botAuthStartBodySchema.parse(request.body);
+        const started = await authService.startBotAuthAttempt({
+          tenantKey,
+          provider: body.provider,
+          publicOfferAccepted: body.acceptance.publicOfferAccepted,
+          personalDataPolicyAccepted: body.acceptance.personalDataPolicyAccepted,
+          idempotencyKey: idempotencyKey(request),
+          correlationId: request.id,
+        });
+        const { browserSecret, ...response } = started;
+        setBotAuthCookie(reply, config, tenantKey, browserSecret);
+        preventCredentialCaching(reply);
+        return reply.send(response);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId',
+    {
+      config: {
+        rateLimit: { max: 180, timeWindow: '1 minute', groupId: 'auth-bot-status' },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (!browserSecret) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+        const status = await authService.getBotAuthAttemptStatus({
+          tenantKey,
+          attemptId,
+          browserSecret,
+        });
+        preventCredentialCaching(reply);
+        if (status.state === 'EXPIRED') {
+          clearBotAuthCookie(reply, config, tenantKey);
+        }
+        return reply.send(status);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId/complete',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 30, timeWindow: '1 minute', groupId: 'auth-bot-complete' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (!browserSecret) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+        const body = botAuthCompletionBodySchema.parse(request.body ?? {});
+        const session = await authService.completeBotAuthAttempt({
+          tenantKey,
+          attemptId,
+          browserSecret,
+          idempotencyKey: idempotencyKey(request),
+          correlationId: request.id,
+          ...(body.completionCode ? { completionCode: body.completionCode } : {}),
+        });
+        clearBotAuthCookie(reply, config, tenantKey);
+        setRefreshCookie(reply, config, tenantKey, session);
+        preventCredentialCaching(reply);
+        return reply.send(
+          publicSession(session, await resolveRuntimeCapabilities(session, tenantKey)),
+        );
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId/cancel',
+    {
+      config: {
+        rateLimit: { max: 30, timeWindow: '1 minute', groupId: 'auth-bot-cancel' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (browserSecret) {
+          await authService.cancelBotAuthAttempt({ tenantKey, attemptId, browserSecret });
+        }
+        clearBotAuthCookie(reply, config, tenantKey);
+        preventCredentialCaching(reply);
+        return reply.status(204).send();
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/lk/integrations/v1/auth/bot-attempts/:attemptId/presence',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 300, timeWindow: '1 minute', groupId: 'auth-bot-integration' },
+      },
+    },
+    async (request, reply) => {
+      if (!hasValidBotAuthIntegrationToken(request, config)) {
+        return sendApiError(request, reply, 403, 'BOT_AUTH_INTEGRATION_FORBIDDEN', 'Нет доступа.');
+      }
+      try {
+        const { attemptId } = botAuthIntegrationParamsSchema.parse(request.params);
+        const body = botAuthIntegrationPresenceBodySchema.parse(request.body);
+        const result = await authService.verifyBotAuthPresence({
+          tenantKey: body.tenantKey,
+          attemptId,
+          provider: body.provider,
+          providerSubject: body.providerSubject,
+          presenceCode: body.presenceCode,
+          correlationId: request.id,
+          ...(body.providerChatId ? { providerChatId: body.providerChatId } : {}),
+          ...(body.providerDisplayName ? { providerDisplayName: body.providerDisplayName } : {}),
+        });
+        preventCredentialCaching(reply);
+        return reply.send(result);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/lk/integrations/v1/auth/bot-attempts/:attemptId/phone',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 300, timeWindow: '1 minute', groupId: 'auth-bot-integration' },
+      },
+    },
+    async (request, reply) => {
+      if (!hasValidBotAuthIntegrationToken(request, config)) {
+        return sendApiError(request, reply, 403, 'BOT_AUTH_INTEGRATION_FORBIDDEN', 'Нет доступа.');
+      }
+      try {
+        const { attemptId } = botAuthIntegrationParamsSchema.parse(request.params);
+        const body = botAuthIntegrationPhoneBodySchema.parse(request.body);
+        const result = await authService.confirmBotAuthPhone({
+          tenantKey: body.tenantKey,
+          attemptId,
+          provider: body.provider,
+          providerSubject: body.providerSubject,
+          phoneE164: body.phoneE164,
+          correlationId: request.id,
+          ...(body.providerDisplayName ? { providerDisplayName: body.providerDisplayName } : {}),
+        });
+        preventCredentialCaching(reply);
+        return reply.send(result);
       } catch (error) {
         return handleAuthError(error, request, reply);
       }
