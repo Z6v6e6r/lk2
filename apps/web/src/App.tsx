@@ -2428,6 +2428,31 @@ export function App({
     dispatch({ type: 'phone-changed', value: event.currentTarget.value });
   }
 
+  function startYandexOAuth(): void {
+    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
+      dispatch({
+        type: 'operation-failed',
+        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
+      });
+      return;
+    }
+    rememberAuthContinuation(window.location.href);
+    dispatch({ type: 'oauth-started' });
+    void gateway
+      .startYandexOAuth({
+        acceptance: {
+          publicOfferAccepted: state.publicOfferAccepted,
+          personalDataPolicyAccepted: state.personalDataPolicyAccepted,
+        },
+      })
+      .catch((error: unknown) => {
+        dispatch({
+          type: 'operation-failed',
+          message: userMessage(error, 'oauth'),
+        });
+      });
+  }
+
   function startVivaOAuth(provider: VivaOAuthProvider): void {
     if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
       dispatch({
@@ -3956,7 +3981,9 @@ export function App({
                   type="button"
                   aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
                   disabled={isStartingViva}
-                  onClick={() => startVivaOAuth('yandex')}
+                  onClick={() =>
+                    clientPlatform === 'web' ? startYandexOAuth() : startVivaOAuth('yandex')
+                  }
                 >
                   <VivaProviderIcon provider="yandex" />
                   <span>{nativeYandexLogin ? 'Войти с Яндекс ID' : 'Yandex'}</span>

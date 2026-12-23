@@ -367,6 +367,7 @@ function createGateway(overrides: Partial<AuthGateway> = {}): AuthGateway {
     }),
     verifyIdentitySubjectLink: vi.fn().mockResolvedValue({ status: 'linked' }),
     startVivaOAuth: vi.fn().mockResolvedValue(undefined),
+    startYandexOAuth: vi.fn().mockResolvedValue(undefined),
     getVivaAccessToken: vi.fn().mockReturnValue(undefined),
     refreshVivaAccessToken: vi.fn().mockResolvedValue('viva-access-token'),
     getRoutingPlan: vi.fn().mockResolvedValue({
@@ -4325,9 +4326,10 @@ describe('PadlHub web authentication', () => {
     expect(gateway.requestCode).toHaveBeenCalledWith('+79990000001');
     expect(await screen.findByRole('textbox', { name: 'Код из СМС' })).toHaveFocus();
     expect(gateway.startVivaOAuth).not.toHaveBeenCalled();
+    expect(gateway.startYandexOAuth).not.toHaveBeenCalled();
   });
 
-  it('requires both legal acceptances before beginning Viva OAuth', async () => {
+  it('requires both legal acceptances before beginning direct Yandex OAuth', async () => {
     const gateway = createGateway();
     const user = userEvent.setup();
     render(<App gateway={gateway} tenantKey="padlhub" />);
@@ -4335,13 +4337,12 @@ describe('PadlHub web authentication', () => {
     const yandexButton = await screen.findByRole('button', { name: 'Yandex' });
     await user.click(yandexButton);
     expect(await screen.findByRole('alert')).toHaveTextContent('Подтвердите публичную оферту');
-    expect(gateway.startVivaOAuth).not.toHaveBeenCalled();
+    expect(gateway.startYandexOAuth).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
     await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
     await user.click(yandexButton);
-    expect(gateway.startVivaOAuth).toHaveBeenCalledWith({
-      provider: 'yandex',
+    expect(gateway.startYandexOAuth).toHaveBeenCalledWith({
       acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
     });
   });

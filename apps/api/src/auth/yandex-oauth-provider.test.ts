@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { YandexOAuthProvider, type YandexOAuthProviderOptions } from './yandex-oauth-provider.js';
+
+const options: YandexOAuthProviderOptions = {
+  clientId: 'padlhub-yandex-client',
+  clientSecret: 'synthetic-yandex-client-secret',
+  redirectUri: 'https://app.example.test/user/api/v1/local-padel/auth/yandex/callback',
+  scopes: '',
+  timeoutMs: 1_000,
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('YandexOAuthProvider', () => {
+  it('builds the direct Yandex authorization URL with PKCE and the approved redirect URI', () => {
+    const provider = new YandexOAuthProvider({
+      ...options,
+      scopes: 'login:info login:email',
+    });
+    const url = new URL(
+      provider.createAuthorizationUrl({
+        state: 'browser-bound-state-0123456789',
+        codeChallenge: 'pkce-challenge',
+      }),
+    );
+    expect(url.origin).toBe('https://oauth.yandex.ru');
+    expect(url.pathname).toBe('/authorize');
+    expect(url.searchParams.get('response_type')).toBe('code');
+    expect(url.searchParams.get('client_id')).toBe(options.clientId);
+    expect(url.searchParams.get('redirect_uri')).toBe(options.redirectUri);
+    expect(url.searchParams.get('state')).toBe('browser-bound-state-0123456789');
+    expect(url.searchParams.get('code_challenge')).toBe('pkce-challenge');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('scope')).toBe('login:info login:email');
+  });
+
+  it('exchanges the code with the client secret and maps the Yandex user to a stable subject', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 1000034426,
+          login: 'padel-user',
+          client_id: options.clientId,
+          first_name: 'Иван',
+          last_name: 'Петров',
+        }),
+      );
+    const provider = new YandexOAuthProvider({
+      ...options,
+      fetchImplementation,
+    });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-test-correlation',
+      }),
+    ).resolves.toEqual({
+      issuer: 'https://login.yandex.ru',
+      subject: '1000034426',
+      displayName: 'Иван Петров',
+    });
+
+    const [tokenUrl, tokenInit] = fetchImplementation.mock.calls[0] as [URL, RequestInit];
+    expect(tokenUrl.toString()).toBe('https://oauth.yandex.ru/token');
+    expect(tokenInit.method).toBe('POST');
+    if (typeof tokenInit.body !== 'string') throw new Error('expected form body');
+    const tokenBody = new URLSearchParams(tokenInit.body);
+    expect(tokenBody.get('grant_type')).toBe('authorization_code');
+    expect(tokenBody.get('client_id')).toBe(options.clientId);
+    expect(tokenBody.get('client_secret')).toBe(options.clientSecret);
+    expect(tokenBody.get('redirect_uri')).toBe(options.redirectUri);
+    expect(tokenBody.get('code_verifier')).toBe('pkce-verifier');
+
+    const [infoUrl, infoInit] = fetchImplementation.mock.calls[1] as [URL, RequestInit];
+    expect(infoUrl.toString()).toBe('https://login.yandex.ru/info?format=json');
+    expect(infoInit.headers).toMatchObject({ Authorization: 'OAuth yandex-access-token' });
+  });
+
+  it('maps an invalid authorization code to AUTH_CODE_INVALID without exposing provider details', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'invalid_grant' }, 400));
+    const provider = new YandexOAuthProvider({
+      ...options,
+      fetchImplementation,
+    });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'expired-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-invalid-grant',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+  });
+
+  it('fails closed when user information belongs to another Yandex client', async () => {
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ id: '1000034426', login: 'padel-user', client_id: 'another-client' }),
+      );
+    const provider = new YandexOAuthProvider({
+      ...options,
+      fetchImplementation,
+    });
+
+    await expect(
+      provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-client-mismatch',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_PROVIDER_UNAVAILABLE' });
+  });
+});

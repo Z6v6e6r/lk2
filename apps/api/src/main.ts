@@ -179,6 +179,7 @@ import { RedisSubjectLinkChallengeStore } from './auth/subject-link-challenge-st
 import { createCupPlayerLookup } from './auth/cup-player-lookup.js';
 import { PhoneSubjectLinkService } from './auth/phone-subject-link-service.js';
 import { RedisVivaOAuthStateStore } from './auth/oauth-state-store.js';
+import { YandexOAuthProvider } from './auth/yandex-oauth-provider.js';
 import { RedisAndroidOAuthStore } from './auth/android-oauth-store.js';
 import {
   createCommunityContentModerationRuntime,
@@ -270,6 +271,20 @@ const vivaIdentityProvider = new VivaIdentityProvider({
     : {}),
   onMetric: (metric) => logger.info({ metric }, 'identity provider operation'),
 });
+const yandexOAuthProvider =
+  config.YANDEX_OAUTH_ENABLED &&
+  config.YANDEX_OAUTH_CLIENT_ID &&
+  config.YANDEX_OAUTH_CLIENT_SECRET &&
+  config.YANDEX_OAUTH_REDIRECT_URI
+    ? new YandexOAuthProvider({
+        clientId: config.YANDEX_OAUTH_CLIENT_ID,
+        clientSecret: config.YANDEX_OAUTH_CLIENT_SECRET,
+        redirectUri: config.YANDEX_OAUTH_REDIRECT_URI,
+        scopes: config.YANDEX_OAUTH_SCOPES,
+        timeoutMs: config.YANDEX_OAUTH_TIMEOUT_MS,
+        onMetric: (metric) => logger.info({ metric }, 'direct Yandex OAuth operation'),
+      })
+    : undefined;
 const providers = new Map<IdentityProviderKey, IdentityProviderPort>([
   [vivaIdentityProvider.key, vivaIdentityProvider],
 ]);
@@ -409,6 +424,7 @@ const authService = new AuthService({
   challengeStore: new RedisAuthChallengeStore(redis),
   vivaOAuthProvider: vivaIdentityProvider,
   vivaOAuthStateStore: new RedisVivaOAuthStateStore(redis),
+  ...(yandexOAuthProvider ? { yandexOAuthProvider } : {}),
   androidOAuthStore: new RedisAndroidOAuthStore(redis),
   providers,
   onClientAccessConvergenceFailure: ({ tenantId, userId, correlationId }) =>

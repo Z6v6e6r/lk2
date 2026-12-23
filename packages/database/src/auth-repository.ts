@@ -15,6 +15,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { queryOne, withTenantTransaction } from './connection.js';
 
 export type TenantAuthProvider = 'VIVA' | 'LOCAL';
+export type ExternalIdentityProvider = TenantAuthProvider | 'YANDEX';
 
 export interface TenantAuthContext {
   readonly tenantId: string;
@@ -45,7 +46,7 @@ export interface RefreshSessionWithUser {
 
 export interface UpsertExternalUserInput {
   readonly tenantId: string;
-  readonly provider: TenantAuthProvider;
+  readonly provider: ExternalIdentityProvider;
   readonly issuer: string;
   readonly subject: string;
   readonly providerUserId?: string;
@@ -58,7 +59,7 @@ export interface UpsertExternalUserInput {
 
 export interface ResolveExistingExternalUserInput {
   readonly tenantId: string;
-  readonly provider: TenantAuthProvider;
+  readonly provider: ExternalIdentityProvider;
   readonly issuer: string;
   readonly subject: string;
   readonly correlationId: string;

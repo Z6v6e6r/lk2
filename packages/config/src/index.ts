@@ -886,6 +886,13 @@ const environmentSchema = z.object({
   VIVA_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SUCCESS_REDIRECT_URL: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SCOPES: z.string().min(1).default('openid'),
+  YANDEX_OAUTH_ENABLED: booleanFromEnvironment,
+  YANDEX_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  YANDEX_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  YANDEX_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
+  YANDEX_OAUTH_SCOPES: z.string().default(''),
+  YANDEX_OAUTH_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
+  YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: booleanFromEnvironment,
   VIVA_DELEGATION_ENCRYPTION_KEY: z.string().optional(),
   VIVA_DELEGATION_KEY_VERSION: z.string().min(1).default('v1'),
   /** Exact Viva subscription product the operator created for client residency. */
@@ -1732,6 +1739,21 @@ export function loadConfig(
     if (!/^[A-Za-z0-9_-]{43}$/.test(parsed.data.VIVA_DELEGATION_ENCRYPTION_KEY)) {
       throw new Error('Viva delegation encryption key must be 32-byte base64url');
     }
+  }
+  if (parsed.data.YANDEX_OAUTH_ENABLED) {
+    if (
+      !parsed.data.YANDEX_OAUTH_CLIENT_ID ||
+      !parsed.data.YANDEX_OAUTH_CLIENT_SECRET ||
+      !parsed.data.YANDEX_OAUTH_REDIRECT_URI ||
+      !parsed.data.VIVA_OAUTH_SUCCESS_REDIRECT_URL
+    ) {
+      throw new Error(
+        'Yandex OAuth client, redirect URI and success redirect URL are required when YANDEX_OAUTH_ENABLED=true',
+      );
+    }
+  }
+  if (parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED && !parsed.data.YANDEX_OAUTH_ENABLED) {
+    throw new Error('YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED requires YANDEX_OAUTH_ENABLED=true');
   }
   if (parsed.data.HOME_VIVA_SYNC_ENABLED) {
     throw new Error(

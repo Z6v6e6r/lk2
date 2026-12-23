@@ -1,0 +1,51 @@
+# Direct Yandex ID login (LK2)
+
+This flow is PadlHub's own Yandex ID OAuth application. It is separate from the Viva
+Keycloak broker flow and does not obtain or store a Viva delegation.
+
+## OAuth application
+
+In the Yandex OAuth application choose **Web services** and register the exact callback:
+
+```
+https://lk2.padlhub.su/user/api/v1/local-padel/auth/yandex/callback
+```
+
+Do not register the old `/auth/viva/callback` URI for this application. The browser starts
+`POST /user/api/v1/local-padel/auth/yandex/authorize` and the callback must arrive on the exact
+URI above.
+
+## API configuration
+
+- `YANDEX_OAUTH_ENABLED=true`
+- `YANDEX_OAUTH_CLIENT_ID` — the Yandex OAuth application client id
+- `YANDEX_OAUTH_CLIENT_SECRET` — secret, only from the runtime secret store
+- `YANDEX_OAUTH_REDIRECT_URI` — the exact callback above
+- `YANDEX_OAUTH_SCOPES` — optional, space-separated. Empty requests only the basic Yandex ID
+  response (`id` and `login`).
+- `YANDEX_OAUTH_TIMEOUT_MS` — provider timeout, default 3000
+- `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED` — enable only when creating a new PadlHub account for
+  an unknown Yandex subject is intended
+- `VIVA_OAUTH_SUCCESS_REDIRECT_URL` — the cabinet URL returned to after login
+
+The API uses `https://oauth.yandex.ru/authorize`, `https://oauth.yandex.ru/token`,
+`https://login.yandex.ru/info`, PKCE S256, a one-time Redis state and an HttpOnly browser-binding
+cookie scoped to the direct callback path.
+
+## Identity and scope boundaries
+
+A direct Yandex `id` is not the Viva subject (issuer `https://login.yandex.ru`). It is stored in
+`integration.external_identity_map` with provider `YANDEX`. It is never linked to an existing
+account by phone or email. Unknown subjects are either rejected
+(`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
+`YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true`.
+
+This login does not create a Viva delegation. Features that require a live Viva delegation keep
+their existing `VIVA_REAUTH_REQUIRED` behaviour and need a separate decision.
+
+## Rollback
+
+Set `YANDEX_OAUTH_ENABLED=false` and use the normal reverse proxy/ingress rollback for the
+callback. The database migration is expand-only: the extra provider/source values do not change
+existing VIVA or PHONE_OTP rows. Do not contract the database checks until no direct-Yandex rows
+remain.

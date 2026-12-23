@@ -40,6 +40,12 @@ const vivaOAuthStartBodySchema = z.object({
     personalDataPolicyAccepted: z.literal(true),
   }),
 });
+const yandexOAuthStartBodySchema = z.object({
+  acceptance: z.object({
+    publicOfferAccepted: z.literal(true),
+    personalDataPolicyAccepted: z.literal(true),
+  }),
+});
 const vivaOAuthRecoveryBodySchema = z.object({ provider: z.literal('yandex') });
 const androidOpaqueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const androidOAuthStartBodySchema = z
@@ -84,7 +90,7 @@ const subjectLinkVerifyBodySchema = z.union([
 function protectedRateKey(
   request: FastifyRequest,
   config: AppConfig,
-  operation: 'challenge' | 'verify' | 'viva-authorize' | 'password',
+  operation: 'challenge' | 'verify' | 'viva-authorize' | 'yandex-authorize' | 'password',
 ): string {
   const params = request.params as { tenantKey?: string; challengeId?: string };
   const body = request.body as { phone?: unknown; email?: unknown } | undefined;
@@ -263,8 +269,10 @@ function clearRefreshCookie(reply: FastifyReply, config: AppConfig, tenantKey: s
   });
 }
 
-function oauthCallbackPath(tenantKey: string): string {
-  return `/user/api/v1/${tenantKey}/auth/viva/callback`;
+type OAuthCallbackKind = 'viva' | 'yandex';
+
+function oauthCallbackPath(tenantKey: string, kind: OAuthCallbackKind = 'viva'): string {
+  return `/user/api/v1/${tenantKey}/auth/${kind}/callback`;
 }
 
 function oauthBrowserCookieName(config: AppConfig, state: string): string {
@@ -281,12 +289,13 @@ function setOAuthBrowserCookie(
   tenantKey: string,
   state: string,
   nonce: string,
+  kind: OAuthCallbackKind = 'viva',
 ): void {
   reply.setCookie(oauthBrowserCookieName(config, state), nonce, {
     httpOnly: true,
     secure: config.AUTH_COOKIE_SECURE,
     sameSite: 'lax',
-    path: oauthCallbackPath(tenantKey),
+    path: oauthCallbackPath(tenantKey, kind),
     maxAge: config.AUTH_CHALLENGE_TTL_SECONDS,
   });
 }
@@ -296,12 +305,13 @@ function clearOAuthBrowserCookie(
   config: AppConfig,
   tenantKey: string,
   state: string,
+  kind: OAuthCallbackKind = 'viva',
 ): void {
   reply.clearCookie(oauthBrowserCookieName(config, state), {
     httpOnly: true,
     secure: config.AUTH_COOKIE_SECURE,
     sameSite: 'lax',
-    path: oauthCallbackPath(tenantKey),
+    path: oauthCallbackPath(tenantKey, kind),
   });
 }
 
@@ -477,6 +487,45 @@ export function registerAuthRoutes(
   );
 
   app.post(
+    '/user/api/v1/:tenantKey/auth/yandex/authorize',
+    {
+      config: {
+        rateLimit: {
+          max: 5,
+          timeWindow: '1 minute',
+          groupId: 'auth-yandex-direct-authorize',
+          keyGenerator: (request) => protectedRateKey(request, config, 'yandex-authorize'),
+        },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        const { tenantKey } = paramsSchema.parse(request.params);
+        const body = yandexOAuthStartBodySchema.parse(request.body);
+        const result = await authService.startYandexOAuth({
+          tenantKey,
+          publicOfferAccepted: body.acceptance.publicOfferAccepted,
+          personalDataPolicyAccepted: body.acceptance.personalDataPolicyAccepted,
+          correlationId: request.id,
+        });
+        setOAuthBrowserCookie(
+          reply,
+          config,
+          tenantKey,
+          result.state,
+          result.browserNonce,
+          'yandex',
+        );
+        preventCredentialCaching(reply);
+        return reply.status(200).send({ redirectUrl: result.redirectUrl });
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
     '/user/api/v1/:tenantKey/auth/viva/reauthorize',
     { preHandler: [...authenticatedPreHandlers, requireAuthIdempotency] },
     async (request, reply) => {
@@ -560,6 +609,43 @@ export function registerAuthRoutes(
     } catch (error) {
       if (callbackTenantKey && callbackState && shouldClearOAuthBrowserCookie) {
         clearOAuthBrowserCookie(reply, config, callbackTenantKey, callbackState);
+      }
+      return handleAuthError(error, request, reply);
+    }
+  });
+
+  app.get('/user/api/v1/:tenantKey/auth/yandex/callback', async (request, reply) => {
+    let callbackTenantKey: string | undefined;
+    let callbackState: string | undefined;
+    let shouldClearOAuthBrowserCookie = false;
+    try {
+      const { tenantKey } = paramsSchema.parse(request.params);
+      callbackTenantKey = tenantKey;
+      const query = vivaOAuthCallbackQuerySchema.parse(request.query);
+      callbackState = query.state;
+      const browserBinding = oauthBrowserBinding(request, config, query.state);
+      shouldClearOAuthBrowserCookie = browserBinding.matchesState;
+      const completion = await authService.completeYandexOAuth({
+        tenantKey,
+        state: query.state,
+        code: query.code,
+        correlationId: request.id,
+        idempotencyKey: query.state,
+        ...(browserBinding.nonce ? { oauthBrowserNonce: browserBinding.nonce } : {}),
+      });
+      if (shouldClearOAuthBrowserCookie) {
+        clearOAuthBrowserCookie(reply, config, tenantKey, query.state, 'yandex');
+        shouldClearOAuthBrowserCookie = false;
+      }
+      setRefreshCookie(reply, config, tenantKey, completion);
+      preventCredentialCaching(reply);
+      reply.header('Referrer-Policy', 'no-referrer');
+      const redirectUrl = config.VIVA_OAUTH_SUCCESS_REDIRECT_URL;
+      if (!redirectUrl) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+      return reply.redirect(new URL(redirectUrl).toString());
+    } catch (error) {
+      if (callbackTenantKey && callbackState && shouldClearOAuthBrowserCookie) {
+        clearOAuthBrowserCookie(reply, config, callbackTenantKey, callbackState, 'yandex');
       }
       return handleAuthError(error, request, reply);
     }

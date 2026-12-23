@@ -902,6 +902,22 @@ export class PadlHubApiClient {
     );
   }
 
+  public createYandexOAuthAuthorization(input: {
+    readonly acceptance: {
+      readonly publicOfferAccepted: true;
+      readonly personalDataPolicyAccepted: true;
+    };
+  }): Promise<{ readonly redirectUrl: string }> {
+    const idempotencyKey = createCorrelationId();
+    return this.request<{ readonly redirectUrl: string }>('/auth/yandex/authorize', {
+      method: 'POST',
+      auth: 'none',
+      credentials: 'include',
+      idempotencyKey,
+      body: jsonRequestBody(input),
+    });
+  }
+
   public createVivaOAuthAuthorization(input: {
     readonly provider: VivaOAuthProvider;
     readonly acceptance: {
