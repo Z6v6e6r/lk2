@@ -2967,23 +2967,40 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listEventCatalog(query, signal) {
-      if (
-        nativeClient ||
-        (query.surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-      )
-        return query.surface === 'TRAININGS'
-          ? client.listTrainingCatalogue(query)
-          : nativeUnavailable();
+      if (query.surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.listTrainingCatalogue(query);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? loadClientAssistedEventCatalog(query, signal)
+            : client.listTrainingCatalogue(query),
+        );
+      }
+      if (nativeClient) return nativeUnavailable();
       return loadClientAssistedEventCatalog(query, signal);
     },
 
     continueEventCatalog(cursor, limit, surface) {
-      return nativeClient ||
-        (surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-        ? client.continueTrainingCatalogue(cursor, limit)
-        : client.continueEventCatalog(cursor, limit);
+      if (surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.continueTrainingCatalogue(cursor, limit);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? client.continueEventCatalog(cursor, limit)
+            : client.continueTrainingCatalogue(cursor, limit),
+        );
+      }
+      return client.continueEventCatalog(cursor, limit);
     },
 
     getHomeBase() {

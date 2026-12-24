@@ -476,12 +476,45 @@ const authService = new AuthService({
   ...(vivaSubscriptionMappingSync ? { vivaSubscriptionMappingSync } : {}),
 });
 // Trusted tenant bindings only; keep circuit state across requests and bound cache cardinality.
+// When direct Viva reads are disabled, the recommendation and training routes still
+// need a schedule. The same server-side Viva service token reads /api/v1/exercises;
+// local-padel is the only tenant explicitly allowed to use this shared account
+// schedule (enforced in readActivities and the training catalogue access gate).
+const vivaAdminExerciseScheduleSource =
+  !config.VIVA_DIRECT_READ_ENABLED &&
+  (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
+  Boolean(config.VIVA_API_URL) &&
+  vivaServiceToken
+    ? new VivaExerciseRecommendationSourceAdapter({
+        mode: config.VIVA_MODE,
+        apiBaseUrl: config.VIVA_API_URL as string,
+        providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_500),
+        maxAttempts: 1,
+        adminAccessTokenProvider: () => vivaServiceToken.getAccessToken(),
+        onMetric: (metric) => logger.info({ metric }, 'Viva admin exercise schedule'),
+      })
+    : undefined;
 const trainingCatalogueAdapters = new Map<string, VivaExerciseRecommendationSourceAdapter>();
 const trainingCatalogueSource =
   config.GAMES_READ_ENABLED && ['sandbox', 'production'].includes(config.VIVA_MODE)
     ? createTrainingCatalogueSource({
-        access: (actor) => authService.issueTrainingCatalogueAccess(actor),
+        access: async (actor) => {
+          if (!vivaAdminExerciseScheduleSource) {
+            return authService.issueTrainingCatalogueAccess(actor);
+          }
+          if (actor.tenantKey !== 'local-padel') throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+          return {
+            accessToken: 'server-admin-schedule',
+            providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
+          };
+        },
         adapter: (providerTenantKey) => {
+          if (vivaAdminExerciseScheduleSource) {
+            if (providerTenantKey !== config.VIVA_AUTH_TENANT_KEY)
+              throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+            return vivaAdminExerciseScheduleSource;
+          }
           const existing = trainingCatalogueAdapters.get(providerTenantKey);
           if (existing) return existing;
           if (trainingCatalogueAdapters.size >= 64)
@@ -562,25 +595,6 @@ const userVivaAdminSource =
         circuitFailureThreshold: 5,
         circuitResetMs: 30_000,
         onMetric: (metric) => logger.info({ metric }, 'Viva client admin read'),
-      })
-    : undefined;
-// When direct Viva reads are disabled, the recommendation route still needs
-// a schedule. The same server-side Viva service token reads /api/v1/exercises;
-// local-padel is the only tenant explicitly allowed to use this shared account
-// schedule (enforced in readActivities).
-const vivaAdminExerciseScheduleSource =
-  !config.VIVA_DIRECT_READ_ENABLED &&
-  (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
-  Boolean(config.VIVA_API_URL) &&
-  vivaServiceToken
-    ? new VivaExerciseRecommendationSourceAdapter({
-        mode: config.VIVA_MODE,
-        apiBaseUrl: config.VIVA_API_URL as string,
-        providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
-        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_500),
-        maxAttempts: 1,
-        adminAccessTokenProvider: () => vivaServiceToken.getAccessToken(),
-        onMetric: (metric) => logger.info({ metric }, 'Viva admin exercise schedule'),
       })
     : undefined;
 const clientResidencyService = new ClientResidencyService({
