@@ -482,3 +482,42 @@ describe('server-managed recommendation reads', () => {
     expect(response.json()).toMatchObject({ code: 'BOOKING_RECOMMENDATIONS_QUERY_INVALID' });
   });
 });
+
+describe('server-managed GAMES event catalog', () => {
+  it('fills missing schedule results from the server-managed admin source on completion', async () => {
+    const readDate = vi.fn().mockResolvedValue([]);
+    const { app } = setup(false, {
+      exerciseSource: { readDate, serverManaged: true },
+    });
+    const started = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/booking-screen-read-jobs',
+      payload: {
+        screen: 'EVENT_CATALOG',
+        query: {
+          surface: 'GAMES',
+          localDates: ['2026-07-19'],
+          kinds: ['GAME', 'COACH_GAME', 'TOURNAMENT'],
+          availability: 'INCLUDE_FULL',
+          limit: 20,
+        },
+      },
+    });
+    expect(started.statusCode).toBe(200);
+    const job = started.json<{ readonly jobId: string; readonly commands: unknown[] }>();
+    expect(job.commands.length).toBeGreaterThan(0);
+
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/user/api/v1/local-padel/booking-screen-read-jobs/${job.jobId}/complete`,
+      payload: { limit: 20 },
+    });
+
+    expect(completed.statusCode).toBe(200);
+    expect(readDate).toHaveBeenCalledTimes(job.commands.length);
+    expect(completed.json()).toMatchObject({
+      completedCommands: job.commands.length,
+      totalCommands: job.commands.length,
+    });
+  });
+});

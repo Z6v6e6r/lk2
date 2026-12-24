@@ -994,7 +994,7 @@ export function registerBookingRecommendationRoutes(
           'Некорректное завершение чтения.',
         );
       }
-      const results = await options.clientAssistedJobStore.getResults(
+      let results = await options.clientAssistedJobStore.getResults(
         job.jobId,
         job.commands.map((command) => command.commandId),
       );
@@ -1004,6 +1004,48 @@ export function registerBookingRecommendationRoutes(
         }
         const generatedAt = new Date();
         const tenantKey = (request.params as { tenantKey: string }).tenantKey;
+        const serverScheduleSource = options.exerciseSource;
+        if (
+          job.catalogQuery.surface === 'GAMES' &&
+          results.length === 0 &&
+          serverScheduleSource?.serverManaged === true &&
+          tenantKey === 'local-padel'
+        ) {
+          const serverScheduleResults = await Promise.all(
+            job.commands.flatMap((command) => {
+              if (command.operation !== 'schedule.read') return [];
+              return [
+                (async () => {
+                  try {
+                    const activities = await serverScheduleSource.readDate({
+                      date: command.date,
+                      accessToken: 'server-admin-schedule',
+                      correlationId: request.id,
+                    });
+                    return {
+                      commandId: command.commandId,
+                      kind: 'schedule' as const,
+                      activities: activities.filter(
+                        (activity) =>
+                          activity.kind === 'TRAINING' &&
+                          moscowDate(new Date(activity.startsAt)) === command.date,
+                      ),
+                      acceptedAt: new Date().toISOString(),
+                    };
+                  } catch {
+                    return undefined;
+                  }
+                })(),
+              ];
+            }),
+          );
+          results = [
+            ...results,
+            ...serverScheduleResults.filter(
+              (result): result is NonNullable<typeof result> => result !== undefined,
+            ),
+          ];
+        }
         let catalog: {
           readonly state: 'READY' | 'PARTIAL';
           readonly items: readonly EventCatalogItem[];
