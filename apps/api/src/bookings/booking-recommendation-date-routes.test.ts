@@ -471,7 +471,7 @@ describe('server-managed recommendation reads', () => {
   });
 
   it('rejects a localDate outside the seven-day recommendation window', async () => {
-    const { app, readDate } = setup(false, {
+    const { app } = setup(false, {
       exerciseSource: { readDate: vi.fn(), serverManaged: true },
     });
     const response = await app.inject({

@@ -89,11 +89,13 @@ describe('upcoming admin booking fallback', () => {
       updatedAt: '2026-12-21T15:09:59.165Z',
       items: [],
     };
-    const replace = vi.fn(async (input: ReplaceInput): Promise<UpcomingBookingsProjection> => ({
-      ...stored,
-      ...input,
-      updatedAt: input.generatedAt,
-    }));
+    const replace = vi.fn<(input: ReplaceInput) => Promise<UpcomingBookingsProjection>>((input) =>
+      Promise.resolve({
+        ...stored,
+        ...input,
+        updatedAt: input.generatedAt,
+      }),
+    );
     const source = { listBookings: vi.fn().mockResolvedValue({ items: [booking()] }) };
     const resolveVivaClientId = vi.fn().mockResolvedValue('viva-client-1');
 
@@ -116,15 +118,15 @@ describe('upcoming admin booking fallback', () => {
       period: 'FUTURE',
       includeCancelled: false,
     });
-    expect(replace).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tenantId: 'tenant-1',
-        userId: 'user-1',
-        generatedAt: now.toISOString(),
-        staleAt: new Date(now.getTime() + ADMIN_UPCOMING_BOOKINGS_TTL_MS).toISOString(),
-        items: expect.arrayContaining([expect.objectContaining({ kind: 'game' })]),
-      }),
-    );
+    expect(replace).toHaveBeenCalledTimes(1);
+    const replaceArg = replace.mock.calls[0]?.[0];
+    expect(replaceArg).toMatchObject({
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      generatedAt: now.toISOString(),
+      staleAt: new Date(now.getTime() + ADMIN_UPCOMING_BOOKINGS_TTL_MS).toISOString(),
+    });
+    expect(replaceArg?.items).toHaveLength(1);
     expect(result?.items).toHaveLength(1);
   });
 

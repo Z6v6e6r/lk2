@@ -2206,7 +2206,9 @@ describe('health endpoints', () => {
       updatedAt: '2026-12-21T15:09:59.165Z',
       items: [],
     };
-    const replace = vi.fn(async (input: typeof stored) => ({ ...stored, ...input }));
+    const replace = vi.fn<(input: typeof stored) => Promise<typeof stored>>((input) =>
+      Promise.resolve({ ...stored, ...input }),
+    );
     const listBookings = vi.fn().mockResolvedValue({
       items: [
         {
@@ -2262,17 +2264,28 @@ describe('health endpoints', () => {
         },
       ],
     });
-    expect(listBookings).toHaveBeenCalledWith({
+    const listBookingsArg = listBookings.mock.calls[0]?.[0] as
+      | {
+          providerClientId: string;
+          correlationId?: unknown;
+          page: number;
+          size: number;
+          period: string;
+          includeCancelled: boolean;
+        }
+      | undefined;
+    expect(listBookingsArg).toMatchObject({
       providerClientId: 'viva-client-1',
-      correlationId: expect.any(String),
       page: 0,
       size: 50,
       period: 'FUTURE',
       includeCancelled: false,
     });
-    expect(replace).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId, userId, items: expect.any(Array) }),
-    );
+    expect(typeof listBookingsArg?.correlationId).toBe('string');
+    expect(replace).toHaveBeenCalledTimes(1);
+    const replaceArg = replace.mock.calls[0]?.[0];
+    expect(replaceArg).toMatchObject({ tenantId, userId });
+    expect(replaceArg?.items).toHaveLength(1);
   });
 
   it('rejects a token that does not contain the resolved tenant', async () => {

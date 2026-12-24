@@ -694,7 +694,8 @@ export class VivaExerciseRecommendationSourceAdapter {
       throw new Error('VIVA_EXERCISE_RECOMMENDATION_CIRCUIT_OPEN');
     }
     const baseUrl = new URL(this.options.apiBaseUrl);
-    const serverManaged = this.options.adminAccessTokenProvider !== undefined;
+    const adminAccessTokenProvider = this.options.adminAccessTokenProvider;
+    const serverManaged = adminAccessTokenProvider !== undefined;
     const url = serverManaged
       ? new URL('/api/v1/exercises', baseUrl)
       : new URL(
@@ -708,8 +709,8 @@ export class VivaExerciseRecommendationSourceAdapter {
     const startedAt = this.now();
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
-        const accessToken = serverManaged
-          ? await this.options.adminAccessTokenProvider!()
+        const accessToken = adminAccessTokenProvider
+          ? await adminAccessTokenProvider()
           : input.accessToken;
         const response = await this.fetchImplementation(url, {
           method: 'GET',
