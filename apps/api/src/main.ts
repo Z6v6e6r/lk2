@@ -564,6 +564,25 @@ const userVivaAdminSource =
         onMetric: (metric) => logger.info({ metric }, 'Viva client admin read'),
       })
     : undefined;
+// When direct Viva reads are disabled, the recommendation route still needs
+// a schedule. The same server-side Viva service token reads /api/v1/exercises;
+// local-padel is the only tenant explicitly allowed to use this shared account
+// schedule (enforced in readActivities).
+const vivaAdminExerciseScheduleSource =
+  !config.VIVA_DIRECT_READ_ENABLED &&
+  (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
+  Boolean(config.VIVA_API_URL) &&
+  vivaServiceToken
+    ? new VivaExerciseRecommendationSourceAdapter({
+        mode: config.VIVA_MODE,
+        apiBaseUrl: config.VIVA_API_URL as string,
+        providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_500),
+        maxAttempts: 1,
+        adminAccessTokenProvider: () => vivaServiceToken.getAccessToken(),
+        onMetric: (metric) => logger.info({ metric }, 'Viva admin exercise schedule'),
+      })
+    : undefined;
 const clientResidencyService = new ClientResidencyService({
   productConfigured: Boolean(config.VIVA_RESIDENCY_PRODUCT_ID),
   ...(residencySource
@@ -1615,6 +1634,9 @@ const app = await buildApp({
       }
     : {}),
   ...(trainingCatalogueSource ? { trainingCatalogueSource } : {}),
+  ...(vivaAdminExerciseScheduleSource
+    ? { exerciseRecommendationSource: vivaAdminExerciseScheduleSource }
+    : {}),
   bookingPreferencesRepository: createBookingPreferencesRepository(pool),
   upcomingBookingsRepository: createUpcomingBookingsRepository(pool),
   // Always mounted: the observation read path is independent of the rollout flag, and the flag

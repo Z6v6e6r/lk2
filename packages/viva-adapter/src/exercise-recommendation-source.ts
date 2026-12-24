@@ -81,6 +81,11 @@ export interface VivaExerciseRecommendationSourceOptions {
   readonly providerTenantKey: string;
   readonly timeoutMs: number;
   readonly maxAttempts?: number;
+  /**
+   * Server-side Viva Admin schedule transport. When present, readDate uses
+   * /api/v1/exercises with this token provider and ignores the user token.
+   */
+  readonly adminAccessTokenProvider?: () => Promise<string>;
   readonly retryBaseDelayMs?: number;
   readonly circuitFailureThreshold?: number;
   readonly circuitResetMs?: number;
@@ -644,6 +649,11 @@ export class VivaExerciseRecommendationSourceAdapter {
     return this.readDateInternal(input, false);
   }
 
+  /** True when no per-user Viva delegation is needed for this schedule source. */
+  public get serverManaged(): boolean {
+    return this.options.adminAccessTokenProvider !== undefined;
+  }
+
   /** Server-only complete TRAININGS read; legacy recommendation normalization stays unchanged. */
   public readCompleteTrainingDate(input: {
     readonly date: string;
@@ -669,7 +679,7 @@ export class VivaExerciseRecommendationSourceAdapter {
       this.options.mode === 'disabled' ||
       this.options.mode === 'mock' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(input.date) ||
-      !input.accessToken
+      (!this.options.adminAccessTokenProvider && !input.accessToken)
     ) {
       if (complete) throw new VivaExerciseSourceError(false);
       return [];
@@ -684,23 +694,29 @@ export class VivaExerciseRecommendationSourceAdapter {
       throw new Error('VIVA_EXERCISE_RECOMMENDATION_CIRCUIT_OPEN');
     }
     const baseUrl = new URL(this.options.apiBaseUrl);
-    const url = new URL(
-      `v1/${encodeURIComponent(this.options.providerTenantKey)}/exercises`,
-      baseUrl.toString().endsWith('/') ? baseUrl : new URL(`${baseUrl.toString()}/`),
-    );
+    const serverManaged = this.options.adminAccessTokenProvider !== undefined;
+    const url = serverManaged
+      ? new URL('/api/v1/exercises', baseUrl)
+      : new URL(
+          `v1/${encodeURIComponent(this.options.providerTenantKey)}/exercises`,
+          baseUrl.toString().endsWith('/') ? baseUrl : new URL(`${baseUrl.toString()}/`),
+        );
     url.searchParams.set('date', input.date);
-    if (complete && input.directoryRegion === 'spb')
+    if (!serverManaged && complete && input.directoryRegion === 'spb')
       url.searchParams.set('city', 'Санкт-Петербург');
     const attempts = Math.max(1, Math.min(3, this.options.maxAttempts ?? 2));
     const startedAt = this.now();
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
+        const accessToken = serverManaged
+          ? await this.options.adminAccessTokenProvider!()
+          : input.accessToken;
         const response = await this.fetchImplementation(url, {
           method: 'GET',
           credentials: 'omit',
           headers: {
             Accept: 'application/json',
-            Authorization: `Bearer ${input.accessToken}`,
+            Authorization: `Bearer ${accessToken}`,
             'X-Correlation-ID': input.correlationId,
           },
           ...(complete ? { redirect: 'error' as const } : {}),

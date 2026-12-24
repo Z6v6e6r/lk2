@@ -449,3 +449,36 @@ it.each([
     });
   },
 );
+
+describe('server-managed recommendation reads', () => {
+  it('reads exactly localDate from the server-managed source without requesting a user Viva token', async () => {
+    const readDate = vi.fn().mockResolvedValue([]);
+    const getExerciseAccessToken = vi.fn();
+    const { app } = setup(false, {
+      exerciseSource: { readDate, serverManaged: true },
+      getExerciseAccessToken,
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-07-18',
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(readDate).toHaveBeenCalledTimes(1);
+    expect(readDate.mock.calls[0]?.[0]).toMatchObject({ date: '2026-07-18' });
+    expect(getExerciseAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects a localDate outside the seven-day recommendation window', async () => {
+    const { app, readDate } = setup(false, {
+      exerciseSource: { readDate: vi.fn(), serverManaged: true },
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-07-31',
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'BOOKING_RECOMMENDATIONS_QUERY_INVALID' });
+  });
+});

@@ -1709,6 +1709,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return request;
   }
 
+  async function clientAssistedVivaReadsAvailable(): Promise<boolean> {
+    const plan = await loadRoutingPlan().catch(() => undefined);
+    return plan?.mode === 'MIXED_END_USER_READS' && Boolean(plan.directViva);
+  }
+
   function handleDirectVivaError(error: unknown, generation: number, userId: string): void {
     if (generation !== principalGeneration || currentUserId !== userId) return;
     if (error instanceof ClientTransportError && error.code === 'DIRECT_VIVA_REAUTH_REQUIRED') {
@@ -2227,6 +2232,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   ): Promise<HomeBookingRecommendationPage> {
     const limit = input.limit ?? 6;
     if (input.cursor) return client.listBookingRecommendations(input);
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({
+        limit,
+        ...(input.localDate ? { localDate: input.localDate } : {}),
+      });
+    }
 
     const job = input.localDate
       ? await client.startBookingScreenReadJob('FOR_ME', input.localDate)
@@ -2245,6 +2256,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   }
 
   async function loadInitialHomeRecommendations(limit: number): Promise<BookingRecommendationPage> {
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({ limit });
+    }
     const job = await client.startBookingScreenReadJob('FOR_ME');
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>

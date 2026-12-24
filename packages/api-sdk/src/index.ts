@@ -408,6 +408,8 @@ export interface ActivityHistoryFilters {
 export interface BookingRecommendationFilters {
   readonly limit?: number;
   readonly cursor?: string;
+  /** Optional Moscow date for the server-managed recommendation view. */
+  readonly localDate?: string;
 }
 
 export interface ProfilePhotoSyncResult {
@@ -1458,6 +1460,7 @@ export class PadlHubApiClient {
   ): Promise<BookingRecommendationPage> {
     const query = new URLSearchParams({ limit: String(input.limit ?? 6) });
     if (input.cursor) query.set('cursor', input.cursor);
+    if (input.localDate) query.set('localDate', input.localDate);
     return this.request<BookingRecommendationPage>(
       `/recommendations/bookings?${query.toString()}`,
     ).then((page) => this.resolveRecommendationPhotos(page));
