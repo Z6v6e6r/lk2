@@ -197,6 +197,7 @@ import type { GiftCertificateMediaStore } from './gift-certificates/gift-certifi
 import { giftCertificateBankTests } from './gift-certificates/gift-certificate-bank-test.js';
 import { registerGiftCertificateSaleRoutes } from './gift-certificates/gift-certificate-sale-routes.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
+import { buildAdminSubscriptionsHomeFallback } from './home/home-subscriptions-admin-fallback.js';
 import {
   homeDashboardSchema,
   normalizeHomeDashboardPayload,
@@ -2899,8 +2900,39 @@ export async function buildApp(options: BuildAppOptions) {
         });
       }
 
+      const adminSubscriptionsFallback = async () => {
+        if (
+          options.config.VIVA_DIRECT_READ_ENABLED ||
+          !options.userVivaAdminSource ||
+          !options.resolveUserVivaClientId
+        ) {
+          return undefined;
+        }
+        try {
+          const fallback = await buildAdminSubscriptionsHomeFallback({
+            tenantId,
+            userId,
+            displayName: user?.displayName ?? 'Игрок ПадлхАБ',
+            ...(user?.phoneLast4 ? { phoneLast4: user.phoneLast4 } : {}),
+            resolveVivaClientId: options.resolveUserVivaClientId,
+            source: options.userVivaAdminSource,
+            correlationId: correlationIdFromHeader(request),
+          });
+          if (fallback) reply.header('Cache-Control', 'private, no-store');
+          return fallback;
+        } catch {
+          request.log.warn(
+            { event: 'home_admin_subscriptions_fallback_failed' },
+            'Home subscriptions admin fallback unavailable',
+          );
+          return undefined;
+        }
+      };
+
       const projection = await options.homeDashboardRepository?.get(tenantId, userId);
       if (!projection) {
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
@@ -2945,6 +2977,8 @@ export async function buildApp(options: BuildAppOptions) {
           },
           'invalid Home projection rejected',
         );
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
@@ -2957,6 +2991,8 @@ export async function buildApp(options: BuildAppOptions) {
       const staleAt = Date.parse(parsedDashboard.data.snapshot.staleAt);
       const staleGraceMs = options.config.HOME_PROJECTION_MAX_STALE_SECONDS * 1_000;
       if (Date.now() > staleAt + staleGraceMs) {
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
