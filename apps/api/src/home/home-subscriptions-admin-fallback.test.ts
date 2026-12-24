@@ -100,4 +100,14 @@ describe('admin subscriptions Home fallback', () => {
     ).resolves.toBeUndefined();
     expect(listSubscriptions).not.toHaveBeenCalled();
   });
+
+  it('uses variant-specific balances and omits BY_DURATION when no truthful integer is available', () => {
+    const items = mapAdminSubscriptionsToHomeSubscriptions([
+      subscription({ variant: 'BY_TIME', visitsLeft: null, availableMinutes: 45 }),
+      subscription({ variant: 'BY_DURATION', visitsLeft: null }),
+      subscription({ variant: null, visitsLeft: null, unitsLeft: 7 }),
+    ]);
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => item.remainingUnits)).toEqual([45, 7]);
+  });
 });

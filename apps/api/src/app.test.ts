@@ -2367,6 +2367,82 @@ describe('health endpoints', () => {
     expect(typeof listSubscriptionsArg?.correlationId).toBe('string');
   });
 
+  it('serves the admin subscriptions fallback when the existing Home snapshot is stale', async () => {
+    const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const staleNow = new Date('2020-01-01T00:00:00.000Z');
+    const mock = buildMockHomeDashboard({
+      tenantId,
+      userId,
+      displayName: 'Анна',
+      phoneLast4: '0001',
+      roles: ['client'],
+      permissions: ['profile.read'],
+      now: staleNow,
+    });
+    const payload = {
+      ...mock,
+      snapshot: { ...mock.snapshot, source: 'LOCAL_PROJECTION' as const },
+    };
+    const listSubscriptions = vi.fn().mockResolvedValue({
+      items: [
+        {
+          productName: 'Падел.Дружба 2.0',
+          status: 'ACTIVE',
+          variant: 'BY_VISITS',
+          visitsLeft: 12,
+          activatedAt: '2026-10-16T09:40:34.478895',
+          expiresOn: '2026-12-31',
+          costKopecks: 0,
+          purchasedAt: '2026-10-16T08:37:07.384369',
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      homeDashboardRepository: {
+        get: vi.fn().mockResolvedValue({
+          tenantId,
+          userId,
+          sourceRevision: '1',
+          sourceEventId: '55555555-5555-4555-8555-555555555555',
+          producer: 'HOME_IMPORT',
+          snapshotVersion: payload.snapshot.version,
+          payload,
+          payloadChecksum: 'a'.repeat(64),
+          generatedAt: payload.snapshot.generatedAt,
+          staleAt: payload.snapshot.staleAt,
+          updatedAt: payload.snapshot.generatedAt,
+        }),
+      },
+      userVivaAdminSource: { listSubscriptions } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/home',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      snapshot: { source: 'LOCAL_PROJECTION' },
+      subscriptions: [{ title: 'Падел.Дружба 2.0', remainingUnits: 12 }],
+    });
+    expect(response.json<{ snapshot: { version: string } }>().snapshot.version).toMatch(
+      /^admin-subscriptions-v1-/,
+    );
+    expect(listSubscriptions).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a token that does not contain the resolved tenant', async () => {
     const app = await buildApp({
       config,

@@ -166,6 +166,8 @@ export interface VivaClientAdminSubscription {
   readonly refundedAt: string | null;
   readonly visitsTotal: number | null;
   readonly visitsLeft: number | null;
+  readonly availableMinutes?: number | null;
+  readonly unitsLeft?: number | null;
   readonly freezeDaysTotal: number | null;
   readonly freezeDaysAvailable: number | null;
   readonly limitations: {
@@ -331,6 +333,8 @@ const subscriptionSchema = z
     refundedAt: timestamp,
     visitsTotal: z.number().int().nullish(),
     visitsLeft: z.number().int().nullish(),
+    availableMinutes: z.number().int().nullish(),
+    unitsLeft: z.number().int().nullish(),
     totalFreezeDays: z.number().int().nullish(),
     availableFreezeDays: z.number().int().nullish(),
     availableStudios: z.array(namedRef).max(500).nullish(),
@@ -588,6 +592,8 @@ export class VivaClientAdminReadSource {
         refundedAt: row.refundedAt ?? null,
         visitsTotal: row.visitsTotal ?? null,
         visitsLeft: row.visitsLeft ?? null,
+        availableMinutes: row.availableMinutes ?? null,
+        unitsLeft: row.unitsLeft ?? null,
         freezeDaysTotal: row.totalFreezeDays ?? null,
         freezeDaysAvailable: row.availableFreezeDays ?? null,
         limitations: {

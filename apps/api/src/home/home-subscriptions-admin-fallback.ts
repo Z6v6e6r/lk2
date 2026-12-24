@@ -40,13 +40,30 @@ function subscriptionId(item: VivaClientAdminSubscription): string {
   );
 }
 
+function remainingUnits(item: VivaClientAdminSubscription): number | undefined {
+  // The old Home reader was variant-aware. Admin currently exposes visitsLeft
+  // and availableMinutes; it has no trustworthy integer balances for BY_DURATION,
+  // so omit those rows instead of showing a false zero.
+  const raw =
+    item.variant === 'BY_VISITS'
+      ? item.visitsLeft
+      : item.variant === 'BY_TIME'
+        ? item.availableMinutes
+        : item.variant === 'BY_DURATION'
+          ? undefined
+          : item.unitsLeft;
+  if (raw === undefined || raw === null) return undefined;
+  return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : undefined;
+}
+
 export function mapAdminSubscriptionsToHomeSubscriptions(
   subscriptions: readonly VivaClientAdminSubscription[],
 ): readonly HomeSubscription[] {
   return subscriptions.flatMap((item) => {
     const title = item.productName.trim().slice(0, 160);
     if (!title) return [];
-    const remaining = Math.max(0, Math.trunc(item.visitsLeft ?? 0));
+    const remaining = remainingUnits(item);
+    if (remaining === undefined) return [];
     return [
       {
         id: subscriptionId(item),
