@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- native push controller closures are created in a memo and are never called during render. */
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from '../../web/src/App.js';
 import { createBrowserAuthGateway } from '../../web/src/auth-gateway.js';
@@ -11,7 +12,6 @@ import { installMobileNavigation } from './navigation.js';
 import type { MobileRuntimeConfig } from './runtime-config.js';
 import { MobileCacheNotice } from './MobileCacheNotice.js';
 import { sessionFailureDetails } from './session-failure.js';
-import { AndroidLoginGate, type StartAndroidYandexLogin } from './AndroidLoginGate.js';
 import { createAndroidPushController, initialAndroidPushState } from './android-push.js';
 import {
   createMobileReadState,
@@ -28,10 +28,8 @@ function MobileSession({
   config,
   native,
   onSessionExpired,
-  startYandexLogin,
 }: MobileAppProps & {
   readonly onSessionExpired: () => void;
-  readonly startYandexLogin?: StartAndroidYandexLogin;
 }): React.JSX.Element {
   const tournamentLogoutRequested = useRef(false);
   const [blocked, setBlocked] = useState<'restore' | 'logout' | null>(null);
@@ -106,15 +104,6 @@ function MobileSession({
         tournamentLogoutRequested.current || expired
           ? null
           : (service.tournamentPrincipal?.() ?? null),
-      ...(startYandexLogin
-        ? {
-            startVivaOAuth: async (input: Parameters<typeof service.startVivaOAuth>[0]) => {
-              if (input.provider !== 'yandex')
-                throw new Error('Native identity provider unavailable');
-              await startYandexLogin(input.acceptance);
-            },
-          }
-        : {}),
       getHomeBase: () => reads.read(root + '/home/base', () => service.getHomeBase()),
       async verifyCode(input: Parameters<typeof service.verifyCode>[0]) {
         const result = await service.verifyCode(input);
@@ -155,7 +144,7 @@ function MobileSession({
       setDevicePush,
     );
     return { gateway: nativeGateway, push: controller };
-  }, [config, native, onSessionExpired, startYandexLogin]);
+  }, [config, native, onSessionExpired]);
   useEffect(() => {
     return push?.mount();
   }, [push]);
@@ -231,7 +220,6 @@ function MobileSession({
         gateway={gateway}
         tenantKey={config.tenantKey}
         clientPlatform={native ? 'android' : 'web'}
-        androidYandexLogin={native && Boolean(startYandexLogin)}
         {...(native ? { realtimeBaseUrl: config.apiBaseUrl } : {})}
         {...(push
           ? {
@@ -266,19 +254,7 @@ export function MobileApp(props: MobileAppProps): React.JSX.Element {
         </main>
       }
     >
-      {props.native ? (
-        <AndroidLoginGate key={sessionGeneration}>
-          {(startYandexLogin) => (
-            <MobileSession
-              {...props}
-              startYandexLogin={startYandexLogin}
-              onSessionExpired={expire}
-            />
-          )}
-        </AndroidLoginGate>
-      ) : (
-        <MobileSession key={sessionGeneration} {...props} onSessionExpired={expire} />
-      )}
+      <MobileSession key={sessionGeneration} {...props} onSessionExpired={expire} />
     </Suspense>
   );
 }

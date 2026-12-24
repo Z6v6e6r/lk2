@@ -1065,6 +1065,102 @@ describe('browser auth gateway', () => {
     );
   });
 
+  it('retries a PADLHUB profile when a cached DIRECT_VIVA plan is disabled by the server', async () => {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const session = {
+      accessToken: 'short-lived-padlhub-token',
+      tokenType: 'Bearer',
+      expiresAt: '2099-07-11T12:10:00.000Z',
+      user: { id: userId, displayName: 'Анна' },
+      context: {
+        userId,
+        tenantId: '00000000-0000-4000-8000-000000000002',
+        displayName: 'Анна',
+        phoneLast4: '0001',
+        roles: ['client'],
+        permissions: ['profile.read'],
+      },
+    };
+    const operations = [
+      'profile.read',
+      'bookings.read',
+      'bookings.details.read',
+      'bookings.history.read',
+      'subscriptions.read',
+      'schedule.read',
+    ];
+    const directPlan = {
+      revision: '6',
+      mode: 'MIXED_END_USER_READS',
+      issuedAt: new Date().toISOString(),
+      expiresAt: '2099-07-11T12:10:00.000Z',
+      operations: operations.map((operation) => ({
+        operation,
+        transport: operation === 'profile.read' ? 'DIRECT_VIVA' : 'PADLHUB_API',
+        fallback: operation === 'profile.read' ? 'UNAVAILABLE' : 'PADLHUB_API',
+      })),
+      directViva: {
+        apiBaseUrl: 'https://api.vivacrm.invalid/end-user/api',
+        providerTenantKey: 'iSkq6G',
+        accessTokenPath: '/auth/viva/access',
+        allowedRequestHeaders: ['Authorization'],
+        allowedMediaHosts: ['.vivacrm.invalid'],
+      },
+    };
+    const padlhubPlan = {
+      revision: '7',
+      mode: 'PADLHUB_ONLY',
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      operations: operations.map((operation) => ({
+        operation,
+        transport: 'PADLHUB_API',
+        fallback: 'PADLHUB_API',
+      })),
+    };
+    const profile = {
+      userId,
+      displayName: 'Анна Петрова',
+      avatarUrl: null,
+      phoneLast4: '0001',
+      balanceMinor: 54_000,
+      currency: 'RUB',
+      level: { label: 'C+', value: 3.8, assessmentRequired: false },
+    };
+    let planReads = 0;
+    let vivaAccessReads = 0;
+    const fetchImplementation = vi.fn<typeof fetch>((input) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/auth/session/refresh')) return Promise.resolve(Response.json(session));
+      if (url.endsWith('/routing-plan')) {
+        planReads += 1;
+        return Promise.resolve(Response.json(planReads === 1 ? directPlan : padlhubPlan));
+      }
+      if (url.endsWith('/auth/viva/access')) {
+        vivaAccessReads += 1;
+        return Promise.resolve(Response.json({ code: 'DIRECT_VIVA_DISABLED' }, { status: 403 }));
+      }
+      if (url.endsWith('/profile')) return Promise.resolve(Response.json(profile));
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+    const gateway = createBrowserAuthGateway({
+      baseUrl: 'https://api.padlhub.test/',
+      tenantKey: 'padlhub',
+      appVersion: 'test',
+      fetchImplementation,
+    });
+
+    await gateway.restoreSession();
+    await expect(gateway.getSelfProfile()).resolves.toEqual(profile);
+    expect(planReads).toBe(2);
+    expect(vivaAccessReads).toBe(1);
+    expect(
+      fetchImplementation.mock.calls.some(([input]) =>
+        requestUrl(input).endsWith('/auth/viva/reauthorize'),
+      ),
+    ).toBe(false);
+  });
+
   it('loads a viewer-filtered profile only through the PadlHub API', async () => {
     const userId = '00000000-0000-4000-8000-000000000001';
     const targetUserId = '6a81e965-c508-4321-812c-4be323606a70';

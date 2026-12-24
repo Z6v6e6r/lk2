@@ -3,6 +3,16 @@
 This flow is PadlHub's own Yandex ID OAuth application. It is separate from the Viva
 Keycloak broker flow and does not obtain or store a Viva delegation.
 
+Production posture (owner decision, 2026-12-24): Viva OAuth is not used by the login flow.
+After any phone-verified login (including direct Yandex and Telegram/MAX bots), the server resolves
+the Viva client id through the Admin phone lookup and links it to the same LK2 user UID
+(`VIVA_PROFILE_PHONE_LINK_ENABLED=true`). Profile reads use the PADLHUB API
+(`VIVA_DIRECT_READ_ENABLED=false`; dependent `LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED=false`); the
+browser never requests `/auth/viva/access` or a Viva reauthorization redirect. The old server-side
+Viva OAuth starts are also closed without flipping `VIVA_OAUTH_ENABLED` (other feature validators
+require it): set `VIVA_OAUTH_ALLOWED_PROVIDERS=vkid` and
+`VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED=false`, so a `yandex` Viva OAuth start fails closed.
+
 ## OAuth application
 
 In the Yandex OAuth application choose **Web services** and register the exact callback:
@@ -48,8 +58,9 @@ different user and never merges two PadlHub users by phone or email. Unknown Yan
 either rejected (`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
 `YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true`.
 
-This login does not create a Viva delegation. Features that require a live Viva delegation keep
-their existing `VIVA_REAUTH_REQUIRED` behaviour and need a separate decision.
+This login does not create a Viva OAuth delegation. When the provider-verified phone is known, the
+server links the Viva profile through the Admin lookup described above. With direct Viva reads
+disabled, profile data is read through the PADLHUB API and no Viva reauthorization is required.
 
 ## Rollback
 

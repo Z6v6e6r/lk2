@@ -1862,14 +1862,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     let directVivaViewerPhone: string | undefined;
     selfProfileExpiresAt = Number.POSITIVE_INFINITY;
     const prepareDirectProfileObservation = async (): Promise<void> => {
-      let plan = routingPlan;
+      // Always let loadRoutingPlan decide whether the cached plan is still valid. A old-tab
+      // DIRECT_VIVA plan must not outlive a server-side switch to PADLHUB-only reads.
+      const plan = await loadRoutingPlan().catch(() => undefined);
       if (!plan) {
-        try {
-          plan = await loadRoutingPlan();
-        } catch {
-          // Preserve the executor's existing plan-failure/fallback behavior below.
-          return;
-        }
+        // Preserve the executor's existing plan-failure/fallback behavior below.
+        return;
       }
       const profileOperation = plan.operations.find(
         (operation) => operation.operation === 'profile.read',
@@ -1925,8 +1923,20 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         clearProfilePhotoGrant();
       }
     };
-    const request = prepareDirectProfileObservation()
-      .then(executeProfileRead)
+    const request = (async (): Promise<UserProfile> => {
+      try {
+        await prepareDirectProfileObservation();
+      } catch (error) {
+        if (!(error instanceof ApiClientError) || error.code !== 'DIRECT_VIVA_DISABLED') {
+          throw error;
+        }
+        // Another tab loaded a DIRECT_VIVA plan before the server disabled direct reads.
+        // Re-read the plan once and retry through the server's PADLHUB API fallback.
+        await loadRoutingPlan(true);
+        await prepareDirectProfileObservation();
+      }
+      return executeProfileRead();
+    })()
       .then(async (profile) => {
         if (generation !== principalGeneration || currentUserId !== userId) {
           throw new Error('AUTH_PRINCIPAL_CHANGED');
