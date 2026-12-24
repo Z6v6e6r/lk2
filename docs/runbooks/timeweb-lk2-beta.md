@@ -75,7 +75,7 @@ node scripts/verify-timeweb-deployment-contract.js
 Exact-head CI validates and adapts Caddy with the digest-pinned Caddy 2.11.4 Linux/AMD64 image in a
 container with `--network none`. It records the adapted JSON SHA-256 and compares it with the
 historical and current hash
-`afdc50d2324f94760c2630f78e5da0ade3f72589efbdec7e175cf476d516f21b`. The earlier handoff
+`03f17d67fbc3e4ca41b2e338815cb9909ee5085086505804d326f8b3f9178b05`. The earlier handoff
 value containing 66 hexadecimal characters was not a valid SHA-256; direct adaptation of both the
 historical and current Caddyfiles produced the same valid 64-character hash recorded here.
 It also renders both Compose models using synthetic non-secret environment files and digest values.
