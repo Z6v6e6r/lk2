@@ -44,6 +44,7 @@ import {
   createDatabasePool,
   createGameRepository,
   createGameRosterRepository,
+  parseLegacyGameScope,
   createGameResultProjectionRepository,
   createGameResultRepository,
   createGiftCertificateIssuanceRepository,
@@ -166,7 +167,9 @@ const workerMetrics = createWorkerMetricRecorder({
 });
 const pool = createDatabasePool(config.DATABASE_URL);
 const gameRepository = createGameRepository(pool);
+const legacyGameScope = parseLegacyGameScope(config.PADLHUB_LEGACY_ROSTER_WRITER_SCOPE);
 const gameRosterRepository = createGameRosterRepository(pool, {
+  legacyGameScope,
   testCourtsEnabled: config.GAMES_TEST_COURTS_ENABLED,
 });
 const messagingRepository = createMessagingRepository(pool);
