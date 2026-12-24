@@ -730,7 +730,7 @@ function botAuthProviderLabel(provider: BotAuthProviderName): string {
 function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   switch (status) {
     case 'CREATED':
-      return 'Ждём, пока бот подтвердит код из окна входа.';
+      return 'Ждём, пока бот подтвердит вход из сообщения.';
     case 'PRESENCE_VERIFIED':
       return 'Код принят. Подтвердите номер телефона в боте.';
     case 'APPROVED':
@@ -4182,11 +4182,7 @@ export function App({
               <span className="step-label">Вход через бота</span>
               <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
               <p className="form-lead">
-                Нажмите «Открыть бота», отправьте ему код из окна входа и поделитесь своим номером
-                телефона.
-              </p>
-              <p className="bot-auth-presence">
-                Код из окна входа: <strong>{botAuthFlow.presenceCode}</strong>
+                Нажмите «Открыть бота» и поделитесь своим номером телефона.
               </p>
               {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
                 <p className="field-help">

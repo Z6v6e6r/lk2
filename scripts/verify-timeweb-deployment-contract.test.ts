@@ -609,7 +609,7 @@ describe('Timeweb deployment contract', () => {
 
   it('37. records and checks the exact adapted JSON hash', () => {
     expect(target.ingress.caddy.adaptedJsonSha256).toBe(
-      'afdc50d2324f94760c2630f78e5da0ade3f72589efbdec7e175cf476d516f21b',
+      '03f17d67fbc3e4ca41b2e338815cb9909ee5085086505804d326f8b3f9178b05',
     );
     expect(workflow).toContain('sha256sum --check --strict');
   });

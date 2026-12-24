@@ -784,12 +784,12 @@ describe('PadlHub web authentication', () => {
     expect(completeBotAuth).toHaveBeenCalledWith({ attemptId });
   });
 
-  it('shows the bot presence code and completes the manual code path', async () => {
+  it('passes the presence code inside the bot link and completes the manual completion-code path', async () => {
     const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
     const startBotAuth = vi.fn().mockResolvedValue({
       attemptId,
-      botUrl: 'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId,
+      botUrl: 'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
       presenceCode: '123456',
       expiresAt,
     });
@@ -808,10 +808,10 @@ describe('PadlHub web authentication', () => {
     await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
     await user.click(screen.getByRole('button', { name: 'Войти через МАКС' }));
     expect(await screen.findByRole('heading', { name: 'МАКС' })).toBeVisible();
-    expect(screen.getByText('123456')).toBeVisible();
+    expect(screen.queryByText('123456')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Открыть МАКС' })).toHaveAttribute(
       'href',
-      'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId,
+      'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
     );
     await user.type(screen.getByLabelText('Код авторизации из бота'), '654321');
     await user.click(screen.getByRole('button', { name: 'Войти по коду' }));

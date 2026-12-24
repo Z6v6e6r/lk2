@@ -1671,10 +1671,11 @@ paths:
       operationId: createBotAuthAttempt
       summary: Start a browser-bound MAX or Telegram bot sign-in
       description: |
-        Creates a short-lived login attempt and returns an opaque bot deep link plus a six-digit
-        presence code shown only to the initiating browser. The response sets the attempt capability
-        HttpOnly cookie scoped to the bot auth path; it is not a PadlHub session. The capability and
-        presence code are both required before a session can be issued.
+        Creates a short-lived login attempt and returns a bot deep link whose start parameter embeds
+        a six-digit presence code. The bot verifies that code immediately when the link is opened;
+        the user is not asked to type it. The response sets the attempt capability HttpOnly cookie
+        scoped to the bot auth path; it is not a PadlHub session. The browser capability is required
+        before a session can be issued.
       security: []
       requestBody:
         required: true
@@ -8327,11 +8328,11 @@ components:
         botUrl:
           type: string
           format: uri
-          description: One-use bot deep link; contains no phone or account data.
+          description: One-use bot deep link embedding the attempt id and presence code; contains no phone or account data.
         presenceCode:
           type: string
           pattern: '^[0-9]{6}$'
-          description: Code to enter in the bot; the originating browser cookie is still required.
+          description: One-time presence code, also embedded in botUrl; the originating browser cookie is still required.
         expiresAt:
           type: string
           format: date-time

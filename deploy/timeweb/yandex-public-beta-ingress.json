@@ -2,5 +2,5 @@
   "schema": "PHUB_TIMEWEB_YANDEX_PUBLIC_INGRESS_V1",
   "hostname": "lk2.padlhub.su",
   "caddyfile": "deploy/timeweb/Caddyfile.yandex-public-beta",
-  "adaptedJsonSha256": "2da354e2d7e845e7f68a540aa43638868c89478e891c81ebb86fc1aeedfe32f1"
+  "adaptedJsonSha256": "3c168e4e6720799a8a9cf6bf9f45fe153b475743029849fb9a7cccd4e28c7b83"
 }

@@ -2447,7 +2447,11 @@ export class AuthService {
     return Math.max(1, Math.ceil(remainingMs / 1000));
   }
 
-  private botAuthBotUrl(provider: BotAuthProvider, attemptId: string): string {
+  private botAuthBotUrl(
+    provider: BotAuthProvider,
+    attemptId: string,
+    presenceCode: string,
+  ): string {
     const raw =
       provider === 'MAX'
         ? this.options.config.BOT_AUTH_MAX_BOT_URL
@@ -2459,7 +2463,9 @@ export class AuthService {
     } catch {
       throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
     }
-    url.searchParams.set('start', `auth_${attemptId}`);
+    // The bot receives the presence code together with the attempt id, so it
+    // can verify the browser's code immediately instead of asking the user to type it.
+    url.searchParams.set('start', `auth_${attemptId}_${presenceCode}`);
     return url.toString();
   }
 
@@ -2525,10 +2531,11 @@ export class AuthService {
         throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
       }
       if (Date.parse(existing.expiresAt) > this.now().getTime()) {
+        const presenceCode = this.botAuthPresenceCode(existing.tenantKey, existing.id);
         return {
           attemptId: existing.id,
-          botUrl: this.botAuthBotUrl(existing.provider, existing.id),
-          presenceCode: this.botAuthPresenceCode(existing.tenantKey, existing.id),
+          botUrl: this.botAuthBotUrl(existing.provider, existing.id, presenceCode),
+          presenceCode,
           expiresAt: existing.expiresAt,
           browserSecret: this.botAuthBrowserSecret(existing.tenantKey, existing.id),
         };
@@ -2561,17 +2568,18 @@ export class AuthService {
       if (!raced || raced.requestHash !== requestHash || raced.tenantId !== binding.tenantId) {
         throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
       }
+      const presenceCode = this.botAuthPresenceCode(raced.tenantKey, raced.id);
       return {
         attemptId: raced.id,
-        botUrl: this.botAuthBotUrl(raced.provider, raced.id),
-        presenceCode: this.botAuthPresenceCode(raced.tenantKey, raced.id),
+        botUrl: this.botAuthBotUrl(raced.provider, raced.id, presenceCode),
+        presenceCode,
         expiresAt: raced.expiresAt,
         browserSecret: this.botAuthBrowserSecret(raced.tenantKey, raced.id),
       };
     }
     return {
       attemptId,
-      botUrl: this.botAuthBotUrl(input.provider, attemptId),
+      botUrl: this.botAuthBotUrl(input.provider, attemptId, presenceCode),
       presenceCode,
       expiresAt,
       browserSecret,

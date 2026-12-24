@@ -386,6 +386,9 @@ describe('bot-auth attempts in AuthService', () => {
     const second = await start(h.service);
     expect(second.attemptId).toBe(first.attemptId);
     expect(second.presenceCode).toBe(first.presenceCode);
+    expect(new URL(second.botUrl).searchParams.get('start')).toBe(
+      `auth_${first.attemptId}_${first.presenceCode}`,
+    );
     await expect(start(h.service, { provider: 'MAX' })).rejects.toMatchObject({
       code: 'IDEMPOTENCY_KEY_CONFLICT',
     });
@@ -443,6 +446,9 @@ describe('bot-auth browser and CUP integration routes', () => {
     }>();
     expect(body).not.toHaveProperty('browserSecret');
     expect(body.botUrl).toContain('https://t.me/synthetic_padelhub_bot?start=auth_');
+    expect(new URL(body.botUrl).searchParams.get('start')).toBe(
+      `auth_${body.attemptId}_${body.presenceCode}`,
+    );
     const attemptCookie = started.cookies.find((cookie) => cookie.name === 'phub_bot_auth');
     expect(attemptCookie).toBeDefined();
     expect(attemptCookie?.httpOnly).toBe(true);
