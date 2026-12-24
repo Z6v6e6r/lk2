@@ -1,8 +1,16 @@
 # Viva profile mapping from an Admin lookup by verified phone
 
-Status: implemented, default off (`VIVA_PROFILE_PHONE_LINK_ENABLED=false`). Decision: ADR 0029 D5
+Status: implemented, enabled in production (2026-12-24), default off (`VIVA_PROFILE_PHONE_LINK_ENABLED=false`). Decision: ADR 0029 D5
 (PR #626). Owner boundary: `@phub/viva-adapter` `VivaClientPhoneLookupAdapter` +
-`@phub/database` `linkVivaProfileByVerifiedPhone`, invoked by `AuthService.verifyPhoneChallenge`.
+`@phub/database` `linkVivaProfileByVerifiedPhone`, invoked by `AuthService` after phone-verified
+logins.
+
+After Viva OAuth was removed from login, the same Admin lookup by verified phone is the canonical
+way to link a Viva profile to the single LK2 user UID for all logins: Viva phone OTP, direct Yandex
+with a verified phone claim, and Telegram/MAX bot contact. The bot path now runs the lookup even
+when the phone already belongs to an existing LK2 user (previously skipped). With
+`VIVA_DIRECT_READ_ENABLED=false`, profile data is read through the PADLHUB API and no per-user Viva
+OAuth/delegation redirect is required.
 
 ## Why
 

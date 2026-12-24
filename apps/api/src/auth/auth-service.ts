@@ -2734,6 +2734,17 @@ export class AuthService {
           legalSource: input.provider === 'MAX' ? 'MAX_BOT' : 'TELEGRAM_BOT',
           ...(vivaProfileClientId ? { vivaProfileClientId } : {}),
         });
+        if (phoneOwner) {
+          // The phone owner is already canonical, so user selection does not carry a Viva
+          // client id. Link it through the Admin lookup now that the phone is proven, and
+          // never fail the login on lookup conflict/unavailability.
+          await this.linkVivaProfileByPhone({
+            tenantId: binding.tenantId,
+            userId: user.id,
+            phoneE164: phone,
+            correlationId: input.correlationId,
+          });
+        }
       } catch (error) {
         if (error instanceof AuthServiceError) throw error;
         this.mapIdentityRepositoryError(error);

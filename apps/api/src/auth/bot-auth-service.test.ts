@@ -84,6 +84,8 @@ function createHarness(
   >();
   const resolutions: unknown[] = [];
   const lookupCalls: unknown[] = [];
+  const linkCalls: unknown[] = [];
+  const outcomes: string[] = [];
   let createRefreshCalls = 0;
   const lookupResult = input.lookup ?? { kind: 'NOT_FOUND' as const };
   const viva: VivaProfilePhoneLink = {
@@ -93,7 +95,11 @@ function createHarness(
       lookupCalls.push(lookupInput);
       return lookupResult;
     },
-    link: async () => 'linked',
+    link: async (linkInput) => {
+      linkCalls.push(linkInput);
+      return 'linked' as const;
+    },
+    onOutcome: (outcome) => outcomes.push(outcome),
     lookupDeadlineMs: 50,
   };
   const repository = {
@@ -153,6 +159,8 @@ function createHarness(
     sessions,
     resolutions,
     lookupCalls,
+    linkCalls,
+    outcomes,
     get createRefreshCalls() {
       return createRefreshCalls;
     },
@@ -211,7 +219,7 @@ describe('bot-auth attempts in AuthService', () => {
   it('logs in the unambiguous phone owner and safely replays one created session', async () => {
     const h = createHarness({ phoneOwner: existingUser });
     const { attempt, approved } = await reachApproved(h);
-    expect(h.lookupCalls).toHaveLength(0);
+    expect(h.lookupCalls).toHaveLength(1);
     expect(h.resolutions).toHaveLength(1);
     expect(h.resolutions[0]).toMatchObject({
       provider: 'TELEGRAM',
@@ -249,6 +257,33 @@ describe('bot-auth attempts in AuthService', () => {
         correlationId: 'conflicting-complete-correlation',
       }),
     ).rejects.toMatchObject({ code: 'AUTH_SESSION_REVOKED' });
+  });
+
+  it('links an existing phone owner to its Viva profile through the admin lookup', async () => {
+    const clientId = '22222222-2222-4222-8222-222222222222';
+    const h = createHarness({
+      phoneOwner: existingUser,
+      lookup: { kind: 'MATCHED', providerClientId: clientId },
+    });
+    await reachApproved(h);
+    expect(h.lookupCalls).toHaveLength(1);
+    expect(h.linkCalls).toEqual([
+      expect.objectContaining({
+        tenantId: binding.tenantId,
+        userId: existingUser.id,
+        providerClientId: clientId,
+        correlationId: 'phone-correlation',
+      }),
+    ]);
+    expect(h.outcomes).toEqual(['linked']);
+  });
+
+  it('keeps the phone-owner login when no Viva profile is found', async () => {
+    const h = createHarness({ phoneOwner: existingUser });
+    await reachApproved(h);
+    expect(h.lookupCalls).toHaveLength(1);
+    expect(h.linkCalls).toHaveLength(0);
+    expect(h.outcomes).toEqual(['not_found']);
   });
 
   it('does the Viva lookup only after the phone proof and creates a new user when NOT_FOUND', async () => {

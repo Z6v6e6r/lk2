@@ -644,7 +644,7 @@ function userMessage(
     case 'AUTH_PROVIDER_UNAVAILABLE':
       return operation === 'bot'
         ? 'Вход через бота сейчас недоступен. Попробуйте позже.'
-        : 'Вход через Viva сейчас недоступен. Проверьте настройку OAuth или повторите позже.';
+        : 'Сервис входа сейчас недоступен. Попробуйте позже.';
     case 'LEGAL_ACCEPTANCE_REQUIRED':
       return 'Подтвердите публичную оферту и обработку персональных данных.';
   }
@@ -656,7 +656,7 @@ function userMessage(
     return 'Не удалось выйти: сессия осталась активной. Проверьте связь и повторите.';
   }
   if (operation === 'oauth') {
-    return 'Не удалось открыть вход через Viva. Попробуйте ещё раз.';
+    return 'Не удалось открыть страницу входа. Попробуйте ещё раз.';
   }
   if (operation === 'bot') {
     return 'Не удалось начать вход через бота. Проверьте связь и попробуйте ещё раз.';
@@ -691,7 +691,7 @@ function CommunityRuntimeUnavailablePage(): React.JSX.Element {
 function BusyStatus({ action }: { readonly action: BusyAction }): React.JSX.Element {
   const message =
     action === 'start-viva'
-      ? 'Открываем вход через Viva…'
+      ? 'Открываем страницу входа…'
       : action === 'request-code'
         ? 'Отправляем код…'
         : action === 'verify-code'
@@ -4479,7 +4479,7 @@ export function App({
                   type="button"
                   onClick={() => dispatch({ type: 'oauth-view' })}
                 >
-                  ← Войти через Viva
+                  ← Другие способы входа
                 </button>
               ) : null}
             </>
