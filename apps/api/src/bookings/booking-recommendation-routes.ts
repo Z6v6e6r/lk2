@@ -118,6 +118,13 @@ function recommendationDates(now: Date): readonly string[] {
   );
 }
 
+function recommendationCalendarDates(now: Date): readonly string[] {
+  // Same 15-day home calendar as the previous FOR_ME client-assisted job.
+  return Array.from({ length: 15 }, (_, index) =>
+    moscowDate(new Date(now.getTime() + index * 24 * 60 * 60 * 1_000)),
+  );
+}
+
 function validProviderSchedulePayload(value: unknown): boolean {
   if (Array.isArray(value)) return value.length <= 500;
   if (!value || typeof value !== 'object') return false;
@@ -569,10 +576,7 @@ export function registerBookingRecommendationRoutes(
       const now = new Date();
       const localDate = body?.localDate;
       const validLocalDate =
-        typeof localDate === 'string' &&
-        Array.from({ length: 15 }, (_, index) =>
-          moscowDate(new Date(now.getTime() + index * 24 * 60 * 60 * 1_000)),
-        ).includes(localDate);
+        typeof localDate === 'string' && recommendationCalendarDates(now).includes(localDate);
       const catalogQuery =
         body?.screen === 'EVENT_CATALOG'
           ? (normalizeTrainingEventCatalogQuery(body.query) ??
@@ -1484,7 +1488,7 @@ export function registerBookingRecommendationRoutes(
       }
       try {
         const now = new Date();
-        if (localDate && !recommendationDates(now).includes(localDate)) {
+        if (localDate && !recommendationCalendarDates(now).includes(localDate)) {
           return sendApiError(
             request,
             reply,

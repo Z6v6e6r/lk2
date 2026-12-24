@@ -66,7 +66,9 @@ export function useHomeDateRecommendations(
     (requestedDate: string, cursor?: string) => {
       if (pending.current.has(requestedDate)) return;
       pending.current.add(requestedDate);
-      const input = cursor ? { limit: 12, cursor } : { limit: 14, localDate: requestedDate };
+      const input = cursor
+        ? { limit: 12, cursor, localDate: requestedDate }
+        : { limit: 14, localDate: requestedDate };
       void load(input)
         .then((page) => {
           if (cursor && page.nextCursor === cursor)

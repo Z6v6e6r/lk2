@@ -461,12 +461,12 @@ describe('server-managed recommendation reads', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-07-18',
+      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-07-31',
     });
 
     expect(response.statusCode).toBe(200);
     expect(readDate).toHaveBeenCalledTimes(1);
-    expect(readDate.mock.calls[0]?.[0]).toMatchObject({ date: '2026-07-18' });
+    expect(readDate.mock.calls[0]?.[0]).toMatchObject({ date: '2026-07-31' });
     expect(getExerciseAccessToken).not.toHaveBeenCalled();
   });
 
@@ -476,7 +476,7 @@ describe('server-managed recommendation reads', () => {
     });
     const response = await app.inject({
       method: 'GET',
-      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-07-31',
+      url: '/user/api/v1/local-padel/recommendations/bookings?limit=6&localDate=2026-08-01',
     });
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code: 'BOOKING_RECOMMENDATIONS_QUERY_INVALID' });

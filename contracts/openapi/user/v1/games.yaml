@@ -720,7 +720,7 @@ paths:
         - name: localDate
           in: query
           required: false
-          description: Moscow date for the recommendation day view (within the seven-day window).
+          description: Moscow date for the recommendation day view (within the fifteen-day calendar).
           schema:
             type: string
             format: date

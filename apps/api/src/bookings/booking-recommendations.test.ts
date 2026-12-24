@@ -538,6 +538,7 @@ describe('booking recommendations', () => {
       ...baseInput,
       limit: 20,
       cursor: dated.nextCursor!,
+      localDate: '2026-07-21',
     });
     const datedItems = [...dated.items, ...continued.items];
     expect(datedItems).toHaveLength(18);
@@ -553,9 +554,18 @@ describe('booking recommendations', () => {
     await expect(
       listBookingRecommendations({
         ...baseInput,
+        limit: 20,
+        cursor: dated.nextCursor!,
+        localDate: '2026-07-22',
+      }),
+    ).rejects.toThrow('BOOKING_RECOMMENDATION_CURSOR_INVALID');
+    await expect(
+      listBookingRecommendations({
+        ...baseInput,
         userId: organizerId,
         limit: 5,
         cursor: dated.nextCursor!,
+        localDate: '2026-07-21',
       }),
     ).rejects.toThrow('BOOKING_RECOMMENDATION_CURSOR_INVALID');
     const emptyA = await listBookingRecommendations({
