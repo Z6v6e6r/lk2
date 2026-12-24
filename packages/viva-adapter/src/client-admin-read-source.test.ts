@@ -109,6 +109,29 @@ describe('VivaClientAdminReadSource', () => {
     });
   });
 
+  it('uses the renewing service-token provider when no static api key exists', async () => {
+    const provider = vi.fn().mockResolvedValue('renewed-admin-token');
+    const fetchMock = vi.fn(() => json({ id: CLIENT })) as unknown as typeof fetch;
+    const adminSource = new VivaClientAdminReadSource({
+      mode: 'production',
+      apiBaseUrl: 'https://viva.example.test',
+      apiKeyProvider: provider,
+      timeoutMs: 1_000,
+      sleep: () => Promise.resolve(),
+      now: () => NOW,
+      fetchImplementation: fetchMock,
+    });
+
+    await adminSource.readProfile(input);
+
+    expect(provider).toHaveBeenCalledTimes(1);
+    const [, init] = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      URL,
+      RequestInit,
+    ];
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer renewed-admin-token' });
+  });
+
   it('combines card meta, statistics and bonus balance into one summary', async () => {
     const fetchMock = vi.fn((url: URL) => {
       const path = url.pathname;

@@ -33,6 +33,7 @@ import { registerTrainingRegistrationRoutes } from './bookings/training-registra
 import type { TrainingRegistrationRuntime } from './bookings/training-registration-runtime.js';
 import type { ManagedSelfLeaveRuntime } from './games/game-managed-self-leave.js';
 import { attachUpcomingRosters } from './bookings/upcoming-rosters.js';
+import { refreshUpcomingBookingsFromAdmin } from './bookings/upcoming-bookings-admin-fallback.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import cors from '@fastify/cors';
@@ -2686,7 +2687,7 @@ export async function buildApp(options: BuildAppOptions) {
       }
 
       if (options.upcomingBookingsRepository) {
-        const projection = await options.upcomingBookingsRepository.get(tenantId, userId);
+        let projection = await options.upcomingBookingsRepository.get(tenantId, userId);
         if (
           options.gameReadRepository &&
           (!projection ||
@@ -2725,6 +2726,32 @@ export async function buildApp(options: BuildAppOptions) {
             request.log.warn(
               { event: 'pending_results_read_failed' },
               'Pending game results unavailable',
+            );
+          }
+        }
+        if (
+          !options.config.VIVA_DIRECT_READ_ENABLED &&
+          options.userVivaAdminSource &&
+          options.resolveUserVivaClientId &&
+          (!projection ||
+            Date.now() >
+              Date.parse(projection.staleAt) +
+                options.config.HOME_PROJECTION_MAX_STALE_SECONDS * 1_000)
+        ) {
+          try {
+            const refreshed = await refreshUpcomingBookingsFromAdmin({
+              tenantId,
+              userId,
+              repository: options.upcomingBookingsRepository,
+              resolveVivaClientId: options.resolveUserVivaClientId,
+              source: options.userVivaAdminSource,
+              correlationId: correlationIdFromHeader(request),
+            });
+            if (refreshed) projection = refreshed;
+          } catch {
+            request.log.warn(
+              { event: 'upcoming_admin_fallback_failed' },
+              'Upcoming admin fallback unavailable',
             );
           }
         }

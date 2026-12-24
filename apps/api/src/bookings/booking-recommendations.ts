@@ -128,6 +128,7 @@ interface BookingRecommendationCursor {
   readonly v: 1;
   readonly version: string;
   readonly offset: number;
+  readonly localDate?: string;
 }
 
 const recommendationDateFormatter = new Intl.DateTimeFormat('en-CA', {
@@ -146,6 +147,7 @@ interface CachedBookingRecommendationFeed {
   readonly staleAt: string;
   readonly personalization: BookingRecommendationPage['personalization'];
   readonly items: readonly BookingRecommendationItem[];
+  readonly localDate?: string;
 }
 
 const recommendationFeedCache = new Map<string, CachedBookingRecommendationFeed>();
@@ -159,8 +161,10 @@ function decodeCursor(value: string): BookingRecommendationCursor {
     const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
     const record = parsed as Record<string, unknown>;
+    const keys = Object.keys(record).sort().join(',');
+    const hasLocalDate = keys === 'localDate,offset,v,version';
     if (
-      Object.keys(record).sort().join(',') !== 'offset,v,version' ||
+      (keys !== 'offset,v,version' && !hasLocalDate) ||
       record.v !== 1 ||
       typeof record.version !== 'string' ||
       !HASH_PATTERN.test(record.version) ||
@@ -170,6 +174,12 @@ function decodeCursor(value: string): BookingRecommendationCursor {
       record.offset > 10_000
     ) {
       throw new Error('fields');
+    }
+    if (
+      hasLocalDate &&
+      (typeof record.localDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(record.localDate))
+    ) {
+      throw new Error('localDate');
     }
     return record as unknown as BookingRecommendationCursor;
   } catch {
@@ -214,7 +224,12 @@ function pageFromFeed(
     items,
     nextCursor:
       nextOffset < feed.items.length
-        ? encodeCursor({ v: 1, version: feed.version, offset: nextOffset })
+        ? encodeCursor({
+            v: 1,
+            version: feed.version,
+            offset: nextOffset,
+            ...(feed.localDate ? { localDate: feed.localDate } : {}),
+          })
         : null,
   };
 }
@@ -649,6 +664,9 @@ export async function listBookingRecommendations(input: {
   readonly localDate?: string;
 }): Promise<BookingRecommendationPage> {
   const cursor = input.cursor ? decodeCursor(input.cursor) : undefined;
+  if (cursor && cursor.localDate !== input.localDate) {
+    throw new Error('BOOKING_RECOMMENDATION_CURSOR_INVALID');
+  }
   if (cursor) {
     const cachedFeed = recommendationFeedCache.get(
       recommendationFeedCacheKey(input.tenantId, input.userId, cursor.version),
@@ -793,6 +811,7 @@ export async function listBookingRecommendations(input: {
       completedHistory({ history, now: input.now }),
     ),
     items: feedItems,
+    ...(input.localDate ? { localDate: input.localDate } : {}),
   };
   cacheRecommendationFeed(input.tenantId, input.userId, feed);
   return pageFromFeed(feed, cursor?.offset ?? 0, input.limit);

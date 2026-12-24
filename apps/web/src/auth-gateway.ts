@@ -1709,6 +1709,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return request;
   }
 
+  async function clientAssistedVivaReadsAvailable(): Promise<boolean> {
+    const plan = await loadRoutingPlan().catch(() => undefined);
+    return plan?.mode === 'MIXED_END_USER_READS' && Boolean(plan.directViva);
+  }
+
   function handleDirectVivaError(error: unknown, generation: number, userId: string): void {
     if (generation !== principalGeneration || currentUserId !== userId) return;
     if (error instanceof ClientTransportError && error.code === 'DIRECT_VIVA_REAUTH_REQUIRED') {
@@ -2227,6 +2232,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   ): Promise<HomeBookingRecommendationPage> {
     const limit = input.limit ?? 6;
     if (input.cursor) return client.listBookingRecommendations(input);
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({
+        limit,
+        ...(input.localDate ? { localDate: input.localDate } : {}),
+      });
+    }
 
     const job = input.localDate
       ? await client.startBookingScreenReadJob('FOR_ME', input.localDate)
@@ -2245,6 +2256,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   }
 
   async function loadInitialHomeRecommendations(limit: number): Promise<BookingRecommendationPage> {
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({ limit });
+    }
     const job = await client.startBookingScreenReadJob('FOR_ME');
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>
@@ -2953,23 +2967,40 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listEventCatalog(query, signal) {
-      if (
-        nativeClient ||
-        (query.surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-      )
-        return query.surface === 'TRAININGS'
-          ? client.listTrainingCatalogue(query)
-          : nativeUnavailable();
+      if (query.surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.listTrainingCatalogue(query);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? loadClientAssistedEventCatalog(query, signal)
+            : client.listTrainingCatalogue(query),
+        );
+      }
+      if (nativeClient) return nativeUnavailable();
       return loadClientAssistedEventCatalog(query, signal);
     },
 
     continueEventCatalog(cursor, limit, surface) {
-      return nativeClient ||
-        (surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-        ? client.continueTrainingCatalogue(cursor, limit)
-        : client.continueEventCatalog(cursor, limit);
+      if (surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.continueTrainingCatalogue(cursor, limit);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? client.continueEventCatalog(cursor, limit)
+            : client.continueTrainingCatalogue(cursor, limit),
+        );
+      }
+      return client.continueEventCatalog(cursor, limit);
     },
 
     getHomeBase() {
