@@ -8,7 +8,10 @@ After any phone-verified login (including direct Yandex and Telegram/MAX bots), 
 the Viva client id through the Admin phone lookup and links it to the same LK2 user UID
 (`VIVA_PROFILE_PHONE_LINK_ENABLED=true`). Profile reads use the PADLHUB API
 (`VIVA_DIRECT_READ_ENABLED=false`; dependent `LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED=false`); the
-browser never requests `/auth/viva/access` or a Viva reauthorization redirect.
+browser never requests `/auth/viva/access` or a Viva reauthorization redirect. The old server-side
+Viva OAuth starts are also closed without flipping `VIVA_OAUTH_ENABLED` (other feature validators
+require it): set `VIVA_OAUTH_ALLOWED_PROVIDERS=vkid` and
+`VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED=false`, so a `yandex` Viva OAuth start fails closed.
 
 ## OAuth application
 
