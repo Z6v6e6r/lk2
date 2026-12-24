@@ -136,6 +136,70 @@ describe('YandexOAuthProvider', () => {
     ).resolves.toMatchObject({ subject: '1000034426', phoneE164: '+79037659418' });
   });
 
+  it('logs presence-only phone claim diagnostics without the phone value', async () => {
+    const metrics: YandexOAuthMetric[] = [];
+    const fetchImplementation = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: '1000034426',
+          login: 'padel-user',
+          client_id: options.clientId,
+          default_phone: { number: '+7 (903) 765-94-18' },
+          scope: 'login:default_phone login:info',
+        }),
+      );
+    const provider = new YandexOAuthProvider({
+      ...options,
+      fetchImplementation,
+      onMetric: (metric) => metrics.push(metric),
+    });
+
+    await provider.exchangeAuthorizationCode({
+      code: 'authorization-code',
+      codeVerifier: 'pkce-verifier',
+      redirectUri: options.redirectUri,
+      correlationId: 'yandex-oauth-phone-diagnostic',
+    });
+    const userInfo = metrics.find(
+      (metric) => metric.operation === 'user_info' && metric.outcome === 'success',
+    );
+    expect(userInfo?.profileDiagnostics).toEqual({
+      fieldNames: ['client_id', 'default_phone', 'id', 'login', 'scope'],
+      defaultPhone: 'normalized',
+      scopes: ['login:default_phone', 'login:info'],
+    });
+    expect(JSON.stringify(metrics)).not.toContain('903');
+  });
+
+  it('distinguishes missing, null and unparseable default_phone claims', async () => {
+    for (const [profile, expected] of [
+      [{ id: '1000034426' }, 'absent'],
+      [{ id: '1000034426', default_phone: null }, 'null'],
+      [{ id: '1000034426', default_phone: { number: null } }, 'number_missing'],
+      [{ id: '1000034426', default_phone: { number: '123' } }, 'number_invalid'],
+    ] as const) {
+      const metrics: YandexOAuthMetric[] = [];
+      const fetchImplementation = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ access_token: 'yandex-access-token' }))
+        .mockResolvedValueOnce(jsonResponse(profile));
+      const provider = new YandexOAuthProvider({
+        ...options,
+        fetchImplementation,
+        onMetric: (metric) => metrics.push(metric),
+      });
+      await provider.exchangeAuthorizationCode({
+        code: 'authorization-code',
+        codeVerifier: 'pkce-verifier',
+        redirectUri: options.redirectUri,
+        correlationId: 'yandex-oauth-phone-state',
+      });
+      expect(metrics.at(-1)?.profileDiagnostics?.defaultPhone).toBe(expected);
+    }
+  });
+
   it('accepts nullable optional profile fields and synthesizes a non-empty display name', async () => {
     const fetchImplementation = vi
       .fn()

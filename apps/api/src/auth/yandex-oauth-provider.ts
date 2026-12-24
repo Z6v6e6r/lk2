@@ -17,6 +17,12 @@ export interface YandexOAuthMetric {
   readonly invalidReason?: 'schema' | 'client_id_mismatch';
   /** Provider field names only; never raw profile values. */
   readonly invalidPaths?: readonly string[];
+  /** Presence-only userinfo diagnostics: no profile values or phone digits. */
+  readonly profileDiagnostics?: {
+    readonly fieldNames: readonly string[];
+    readonly defaultPhone: 'absent' | 'null' | 'number_missing' | 'number_invalid' | 'normalized';
+    readonly scopes: readonly string[];
+  };
   readonly correlationId?: string;
   readonly durationMs: number;
 }
@@ -251,13 +257,40 @@ export class YandexOAuthProvider implements YandexOAuthProviderPort {
       profile.data.real_name?.trim().slice(0, 200) ||
       profile.data.login?.trim().slice(0, 200) ||
       'Пользователь Яндекс';
-    this.emit(
-      { operation: 'user_info', outcome: 'success', status: response.status, correlationId },
-      startedAt,
-    );
     const phoneE164 = profile.data.default_phone?.number
       ? normalizePhoneE164(profile.data.default_phone.number)
       : undefined;
+    const rawProfile = profile.data as Record<string, unknown>;
+    const fieldNames = Object.keys(rawProfile)
+      .filter((name) => /^[a-z_][a-z0-9_]{0,39}$/i.test(name))
+      .sort()
+      .slice(0, 40);
+    const rawScope = typeof rawProfile.scope === 'string' ? rawProfile.scope : '';
+    const scopes = [
+      ...new Set(rawScope.split(/\s+/).filter((name) => /^[a-z][a-z0-9_:.-]{0,63}$/i.test(name))),
+    ]
+      .sort()
+      .slice(0, 20);
+    const defaultPhone = profile.data.default_phone;
+    const defaultPhoneState = !('default_phone' in profile.data)
+      ? 'absent'
+      : defaultPhone == null
+        ? 'null'
+        : defaultPhone.number == null
+          ? 'number_missing'
+          : phoneE164
+            ? 'normalized'
+            : 'number_invalid';
+    this.emit(
+      {
+        operation: 'user_info',
+        outcome: 'success',
+        status: response.status,
+        correlationId,
+        profileDiagnostics: { fieldNames, defaultPhone: defaultPhoneState, scopes },
+      },
+      startedAt,
+    );
     return {
       issuer: DIRECT_YANDEX_ISSUER,
       subject: profile.data.id,
