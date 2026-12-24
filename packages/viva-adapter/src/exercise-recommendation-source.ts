@@ -569,6 +569,7 @@ class VivaExerciseSourceError extends Error {
 
 export class VivaExerciseRecommendationSourceAdapter {
   private readonly stationSources = new Map<string, { externalId: string; fetchedAt: number }>();
+  private readonly exerciseSources = new Map<string, { externalId: string; fetchedAt: number }>();
   private readonly fetchImplementation: typeof fetch;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly now: () => number;
@@ -752,6 +753,14 @@ export class VivaExerciseRecommendationSourceAdapter {
                 if (oldest) this.stationSources.delete(oldest);
               }
             },
+            onExerciseExternalId: (activityId, externalId) => {
+              this.exerciseSources.delete(activityId);
+              this.exerciseSources.set(activityId, { externalId, fetchedAt: now });
+              while (this.exerciseSources.size > 5_000) {
+                const oldest = this.exerciseSources.keys().next().value;
+                if (oldest) this.exerciseSources.delete(oldest);
+              }
+            },
             onAvatarSource: (activityId, sourceUrl) =>
               this.rememberAvatarSource(activityId, sourceUrl, now),
             onTrainerAvatarSource: (activityId, source) =>
@@ -809,6 +818,16 @@ export class VivaExerciseRecommendationSourceAdapter {
     if (!value) return undefined;
     if (this.now() - value.fetchedAt > 15 * 60 * 1_000) {
       this.stationSources.delete(activityId);
+      return undefined;
+    }
+    return value.externalId;
+  }
+
+  public readExerciseExternalId(activityId: string): string | undefined {
+    const value = this.exerciseSources.get(activityId);
+    if (!value) return undefined;
+    if (this.now() - value.fetchedAt > 15 * 60 * 1_000) {
+      this.exerciseSources.delete(activityId);
       return undefined;
     }
     return value.externalId;

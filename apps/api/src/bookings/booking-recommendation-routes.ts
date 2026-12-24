@@ -67,6 +67,7 @@ type ExerciseRecommendationSource = Pick<VivaExerciseRecommendationSourceAdapter
       | 'readTrainerAvatarSource'
       | 'registerTrainerAvatarSource'
       | 'readStationExternalId'
+      | 'readExerciseExternalId'
       | 'serverManaged'
     >
   >;
@@ -1039,12 +1040,41 @@ export function registerBookingRecommendationRoutes(
               ];
             }),
           );
-          results = [
-            ...results,
-            ...serverScheduleResults.filter(
-              (result): result is NonNullable<typeof result> => result !== undefined,
-            ),
-          ];
+          const completedServerScheduleResults = serverScheduleResults.filter(
+            (result): result is NonNullable<typeof result> => result !== undefined,
+          );
+          const exerciseAssociationIdsFromSource = completedServerScheduleResults.flatMap(
+            (result) =>
+              result.activities.flatMap((activity) => {
+                const externalId = serverScheduleSource.readExerciseExternalId?.(activity.id);
+                return externalId ? exerciseAssociationIds(externalId) : [];
+              }),
+          );
+          const serverMappings =
+            options.bookingScreenMappingRepository && exerciseAssociationIdsFromSource.length > 0
+              ? await options.bookingScreenMappingRepository.resolve({
+                  tenantId: current.tenantId,
+                  bookingExternalIds: [],
+                  exerciseAssociationIds: exerciseAssociationIdsFromSource,
+                  stationExternalIds: [],
+                })
+              : { games: [] };
+          const serverGamesByAssociation = new Map(
+            serverMappings.games.map((mapping) => [mapping.associationId, mapping.gameId]),
+          );
+          const enrichedServerScheduleResults = completedServerScheduleResults.map((result) => ({
+            ...result,
+            gameAssociations: result.activities.flatMap((activity) => {
+              const externalId = serverScheduleSource.readExerciseExternalId?.(activity.id);
+              const gameId = externalId
+                ? exerciseAssociationIds(externalId)
+                    .map((associationId) => serverGamesByAssociation.get(associationId))
+                    .find((value): value is string => Boolean(value))
+                : undefined;
+              return gameId ? [{ activityId: activity.id, gameId }] : [];
+            }),
+          }));
+          results = [...results, ...enrichedServerScheduleResults];
         }
         let catalog: {
           readonly state: 'READY' | 'PARTIAL';
