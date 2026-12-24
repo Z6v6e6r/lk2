@@ -2288,6 +2288,85 @@ describe('health endpoints', () => {
     expect(replaceArg?.items).toHaveLength(1);
   });
 
+  it('serves the /home subscriptions fallback from Admin when the Home snapshot is absent', async () => {
+    const listSubscriptions = vi.fn().mockResolvedValue({
+      items: [
+        {
+          productName: 'Падел.Дружба 2.0',
+          status: 'ACTIVE',
+          variant: 'BY_VISITS',
+          appliesTo: 'BOOKING',
+          paymentMethod: 'NO_PAYMENT',
+          costKopecks: 0,
+          purchasedAt: '2026-10-16T08:37:07.384369',
+          activatedAt: '2026-10-16T09:40:34.478895',
+          expiresOn: '2026-12-31',
+          holdUntil: null,
+          refundedAt: null,
+          visitsTotal: 22,
+          visitsLeft: 12,
+          freezeDaysTotal: 0,
+          freezeDaysAvailable: 0,
+          limitations: { studios: [], exerciseTypes: [], directions: [] },
+          bookingsCount: 4,
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      homeDashboardRepository: { get: vi.fn().mockResolvedValue(undefined) },
+      userVivaAdminSource: { listSubscriptions } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/home',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.json()).toMatchObject({
+      snapshot: { source: 'LOCAL_PROJECTION' },
+      profile: { userId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca' },
+      subscriptions: [
+        {
+          title: 'Падел.Дружба 2.0',
+          status: 'active',
+          remainingUnits: 12,
+          validUntil: '2026-12-31T23:59:59.000Z',
+        },
+      ],
+      upcoming: [],
+    });
+    expect(listSubscriptions).toHaveBeenCalledTimes(1);
+    const listSubscriptionsArg = listSubscriptions.mock.calls[0]?.[0] as
+      | {
+          providerClientId: string;
+          correlationId?: unknown;
+          page: number;
+          size: number;
+          group: string;
+        }
+      | undefined;
+    expect(listSubscriptionsArg).toMatchObject({
+      providerClientId: 'viva-client-1',
+      page: 0,
+      size: 50,
+      group: 'CURRENT',
+    });
+    expect(typeof listSubscriptionsArg?.correlationId).toBe('string');
+  });
+
   it('rejects a token that does not contain the resolved tenant', async () => {
     const app = await buildApp({
       config,
