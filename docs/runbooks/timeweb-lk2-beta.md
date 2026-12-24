@@ -333,7 +333,7 @@ brokers onto the same local user, so record that realm property once before rely
 Removing the operator Basic Auth gate is a controlled ingress activation after the new API/Web pair
 is ready. Use only `deploy/timeweb/Caddyfile.yandex-public-beta`, whose adapted JSON hash is frozen in
 `deploy/timeweb/yandex-public-beta-ingress.json`. During beta testing the policy proxies every method
-of the client and admin API (`/health/*`, `/public/api/*`, `/user/api/*`, `/admin/api/*`) to the API,
+of the client and admin API and the bot-auth integration callbacks (`/health/*`, `/public/api/*`, `/user/api/*`, `/admin/api/*`, `/lk/integrations/v1/auth/bot-attempts/*`) to the API,
 so authorization, tenant resolution, idempotency and audit stay with the API. The service-only
 `/internal/api` namespace is deliberately not routed and remains reachable only from inside the Docker
 network, and the contract still rejects an embedded `Authorization`, `Cookie` or `basic_auth` gate and

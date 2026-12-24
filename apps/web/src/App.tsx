@@ -730,7 +730,7 @@ function botAuthProviderLabel(provider: BotAuthProviderName): string {
 function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   switch (status) {
     case 'CREATED':
-      return 'Ждём, пока бот подтвердит код из окна входа.';
+      return 'Ждём, пока бот подтвердит вход из сообщения.';
     case 'PRESENCE_VERIFIED':
       return 'Код принят. Подтвердите номер телефона в боте.';
     case 'APPROVED':
