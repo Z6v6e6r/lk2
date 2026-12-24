@@ -748,6 +748,7 @@ function botAuthStatusMessage(status: BotAuthFlowStatus): string {
 
 export interface AppProps {
   readonly clientPlatform?: 'web' | 'android';
+  /** @deprecated Viva OAuth Android login is retired; Android always uses phone login. */
   readonly androidYandexLogin?: boolean;
   readonly gateway: AuthGateway;
   readonly tenantKey: string;
@@ -990,7 +991,6 @@ function NativeCreatedGame({
 
 export function App({
   clientPlatform = 'web',
-  androidYandexLogin = false,
   gateway,
   tenantKey,
   realtimeBaseUrl,
@@ -1140,16 +1140,13 @@ export function App({
   const iosBrowser = isIOSBrowser(browserNavigator);
   const localPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_LOCAL_PREVIEW === '1';
   const realAccountPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1';
-  const nativeYandexLogin = clientPlatform === 'android' && androidYandexLogin;
   const iosWeb = clientPlatform === 'web' && iosBrowser;
   const entryView =
     // A community invitation is a transient bearer fragment. Keep it in this tab across SMS sign-in.
     localPreview || realAccountPreview || communityInviteToken
       ? 'phone'
       : clientPlatform === 'android'
-        ? nativeYandexLogin
-          ? 'oauth'
-          : 'phone'
+        ? 'phone'
         : preferredAuthEntryView(browserNavigator);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
   const [botAuthFlow, setBotAuthFlow] = useState<BotAuthFlow | null>(null);
@@ -2556,32 +2553,6 @@ export function App({
     dispatch({ type: 'oauth-started' });
     void gateway
       .startYandexOAuth({
-        acceptance: {
-          publicOfferAccepted: state.publicOfferAccepted,
-          personalDataPolicyAccepted: state.personalDataPolicyAccepted,
-        },
-      })
-      .catch((error: unknown) => {
-        dispatch({
-          type: 'operation-failed',
-          message: userMessage(error, 'oauth'),
-        });
-      });
-  }
-
-  function startVivaOAuth(provider: VivaOAuthProvider): void {
-    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
-      dispatch({
-        type: 'operation-failed',
-        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
-      });
-      return;
-    }
-    rememberAuthContinuation(window.location.href);
-    dispatch({ type: 'oauth-started' });
-    void gateway
-      .startVivaOAuth({
-        provider,
         acceptance: {
           publicOfferAccepted: state.publicOfferAccepted,
           personalDataPolicyAccepted: state.personalDataPolicyAccepted,
@@ -4267,18 +4238,18 @@ export function App({
               ) : null}
 
               <div className="viva-login-options" aria-label="Способ входа">
-                <button
-                  className="viva-login-button"
-                  type="button"
-                  aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
-                  disabled={isStartingAuth}
-                  onClick={() =>
-                    clientPlatform === 'web' ? startYandexOAuth() : startVivaOAuth('yandex')
-                  }
-                >
-                  <VivaProviderIcon provider="yandex" />
-                  <span>{nativeYandexLogin ? 'Войти с Яндекс ID' : 'Yandex'}</span>
-                </button>
+                {clientPlatform === 'web' ? (
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
+                    disabled={isStartingAuth}
+                    onClick={() => startYandexOAuth()}
+                  >
+                    <VivaProviderIcon provider="yandex" />
+                    <span>Yandex</span>
+                  </button>
+                ) : null}
                 {botLoginAvailable ? (
                   <>
                     <button
@@ -4360,7 +4331,7 @@ export function App({
                   disabled={isStartingAuth}
                   onClick={() => dispatch({ type: 'edit-phone' })}
                 >
-                  {nativeYandexLogin ? 'Войти по СМС' : 'Войти по номеру телефона'}
+                  Войти по номеру телефона
                 </button>
               ) : null}
             </>
@@ -4455,17 +4426,6 @@ export function App({
                   {isRequesting ? 'Отправляем…' : 'Получить код'}
                 </PrimaryButton>
               </form>
-
-              {nativeYandexLogin && !localPreview && !realAccountPreview ? (
-                <button
-                  className="text-button auth-alternative"
-                  type="button"
-                  disabled={isRequesting || isStartingViva}
-                  onClick={() => dispatch({ type: 'oauth-view' })}
-                >
-                  ← Войти с Яндекс ID
-                </button>
-              ) : null}
 
               {import.meta.env.DEV && !realAccountPreview ? (
                 <p className="dev-hint">Тестовый вход: +79990000001 / 0000</p>
