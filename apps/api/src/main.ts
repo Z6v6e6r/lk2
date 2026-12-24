@@ -343,23 +343,26 @@ const providerIdentityLink = config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED
     }
   : undefined;
 
+// Both the phone-link lookup and the server-side booking fallback use the same renewed
+// service token; keep a single cache/circuit rather than fetching a token per request.
+const vivaServiceToken =
+  config.VIVA_SERVICE_TOKEN_URL &&
+  config.VIVA_SERVICE_CLIENT_ID &&
+  config.VIVA_SERVICE_USERNAME &&
+  config.VIVA_SERVICE_PASSWORD
+    ? new VivaServiceTokenClient({
+        tokenUrl: config.VIVA_SERVICE_TOKEN_URL,
+        clientId: config.VIVA_SERVICE_CLIENT_ID,
+        username: config.VIVA_SERVICE_USERNAME,
+        password: config.VIVA_SERVICE_PASSWORD,
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 5_000),
+        onMetric: (metric) => logger.info({ metric }, 'Viva service token'),
+      })
+    : undefined;
+
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
   ? (() => {
-      const vivaServiceToken =
-        config.VIVA_SERVICE_TOKEN_URL &&
-        config.VIVA_SERVICE_CLIENT_ID &&
-        config.VIVA_SERVICE_USERNAME &&
-        config.VIVA_SERVICE_PASSWORD
-          ? new VivaServiceTokenClient({
-              tokenUrl: config.VIVA_SERVICE_TOKEN_URL,
-              clientId: config.VIVA_SERVICE_CLIENT_ID,
-              username: config.VIVA_SERVICE_USERNAME,
-              password: config.VIVA_SERVICE_PASSWORD,
-              timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 5_000),
-              onMetric: (metric) => logger.info({ metric }, 'Viva service token'),
-            })
-          : undefined;
       const lookup = new VivaClientPhoneLookupAdapter({
         mode: config.VIVA_MODE,
         apiBaseUrl: config.VIVA_API_URL as string,
@@ -548,11 +551,12 @@ const residencySource =
 const userVivaAdminSource =
   (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
   Boolean(config.VIVA_API_URL) &&
-  Boolean(config.VIVA_API_KEY)
+  Boolean(config.VIVA_API_KEY || vivaServiceToken)
     ? new VivaClientAdminReadSource({
         mode: config.VIVA_MODE,
         apiBaseUrl: config.VIVA_API_URL as string,
-        apiKey: config.VIVA_API_KEY as string,
+        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         timeoutMs: Math.max(config.VIVA_TIMEOUT_MS, 5_000),
         maxAttempts: 2,
         circuitFailureThreshold: 5,

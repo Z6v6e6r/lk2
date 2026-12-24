@@ -14,6 +14,7 @@ import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { requireIdempotencyKey, sanitizeRequestLogUrl } from './app.js';
+import type { UserVivaAdminSource } from './admin/user-viva-admin-routes.js';
 import { buildAppWithActiveSession as buildApp } from './testing/build-test-app.js';
 import { AuthServiceError } from './auth/auth-service.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
@@ -2192,6 +2193,86 @@ describe('health endpoints', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ state: 'UNAVAILABLE', items: [] });
     expect(response.headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('rebuilds a stale future-bookings projection from the server-side Viva admin read when direct Viva is off', async () => {
+    const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const stored = {
+      tenantId,
+      userId,
+      version: 'old',
+      generatedAt: '2026-12-21T15:09:59.165Z',
+      staleAt: '2026-12-21T15:10:59.164Z',
+      updatedAt: '2026-12-21T15:09:59.165Z',
+      items: [],
+    };
+    const replace = vi.fn(async (input: typeof stored) => ({ ...stored, ...input }));
+    const listBookings = vi.fn().mockResolvedValue({
+      items: [
+        {
+          startsAt: '2026-12-26T07:00:00+03:00',
+          duration: 'PT1H',
+          studioName: 'Люберцы',
+          roomName: 'Корт №1',
+          directionName: 'Открытая игра на 4-ых человек.',
+          exerciseTypeName: 'Открытая игра',
+          format: 'GROUP',
+          paymentType: 'SUBSCRIPTION',
+          trial: false,
+          cancelled: false,
+          cancelledAt: null,
+          visitConfirmed: false,
+          settlementStatus: 'NOT_REQUIRED',
+          familyBooking: false,
+          createdAt: '2026-12-20T10:00:00+03:00',
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      upcomingBookingsRepository: { get: vi.fn().mockResolvedValue(stored), replace },
+      userVivaAdminSource: { listBookings } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/bookings/upcoming',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      state: 'READY',
+      items: [
+        {
+          kind: 'game',
+          title: 'Открытая игра',
+          venue: 'Люберцы · Корт №1',
+          status: 'confirmed',
+          route: '/games',
+        },
+      ],
+    });
+    expect(listBookings).toHaveBeenCalledWith({
+      providerClientId: 'viva-client-1',
+      correlationId: expect.any(String),
+      page: 0,
+      size: 50,
+      period: 'FUTURE',
+      includeCancelled: false,
+    });
+    expect(replace).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId, userId, items: expect.any(Array) }),
+    );
   });
 
   it('rejects a token that does not contain the resolved tenant', async () => {
