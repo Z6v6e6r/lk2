@@ -482,3 +482,71 @@ describe('server-managed recommendation reads', () => {
     expect(response.json()).toMatchObject({ code: 'BOOKING_RECOMMENDATIONS_QUERY_INVALID' });
   });
 });
+
+describe('server-managed GAMES event catalog', () => {
+  it('fills missing schedule results from the server-managed admin source on completion', async () => {
+    const readDate = vi.fn().mockResolvedValue([
+      {
+        id: 'activity-1',
+        kind: 'TRAINING',
+        title: 'Игра + Тренер. Уровень D',
+        startsAt: '2026-07-19T10:00:00.000Z',
+        endsAt: '2026-07-19T11:30:00.000Z',
+        timezone: 'Europe/Moscow',
+        station: { id: 'station-1', name: 'Терехово', shortAddress: null },
+        category: { id: 'category-1', name: 'Игра + Тренер. Уровень D' },
+        levelRange: null,
+        capacity: { total: 4, open: 2 },
+        host: null,
+        route: '/trainings?event=activity-1',
+      },
+    ]);
+    const readExerciseExternalId = vi.fn().mockReturnValue('exercise-ext-1');
+    const resolve = vi.fn().mockResolvedValue({ games: [], stations: [], bookings: [] });
+    const { app } = setup(false, {
+      exerciseSource: { readDate, readExerciseExternalId, serverManaged: true },
+      bookingScreenMappingRepository: { resolve },
+    });
+    const started = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/booking-screen-read-jobs',
+      payload: {
+        screen: 'EVENT_CATALOG',
+        query: {
+          surface: 'GAMES',
+          localDates: ['2026-07-19'],
+          kinds: ['GAME', 'COACH_GAME', 'TOURNAMENT'],
+          availability: 'INCLUDE_FULL',
+          limit: 20,
+        },
+      },
+    });
+    expect(started.statusCode).toBe(200);
+    const job = started.json<{ readonly jobId: string; readonly commands: unknown[] }>();
+    expect(job.commands.length).toBeGreaterThan(0);
+
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/user/api/v1/local-padel/booking-screen-read-jobs/${job.jobId}/complete`,
+      payload: { limit: 20 },
+    });
+
+    expect(completed.statusCode).toBe(200);
+    expect(readDate).toHaveBeenCalledTimes(job.commands.length);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const mappingArg = resolve.mock.calls[0]?.[0] as
+      { exerciseAssociationIds?: string[] } | undefined;
+    expect(mappingArg?.exerciseAssociationIds).toContain('exercise-ext-1');
+    const body = completed.json<{
+      readonly completedCommands: number;
+      readonly totalCommands: number;
+      readonly catalog: { readonly items: readonly { readonly kind: string }[] };
+    }>();
+    expect(body).toMatchObject({
+      completedCommands: job.commands.length,
+      totalCommands: job.commands.length,
+    });
+    expect(body.catalog.items).toHaveLength(1);
+    expect(body.catalog.items[0]?.kind).toBe('COACH_GAME');
+  });
+});
