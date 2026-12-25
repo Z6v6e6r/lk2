@@ -4090,6 +4090,11 @@ export function App({
           recommendationDisplay={bookingPreferences?.recommendationDisplay ?? 'CARDS'}
           notificationUnreadCount={(notifications?.unreadCount ?? 0) + friendRequests.length}
           loadCommunityPage={gateway.listMyCommunities}
+          communitySwitcher={
+            protectedRoute.kind === 'home' &&
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('communities') === 'v2'
+          }
           communityPageSize={10}
           loadBookingRecommendations={(input) =>
             gateway.listHomeBookingRecommendations

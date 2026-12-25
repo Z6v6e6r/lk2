@@ -2989,11 +2989,36 @@ describe('PadlHub web authentication', () => {
       'is-home-v3-rows',
     );
     expect(container.querySelector('.fh-hero--v3')).not.toBeInTheDocument();
+    const track = screen.getByRole('region', { name: 'Мои сообщества' });
+    expect(track.firstElementChild).toBe(
+      within(track).getByRole('link', { name: 'Найти сообщество' }),
+    );
+    expect(within(track).queryByRole('button')).not.toBeInTheDocument();
     expect(gateway.getHomeBase).toHaveBeenCalledOnce();
     await waitFor(() =>
       expect(gateway.listBookingRecommendations).toHaveBeenCalledWith({ limit: 6 }),
     );
     expect(gateway.listLegacyGameDiscovery).not.toHaveBeenCalled();
+  });
+
+  it('opts into the club switch only while the comparison query is present', async () => {
+    window.history.replaceState({}, '', '/?communities=v2');
+    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    const { container } = render(<App gateway={gateway} tenantKey="padlhub" />);
+
+    const clubs = await screen.findByRole('button', { name: 'Клубы', pressed: false });
+    expect(container.querySelector('.fh-hero--v2')).not.toBeInTheDocument();
+    fireEvent.click(clubs);
+    expect(screen.getByRole('link', { name: 'Открыть клуб «Селигерская»' })).toHaveAttribute(
+      'href',
+      homeDashboard.locations[0]?.route,
+    );
+    window.history.replaceState({}, '', '/');
+    fireEvent.popState(window);
+    const track = await screen.findByRole('region', { name: 'Мои сообщества' });
+    expect(within(track).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(track).getByRole('link', { name: 'Найти сообщество' })).toBeVisible();
+    expect(gateway.getHomeBase).toHaveBeenCalledOnce();
   });
 
   it('keeps the new photo-grid Home V3 available on its own route', async () => {
