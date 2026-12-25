@@ -150,7 +150,7 @@ function screen(config: Buffer, payload: Buffer, signature: Buffer) {
   const tally = previewCustomerImport(rows);
   const existing = profiles.filter((x) => x.current !== 'ABSENT').length;
   const blocked = existing > 0 || duplicates > 0 || disputed.size > 0 || tally.conflicts > 0;
-  return {
+  const report = {
     result: blocked ? 'HOLD' : 'PREVIEW',
     rows: tally.rows,
     viva: facts.length - lk1,
@@ -162,9 +162,19 @@ function screen(config: Buffer, payload: Buffer, signature: Buffer) {
     disputedSources: disputed.size,
     ...(blocked ? {} : { snapshotSha256: createHash('sha256').update(payload).digest('hex') }),
   };
+  return { report, scope: s, rows, expires };
 }
 
 export function previewLyubertsy(config: Buffer, payload: Buffer, signature: Buffer) {
+  try {
+    return screen(config, payload, signature).report;
+  } catch {
+    throw invalid();
+  }
+}
+
+/** Write-side caller must use the same strict screen before touching PostgreSQL. */
+export function planLyubertsyImport(config: Buffer, payload: Buffer, signature: Buffer) {
   try {
     return screen(config, payload, signature);
   } catch {
@@ -172,7 +182,7 @@ export function previewLyubertsy(config: Buffer, payload: Buffer, signature: Buf
   }
 }
 
-function readPrivate(path: string, limit: number) {
+export function readPrivateFile(path: string, limit: number) {
   if (!isAbsolute(path)) throw invalid();
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -199,9 +209,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const [config, payload, signature] = process.argv.slice(2);
     if (!config || !payload || !signature || process.argv.length !== 5) throw invalid();
     const report = previewLyubertsy(
-      readPrivate(config, 4096),
-      readPrivate(payload, maxBytes),
-      readPrivate(signature, 64),
+      readPrivateFile(config, 4096),
+      readPrivateFile(payload, maxBytes),
+      readPrivateFile(signature, 64),
     );
     console.log(JSON.stringify(report));
     if (report.result === 'HOLD') process.exitCode = 2;
