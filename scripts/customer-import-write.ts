@@ -40,7 +40,8 @@ function makePool() {
 
 type Check = {
   imports: Array<{ batchId: string; nextRow: number; digest: string }>;
-  stationRows: number;
+  stationLinks: number;
+  stationFacts: number;
 };
 
 /** Called only inside importCustomerChunk's transaction, under its tenant lock. */
@@ -77,14 +78,18 @@ async function inspectState(client: PoolClient, tenant: string, station: string)
        from integration.customer_imports where tenant_id=$1`,
     [tenant],
   );
-  const stationRows = await client.query<{ n: number }>(
-    `select ((select count(*)::integer from integration.customer_links
-               where tenant_id=$1 and station_id=$2)
-           + (select count(*)::integer from integration.customer_facts
-               where tenant_id=$1 and station_id=$2)) as n`,
+  const stationCounts = await client.query<{ links: number; facts: number }>(
+    `select (select count(*)::integer from integration.customer_links
+               where tenant_id=$1 and station_id=$2) as links,
+            (select count(*)::integer from integration.customer_facts
+               where tenant_id=$1 and station_id=$2) as facts`,
     [tenant, station],
   );
-  return { imports: imports.rows, stationRows: Number(stationRows.rows[0]?.n ?? 0) };
+  return {
+    imports: imports.rows,
+    stationLinks: Number(stationCounts.rows[0]?.links ?? 0),
+    stationFacts: Number(stationCounts.rows[0]?.facts ?? 0),
+  };
 }
 
 export async function applyLyubertsyImport(
@@ -103,8 +108,10 @@ export async function applyLyubertsyImport(
   const guard = async (client: PoolClient) => {
     if (Date.now() >= expires) throw new Error('CUSTOMER_PREVIEW_INVALID');
     const state = await inspectState(client, scope.tenant, scope.station);
+    if (state.stationLinks > report.stationLinks || state.stationFacts > report.rows)
+      throw conflict();
     if (state.imports.length === 0) {
-      if (state.stationRows !== 0) throw conflict();
+      if (state.stationLinks !== 0 || state.stationFacts !== 0) throw conflict();
     } else if (state.imports.length === 1) {
       const current = state.imports[0]!;
       if (current.batchId !== scope.batch) throw conflict();
@@ -117,7 +124,7 @@ export async function applyLyubertsyImport(
         throw conflict();
       if (
         current.nextRow === rows.length &&
-        state.stationRows !== report.rows + report.stationLinks
+        (state.stationLinks !== report.stationLinks || state.stationFacts !== report.rows)
       )
         throw conflict();
     } else {

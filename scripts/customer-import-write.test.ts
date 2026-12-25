@@ -440,6 +440,15 @@ describe.skipIf(!databaseUrl)('IMP-01 import write with disposable PostgreSQL', 
     const plan = planLyubertsyImport(f.policy, f.payload, f.signature);
     await applyLyubertsyImport(pool, planLyubertsyImport(o.policy, o.payload, o.signature));
     await withRole(true, async (rolePool) => {
+      const extraSource = randomUUID();
+      await pool.query(
+        "insert into integration.customer_sources(tenant_id,id,provider,account,kind,external_id) values ($1,$2,'VIVA','club-other','PROFILE',$3)",
+        [other, extraSource, 'other-extra-' + extraSource],
+      );
+      await pool.query(
+        'insert into integration.customer_links(tenant_id,source_id,station_id) values ($1,$2,$3)',
+        [other, extraSource, o.input.scope.station],
+      );
       expect(await applyLyubertsyImport(rolePool, plan)).toMatchObject({
         result: 'IMPORTED',
         rows: 3,
@@ -453,7 +462,16 @@ describe.skipIf(!databaseUrl)('IMP-01 import write with disposable PostgreSQL', 
           return Number(links.rows[0]!.n);
         });
       expect(await linkCount(id, f.input.scope.station)).toBe(2);
-      expect(await linkCount(other, o.input.scope.station)).toBe(2);
+      expect(await linkCount(other, o.input.scope.station)).toBe(3);
+      const visibleLinkCount = (tenantId: string) =>
+        withTenantTransaction(rolePool, tenantId, async (db) => {
+          const links = await db.query<{ n: number }>(
+            'select count(*)::integer as n from integration.customer_links',
+          );
+          return Number(links.rows[0]!.n);
+        });
+      expect(await visibleLinkCount(id)).toBe(2);
+      expect(await visibleLinkCount(other)).toBe(3);
     });
     expect(await counts(id, f.input.scope.station)).toMatchObject({
       imports: 1,
@@ -462,7 +480,7 @@ describe.skipIf(!databaseUrl)('IMP-01 import write with disposable PostgreSQL', 
     });
     expect(await counts(other, o.input.scope.station)).toMatchObject({
       imports: 1,
-      links: 2,
+      links: 3,
       facts: 3,
     });
   });
