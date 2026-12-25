@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   importCustomerChunk,
   previewCustomerImport,
@@ -27,7 +27,7 @@ type Fixture = {
 
 function fixture(
   scopeOverrides: { tenant?: string; station?: string; batch?: string } = {},
-  options: { hold?: boolean } = {},
+  options: { hold?: boolean; size?: number } = {},
 ): Fixture {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const issued = Date.now() - 1000;
@@ -66,12 +66,15 @@ function fixture(
     participant: 'PLAYER' as const,
     actor,
   };
+  const facts = [vivaPlayer, vivaPayer, lk1];
+  for (let i = 3; i < (options.size ?? 3); i++)
+    facts.push({ ...vivaPlayer, objectId: randomUUID() });
   const input = {
     purpose: 'customer.preview.lyubertsy.v1',
     scope,
     issued,
     expires: issued + 60000,
-    facts: [vivaPlayer, vivaPayer, lk1],
+    facts,
     actors: [{ actor, clientId: 'client-B' }],
     profiles: [
       {
@@ -217,6 +220,35 @@ describe.skipIf(!databaseUrl)('IMP-01 import write with disposable PostgreSQL', 
           )
         ).rows[0],
     );
+  }
+
+  async function withRole<T>(
+    grant: boolean,
+    fn: (rolePool: Pool, role: string) => Promise<T>,
+  ): Promise<T> {
+    const role = 'customer_write_test_' + randomUUID().replaceAll('-', '');
+    const password = randomUUID();
+    await pool.query(
+      `create role ${role} login password '${password}' nosuperuser nobypassrls nocreatedb nocreaterole noinherit`,
+    );
+    if (grant)
+      await pool.query(
+        `grant usage on schema integration, audit to ${role};
+         grant select,insert on integration.customer_facts, integration.customer_sources to ${role};
+         grant select,insert,update on integration.customer_links, integration.customer_imports to ${role};
+         grant insert on audit.audit_log, audit.outbox_events to ${role}`,
+      );
+    const url = new URL(databaseUrl!);
+    url.username = role;
+    url.password = password;
+    const rolePool = new Pool({ connectionString: url.toString(), max: 2 });
+    try {
+      return await fn(rolePool, role);
+    } finally {
+      await rolePool.end();
+      await pool.query(`drop owned by ${role}`);
+      await pool.query(`drop role ${role}`);
+    }
   }
 
   it('imports once, maps attestations, leaves candidates in REVIEW, and safely resumes/idles', async () => {
@@ -374,5 +406,86 @@ describe.skipIf(!databaseUrl)('IMP-01 import write with disposable PostgreSQL', 
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it('fails closed before writes when the operator role lacks required privileges', async () => {
+    const id = await tenant();
+    const f = fixture({ tenant: id });
+    await users(
+      id,
+      f.input.profiles.map((x) => x.activeCandidate).filter((x): x is string => !!x),
+    );
+    const plan = planLyubertsyImport(f.policy, f.payload, f.signature);
+    await withRole(false, async (rolePool) => {
+      await expect(applyLyubertsyImport(rolePool, plan)).rejects.toThrow(
+        'CUSTOMER_WRITE_PRIVILEGE',
+      );
+    });
+    expect(await counts(id, f.input.scope.station)).toEqual({ imports: 0, links: 0, facts: 0 });
+  });
+
+  it('keeps other tenants isolated for a writer without BYPASSRLS', async () => {
+    const id = await tenant();
+    const other = await tenant();
+    const f = fixture({ tenant: id });
+    const o = fixture({ tenant: other });
+    await users(
+      id,
+      f.input.profiles.map((x) => x.activeCandidate).filter((x): x is string => !!x),
+    );
+    await users(
+      other,
+      o.input.profiles.map((x) => x.activeCandidate).filter((x): x is string => !!x),
+    );
+    const plan = planLyubertsyImport(f.policy, f.payload, f.signature);
+    await applyLyubertsyImport(pool, planLyubertsyImport(o.policy, o.payload, o.signature));
+    await withRole(true, async (rolePool) => {
+      expect(await applyLyubertsyImport(rolePool, plan)).toMatchObject({
+        result: 'IMPORTED',
+        rows: 3,
+      });
+      const linkCount = (tenantId: string, stationId: string) =>
+        withTenantTransaction(rolePool, tenantId, async (db) => {
+          const links = await db.query<{ n: number }>(
+            'select count(*)::integer as n from integration.customer_links where tenant_id=$1 and station_id=$2',
+            [tenantId, stationId],
+          );
+          return Number(links.rows[0]!.n);
+        });
+      expect(await linkCount(id, f.input.scope.station)).toBe(2);
+      expect(await linkCount(other, o.input.scope.station)).toBe(2);
+    });
+    expect(await counts(id, f.input.scope.station)).toMatchObject({
+      imports: 1,
+      links: 2,
+      facts: 3,
+    });
+    expect(await counts(other, o.input.scope.station)).toMatchObject({
+      imports: 1,
+      links: 2,
+      facts: 3,
+    });
+  });
+
+  it('stops on a snapshot that expires after the first chunk', async () => {
+    const id = await tenant();
+    const f = fixture({ tenant: id }, { size: 503 });
+    await users(
+      id,
+      f.input.profiles.map((x) => x.activeCandidate).filter((x): x is string => !!x),
+    );
+    const plan = planLyubertsyImport(f.policy, f.payload, f.signature);
+    expect(plan.rows).toHaveLength(503);
+    await importCustomerChunk(pool, id, f.input.scope.batch, plan.rows, 1);
+    expect(await counts(id, f.input.scope.station)).toEqual({ imports: 1, links: 1, facts: 1 });
+    const base = Date.now();
+    plan.expires = base + 35;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => base + spy.mock.calls.length * 10);
+    try {
+      await expect(applyLyubertsyImport(pool, plan)).rejects.toThrow('CUSTOMER_PREVIEW_INVALID');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await counts(id, f.input.scope.station)).toEqual({ imports: 1, links: 2, facts: 501 });
   });
 });
