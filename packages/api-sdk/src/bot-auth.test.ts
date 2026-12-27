@@ -80,6 +80,20 @@ describe('PadlHubApiClient bot-auth methods', () => {
     });
   });
 
+  it('sends the return proof only in a credentialed POST body', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(session));
+    const returnToken = 'x'.repeat(43);
+    await client(fetcher).completeBotAuthAttempt(
+      attemptId,
+      { returnToken },
+      'bot-return-idempotency-1',
+    );
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(requestUrl(url)).not.toContain(returnToken);
+    expect(init).toMatchObject({ method: 'POST', credentials: 'include' });
+    expect(JSON.parse(stringRequestBody(init?.body))).toEqual({ returnToken });
+  });
+
   it('polls the attempt and completes it with the caller supplied idempotency key', async () => {
     const fetcher = vi
       .fn<typeof fetch>()

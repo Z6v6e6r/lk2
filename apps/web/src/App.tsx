@@ -1,3 +1,4 @@
+import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
 import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
@@ -730,11 +731,11 @@ function botAuthProviderLabel(provider: BotAuthProviderName): string {
 function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   switch (status) {
     case 'CREATED':
-      return 'Ждём, пока бот подтвердит вход из сообщения.';
+      return 'Поделитесь своим номером в боте.';
     case 'PRESENCE_VERIFIED':
-      return 'Код принят. Подтвердите номер телефона в боте.';
+      return 'Подтвердите свой номер телефона в боте.';
     case 'APPROVED':
-      return 'Телефон подтверждён. Завершаем вход…';
+      return 'Телефон подтверждён. Нажмите «Войти в ПадлХАБ» в сообщении бота.';
     case 'CONSUMED':
       return 'Вход уже завершён. Если страница не открылась, начните заново.';
     case 'CANCELLED':
@@ -746,7 +747,31 @@ function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   }
 }
 
+function BotLoginQr({ url }: { readonly url: string }) {
+  const qr = useMemo(() => tryCreateQrCode(url), [url]);
+  if (!qr) return null;
+  const size = qr.size + 2 * QR_QUIET_ZONE_MODULES;
+  return (
+    <details className="bot-login-qr">
+      <summary>Открыть бота на телефоне по QR-коду</summary>
+      <svg
+        role="img"
+        aria-label="QR-код для перехода в бота"
+        width="196"
+        height="196"
+        viewBox={`0 0 ${size} ${size}`}
+        shapeRendering="crispEdges"
+      >
+        <rect width={size} height={size} fill="white" />
+        <path d={qrCodePath(qr)} fill="#1f1e20" />
+      </svg>
+      <p>Отсканируйте код камерой телефона. Не пересылайте его другим людям.</p>
+    </details>
+  );
+}
+
 export interface AppProps {
+  readonly botReturn?: { readonly attemptId: string; readonly returnToken: string } | null;
   readonly clientPlatform?: 'web' | 'android';
   /** @deprecated Viva OAuth Android login is retired; Android always uses phone login. */
   readonly androidYandexLogin?: boolean;
@@ -991,6 +1016,7 @@ function NativeCreatedGame({
 
 export function App({
   clientPlatform = 'web',
+  botReturn,
   gateway,
   tenantKey,
   realtimeBaseUrl,
@@ -1568,9 +1594,38 @@ export function App({
     };
   }, [gateway, state.session, state.view]);
 
+  // A return opened in a new tab must not race refresh or complete twice in StrictMode.
+  const returnRequest = useRef<Promise<AuthenticatedSession> | null>(null);
+  const [returnFailed, setReturnFailed] = useState<'invalid' | 'retry' | null>(null);
+  const [returnRetry, setReturnRetry] = useState(0);
+  const returnDone = useRef(false);
   useEffect(() => {
     if (publicGiftRoute) return;
     let active = true;
+    if (botReturn !== undefined) {
+      if (returnDone.current) return;
+      if (!botReturn || !gateway.completeBotAuth) {
+        setReturnFailed('invalid');
+        return;
+      }
+      returnRequest.current ??= gateway.completeBotAuth(botReturn);
+      void returnRequest.current.then(
+        (session) => {
+          if (active) {
+            returnDone.current = true;
+            returnRequest.current = null;
+            dispatch({ type: 'verify-completed', session });
+          }
+        },
+        (error: unknown) => {
+          const status = errorStatus(error);
+          if (active) setReturnFailed(status === undefined || status >= 500 ? 'retry' : 'invalid');
+        },
+      );
+      return () => {
+        active = false;
+      };
+    }
     void gateway.restoreSession().then(
       (session) => {
         if (active) dispatch({ type: 'restore-completed', session, entryView });
@@ -1588,7 +1643,7 @@ export function App({
     return () => {
       active = false;
     };
-  }, [entryView, gateway, publicGiftRoute]);
+  }, [botReturn, entryView, gateway, publicGiftRoute, returnRetry]);
 
   // Restore before collecting missing fields so reloading a step keeps the destination.
   const [, forceRouteRender] = useReducer((value: number) => value + 1, 0);
@@ -2413,26 +2468,9 @@ export function App({
   useEffect(() => {
     if (!botAuthFlow) return;
     const attemptId = botAuthFlow.attemptId;
-    if (botAuthFlow.status === 'APPROVED') {
-      const complete = gateway.completeBotAuth;
-      if (!complete || botAuthCompletingRef.current) return;
-      botAuthCompletingRef.current = true;
-      void complete({ attemptId }).then(
-        (session) => {
-          botAuthCompletingRef.current = false;
-          setBotAuthFlow(null);
-          setBotAuthError(null);
-          setBotAuthCompletionCode('');
-          dispatch({ type: 'verify-completed', session });
-        },
-        (error: unknown) => {
-          botAuthCompletingRef.current = false;
-          setBotAuthError(userMessage(error, 'verify'));
-        },
-      );
+    const approved = botAuthFlow.status === 'APPROVED';
+    if (!approved && botAuthFlow.status !== 'CREATED' && botAuthFlow.status !== 'PRESENCE_VERIFIED')
       return;
-    }
-    if (botAuthFlow.status !== 'CREATED' && botAuthFlow.status !== 'PRESENCE_VERIFIED') return;
     const getStatus = gateway.getBotAuthAttempt;
     if (!getStatus) return;
     let active = true;
@@ -2460,15 +2498,17 @@ export function App({
         },
       );
     };
-    poll();
-    const interval = window.setInterval(poll, 2_000);
+    if (!approved) poll();
+    const interval = approved ? undefined : window.setInterval(poll, 2_000);
     const expiryDelay = Math.max(0, Date.parse(botAuthFlow.expiresAt) - Date.now());
     const expiryTimer = window.setTimeout(() => {
       if (!active) return;
       setBotAuthFlow((current) =>
         current &&
         current.attemptId === attemptId &&
-        (current.status === 'CREATED' || current.status === 'PRESENCE_VERIFIED')
+        (current.status === 'CREATED' ||
+          current.status === 'PRESENCE_VERIFIED' ||
+          current.status === 'APPROVED')
           ? { ...current, status: 'EXPIRED' }
           : current,
       );
@@ -2610,7 +2650,7 @@ export function App({
     );
   }
 
-  function completeBotAuth(completionCode?: string): void {
+  function completeBotAuth(completionCode: string): void {
     if (!botAuthFlow || botAuthCompletingRef.current) return;
     const complete = gateway.completeBotAuth;
     if (!complete) return;
@@ -2618,7 +2658,7 @@ export function App({
     setBotAuthError(null);
     void complete({
       attemptId: botAuthFlow.attemptId,
-      ...(completionCode ? { completionCode } : {}),
+      completionCode,
     }).then(
       (session) => {
         botAuthCompletingRef.current = false;
@@ -3359,6 +3399,49 @@ export function App({
   }
 
   const checkingSession = auth.session;
+  if (returnFailed)
+    return (
+      <main className="auth-layout" aria-labelledby="bot-return-title">
+        <section className="auth-panel">
+          <div className="auth-card bot-login">
+            <Brand />
+            {returnFailed === 'retry' ? (
+              <>
+                <h1 id="bot-return-title">Не удалось проверить вход</h1>
+                <p role="alert">Проверьте соединение и повторите попытку в этом окне.</p>
+                <button
+                  className="primary-button"
+                  type="button"
+                  onClick={() => {
+                    returnRequest.current = null;
+                    setReturnFailed(null);
+                    setReturnRetry((value) => value + 1);
+                  }}
+                >
+                  Повторить вход
+                </button>
+              </>
+            ) : (
+              <>
+                <h1 id="bot-return-title">Вернитесь в окно, где начали вход</h1>
+                <p role="alert" className="form-lead">
+                  Ссылка открылась в другом браузере, уже использована или устарела.
+                </p>
+                <p>
+                  Если вы открыли ссылку внутри мессенджера или начали вход на компьютере, введите в
+                  исходном окне шестизначный код из сообщения бота.
+                </p>
+              </>
+            )}
+            <p>Никому не сообщайте код. Если вы не начинали вход, закройте эту страницу.</p>
+            <a className="primary-button bot-auth-open" href="/">
+              Открыть личный кабинет
+            </a>
+          </div>
+        </section>
+      </main>
+    );
+
   if (onboarding && checkingSession) {
     return (
       <ProfileOnboarding
@@ -4146,30 +4229,31 @@ export function App({
   return (
     <main className="auth-layout" aria-labelledby="auth-title" data-tenant-key={tenantKey}>
       <section className="auth-panel">
-        <div className="auth-card">
+        <div className={botAuthFlow ? 'auth-card bot-login' : 'auth-card'}>
           <Brand />
           {botAuthFlow ? (
             <>
               <span className="step-label">Вход через бота</span>
               <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
-              <p className="form-lead">
-                Нажмите «Открыть бота» и поделитесь своим номером телефона.
-              </p>
+
               {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
                 <p className="field-help">
                   Осталось {Math.floor(botAuthRemainingSeconds / 60)}:
                   {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
                 </p>
               ) : null}
-              {!botAuthTerminal ? (
-                <a
-                  className="primary-button bot-auth-open"
-                  href={botAuthFlow.botUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Открыть {botAuthProviderLabel(botAuthFlow.provider)}
-                </a>
+              {botAuthFlow.status === 'CREATED' ? (
+                <>
+                  <a
+                    className="primary-button bot-auth-open"
+                    href={botAuthFlow.botUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Открыть {botAuthProviderLabel(botAuthFlow.provider)}
+                  </a>
+                  <BotLoginQr url={botAuthFlow.botUrl} />
+                </>
               ) : null}
               <p className="notice-message" role="status" aria-live="polite">
                 {botAuthStatusMessage(botAuthFlow.status)}
@@ -4181,11 +4265,10 @@ export function App({
               ) : null}
               {!botAuthTerminal ? (
                 <>
-                  {botAuthError && botAuthFlow.status === 'APPROVED' ? (
-                    <button className="text-button" type="button" onClick={() => completeBotAuth()}>
-                      Повторить завершение входа
-                    </button>
-                  ) : null}
+                  <p className="field-help">
+                    Если бот открыт на другом устройстве или ссылка открылась внутри мессенджера,
+                    введите код из сообщения здесь.
+                  </p>
                   <form onSubmit={handleBotAuthCodeSubmit} noValidate>
                     <label htmlFor="bot-auth-code">Код авторизации из бота</label>
                     <input
@@ -4205,10 +4288,11 @@ export function App({
                         setBotAuthError(null);
                       }}
                     />
-                    <p className="field-help">
-                      Если вход не завершился автоматически, введите код из сообщения бота.
-                    </p>
-                    <button className="primary-button" type="submit">
+                    <button
+                      className="primary-button"
+                      type="submit"
+                      disabled={botAuthCompletionCode.length !== 6}
+                    >
                       Войти по коду
                     </button>
                   </form>

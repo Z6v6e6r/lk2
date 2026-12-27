@@ -25,7 +25,8 @@ export interface BotAuthAttempt {
   readonly providerDisplayName?: string;
   readonly phoneE164?: string;
   readonly userId?: string;
-  readonly completionCodeHash?: string;
+  readonly proofNonce?: string;
+  readonly returnExpiresAt?: string;
   readonly completionAttempts?: number;
   readonly consumedByIdempotencyHash?: string;
 }

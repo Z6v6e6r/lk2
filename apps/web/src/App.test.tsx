@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest';
+import { StrictMode } from 'react';
+import { takeBotReturn } from './bot-return.js';
 import {
   act,
   cleanup,
@@ -753,7 +755,7 @@ async function openPhoneLogin(user: ReturnType<typeof userEvent.setup>): Promise
 }
 
 describe('PadlHub web authentication', () => {
-  it('offers MAX and Telegram login and completes an approved bot attempt', async () => {
+  it('never completes from polling alone', async () => {
     const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
     const startBotAuth = vi.fn().mockResolvedValue({
@@ -780,8 +782,62 @@ describe('PadlHub web authentication', () => {
       provider: 'TELEGRAM',
       acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
     });
+    expect(await screen.findByText(/Телефон подтверждён/)).toBeVisible();
+    expect(completeBotAuth).not.toHaveBeenCalled();
+  });
+
+  it('scrubs the fragment and exchanges it exactly once before restoring any other session', async () => {
+    const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
+    const returnToken = 't'.repeat(43);
+    window.history.replaceState(null, '', '/#bot-return=' + attemptId + '.' + returnToken);
+    const proof = takeBotReturn(window);
+    expect(window.location.hash).toBe('');
+    if (!proof) throw new Error('Missing return proof');
+    const completeBotAuth = vi.fn().mockResolvedValue(session);
+    const restoreSession = vi.fn();
+    render(
+      <StrictMode>
+        <App
+          gateway={createGateway({ completeBotAuth, restoreSession })}
+          tenantKey="padlhub"
+          botReturn={proof}
+        />
+      </StrictMode>,
+    );
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
-    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId });
+    expect(completeBotAuth).toHaveBeenCalledTimes(1);
+    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, returnToken });
+    expect(restoreSession).not.toHaveBeenCalled();
+  });
+
+  it('guides a messenger browser without the initiating cookie back to the computer', async () => {
+    const gateway = createGateway({
+      completeBotAuth: vi.fn().mockRejectedValue({ status: 410, code: 'AUTH_CODE_EXPIRED' }),
+    });
+    render(
+      <App
+        gateway={gateway}
+        tenantKey="padlhub"
+        botReturn={{ attemptId: 'test', returnToken: 't'.repeat(43) }}
+      />,
+    );
+    expect(
+      await screen.findByText(/внутри мессенджера или начали вход на компьютере/),
+    ).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('retries a transient failure with the same proof in memory', async () => {
+    const completeBotAuth = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce(session);
+    const gateway = createGateway({ completeBotAuth });
+    const proof = { attemptId: 'test', returnToken: 'a'.repeat(43) };
+    render(<App gateway={gateway} tenantKey="padlhub" botReturn={proof} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Повторить вход' }));
+    expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
+    expect(completeBotAuth.mock.calls).toEqual([[proof], [proof]]);
   });
 
   it('passes the presence code inside the bot link and completes the manual completion-code path', async () => {
@@ -813,6 +869,8 @@ describe('PadlHub web authentication', () => {
       'href',
       'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
     );
+    await user.click(screen.getByText('Открыть бота на телефоне по QR-коду'));
+    expect(screen.getByRole('img', { name: 'QR-код для перехода в бота' })).toBeVisible();
     await user.type(screen.getByLabelText('Код авторизации из бота'), '654321');
     await user.click(screen.getByRole('button', { name: 'Войти по коду' }));
     expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, completionCode: '654321' });

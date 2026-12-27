@@ -61,6 +61,7 @@ function createHarness(
     readonly newUser?: AuthUser;
     readonly lookup?: VivaProfilePhoneLinkLookup;
     readonly withVivaLink?: boolean;
+    readonly failFirstWrite?: boolean;
   } = {},
 ) {
   let nowMs = new Date('2026-12-23T10:00:00.000Z').getTime();
@@ -124,6 +125,7 @@ function createHarness(
       readonly expiresAt: Date;
     }) => {
       createRefreshCalls += 1;
+      if (input.failFirstWrite && createRefreshCalls === 1) throw new Error('test-write-error');
       const owner = context.get(inputValue.userId);
       if (!owner) throw new Error('AUTH_USER_NOT_ACTIVE');
       sessions.set(inputValue.sessionId, {
@@ -212,7 +214,15 @@ async function reachApproved(h: ReturnType<typeof createHarness>) {
   });
   expect(approved.state).toBe('APPROVED');
   expect(approved.completionCode).toMatch(/^\d{6}$/);
-  return { attempt, approved };
+  if (!approved.returnToken || !approved.completionCode) throw new Error('Missing private proofs');
+  return {
+    attempt,
+    approved: {
+      ...approved,
+      returnToken: approved.returnToken,
+      completionCode: approved.completionCode,
+    },
+  };
 }
 
 describe('bot-auth attempts in AuthService', () => {
@@ -233,6 +243,7 @@ describe('bot-auth attempts in AuthService', () => {
       tenantKey: binding.tenantKey,
       attemptId: attempt.attemptId,
       browserSecret: attempt.browserSecret,
+      returnToken: approved.returnToken,
       idempotencyKey: 'bot-complete-key-1',
       correlationId: 'complete-correlation',
     });
@@ -242,6 +253,7 @@ describe('bot-auth attempts in AuthService', () => {
       tenantKey: binding.tenantKey,
       attemptId: attempt.attemptId,
       browserSecret: attempt.browserSecret,
+      returnToken: approved.returnToken,
       idempotencyKey: 'bot-complete-key-1',
       correlationId: 'complete-replay-correlation',
     });
@@ -253,6 +265,7 @@ describe('bot-auth attempts in AuthService', () => {
         tenantKey: binding.tenantKey,
         attemptId: attempt.attemptId,
         browserSecret: attempt.browserSecret,
+        returnToken: approved.returnToken,
         idempotencyKey: 'another-complete-key',
         correlationId: 'conflicting-complete-correlation',
       }),
@@ -370,15 +383,16 @@ describe('bot-auth attempts in AuthService', () => {
     expect(status.state).toBe('FAILED');
   });
 
-  it('binds completion to the browser secret and bounds optional manual-code attempts', async () => {
-    // The vetted phone plus the original browser capability is the proof; the code is a fallback.
+  it('binds completion to the browser secret and locks out the manual path after five failures', async () => {
     const h = createHarness({ phoneOwner: existingUser });
-    const { attempt } = await reachApproved(h);
+    const { attempt, approved } = await reachApproved(h);
+    const wrong = approved.completionCode === '000000' ? '111111' : '000000';
     await expect(
       h.service.completeBotAuthAttempt({
         tenantKey: binding.tenantKey,
         attemptId: attempt.attemptId,
         browserSecret: 'not-the-browser-secret',
+        returnToken: approved.returnToken,
         idempotencyKey: 'wrong-secret',
         correlationId: 'wrong-secret',
       }),
@@ -391,7 +405,7 @@ describe('bot-auth attempts in AuthService', () => {
           browserSecret: attempt.browserSecret,
           idempotencyKey: 'wrong-code',
           correlationId: 'wrong-code',
-          completionCode: '000000',
+          completionCode: wrong,
         }),
       ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
     }
@@ -402,17 +416,114 @@ describe('bot-auth attempts in AuthService', () => {
         browserSecret: attempt.browserSecret,
         idempotencyKey: 'wrong-code',
         correlationId: 'wrong-code-final',
-        completionCode: '000000',
+        completionCode: wrong,
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_RATE_LIMITED' });
+    await expect(
+      h.service.completeBotAuthAttempt({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        browserSecret: attempt.browserSecret,
+        completionCode: approved.completionCode,
+        idempotencyKey: 'real-code',
+        correlationId: 'locked',
       }),
     ).rejects.toMatchObject({ code: 'AUTH_RATE_LIMITED' });
     const auto = await h.service.completeBotAuthAttempt({
       tenantKey: binding.tenantKey,
       attemptId: attempt.attemptId,
       browserSecret: attempt.browserSecret,
+      returnToken: approved.returnToken,
       idempotencyKey: 'auto-after-code-limit',
       correlationId: 'auto-after-code-limit',
     });
     expect(auto.user.id).toBe(existingUser.id);
+  });
+
+  it('requires a separate proof, keeps both out of polling and expires only the link after two minutes', async () => {
+    const h = createHarness({ phoneOwner: existingUser });
+    const { attempt, approved } = await reachApproved(h);
+    const browser = {
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      correlationId: 'proof-test',
+      idempotencyKey: 'completion-proof-test',
+    };
+    expect(await h.service.getBotAuthAttemptStatus(browser)).toEqual({
+      state: 'APPROVED',
+      expiresAt: attempt.expiresAt,
+    });
+    expect(approved.returnToken).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+    for (const input of [
+      {},
+      { returnToken: 'x'.repeat(43) },
+      { returnToken: approved.returnToken, completionCode: approved.completionCode },
+    ]) {
+      await expect(
+        h.service.completeBotAuthAttempt({ ...browser, ...input }),
+      ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    }
+    const redeliver = () =>
+      h.service.confirmBotAuthPhone({
+        tenantKey: binding.tenantKey,
+        attemptId: attempt.attemptId,
+        provider: 'TELEGRAM',
+        providerSubject: subject,
+        phoneE164: phone,
+        correlationId: 'redelivery',
+      });
+    h.advance(60_000);
+    expect(await redeliver()).toEqual(approved);
+    h.advance(60_000);
+    expect(await redeliver()).toEqual({
+      state: 'APPROVED',
+      completionCode: approved.completionCode,
+    });
+    await expect(
+      h.service.completeBotAuthAttempt({ ...browser, returnToken: approved.returnToken }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_EXPIRED' });
+    expect(h.createRefreshCalls).toBe(0);
+    await h.service.completeBotAuthAttempt({ ...browser, completionCode: approved.completionCode });
+    expect(h.createRefreshCalls).toBe(1);
+  });
+
+  it('recovers a failed session write only for the original proof and command', async () => {
+    const h = createHarness({ phoneOwner: existingUser, failFirstWrite: true });
+    const { attempt, approved } = await reachApproved(h);
+    const input = {
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      returnToken: approved.returnToken,
+      idempotencyKey: 'recover',
+      correlationId: 'recovery',
+    };
+    await expect(h.service.completeBotAuthAttempt(input)).rejects.toThrow('test-write-error');
+    expect(h.sessions.size).toBe(0);
+    await expect(
+      h.service.completeBotAuthAttempt({ ...input, idempotencyKey: 'other' }),
+    ).rejects.toMatchObject({ code: 'AUTH_SESSION_REVOKED' });
+    await h.service.completeBotAuthAttempt(input);
+    expect(h.sessions.size).toBe(1);
+  });
+
+  it('permits one winner when manual confirmation races a return link', async () => {
+    const h = createHarness({ phoneOwner: existingUser });
+    const { attempt, approved } = await reachApproved(h);
+    const browser = {
+      tenantKey: binding.tenantKey,
+      attemptId: attempt.attemptId,
+      browserSecret: attempt.browserSecret,
+      correlationId: 'race-test',
+      idempotencyKey: 'shared-key',
+    };
+    const results = await Promise.allSettled([
+      h.service.completeBotAuthAttempt({ ...browser, returnToken: approved.returnToken }),
+      h.service.completeBotAuthAttempt({ ...browser, completionCode: approved.completionCode }),
+    ]);
+    expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(h.createRefreshCalls).toBe(1);
   });
 
   it('is idempotent for start, cancels, and expires the attempt without extending TTL', async () => {
@@ -533,11 +644,26 @@ describe('bot-auth browser and CUP integration routes', () => {
     expect(phoneResponse.body).not.toContain(existingUser.id);
 
     const cookie = `${attemptCookie!.name}=${attemptCookie!.value}`;
+    const { returnToken, completionCode } = phoneResponse.json<{
+      returnToken: string;
+      completionCode: string;
+    }>();
+    for (const payload of [{}, { returnToken, completionCode }, { returnToken: 'bad' }]) {
+      const bad = await app.inject({
+        method: 'POST',
+        url: `/user/api/v1/local-padel/auth/bot/attempts/${body.attemptId}/complete`,
+        headers: { 'idempotency-key': 'reject-empty-complete-12345', cookie },
+        payload,
+      });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.cookies).toHaveLength(0);
+    }
+    expect(h.createRefreshCalls).toBe(0);
     const completed = await app.inject({
       method: 'POST',
       url: `/user/api/v1/local-padel/auth/bot/attempts/${body.attemptId}/complete`,
       headers: { 'idempotency-key': 'route-complete-key-at-least-24-chars', cookie },
-      payload: {},
+      payload: { returnToken },
     });
     expect(completed.statusCode).toBe(200);
     expect(completed.headers['cache-control']).toContain('no-store');
