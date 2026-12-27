@@ -1,6 +1,7 @@
 import { StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 
+import { takeBotReturn } from './bot-return.js';
 import { App } from './App.js';
 import { createBrowserAuthGateway } from './auth-gateway.js';
 import { buildCommunityRealtimeUrl } from './community-realtime-url.js';
@@ -9,6 +10,7 @@ import './styles.css';
 
 // Registered before the first lazy route can be requested: a tab that outlived a deploy would
 // otherwise fail to open a section whose hashed chunk belongs to the previous release.
+const botReturn = takeBotReturn(window);
 installStaleChunkReload(window);
 
 const mount = document.getElementById('phub-app');
@@ -52,6 +54,7 @@ createRoot(mount).render(
     >
       <App
         gateway={gateway}
+        {...(botReturn !== undefined ? { botReturn } : {})}
         tenantKey={tenantKey}
         realtimeBaseUrl={apiBaseUrl}
         {...(realtimeUrl ? { realtimeUrl } : {})}

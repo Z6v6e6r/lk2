@@ -897,7 +897,7 @@ export class PadlHubApiClient {
 
   public async completeBotAuthAttempt(
     attemptId: string,
-    input: BotAuthAttemptCompleteRequest = {},
+    input: BotAuthAttemptCompleteRequest,
     idempotencyKey = createCorrelationId(),
   ): Promise<AuthenticatedSession> {
     if (this.ownsBrowserSession) this.clearAccessToken();

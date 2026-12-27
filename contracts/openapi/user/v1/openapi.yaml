@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.30.0
+  version: 1.31.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -1752,12 +1752,12 @@ paths:
       operationId: completeBotAuthAttempt
       summary: Exchange the approved bot attempt for the ordinary PadlHub session
       description: |
-        Only the initiating browser with its attempt capability cookie may complete. The optional
-        six-digit completion code is required only for the manual path. On success the ordinary
+        Only the initiating browser with its attempt cookie and exactly one bot-delivered proof
+        (return token or six-digit code) may complete. On success the ordinary
         rotating refresh cookie is set; the refresh credential never appears in the response body.
       security: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -8348,12 +8348,21 @@ components:
           type: string
           format: date-time
     BotAuthAttemptCompleteRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        completionCode:
-          type: string
-          pattern: '^[0-9]{6}$'
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [completionCode]
+          properties:
+            completionCode:
+              type: string
+              pattern: '^[0-9]{6}$'
+        - type: object
+          additionalProperties: false
+          required: [returnToken]
+          properties:
+            returnToken:
+              type: string
+              pattern: '^[A-Za-z0-9_-]{43}$'
     AuthChallengeRequest:
       type: object
       additionalProperties: false

@@ -224,7 +224,7 @@ const environmentSchema = z.object({
   BOT_AUTH_TELEGRAM_BOT_URL: z.string().url().optional().or(z.literal('')),
   BOT_AUTH_MAX_BOT_URL: z.string().url().optional().or(z.literal('')),
   BOT_AUTH_CUP_INTEGRATION_TOKEN: z.string().trim().min(32).optional(),
-  BOT_AUTH_ATTEMPT_TTL_SECONDS: z.coerce.number().int().min(120).max(900).default(600),
+  BOT_AUTH_ATTEMPT_TTL_SECONDS: z.coerce.number().int().min(120).max(900).default(300),
   BOT_AUTH_PRESENCE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   /**

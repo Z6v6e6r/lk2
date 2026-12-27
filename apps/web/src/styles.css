@@ -15666,3 +15666,33 @@ button.participant-avatar-stack__open-slot:focus-visible {
   object-fit: cover;
   border-radius: 12px;
 }
+
+.auth-card.bot-login {
+  max-width: 440px;
+  min-width: 0;
+  gap: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.auth-card.bot-login > .brand {
+  margin-bottom: 12px;
+}
+.bot-login-qr summary {
+  cursor: pointer;
+  padding: 10px 0;
+  text-decoration: underline;
+}
+.bot-login-qr svg {
+  display: block;
+  margin: 8px auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.bot-login .primary-button {
+  color: #fff;
+}
+.bot-login .primary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
