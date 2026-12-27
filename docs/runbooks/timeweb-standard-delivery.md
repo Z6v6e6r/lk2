@@ -2399,3 +2399,85 @@ sample public and private API and Web and private Worker 61 times over at least
 binds the direct observation by checksum. The observation records its exact
 operation, plan and candidate, which are verified during reconciliation. After a successful reconciliation, open the game wizard and verify
 read-only available slots for Seliger through LK1.
+
+## Level history #820 over the retained #816 Web
+
+This production profile is for one transition on lk2.padlhub.su. Enrollment, host preparation
+(including pull, stage, backup and isolated restore), activation and recovery require the
+corresponding operator authority. Merging this change performs none of them. The standard
+numeric entry and earlier critical profiles retain their eligibility rules.
+
+### Source and custody
+
+- Installed API, Worker and Web must be on #816, publication 52102156917. Preserve Realtime,
+  the database and all other running containers. The installed Web uses a fixed Docker name
+  and address without Compose release labels. Preserve that container for rollback.
+- Use the existing canonical pair from [publication 52163065600](https://github.com/Z6v6e6r/lk2/actions/runs/52163065600),
+  attempt 1, source and workflow `8cd1b6057d05eeb95be76438bb8e2bbcc5487141`,
+  source CI 52116579056. The Web subtree matches #820. The API, config, database and test
+  changes in #822 and #823 are outside this activation. Never roll out the other four images.
+- The controller must be the reviewed merge on current main with its own first-attempt
+  full push CI. Preserve ancestry. Only this runbook, the critical Web controller, its test
+  and the added 820 adapter may differ from the published tree. Review the four blobs before
+  enrollment. A later change requires a new review. Remove the profile after the rollback window.
+- Verify the original canonical archive, internal publication evidence, provenance, SBOM and
+  image digests. Transfer the unchanged archive to the standard artifact path above. Match every
+  field of `publication820` in `scripts/timeweb-web-820.js`. Do not republish the controller
+  as a substitute application.
+
+### Operator preconditions
+
+1. Confirm standard enrollment, protected checkout, approved management path, current monitoring
+   and tested alerts. Stop on any missing prerequisite. Do not repair access, relabel containers,
+   modify secrets, change networking or run migrations as part of this transition.
+2. With the existing host lock and no competing lease, capture the full current API and Web
+   container IDs. Verify the retained Web image, configuration and readiness. Rehearse restoring
+   this exact container before the live window. Use an independently verified fresh #183-style
+   D1/D2 checkpoint from the running PostgreSQL container. Under the candidate transaction
+   directory retain `started` (Unix seconds), `D2-verified.json` and the sealed `archive` including
+   the source container and image records. Require 149 migrations, 19 controls, 19 schema pairs,
+   verified grants and RLS. Check the original files and backup checksum. Never reuse the old
+   #183 checkpoint or run its application switch. Do not restore into production. The controller
+   verifies all 20 sealed files and repeats a read-only query of the current ledger before activation.
+3. Stage **only** the exact Web digest in `WEB820.nextImage` as a stopped, never-started
+   `phub-web-820`. Use the reviewed #816 Web container settings, the same network, static IP and
+   aliases. No mounts, privilege, host ports or runtime overrides. Compare the image, runtime
+   descriptor and effective configuration before proceeding. The controller checks this staged
+   input and performs the isolated image smoke test. It never creates or removes containers
+   in the production pair.
+4. Use the existing protected Web operation file and production target. Set schema
+   `PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_V1`, component `web`, the distinct controller SHA
+   and controller CI, and all fields of `publication820`. Bind expectedApi and expectedWeb to
+   the actual IDs and the image and publication identities in `WEB820`. Bind `stagedWebId`
+   to the full staged ID and `restoreSha256` to the verified D2 bytes. Bind `backendSha256`
+   to the SHA-256 of the independently reviewed UTF-8 JSON snapshot in `verify820Backend`.
+   Capture all running non-Web containers in full ID order and check each against the approved
+   inventory, including PostgreSQL and Realtime. Keep the snapshot private. Set a canonical UTC expiry with
+   enough time for the 20-minute activation margin and 15-minute observation, at most one hour.
+   Use `UPGRADE_WEB_820_OVER_816_8CD1B6057D05_FROM_9AA65F5900BC_KEEP_API_FCAB7C1346E0`
+   only after exact approval.
+
+### Activation and recovery
+
+Hold the existing exclusive flock on descriptor 9 throughout each invocation. Open the existing
+root-owned lock read-only and refuse contention. Invoke the standard manual controller with
+the fixed request path shown above. Recovery uses the same lock and the durable plan.
+
+```sh
+(
+  flock -n 9 || exit 1
+  exec /usr/bin/node /opt/phub/timeweb-beta/standard/source/scripts/run-timeweb-standard-delivery.js \
+    --critical-web /opt/phub/timeweb-beta/operator/web-upgrade.json
+) 9</run/lock/phub-level-p0-backup.lock
+```
+
+The transition stops the old Web, retains it as `phub-web-816-retained`, renames the staged
+container to `phub-web` and starts it by ID. Verify both private and public release markers,
+the history route, JavaScript, stylesheet and court image. The standard 61 observations,
+latency gates, immutable backend snapshot, provider and alert checks remain mandatory.
+Confirm the authenticated history and share card separately with an authorized account.
+
+A failed activation uses the retained Web, with no tag lookup or backend restart. After an
+interruption inspect the receipt first. Use the existing `--critical-web-recover` for eligible
+unfinished phases and `--critical-web-reconcile` for verified terminal state. Preserve the lock
+on unexpected identities or failed rollback. Never launch a second deployment to clear a lock.

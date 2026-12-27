@@ -539,3 +539,198 @@ describe('closed Web over installed API8158', () => {
   `,
     ));
 });
+
+const level820 =
+  fixture +
+  `
+  const { WEB820,WEB820_SCHEMA,publication820,verify820Pair,switch820,verify820Restore,smoke820 }=await import('./scripts/timeweb-web-820.js');
+  const {assertCriticalWebMain,validateCriticalWebPlanBinding,criticalWebDirectories}=await import('./scripts/timeweb-critical-web.js');
+  Object.assign(op,publication820,{schema:WEB820_SCHEMA,stagedWebId:'1'.repeat(64),restoreSha256:'2'.repeat(64),backendSha256:'3'.repeat(64),
+    confirmation:'UPGRADE_WEB_820_OVER_816_8CD1B6057D05_FROM_9AA65F5900BC_KEEP_API_FCAB7C1346E0'});
+  Object.assign(op.expectedApi,{image:WEB820.apiImage,releaseId:WEB820.apiReleaseId});
+  Object.assign(op.expectedWeb,{image:WEB820.webImage,releaseId:WEB820.webReleaseId});
+`;
+const pair820 =
+  level820 +
+  `
+  const rows=[false,true].map(next=>({
+    Id:next?op.stagedWebId:op.expectedWeb.id, Name:next?'/phub-web-820':'/phub-web',
+    State:{Status:next?'created':'running',Running:!next},Mounts:[],RestartCount:0,
+    ImageManifestDescriptor:{digest:next?'sha256:12c0724f2aef81abb9169ca64661767989e5a1bea36f7bd2aac868f6a85fa24b':'sha256:f1e99230289f3421cf6870b4dcbe47932b4d34bba59fc7aef959a3c6b9531f24'},
+    Config:{Image:next?WEB820.nextImage:WEB820.webImage,Labels:{'org.opencontainers.image.revision':next?op.candidateSha:WEB820.baselineSource}},
+    HostConfig:{NetworkMode:'phub-timeweb-beta',Privileged:false,PublishAllPorts:false},
+    NetworkSettings:{Networks:{'phub-timeweb-beta':{Aliases:['web','phub-web'],IPAMConfig:{IPv4Address:'172.30.26.11'}}}}
+  }));
+  function pair(){verify820Pair(...rows,op);return rows;}
+  function command([verb,id,name]){
+    const v=rows.find(v=>v.Id===id);
+    assert.ok(v);
+    if(verb==='rename'){assert(!v.State.Running);assert(!rows.some(r=>r.Name==='/'+name));v.Name='/'+name;return;}
+    assert(['stop','start'].includes(verb)); v.State={Status:verb==='stop'?'exited':'running',Running:verb==='start'};
+  }
+`;
+describe('Level history over the retained #816 Web', () => {
+  it('pins the separately published candidate and the reviewed controller tail', () =>
+    scenario(
+      level820 +
+        `
+    validateCriticalWebOperation(op,now);
+    for(const key of [...Object.keys(publication820),'confirmation','stagedWebId','restoreSha256','backendSha256']){
+      assert.throws(()=>validateCriticalWebOperation({...op,[key]:'bad'},now));
+    }
+    assert.throws(()=>validateCriticalWebOperation({...op,controllerSha:op.candidateSha},now));
+    assert.throws(()=>validateCriticalWebOperation({...op,stagedWebId:op.expectedApi.id},now));
+    assert.throws(()=>validateCriticalWebOperation({...op,component:'api'},now));
+    assert.throws(()=>validateCriticalWebOperation({...op,expectedWeb:{...op.expectedWeb,image:WEB820.nextImage}},now));
+    assertCriticalWebMain(op,()=>op.controllerSha+'\\trefs/heads/main');
+    assert.throws(()=>assertCriticalWebMain(op,()=>op.candidateSha+'\\trefs/heads/main'));
+    const paths=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts','docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-web-820.js'];
+    const entries=paths.map((path,i)=>({path,status:i===3?'A':'M'}));
+    validateWebControllerDelta(entries,op);
+    for (const extra of [['apps/web/src/App.tsx','M'],['deploy/timeweb/target.json','M'],['scripts/timeweb-web-820.js','A']])
+      assert.throws(()=>validateWebControllerDelta([...entries,{path:extra[0],status:extra[1]}],op));
+    const {execFileSync}=await import('node:child_process');
+    validateCriticalWebSource(op,args=>{
+      if(args[0]==='ls-tree')return '100644 blob '+'e'.repeat(40)+'\\t'+args.at(-1);
+      if(args.includes('--name-status')){assert.equal(args.at(-1),op.controllerSha);return entries.flatMap(e=>[e.status,e.path]).join('\\0')+'\\0';}
+      if(args[0]==='merge-base' && args.at(-1)===op.controllerSha)return '';
+      return execFileSync('git',args,{encoding:'utf8'}).trim();
+    });
+    const plan={compatibility:WEB820,operationSha256:'d'.repeat(64),backup:{path:criticalWebDirectories(op).transaction+'/D2-verified.json',sha256:op.restoreSha256},candidate:{image:WEB820.nextImage},excluded:op.backendSha256};
+    validateCriticalWebPlanBinding(plan,op,plan.operationSha256);
+    assert.throws(()=>validateCriticalWebPlanBinding({...plan,candidate:{image:WEB820.webImage}},op,plan.operationSha256));
+  `,
+    ));
+  it('rejects stale D2 evidence, missing controls and different dump or ledger', () =>
+    scenario(
+      level820 +
+        `
+    const r={completed:950,dump:'a'.repeat(64),seal:'b'.repeat(64),afterLedger:'710ff084ac7e12b16b6a9a3b8d0edb1700b9110cb37a81857502552a218f97d5',ledgerCount:149,checks:2,aggregates:19,reviewedSchemaPairs:19};
+    const verify=(edits={},start=900)=>verify820Restore({...r,...edits},start,1000,r.dump,r.seal);
+    verify();
+    for(const key of Object.keys(r))assert.throws(()=>verify({[key]:null}));
+    for(const time of [-3000,950,NaN])assert.throws(()=>verify({},time));
+    assert.throws(()=>verify({completed:1001}));
+  `,
+    ));
+  it('refuses a different image, container, privilege, volume, address or configuration', () =>
+    scenario(
+      pair820 +
+        `
+    pair();
+    for(const edit of [v=>v.Id=op.expectedApi.id,v=>v.Config.Image=WEB820.webImage,v=>v.Config.Env=['bad'],v=>v.HostConfig.Privileged=true,v=>v.HostConfig.PortBindings={http:[]},v=>v.Mounts=[{}],v=>v.ImageManifestDescriptor.digest='bad',v=>v.NetworkSettings.Networks['phub-timeweb-beta'].IPAMConfig.IPv4Address='172.30.26.12']){
+      const copy=structuredClone(rows);edit(copy[1]);assert.throws(()=>verify820Pair(...copy,op));
+    }
+  `,
+    ));
+  it('recovers the exact retained Web after each interrupted command without touching the backend', () =>
+    scenario(
+      pair820 +
+        `
+    const original=structuredClone(rows);
+    for(let n=0;n<=4;n++){
+      rows.splice(0,2,...structuredClone(original));let i=0;
+      const run=()=>switch820(pair,args=>{command(args);if(++i===n)throw Error('interrupted');},false);
+      if(n===0){run();assert(rows[1].State.Running);}else assert.throws(run,/interrupted/);
+      switch820(pair,command,true);switch820(pair,command,true);
+      assert(rows[0].State.Running);assert.equal(rows[0].Name,'/phub-web');assert(!rows[1].State.Running);
+    }
+  `,
+    ));
+  it('checks private and public history assets and detects stale HTML and broken sharing', () =>
+    scenario(
+      level820 +
+        `
+    const hits=[];
+    const data={'/manifest.json':JSON.stringify({release:op.candidateSha,entry:'/assets/app-A.js'}),'/profile/level-history':'/assets/app-A.js','/vite-manifest.json':JSON.stringify({'src/ProfileLevelHistoryPage.tsx':{file:'assets/page.js',css:['assets/page.css'],assets:['assets/level-court-A.webp']}}),'/assets/page.js':'PadlHub-Level.png'};
+    const get=async url=>{hits.push(url);return new Response(data[new URL(url).pathname]??'asset')};
+    await smoke820(op.candidateSha,get);assert.equal(hits.length,14);
+    for(const path of Object.keys(data)){const saved=data[path];data[path]='<!doctype html>';await assert.rejects(smoke820(op.candidateSha,get));data[path]=saved;}
+    await assert.rejects(smoke820(WEB820.baselineSource,get));
+  `,
+    ));
+});
+
+describe('Web 820 recovery and database identity', () => {
+  it('only admits a failed candidate for recovery and restarts the previous Web', () =>
+    scenario(
+      pair820 +
+        `
+    for(const state of ['restarting','dead']){
+      rows[0].Name='/phub-web-816-retained';rows[0].State={Status:'exited',Running:false};
+      rows[1].Name='/phub-web';rows[1].State={Status:state,Running:state==='restarting',Restarting:state==='restarting'};
+      assert.throws(pair,/PAIR/);
+      switch820(()=>{verify820Pair(...rows,op,true);return rows},command,true);
+      assert.equal(rows[0].Name,'/phub-web');assert(rows[0].State.Running);assert(!rows[1].State.Running);
+    }
+  `,
+    ));
+  it('binds all 149 migration files to the read-only ledger and rejects drift', () =>
+    scenario(
+      level820 +
+        `
+    const {verify820Ledger,verify820Seal}=await import('./scripts/timeweb-web-820.js');
+    const {createHash}=await import('node:crypto');
+    const {execFileSync}=await import('node:child_process');
+    const git=args=>execFileSync('git',args);
+    const dir=WEB820.baselineSource+':packages/database/migrations';
+    const files=git(['ls-tree','--name-only',dir]).toString().trim().split('\\n').filter(f=>f.endsWith('.sql'));
+    assert.equal(files.length,149);
+    const data='t\\n'+files.map(f=>f+'|'+createHash('sha256').update(git(['show',dir+'/'+f])).digest('hex')+'\\n').join('');
+    verify820Ledger('a'.repeat(64),(args,options)=>{
+      assert(args.includes('psql'));assert.match(options.input,/BEGIN READ ONLY/);assert.match(options.input,/ROLLBACK/);assert(options.timeout<=12000);
+      return data;
+    });
+    for(const invalid of ['f'+data.slice(1),data.slice(0,-2),data+'unknown'])assert.throws(()=>verify820Ledger('a'.repeat(64),()=>invalid),/LEDGER/);
+    assert.throws(()=>verify820Seal(Buffer.from('a'.repeat(64)+'  database.pgcustom\\n'),()=> 'a'.repeat(64)),/SEAL/);
+  `,
+    ));
+});
+
+describe('Web 820 custody during observation', () => {
+  it('refuses success when the retained container is missing or changed', () =>
+    scenario(
+      pair820 +
+        `
+    const {web820Host}=await import('./scripts/timeweb-web-820.js');
+    switch820(pair,command,false);
+    const host=web820Host(op,args=>JSON.stringify(args.at(-1)==='phub-web'?[rows.at(-1)]:rows));
+    assert.equal(host.inspect('web').id,op.stagedWebId);
+    rows[0].Name='/phub-web';
+    assert.throws(()=>host.inspect('web'),/RETENTION/);
+    rows.shift();
+    assert.throws(()=>host.inspect('web'),/PAIR/);
+  `,
+    ));
+  it('requires the sealed PostgreSQL evidence, not just the dump', () =>
+    scenario(
+      level820 +
+        `
+    const {archiveNames820, verify820Seal}=await import('./scripts/timeweb-web-820.js');
+    const digest='9'.repeat(64);
+    const seal=Buffer.from(archiveNames820.map(n=>digest+'  '+n+'\\n').join(''));
+    assert.equal(verify820Seal(seal,()=>digest),digest);
+    for(const field of ['source-pg-container','source-pg-image','roles.sql','database.pgcustom']){
+      assert.throws(()=>verify820Seal(seal,n=>n===field?'1'.repeat(64):digest),/SEAL/);
+    }
+  `,
+    ));
+  it('keeps the approved non-Web inventory immutable', () =>
+    scenario(
+      level820 +
+        `
+    const {verify820Backend}=await import('./scripts/timeweb-web-820.js');
+    const {createHash}=await import('node:crypto');
+    const rows=['api','worker','realtime','pg'].map((name,i)=>({
+      Name:'/phub-'+name,Id:i===0?op.expectedApi.id:String(i).repeat(64),
+      Image:'image-'+i, State:{Status:'running',StartedAt:'start'},RestartCount:0,HostConfig:{},Mounts:[],NetworkSettings:{Networks:{}},
+      Config:{Image:i===0?WEB820.apiImage:i===1?'ghcr.io/z6v6e6r/phub-worker@sha256:f515e80ee929aabed5417d652afb122f300013cfd3f87c86f5a33295638f1f8a':'image-'+i,Labels:{'org.opencontainers.image.revision':WEB820.baselineSource}}
+    }));
+    op.backendSha256=createHash('sha256').update(JSON.stringify(rows.map(v=>[v.Id,v.Name,v.Image,v.State.StartedAt,v.RestartCount,v.Config,v.HostConfig,v.Mounts,v.NetworkSettings.Networks]))).digest('hex');
+    assert.equal(verify820Backend(rows,op),op.backendSha256);
+    for(const edit of [v=>v[2].Image='changed',v=>v[3].State.StartedAt='changed',v=>v[0].RestartCount++,v=>v[1].Config.Image='other',v=>v.pop()]){
+      const copy=structuredClone(rows);edit(copy);assert.throws(()=>verify820Backend(copy,op));
+    }
+  `,
+    ));
+});
