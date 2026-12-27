@@ -2,7 +2,7 @@ import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
 import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
-import { confirmedPadelProfileLevel } from './profile-padel-level.js';
+import { watchOwnPadelLevel } from './profile-padel-level.js';
 import { HomePushPrompt } from './HomePushPrompt.js';
 import { MonthlyPurchasePanel } from './MonthlyPurchasePanel.js';
 import { cancelGameAndRead } from './game-cancel-readback.js';
@@ -1376,8 +1376,8 @@ export function App({
   const session = state.session;
   const viewerId = session?.context.user.id;
   const pushScope = JSON.stringify([tenantKey, viewerId]);
-  const webPadelLevelRoute =
-    clientPlatform === 'web' && state.view === 'home' && viewerId && gateway.getOwnPlayerLevel
+  const ownPadelLevelRoute =
+    state.view === 'home' && viewerId && gateway.getOwnPlayerLevel
       ? isHomeRoute
         ? 'home'
         : protectedRoute.kind === 'profile' && (requestedProfileUserId ?? viewerId) === viewerId
@@ -1388,9 +1388,9 @@ export function App({
   const [confirmedPlayerSession, setConfirmedPlayerSession] = useState<AuthenticatedSession | null>(
     null,
   );
-  const webPadelLevelReload =
-    webPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
-  const [webPadelLevelRead, setWebPadelLevelRead] = useState<{
+  const ownPadelLevelReload =
+    ownPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
+  const [ownPadelLevelRead, setOwnPadelLevelRead] = useState<{
     readonly gateway: AuthGateway;
     readonly session: AuthenticatedSession;
     readonly route: 'home' | 'profile';
@@ -1399,50 +1399,30 @@ export function App({
     readonly pending: boolean;
   } | null>(null);
   const currentLevelRead =
-    webPadelLevelRead?.gateway === gateway &&
-    webPadelLevelRead.session === session &&
-    webPadelLevelRead.route === webPadelLevelRoute &&
-    webPadelLevelRead.reload === webPadelLevelReload
-      ? webPadelLevelRead
+    ownPadelLevelRead?.gateway === gateway &&
+    ownPadelLevelRead.session === session &&
+    ownPadelLevelRead.route === ownPadelLevelRoute &&
+    ownPadelLevelRead.reload === ownPadelLevelReload
+      ? ownPadelLevelRead
       : null;
-  const webPadelLevel = currentLevelRead?.level ?? null;
+  const ownPadelLevel = currentLevelRead?.level ?? null;
   useEffect(() => {
-    if (!session || !viewerId || !webPadelLevelRoute || !gateway.getOwnPlayerLevel) return;
-    let active = true;
-    let retry: number | undefined;
+    if (!session || !viewerId || !ownPadelLevelRoute || !gateway.getOwnPlayerLevel) return;
     const readLevel = gateway.getOwnPlayerLevel.bind(gateway);
-    const publish = (level: UserProfile['level'] | null, pending: boolean) => {
-      if (active)
-        setWebPadelLevelRead({
+    return watchOwnPadelLevel(
+      () => readLevel('PADEL'),
+      viewerId,
+      (level, pending) =>
+        setOwnPadelLevelRead({
           gateway,
           session,
-          route: webPadelLevelRoute,
-          reload: webPadelLevelReload,
+          route: ownPadelLevelRoute,
+          reload: ownPadelLevelReload,
           level,
           pending,
-        });
-    };
-    const read = async (mayRetry: boolean): Promise<void> => {
-      try {
-        const result = await readLevel('PADEL');
-        if (!active) return;
-        const pending = result.projectionStatus === 'PENDING';
-        publish(confirmedPadelProfileLevel(result, viewerId), pending);
-        if (!pending) return;
-      } catch {
-        if (!active) return;
-        publish(null, false);
-        return;
-      }
-      // Allow one delivery interval for a CUP snapshot arriving after sign-in.
-      if (mayRetry) retry = window.setTimeout(() => void read(false), 5500);
-    };
-    void read(true);
-    return () => {
-      active = false;
-      window.clearTimeout(retry);
-    };
-  }, [gateway, session, viewerId, webPadelLevelRoute, webPadelLevelReload]);
+        }),
+    );
+  }, [gateway, session, viewerId, ownPadelLevelRoute, ownPadelLevelReload]);
 
   // A stale proof may have been revoked while the session stayed open. Pending
   // also means a delayed CUP snapshot, so ask the server before offering SMS.
@@ -3536,14 +3516,14 @@ export function App({
           profileHistory?.gateway === gateway
             ? { historyCounts: profileHistory }
             : {})}
-          {...(showingOwnProfile && currentLevelRead && !webPadelLevel
+          {...(showingOwnProfile && currentLevelRead && !ownPadelLevel
             ? {
                 levelPending: currentLevelRead.pending,
                 onReloadLevel: () => setProfileLevelReload((value) => value + 1),
               }
             : {})}
-          {...(webPadelLevelRoute === 'profile'
-            ? { padelLevel: userProfile.profile.userId === viewerId ? webPadelLevel : null }
+          {...(ownPadelLevelRoute === 'profile'
+            ? { padelLevel: userProfile.profile.userId === viewerId ? ownPadelLevel : null }
             : {})}
           logoutBusy={state.busy === 'logout'}
           notificationUnreadCount={(notifications?.unreadCount ?? 0) + friendRequests.length}
@@ -4161,7 +4141,7 @@ export function App({
           dashboard={homeBase}
           viewerFallback={context.user}
           viewer={homeViewer}
-          {...(webPadelLevelRoute === 'home' ? { viewerPadelLevel: webPadelLevel } : {})}
+          {...(ownPadelLevelRoute === 'home' ? { viewerPadelLevel: ownPadelLevel } : {})}
           upcoming={homeUpcoming}
           tenantName={context.tenant.name}
           layoutVariant={

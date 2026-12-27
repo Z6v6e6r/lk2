@@ -38,11 +38,11 @@ function fakePool(): Pool {
   } as unknown as Pool;
 }
 
-async function accessToken(): Promise<string> {
+async function accessToken(permissions: string[] = ['profile.read']): Promise<string> {
   return new SignJWT({
     tenants: [tenantId],
     roles: ['client'],
-    permissions: ['profile.read'],
+    permissions,
     sid: '55555555-5555-4555-8555-555555555555',
   })
     .setProtectedHeader({ alg: 'HS256' })
@@ -86,6 +86,54 @@ function summaryRepository() {
 }
 
 describe('GET profile fallback with a provider observation', () => {
+  it.each([
+    ['linked', true, true, 'PROJECTED', userId, 'B+', true],
+    ['pending', true, true, 'PENDING', userId, 'B+', false],
+    ['foreign', true, true, 'PROJECTED', tenantId, 'B+', false],
+    ['grade mismatch', true, true, 'PROJECTED', userId, 'A', false],
+    ['disabled', false, true, 'PROJECTED', userId, 'B+', false],
+    ['permission missing', true, false, 'PROJECTED', userId, 'B+', false],
+  ] as const)(
+    'reads a personal CUP projection only for its viewer (%s)',
+    async (_case, enabled, permitted, projectionStatus, playerId, code, visible) => {
+      const getState = vi.fn().mockResolvedValue({
+        sportCode: 'PADEL',
+        projectionStatus,
+        currentLevel: {
+          playerId,
+          sportCode: 'PADEL',
+          source: 'CALCULATED',
+          code,
+          numericValue: 4.70001,
+        },
+      });
+      const app = await buildApp({
+        config: { ...projectionConfig, PLAYER_IDENTITY_LINK_ENABLED: enabled },
+        logger: createLogger('api-test', 'silent'),
+        pool: fakePool(),
+        homeDashboardRepository: { get: () => Promise.resolve(undefined) },
+        profileSummaryRepository: summaryRepository(),
+        playerLevelRepository: { getState, setLevel: vi.fn() },
+      });
+      apps.push(app);
+      const response = await app.inject({
+        method: 'GET',
+        url: '/user/api/v1/local-padel/profile',
+        headers: {
+          authorization: 'Bearer ' + (await accessToken(permitted ? ['profile.read'] : [])),
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      if (enabled && permitted) {
+        expect(getState).toHaveBeenCalledWith(tenantId, userId, 'PADEL');
+        expect(response.headers['cache-control']).toContain('no-store');
+      } else expect(getState).not.toHaveBeenCalled();
+      expect(response.json<{ level?: unknown }>().level).toEqual(
+        visible ? { label: 'B+', value: 4.70001, assessmentRequired: false } : undefined,
+      );
+    },
+  );
+
   it('adds a fresh provider balance without the legacy level to the local slice', async () => {
     const observations = observationRepository({
       level: { label: 'C+', value: 3.8 },

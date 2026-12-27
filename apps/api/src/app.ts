@@ -107,6 +107,7 @@ import type {
 import {
   DIRECT_VIVA_READ_OPERATIONS,
   isValidIdempotencyKey,
+  padelGradeForScore,
   profilePhotoDeliveryUrl,
   type ClientPlatform,
 } from '@phub/domain';
@@ -598,6 +599,47 @@ async function readCupProfileLevels(
 ): Promise<ReadonlyMap<string, CupProjectedProfileLevel>> {
   try {
     return (await repository?.getCupProjectedLevels?.(tenantId, userIds)) ?? new Map();
+  } catch (error) {
+    if (error instanceof PlayerLevelProjectionConflictError) throw error;
+    throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
+  }
+}
+
+// A proof of ownership authorizes the viewer's personal level only. Never
+// add it to the shared map used for participants or for another user's page.
+async function withOwnCupLevel(
+  options: BuildAppOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  profile: HomeDashboard['profile'],
+) {
+  const tenantId = request.tenantId;
+  const viewer = request.padlHubClaims;
+  if (
+    !tenantId ||
+    !viewer ||
+    viewer.sub !== profile.userId ||
+    !viewer.permissions.includes('profile.read') ||
+    !options.config.PLAYER_IDENTITY_LINK_ENABLED ||
+    !options.playerLevelRepository ||
+    profile.level
+  )
+    return profile;
+  reply.header('Cache-Control', 'private, no-store');
+  try {
+    const state = await options.playerLevelRepository.getState(tenantId, viewer.sub, 'PADEL');
+    const current = state.currentLevel;
+    if (
+      state.sportCode !== 'PADEL' ||
+      state.projectionStatus !== 'PROJECTED' ||
+      current?.playerId !== viewer.sub ||
+      current.sportCode !== 'PADEL' ||
+      !['MANUAL', 'CALCULATED', 'MIGRATED', 'VIVA'].includes(current.source)
+    )
+      return profile;
+    const level = localProfileLevel(current.code, current.numericValue);
+    if (!level || level.label !== padelGradeForScore(level.value)) return profile;
+    return { ...profile, level };
   } catch (error) {
     if (error instanceof PlayerLevelProjectionConflictError) throw error;
     throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
@@ -2429,22 +2471,27 @@ export async function buildApp(options: BuildAppOptions) {
               )
             : undefined;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return buildLocalHomeProfile({
-          userId,
-          displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
-          ...(summary
-            ? {
-                avatarUrl: stableProfilePhotoUrl({
-                  tenantId,
-                  userId,
-                  currentUrl: summary.avatarUrl,
-                  deliveryIds,
-                }),
-              }
-            : {}),
-          ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
-          ...(observation ? { observation } : {}),
-        });
+        return withOwnCupLevel(
+          options,
+          request,
+          reply,
+          buildLocalHomeProfile({
+            userId,
+            displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
+            ...(summary
+              ? {
+                  avatarUrl: stableProfilePhotoUrl({
+                    tenantId,
+                    userId,
+                    currentUrl: summary.avatarUrl,
+                    deliveryIds,
+                  }),
+                }
+              : {}),
+            ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
+            ...(observation ? { observation } : {}),
+          }),
+        );
       }
       const parsedDashboard = homeDashboardSchema.safeParse(
         await normalizeProjectedHomeDashboard({
@@ -2488,7 +2535,7 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return parsedDashboard.data.profile;
+      return withOwnCupLevel(options, request, reply, parsedDashboard.data.profile);
     },
   );
 
@@ -2648,7 +2695,7 @@ export async function buildApp(options: BuildAppOptions) {
           : 'private, max-age=15, stale-while-revalidate=45',
       );
       return buildPlayerProfileView({
-        profile: parsedDashboard.data.profile,
+        profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
         viewerUserId,
         permissions,
         directChatEnabled,
@@ -2909,8 +2956,9 @@ export async function buildApp(options: BuildAppOptions) {
         ) {
           return undefined;
         }
+        let fallback;
         try {
-          const fallback = await buildAdminSubscriptionsHomeFallback({
+          fallback = await buildAdminSubscriptionsHomeFallback({
             tenantId,
             userId,
             displayName: user?.displayName ?? 'Игрок ПадлхАБ',
@@ -2919,8 +2967,6 @@ export async function buildApp(options: BuildAppOptions) {
             source: options.userVivaAdminSource,
             correlationId: correlationIdFromHeader(request),
           });
-          if (fallback) reply.header('Cache-Control', 'private, no-store');
-          return fallback;
         } catch {
           request.log.warn(
             { event: 'home_admin_subscriptions_fallback_failed' },
@@ -2928,6 +2974,12 @@ export async function buildApp(options: BuildAppOptions) {
           );
           return undefined;
         }
+        if (!fallback) return undefined;
+        reply.header('Cache-Control', 'private, no-store');
+        return {
+          ...fallback,
+          profile: await withOwnCupLevel(options, request, reply, fallback.profile),
+        };
       };
 
       const projection = await options.homeDashboardRepository?.get(tenantId, userId);
@@ -3009,7 +3061,10 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return parsedDashboard.data;
+      return {
+        ...parsedDashboard.data,
+        profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
+      };
     },
   );
 
