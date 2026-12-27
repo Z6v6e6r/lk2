@@ -21,8 +21,14 @@ export const communitySummarySchema = z
 
 export type CommunitySummary = z.infer<typeof communitySummarySchema>;
 
+const membershipCounts = {
+  totalCount: z.number().int().nonnegative().optional(),
+  leagueCount: z.number().int().nonnegative().optional(),
+};
+
 export const communityMembershipPageSchema = z
   .object({
+    ...membershipCounts,
     items: z.array(communitySummarySchema).max(50),
     nextCursor: z.string().min(16).max(512).optional(),
   })
@@ -33,6 +39,7 @@ export type CommunityMembershipPage = z.infer<typeof communityMembershipPageSche
 export const communityDirectoryItemSchema = communitySummarySchema
   .omit({ route: true })
   .extend({
+    isLeague: z.boolean().optional(),
     pinned: z.boolean(),
     sortAt: dateTime,
     // Integration-only source hint. The directory service deliberately omits it from
@@ -50,6 +57,8 @@ export interface CommunityDirectoryPosition {
 }
 
 export interface CommunityDirectoryRepositoryPage {
+  readonly totalCount?: number;
+  readonly leagueCount?: number;
   readonly items: readonly CommunityDirectoryItem[];
   readonly hasMore: boolean;
 }
@@ -192,6 +201,7 @@ export function createCommunityDirectoryService(
       });
       const parsed = z
         .object({
+          ...membershipCounts,
           items: z.array(communityDirectoryItemSchema).max(input.limit),
           hasMore: z.boolean(),
         })
@@ -213,6 +223,8 @@ export function createCommunityDirectoryService(
       const last = visible.at(-1);
 
       return communityMembershipPageSchema.parse({
+        ...(parsed.data.totalCount === undefined ? {} : { totalCount: parsed.data.totalCount }),
+        ...(parsed.data.leagueCount === undefined ? {} : { leagueCount: parsed.data.leagueCount }),
         items: visible.map((item) => ({
           id: item.id,
           title: item.title,
