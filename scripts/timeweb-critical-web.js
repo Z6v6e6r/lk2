@@ -1,5 +1,13 @@
 // Closed, explicit Web-only mode of the enrolled controller. No publication, token, candidate code
 // execution, API activation, migration, secret provisioning or installed-backend descriptor write.
+import {
+  WEB820,
+  WEB820_SCHEMA,
+  verify820Request,
+  backup820,
+  web820Host,
+  smoke820,
+} from './timeweb-web-820.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
@@ -125,6 +133,7 @@ export const WEB712_CONTROLLER_FILES = new Set([
   'scripts/test-timeweb-database-backup.py',
 ]);
 function compatibilityFor(op) {
+  if (op?.schema === WEB820_SCHEMA) return WEB820;
   if (op?.schema === 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1') return WEB_COMPATIBILITY;
   if (op?.schema === API8158_WEB_SCHEMA) return API8158_WEB_COMPATIBILITY;
   if (op?.schema === WEB712_SCHEMA) return WEB712_COMPATIBILITY;
@@ -136,7 +145,7 @@ export function criticalWebDirectories(op) {
   return {
     transaction,
     backupDirectory:
-      compatibility === WEB_COMPATIBILITY
+      compatibility === WEB_COMPATIBILITY || compatibility === WEB820
         ? transaction
         : compatibility === WEB712_COMPATIBILITY
           ? `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1-api-web`
@@ -149,7 +158,14 @@ export function validateCriticalWebPlanBinding(plan, op, operationSha256) {
     plan?.operationSha256 !== operationSha256 ||
     !equal(plan?.compatibility, compatibilityFor(op)) ||
     plan?.backup?.path !==
-      `${criticalWebDirectories(op).backupDirectory}/database-backup-receipt.json`
+      `${criticalWebDirectories(op).backupDirectory}/${op.schema === WEB820_SCHEMA ? 'D2-verified.json' : 'database-backup-receipt.json'}`
+  )
+    fail('PLAN_BINDING');
+  if (
+    op.schema === WEB820_SCHEMA &&
+    (plan.candidate?.image !== WEB820.nextImage ||
+      plan.backup.sha256 !== op.restoreSha256 ||
+      plan.excluded !== op.backendSha256)
   )
     fail('PLAN_BINDING');
   if (op.schema === WEB712_SCHEMA) {
@@ -311,6 +327,7 @@ sys.stdout.write('WEB712_FRESH_DUMP_VERIFIED')`;
 
 // Keep the closed Web route strict even when shared helpers default to the beta profile.
 export function criticalWebBackup(directory, api, op) {
+  if (op.schema === WEB820_SCHEMA) return backup820(directory, op);
   if (op.schema === WEB712_SCHEMA) return web712Backup(directory, api, op);
   const proof = backupProof(directory, api, 'production');
   if (compatibilityFor(op) === API8158_WEB_COMPATIBILITY) {
@@ -410,6 +427,7 @@ export function validateCriticalWebOperation(op, now) {
     'expectedWeb',
     'expiresAt',
     'confirmation',
+    ...(op?.schema === WEB820_SCHEMA ? ['stagedWebId', 'restoreSha256', 'backendSha256'] : []),
     ...(op?.schema === WEB712_SCHEMA ? ['backupOperationSha256'] : []),
   ]);
   const compatibility = compatibilityFor(op);
@@ -420,8 +438,8 @@ export function validateCriticalWebOperation(op, now) {
     ![op.controllerSha, op.candidateSha, op.candidateTree].every(
       (v) => typeof v === 'string' && SHA.test(v),
     ) ||
-    op.candidateSha !== op.controllerSha ||
-    op.sourceCiRunId !== op.controllerSourceCiRunId ||
+    (compatibility !== WEB820 &&
+      (op.candidateSha !== op.controllerSha || op.sourceCiRunId !== op.controllerSourceCiRunId)) ||
     ![op.sourceCiRunId, op.publicationRunId, op.artifactId].every(
       (v) => typeof v === 'string' && NUMBER.test(v),
     ) ||
@@ -430,6 +448,7 @@ export function validateCriticalWebOperation(op, now) {
     (op.schema === WEB712_SCHEMA && !HASH.test(op.backupOperationSha256 ?? ''))
   )
     fail('IDENTITY');
+  if (compatibility === WEB820) verify820Request(op);
   for (const service of ['api', 'web']) {
     const previous = service === 'api' ? op.expectedApi : op.expectedWeb;
     exact(previous, ['id', 'image', 'releaseId']);
@@ -460,11 +479,13 @@ export function validateCriticalWebOperation(op, now) {
   )
     fail('EXPIRY');
   const confirmationPrefix =
-    op.schema === WEB712_SCHEMA
-      ? 'UPGRADE_WEB_712_DIRECT'
-      : compatibility === WEB_COMPATIBILITY
-        ? 'UPGRADE_WEB'
-        : 'UPGRADE_API8158_WEB';
+    compatibility === WEB820
+      ? 'UPGRADE_WEB_820_OVER_816'
+      : op.schema === WEB712_SCHEMA
+        ? 'UPGRADE_WEB_712_DIRECT'
+        : compatibility === WEB_COMPATIBILITY
+          ? 'UPGRADE_WEB'
+          : 'UPGRADE_API8158_WEB';
   if (
     op.confirmation !==
     `${confirmationPrefix}_${op.candidateSha.slice(0, 12).toUpperCase()}_FROM_${op.expectedWeb.image.split('@')[1].slice(-12).toUpperCase()}_KEEP_API_${(compatibility.apiSource ?? compatibility.baselineSource).slice(0, 12).toUpperCase()}`
@@ -477,6 +498,20 @@ export function validateWebControllerDelta(
   op = { schema: 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1' },
 ) {
   const compatibility = compatibilityFor(op);
+  if (compatibility === WEB820) {
+    const paths = new Map([
+      ['scripts/timeweb-critical-web.js', 'M'],
+      ['scripts/timeweb-critical-web.test.ts', 'M'],
+      ['scripts/timeweb-web-820.js', 'A'],
+      ['docs/runbooks/timeweb-standard-delivery.md', 'M'],
+    ]);
+    for (const entry of entries) {
+      if (!paths.has(entry.path) || paths.get(entry.path) !== entry.status) fail('SOURCE_DELTA');
+      paths.delete(entry.path);
+    }
+    if (paths.size) fail('SOURCE_DELTA');
+    return;
+  }
   if (compatibility !== WEB_COMPATIBILITY) {
     const paths =
       compatibility === WEB712_COMPATIBILITY
@@ -524,6 +559,8 @@ export function attestWeb712BackupScope(op, { runGit = git, readService = inspec
 }
 export function validateCriticalWebSource(op, runGit = git) {
   const compatibility = compatibilityFor(op);
+  const controller = compatibility === WEB820 ? op.controllerSha : op.candidateSha;
+  if (compatibility === WEB820) verify820Request(op);
   if (
     runGit(['rev-parse', `${op.candidateSha}^{tree}`]) !== op.candidateTree ||
     runGit(['rev-parse', `${compatibility.baselineSource}^{tree}`]) !==
@@ -537,7 +574,7 @@ export function validateCriticalWebSource(op, runGit = git) {
     compatibility.baselineSource,
     compatibility.runtimeSource,
   ]);
-  runGit(['merge-base', '--is-ancestor', compatibility.runtimeSource, op.candidateSha]);
+  runGit(['merge-base', '--is-ancestor', compatibility.runtimeSource, controller]);
   // git() trims output, so use a newline-safe raw representation for the exact review fixture.
   const raw = runGit([
     'diff',
@@ -555,7 +592,7 @@ export function validateCriticalWebSource(op, runGit = git) {
     '--name-status',
     '-z',
     compatibility.runtimeSource,
-    op.candidateSha,
+    controller,
   ])
     .split('\0')
     .filter(Boolean);
@@ -568,7 +605,7 @@ export function validateCriticalWebSource(op, runGit = git) {
     op,
   );
   for (let i = 1; i < parts.length; i += 2) {
-    const entry = runGit(['ls-tree', op.candidateSha, '--', parts[i]]).split('\t');
+    const entry = runGit(['ls-tree', controller, '--', parts[i]]).split('\t');
     if (entry.length !== 2 || !/^100644 blob [a-f0-9]{40}$/.test(entry[0]) || entry[1] !== parts[i])
       fail('CONTROLLER_FILE_MODE');
   }
@@ -618,14 +655,14 @@ async function ci(id, sha) {
 export function assertCriticalWebMain(op, runGit = git) {
   const mainRef = 'refs/heads/main';
   const remote = 'https://github.com/Z6v6e6r/lk2.git';
-  const args =
-    op.schema === WEB712_SCHEMA
-      ? ['-C', '/', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false']
-      : [];
+  const args = [WEB712_SCHEMA, WEB820_SCHEMA].includes(op.schema)
+    ? ['-C', '/', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false']
+    : [];
   const response = runGit([...args, 'ls-remote', remote, mainRef]);
   if (
-    op.schema === WEB712_SCHEMA
-      ? response !== `${op.candidateSha}\t${mainRef}`
+    [WEB712_SCHEMA, WEB820_SCHEMA].includes(op.schema)
+      ? response !==
+        `${op.schema === WEB820_SCHEMA ? op.controllerSha : op.candidateSha}\t${mainRef}`
       : response.split(/\s/)[0] !== op.candidateSha
   )
     fail('MAIN_DRIFT');
@@ -905,6 +942,9 @@ export async function runCriticalWeb(mode, requestPath) {
   )
     fail('CONTROLLER');
   validateCriticalWebSource(op);
+  const retained = op.schema === WEB820_SCHEMA ? web820Host(op) : null;
+  const serviceState = retained?.inspect ?? inspect;
+  const otherServices = retained?.backend ?? excluded;
   const id = `${op.candidateSha}-${op.publicationRunId}-1`;
   const directory = `${ROOT}/releases/${id}`;
   const { transaction: expectedTransaction, backupDirectory } = criticalWebDirectories(op);
@@ -918,12 +958,14 @@ export async function runCriticalWeb(mode, requestPath) {
   let plan, phase;
   if (mode === 'deploy') {
     if (existsSync(LOCK) || existsSync(planPath) || existsSync(receiptPath)) fail('UNRECONCILED');
+    if (retained) await ci(op.controllerSourceCiRunId, op.controllerSha);
     await ci(op.sourceCiRunId, op.candidateSha);
     assertCriticalWebMain(op);
     const manifest = await candidateAuthority(op, directory);
-    const baseline = readInstalledApiBaseline(op.expectedApi.releaseId);
-    const api = inspect('api'),
-      web = inspect('web');
+    const baseline = retained ? null : readInstalledApiBaseline(op.expectedApi.releaseId);
+    if (retained) retained.preflight();
+    const api = serviceState('api'),
+      web = serviceState('web');
     for (const [actual, expected] of [
       [api, op.expectedApi],
       [web, op.expectedWeb],
@@ -937,8 +979,9 @@ export async function runCriticalWeb(mode, requestPath) {
         fail('BASELINE_DRIFT');
     }
     if (
-      baseline.values.PHUB_MIGRATOR_ENABLED !== 'false' ||
-      api.image !== `ghcr.io/z6v6e6r/phub-api@${baseline.values.API_IMAGE_DIGEST}`
+      !retained &&
+      (baseline.values.PHUB_MIGRATOR_ENABLED !== 'false' ||
+        api.image !== `ghcr.io/z6v6e6r/phub-api@${baseline.values.API_IMAGE_DIGEST}`)
     )
       fail('BASELINE_ENV');
     const image = manifest.images.find((v) => v.component === 'web');
@@ -951,9 +994,9 @@ export async function runCriticalWeb(mode, requestPath) {
       artifactDigest: op.artifactDigest,
       candidate: { image: `${image.repository}@${image.digest}`, releaseId: id },
       previous: { api, web },
-      baseline: { path: baseline.path, sha256: hash(baseline.bytes) },
+      baseline: retained ? null : { path: baseline.path, sha256: hash(baseline.bytes) },
       secrets: secrets(),
-      excluded: excluded(),
+      excluded: otherServices(),
       composeSha256: hash(readUpgradeFile(COMPOSE, 0o644)),
       backup: criticalWebBackup(backupDirectory, api, op),
     };
@@ -1005,10 +1048,10 @@ export async function runCriticalWeb(mode, requestPath) {
     if (
       git(['rev-parse', 'HEAD']) !== op.controllerSha ||
       git(['status', '--porcelain', '--untracked-files=no']) !== '' ||
-      !equal(inspect('api'), plan.previous.api) ||
-      !equal(excluded(), plan.excluded) ||
+      !equal(serviceState('api'), plan.previous.api) ||
+      !equal(otherServices(), plan.excluded) ||
       !equal(secrets(), plan.secrets) ||
-      hash(readUpgradeFile(plan.baseline.path)) !== plan.baseline.sha256 ||
+      (!retained && hash(readUpgradeFile(plan.baseline.path)) !== plan.baseline.sha256) ||
       hash(readUpgradeFile(COMPOSE, 0o644)) !== plan.composeSha256 ||
       hash(readUpgradeFile(plan.backup.path)) !== plan.backup.sha256 ||
       (plan.backup.operationPath &&
@@ -1027,7 +1070,7 @@ export async function runCriticalWeb(mode, requestPath) {
       fail('BACKEND_DRIFT');
   };
   const attestWeb = (expected) => {
-    const actual = inspect('web');
+    const actual = serviceState('web');
     if (
       actual.image !== expected.image ||
       actual.releaseId !== expected.releaseId ||
@@ -1040,7 +1083,7 @@ export async function runCriticalWeb(mode, requestPath) {
     rollback = `${transaction}/web-previous.env`;
   const envBytes = (expected) =>
     `PHUB_RELEASE_ID=${expected.releaseId}\nWEB_IMAGE_DIGEST=${expected.image.split('@')[1]}\n`;
-  if (mode === 'deploy') {
+  if (!retained && mode === 'deploy') {
     durable(overlay, envBytes(plan.candidate), true);
     durable(rollback, envBytes(plan.previous.web), true);
   }
@@ -1099,9 +1142,10 @@ export async function runCriticalWeb(mode, requestPath) {
   };
   assertBackend();
   if (mode === 'deploy') {
-    if (!equal(inspect('web'), plan.previous.web)) fail('PREVIOUS_WEB_DRIFT');
+    if (!equal(serviceState('web'), plan.previous.web)) fail('PREVIOUS_WEB_DRIFT');
     await journal('PREPARED');
-  } else webForRecovery(plan);
+  } else if (retained) retained.pair(mode === 'recover');
+  else webForRecovery(plan);
   const verifyBackup = () => {
     const proof = direct
       ? web712Backup(backupDirectory, plan.previous.api, op, { heldProof: plan.backup })
@@ -1112,9 +1156,10 @@ export async function runCriticalWeb(mode, requestPath) {
     validateCriticalWebOperation(op, Date.now());
     assertBackend();
     verifyBackup();
+    if (retained) retained.preflight();
     assertCriticalWebMain(op);
     monitoring();
-    if (!equal(inspect('web'), plan.previous.web)) fail('PREVIOUS_WEB_DRIFT');
+    if (!equal(serviceState('web'), plan.previous.web)) fail('PREVIOUS_WEB_DRIFT');
   };
   const status = await runCriticalWebTransition(
     {
@@ -1124,11 +1169,16 @@ export async function runCriticalWeb(mode, requestPath) {
         verifyBackup();
         monitoring();
         assertCriticalWebMain(op);
+        if (retained) {
+          retained.preflight();
+          await smoke820(WEB820.baselineSource);
+          return;
+        }
         if (JSON.parse(compose(overlay, 'config')).services.web.image !== plan.candidate.image)
           fail('COMPOSE');
       },
       pull: async () => {
-        compose(overlay, 'pull');
+        if (!retained) compose(overlay, 'pull');
         imagePresent(plan.candidate.image, op.candidateSha);
       },
       artifactSmoke: async () => {
@@ -1138,9 +1188,11 @@ export async function runCriticalWeb(mode, requestPath) {
       activate: async (markMutating) => {
         await activationAuthority();
         markMutating();
-        compose(overlay, 'up');
+        if (retained) retained.change(false);
+        else compose(overlay, 'up');
         await waitWeb(plan.candidate);
         activatedWeb = attestWeb(plan.candidate);
+        if (retained) await smoke820(op.candidateSha);
       },
       observe: async () => {
         const evidence = await observeCriticalWeb({
@@ -1148,7 +1200,7 @@ export async function runCriticalWeb(mode, requestPath) {
           sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
           probe,
           attest: async () => {
-            if (op.schema === WEB712_SCHEMA && Date.now() >= Date.parse(op.expiresAt))
+            if ((retained || op.schema === WEB712_SCHEMA) && Date.now() >= Date.parse(op.expiresAt))
               fail('EXPIRY');
             assertBackend();
             if (!equal(attestWeb(plan.candidate), activatedWeb)) fail('WEB_RESTART');
@@ -1162,6 +1214,7 @@ export async function runCriticalWeb(mode, requestPath) {
         observationSha256 = hash(bytes);
       },
       attestCandidate: async () => {
+        if (retained) await smoke820(op.candidateSha);
         const actual = attestWeb(plan.candidate);
         if (
           !equal(
@@ -1185,10 +1238,12 @@ export async function runCriticalWeb(mode, requestPath) {
       },
       rollback: async () => {
         assertBackend();
-        webForRecovery(plan);
+        if (!retained) webForRecovery(plan);
         imagePresent(plan.previous.web.image, compatibility.baselineSource);
-        compose(rollback, 'up');
+        if (retained) retained.change(true);
+        else compose(rollback, 'up');
         await waitWeb(plan.previous.web);
+        if (retained) await smoke820(WEB820.baselineSource);
       },
       journal,
       unlock: async () => {
