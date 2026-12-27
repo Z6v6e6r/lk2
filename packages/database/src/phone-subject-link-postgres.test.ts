@@ -720,6 +720,134 @@ suite('phone subject link on disposable PostgreSQL with an RLS runtime role', ()
     });
   });
 
+  it('links a direct Yandex viewer only after verified OTP and a unique card, without giving the viewer a phone login', async () => {
+    const { actor, otp, proof, resolve, repo: legacy } = await socialSession();
+    const repo = createPlayerIdentityRepository(runtime, { directYandexOtp: true });
+    const input = { ...otp, phoneE164: '+79990000009' };
+    const yandex = 'https://login.yandex.ru';
+    const setIssuer = (value: string) =>
+      withTenantTransaction(admin, tenantId, (c) =>
+        c.query(
+          "update integration.external_identity_map set provider='YANDEX', issuer=$3 where tenant_id=$1 and user_id=$2",
+          [tenantId, actor, value],
+        ),
+      );
+    await setIssuer('https://untrusted.example.test');
+    expect(await repo.canStartPlayerLink?.(tenantId, actor, true)).toBe(false);
+    expect((await repo.completeCommand(input)).outcome).toBe('foreign_subject');
+    await setIssuer(yandex);
+    expect(await legacy.canStartPlayerLink?.(tenantId, actor, true)).toBe(false);
+    expect((await legacy.completeCommand(input)).outcome).toBe('foreign_subject');
+    expect(await repo.canStartPlayerLink?.(tenantId, actor, false)).toBe(false);
+    expect(await repo.canStartPlayerLink?.(tenantId, actor, true)).toBe(true);
+    expect((await repo.confirmSignedPlayer({ ...proof, issuer: yandex })).outcome).toBe(
+      'foreign_subject',
+    );
+    const { providerClientId, ...noCard } = input;
+    expect((await repo.completeCommand(noCard)).outcome).toBe('foreign_subject');
+    expect((await repo.completeCommand({ ...input, providerTenantKey: 'other' })).outcome).toBe(
+      'foreign_subject',
+    );
+    expect((await repo.completeCommand({ ...input, sessionFamilyId: randomUUID() })).outcome).toBe(
+      'invalid_session',
+    );
+    expect(await resolve()).toBeUndefined();
+    const results = await Promise.all([repo.completeCommand(input), repo.completeCommand(input)]);
+    expect(results.map((x) => x.outcome).sort()).toEqual(['completed', 'replayed']);
+    const owner = await resolve();
+    expect(owner).toBeTruthy();
+    expect(owner).not.toBe(actor);
+    expect(await repo.canStartPlayerLink?.(tenantId, actor, true)).toBe(false);
+    const read = () =>
+      createPlayerLevelRepository(runtime, true).getState(tenantId, actor, 'PADEL');
+    expect((await read()).currentLevel).toBeNull();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      const result = await c.query(
+        `select i.provider, p.phone_e164 is null as no_phone,
+        (select count(*)::int from identity.refresh_sessions where tenant_id=$1 and user_id=$3) as owner_sessions,
+        (select count(*)::int from integration.external_entity_map where tenant_id=$1 and internal_id=$2) as viewer_mappings,
+        (select count(*)::int from audit.audit_log where tenant_id=$1 and actor_id=$2 and action='PLAYER_IDENTITY_CONFIRMED') as confirmations
+        from integration.external_identity_map i join profile.user_summaries p on p.tenant_id=i.tenant_id and p.user_id=i.user_id
+        where i.tenant_id=$1 and i.user_id=$2`,
+        [tenantId, actor, owner],
+      );
+      expect(result.rows).toEqual([
+        {
+          provider: 'YANDEX',
+          no_phone: true,
+          owner_sessions: 0,
+          viewer_mappings: 0,
+          confirmations: 1,
+        },
+      ]);
+      for (const sql of [
+        "update integration.external_identity_map set issuer='https://changed.example.test' where tenant_id=$1 and user_id=$2",
+        "update integration.external_identity_map set subject='different' where tenant_id=$1 and user_id=$2",
+        "insert into integration.external_identity_map(tenant_id,user_id,provider,issuer,subject) values($1,$2,'LOCAL','synthetic-extra','extra')",
+        'update identity.player_identity_links set revoked_at=now() where tenant_id=$1 and actor_id=$2',
+      ]) {
+        await c.query('savepoint changed');
+        expect((await c.query(sql, [tenantId, actor])).rowCount).toBe(1);
+        expect(await resolveOwnPlayer(c, tenantId, actor)).toBeUndefined();
+        await c.query('rollback to savepoint changed');
+      }
+      const level = randomUUID();
+      await c.query(
+        "insert into eligibility.canonical_levels(tenant_id,id,sport_code,code,title,rank,sort_order,scale_version) values($1,$2,'PADEL','C','C',4,4,1)",
+        [tenantId, level],
+      );
+      await c.query(
+        "insert into eligibility.player_sport_levels(tenant_id,player_id,sport_code,level_id,source,scale_version) values($1,$2,'PADEL',$3,'MANUAL',1)",
+        [tenantId, owner, level],
+      );
+      await c.query(
+        "update profile.user_summaries set level_label='C',level_value=3.25 where tenant_id=$1 and user_id=$2",
+        [tenantId, owner],
+      );
+      expect(
+        (
+          await c.query(
+            `insert into eligibility.cup_player_level_projections(tenant_id,player_id,sport_code,external_mapping_id,source_revision,source_event_id,request_hash,level_id,source_event_type,formula_version,occurred_at)
+        select $1,$2,'PADEL',id,0,'synthetic-yandex',$4,$5,'RATING_MANUALLY_CHANGED','padel-rating-grade-v1',now()
+        from integration.external_entity_map where tenant_id=$1 and internal_id=$2 and external_id=$3`,
+            [tenantId, owner, providerClientId, digest(), level],
+          )
+        ).rowCount,
+      ).toBe(1);
+    });
+    expect((await read()).currentLevel).toMatchObject({
+      playerId: actor,
+      code: 'C',
+      numericValue: 3.25,
+    });
+    expect(
+      (await createPlayerLevelRepository(runtime).getState(tenantId, actor, 'PADEL')).currentLevel,
+    ).toBeNull();
+
+    const next = await socialSession();
+    await withTenantTransaction(admin, tenantId, async (c) => {
+      await c.query(
+        'update identity.player_identity_links set revoked_at=now() where tenant_id=$1 and actor_id=$2',
+        [tenantId, actor],
+      );
+      await c.query(
+        "update integration.external_identity_map set provider='YANDEX', issuer=$3 where tenant_id=$1 and user_id=$2",
+        [tenantId, next.actor, yandex],
+      );
+    });
+    expect(
+      (
+        await repo.completeCommand({
+          ...next.otp,
+          subject: input.subject,
+          phoneE164: input.phoneE164,
+          providerClientId,
+        })
+      ).outcome,
+    ).toBe('foreign_subject');
+    expect(await next.resolve()).toBeUndefined();
+  });
+
   it('waits on the same subject advisory lock used by ordinary login before linking', async () => {
     const subject = `subject-${randomUUID()}`;
     const key = externalSubjectAdvisoryKey({ tenantId, issuer, subject });

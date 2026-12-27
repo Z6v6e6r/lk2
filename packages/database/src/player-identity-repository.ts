@@ -12,6 +12,7 @@ import {
 } from './phone-subject-link-repository.js';
 
 import {
+  directYandexActorSql,
   lockProof,
   preparePlayer,
   PlayerConflict,
@@ -26,6 +27,8 @@ interface Pair extends QueryResultRow {
   projection_mapping_id: string;
   external_id: string;
   phone_e164: string;
+  actor_provider: 'VIVA' | 'YANDEX';
+  actor_issuer: string;
   actor_subject: string;
   owner_subject: string;
   issuer: string;
@@ -37,7 +40,10 @@ function witness(tenant: string, row: Pair): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
-        'player-identity-v1',
+        // Keep the original byte sequence for existing Viva confirmations.
+        ...(row.actor_provider === 'YANDEX'
+          ? ['player-identity-v2', row.actor_provider, row.actor_issuer, 'VIVA']
+          : ['player-identity-v1']),
         tenant,
         row.actor_id,
         row.player_id,
@@ -57,19 +63,21 @@ function witness(tenant: string, row: Pair): string {
 
 const pairSql = `select actor.id as actor_id, owner.id as player_id, a.id as actor_identity_id,
   o.id as owner_identity_id, m.id as projection_mapping_id, m.external_id, p.phone_e164,
-  a.subject as actor_subject, o.subject as owner_subject, o.issuer, b.provider_tenant_key
+  a.provider as actor_provider, a.issuer as actor_issuer, a.subject as actor_subject, o.subject as owner_subject, o.issuer, b.provider_tenant_key
  from identity.users actor
  join integration.identity_provider_bindings b on b.tenant_id=actor.tenant_id and b.provider='VIVA' and b.provider_tenant_key is not null
  join profile.user_summaries ap on ap.tenant_id=actor.tenant_id and ap.user_id=actor.id and ap.phone_e164 is null
- join integration.external_identity_map a on a.tenant_id=actor.tenant_id and a.user_id=actor.id and a.provider='VIVA'
- join integration.external_identity_map o on o.tenant_id=actor.tenant_id and o.provider=a.provider and o.issuer=a.issuer
+ join integration.external_identity_map a on a.tenant_id=actor.tenant_id and a.user_id=actor.id
+ join integration.external_identity_map o on o.tenant_id=actor.tenant_id and o.provider='VIVA'
  join identity.users owner on owner.tenant_id=o.tenant_id and owner.id=o.user_id and owner.status='ACTIVE' and owner.id<>actor.id
  join profile.user_summaries p on p.tenant_id=owner.tenant_id and p.user_id=owner.id and p.phone_e164 is not null
  join integration.external_entity_map m on m.tenant_id=owner.tenant_id and m.internal_id=owner.id
   and m.external_system='VIVA' and m.entity_type='viva_profile'
   and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
  where actor.tenant_id=$1 and actor.id=$2 and actor.status='ACTIVE'
-  and (select count(*) from integration.external_identity_map z where z.tenant_id=actor.tenant_id and z.user_id=actor.id and z.provider='VIVA')=1
+  and ((a.provider='VIVA' and o.issuer=a.issuer and
+    (select count(*) from integration.external_identity_map z where z.tenant_id=actor.tenant_id and z.user_id=actor.id and z.provider='VIVA')=1)
+    or (${directYandexActorSql}))
   and not exists(select 1 from eligibility.cup_player_level_projections projection
    where projection.tenant_id=owner.tenant_id and projection.sport_code='PADEL'
     and ((projection.player_id=owner.id and projection.external_mapping_id<>m.id)
@@ -148,21 +156,27 @@ export type SignedPlayerCommand = Omit<CardProof, 'phoneE164'> & {
   presentedSessionId: string;
   claim: string;
 };
-export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepository & {
+export function createPlayerIdentityRepository(
+  pool: Pool,
+  { directYandexOtp = false }: { directYandexOtp?: boolean } = {},
+): PhoneSubjectLinkRepository & {
   confirmSignedPlayer(input: SignedPlayerCommand): Promise<SubjectLinkCommandResult>;
   suspendSignedPlayer(tenant: string, actor: string, correlationId: string): Promise<void>;
 } {
   return {
-    canStartPlayerLink(tenant, actor) {
+    canStartPlayerLink(tenant, actor, scopedLookup = false) {
       return withTenantTransaction(pool, tenant, async (c) => {
         const result = await c.query(
           `select 1 from identity.users u join profile.user_summaries s on s.tenant_id=u.tenant_id and s.user_id=u.id
         where u.tenant_id=$1 and u.id=$2 and u.status='ACTIVE' and s.phone_e164 is null
-        and (select count(*) from integration.external_identity_map a where a.tenant_id=$1 and a.user_id=$2 and a.provider='VIVA')=1
+        and ((select count(*) from integration.external_identity_map a where a.tenant_id=$1 and a.user_id=$2 and a.provider='VIVA')=1
+          or ($3::boolean and exists(select 1 from integration.external_identity_map a
+            where a.tenant_id=$1 and a.user_id=$2 and ${directYandexActorSql})
+            and not exists(select 1 from identity.player_identity_links old where old.tenant_id=$1 and (old.actor_id=$2 or old.player_id=$2))))
         and not exists(select 1 from identity.player_identity_links l where l.tenant_id=$1 and l.revoked_at is null and (l.actor_id=$2 or l.player_id=$2))
         and not exists(select 1 from integration.external_entity_map m where m.tenant_id=$1 and m.internal_id=$2 and m.external_system='VIVA' and m.entity_type='viva_profile')
         and not exists(select 1 from eligibility.cup_player_level_projections p where p.tenant_id=$1 and p.player_id=$2 and p.sport_code='PADEL')`,
-          [tenant, actor],
+          [tenant, actor, directYandexOtp && scopedLookup],
         );
         return result.rowCount === 1;
       });
@@ -178,7 +192,7 @@ export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepo
       return withTenantTransaction(pool, input.tenantId, (c) => inspect(c, input));
     },
     completeCommand(input) {
-      return complete(pool, input);
+      return complete(pool, input, directYandexOtp);
     },
     suspendSignedPlayer(tenant, actor, correlationId) {
       return suspendClaim(pool, tenant, actor, correlationId);
@@ -192,6 +206,7 @@ export function createPlayerIdentityRepository(pool: Pool): PhoneSubjectLinkRepo
 async function complete(
   pool: Pool,
   request: PlayerCommand | SignedPlayerCommand,
+  directYandexOtp = false,
 ): Promise<SubjectLinkCommandResult> {
   try {
     return await withTenantTransaction<SubjectLinkCommandResult>(
@@ -231,7 +246,7 @@ async function complete(
         const input = request;
         const previous = await inspect(c, input);
         if (previous.outcome !== 'missing') return previous;
-        const owner = card ? await preparePlayer(c, card) : undefined;
+        const owner = card ? await preparePlayer(c, card, directYandexOtp) : undefined;
         if (owner === actorUserId) {
           await c.query(
             `insert into identity.external_subject_link_commands(tenant_id,actor_user_id,session_family_id,challenge_id,audience,command_key_hash,request_hash,outcome,completed_at)
@@ -249,6 +264,7 @@ async function complete(
         }
         const pairs = await c.query<Pair>(
           `${pairSql}
+        and (a.provider='VIVA' or ($10::boolean and $8::uuid is not null and $9::text is not null))
         and o.issuer=$3 and o.subject=$4 and p.phone_e164=$5
         and b.provider_tenant_key=$6 and clock_timestamp()<$7::timestamptz
         and ($8::uuid is null or owner.id=$8) and ($9::text is null or lower(m.external_id)=lower($9))
@@ -263,6 +279,7 @@ async function complete(
             input.expiresAt,
             owner ?? null,
             card?.providerClientId ?? null,
+            directYandexOtp,
           ],
         );
         const pair = pairs.rows[0];
@@ -270,9 +287,9 @@ async function complete(
         const proof = witness(tenantId, pair);
         const prior = await c.query(
           `select 1
-     from identity.player_identity_links where tenant_id=$1 and revoked_at is null
+     from identity.player_identity_links where tenant_id=$1 and (revoked_at is null or $4::boolean)
      and (actor_id in ($2,$3) or player_id in ($2,$3))`,
-          [tenantId, actorUserId, pair.player_id],
+          [tenantId, actorUserId, pair.player_id, pair.actor_provider === 'YANDEX'],
         );
         if (prior.rowCount) throw new PlayerConflict();
         const inserted = await c.query(

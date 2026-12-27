@@ -1480,7 +1480,14 @@ const app = await buildApp({
           config,
           purpose: 'PLAYER_ID',
           ...(playerLookup ? { lookupPlayer: playerLookup } : {}),
-          repository: createPlayerIdentityRepository(pool),
+          repository: createPlayerIdentityRepository(pool, {
+            directYandexOtp: Boolean(
+              config.YANDEX_OAUTH_ENABLED &&
+              config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED &&
+              cupPlayerSecret &&
+              playerLookup,
+            ),
+          }),
           authRepository,
           challengeStore: new RedisSubjectLinkChallengeStore(redis),
           vivaProvider: vivaIdentityProvider,

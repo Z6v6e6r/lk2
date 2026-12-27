@@ -59,6 +59,29 @@ describe('loadConfig', () => {
     const good = { ...options, VIVA_PLAYER_LOOKUP_API_KEY: key };
     const bridge = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString('base64url');
     const viaCup = { ...options, CUP_PLAYER_LOOKUP_SECRET: bridge };
+    const direct = {
+      ...viaCup,
+      VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false',
+      VIVA_OAUTH_ALLOWED_PROVIDERS: 'vkid',
+      YANDEX_OAUTH_ENABLED: 'true',
+      YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+      YANDEX_OAUTH_CLIENT_ID: 'fixture',
+      YANDEX_OAUTH_CLIENT_SECRET: 'synthetic-only',
+      YANDEX_OAUTH_REDIRECT_URI: 'https://app.example.test/yandex',
+    };
+    expect(loadConfig(direct).VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED).toBe(false);
+    for (const delta of [
+      { VIVA_OAUTH_ALLOWED_PROVIDERS: 'vkid,yandex' },
+      { PUBLIC_OFFER_VERSION: 'pending' },
+      { PERSONAL_DATA_POLICY_VERSION: 'pending' },
+      { VIVA_OAUTH_EXISTING_SUBJECT_BOOTSTRAP_ENABLED: 'true' },
+      { YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false' },
+      { YANDEX_OAUTH_ENABLED: 'false', YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false' },
+      { CUP_PLAYER_LOOKUP_SECRET: undefined, VIVA_PLAYER_LOOKUP_API_KEY: key },
+      { TENANT_KEY: 'other' },
+      { PLAYER_IDENTITY_LINK_ENABLED: 'false' },
+    ])
+      expect(() => loadConfig({ ...direct, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
     expect(JSON.stringify(loadConfig(viaCup))).not.toContain(bridge);
     for (const delta of [
       { VIVA_PLAYER_LOOKUP_API_KEY: key },

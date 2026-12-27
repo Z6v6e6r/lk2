@@ -41,7 +41,11 @@ export interface PhoneSubjectLinkRepository {
     readonly actorUserId: string;
     readonly presentedSessionId: string;
   }): Promise<SubjectLinkSessionContext | undefined>;
-  canStartPlayerLink?(tenantId: string, actorUserId: string): Promise<boolean>;
+  canStartPlayerLink?(
+    tenantId: string,
+    actorUserId: string,
+    scopedLookup?: boolean,
+  ): Promise<boolean>;
   inspectCommand(input: SubjectLinkCommandIdentity): Promise<SubjectLinkCommandInspection>;
   completeCommand(
     input: SubjectLinkCommandIdentity & {
