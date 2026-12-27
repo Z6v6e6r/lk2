@@ -2037,7 +2037,16 @@ export function loadConfig(
   if (parsed.data.VIVA_PLAYER_LINK_TENANT_KEY !== undefined || lookupKey !== undefined) {
     if (
       !parsed.data.PLAYER_IDENTITY_LINK_ENABLED ||
-      !parsed.data.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED ||
+      (!parsed.data.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED &&
+        !(
+          cupSecret &&
+          parsed.data.VIVA_OAUTH_ALLOWED_PROVIDERS === 'vkid' &&
+          !parsed.data.VIVA_OAUTH_EXISTING_SUBJECT_BOOTSTRAP_ENABLED &&
+          parsed.data.PUBLIC_OFFER_VERSION !== 'pending' &&
+          parsed.data.PERSONAL_DATA_POLICY_VERSION !== 'pending' &&
+          parsed.data.YANDEX_OAUTH_ENABLED &&
+          parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED
+        )) ||
       !parsed.data.VIVA_OAUTH_ENABLED ||
       parsed.data.VIVA_MODE !== 'production' ||
       parsed.data.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||

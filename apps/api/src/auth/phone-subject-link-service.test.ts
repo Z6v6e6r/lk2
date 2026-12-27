@@ -54,9 +54,8 @@ class FakeSubjectLinkRepository implements PhoneSubjectLinkRepository {
   public session: SubjectLinkSessionContext | undefined = { familyId, phoneE164: phone };
   public completeOverride: SubjectLinkCommandResult | undefined;
   public completeCalls = 0;
-  public canStartPlayerLink() {
-    return Promise.resolve(true);
-  }
+  public canStartPlayerLink: NonNullable<PhoneSubjectLinkRepository['canStartPlayerLink']> = () =>
+    Promise.resolve(true);
   private readonly byKey = new Map<
     string,
     { readonly identity: SubjectLinkCommandIdentity; readonly result: 'LINKED' | 'UNCHANGED' }
@@ -259,6 +258,22 @@ describe('Authenticated player identity', () => {
     await expect(service.start({ ...input, phone: '+79990000002' })).rejects.toMatchObject({
       code: 'AUTH_RATE_LIMITED',
     });
+  });
+  it('does not offer a scoped lookup to an unrelated tenant before SMS', async () => {
+    const { repository, service, provider } = createFixture({ player: true, lookup: vi.fn() });
+    repository.session = { familyId };
+    repository.canStartPlayerLink = (_tenant, _user, scoped) => Promise.resolve(scoped === true);
+    await expect(
+      service.start({
+        actor: { ...actor, tenantKey: 'different' },
+        phone,
+        idempotencyKey: 'test-other-scope',
+        correlationId: 'test-other-scope',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_UNAVAILABLE' });
+    expect(provider.requests).toBe(0);
+    await start(service);
+    expect(provider.requests).toBe(1);
   });
   it('does not send for an ineligible account or when disabled', async () => {
     const { repository, service, provider } = createFixture({ player: true });

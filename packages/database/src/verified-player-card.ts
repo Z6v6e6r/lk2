@@ -1,6 +1,15 @@
 import type { PoolClient } from 'pg';
 import { externalSubjectAdvisoryKey } from './auth-repository.js';
 
+// A direct Yandex identity identifies the viewer only. The phone owner must
+// independently prove a Viva subject. Never use an OAuth contact as that proof.
+export const directYandexActorSql = `a.provider='YANDEX' and a.issuer='https://login.yandex.ru'
+ and btrim(a.subject)<>''
+ and not exists(select 1 from integration.external_identity_map other
+   where other.tenant_id=a.tenant_id and other.user_id=a.user_id and other.id<>a.id)
+ and not exists(select 1 from integration.external_entity_map claim where claim.tenant_id=a.tenant_id
+   and claim.internal_id=a.user_id and claim.external_system='VIVA' and claim.entity_type='viva_player_claim')`;
+
 export class PlayerConflict extends Error {}
 export interface CardProof {
   tenantId: string;
@@ -35,7 +44,11 @@ export async function lockProof(c: PoolClient, input: CardProof) {
 
 // Call only inside the command transaction. A later refusal, timeout or lost
 // insert race must roll back every row, including a newly provisioned OTP owner.
-export async function preparePlayer(c: PoolClient, input: CardProof): Promise<string> {
+export async function preparePlayer(
+  c: PoolClient,
+  input: CardProof,
+  directYandexOtp = false,
+): Promise<string> {
   const {
     tenantId: t,
     actorUserId: a,
@@ -45,15 +58,17 @@ export async function preparePlayer(c: PoolClient, input: CardProof): Promise<st
     phoneE164: phone,
   } = input;
   const actor = await c.query<{ subject: string }>(
-    `select i.subject from integration.external_identity_map i
- join integration.identity_provider_bindings b on b.tenant_id=i.tenant_id and b.provider=i.provider
- where i.tenant_id=$1 and i.user_id=$2 and i.provider='VIVA' and i.issuer=$3
+    `select a.subject from integration.external_identity_map a
+ join integration.identity_provider_bindings b on b.tenant_id=a.tenant_id and b.provider='VIVA'
+ where a.tenant_id=$1 and a.user_id=$2
  and b.provider_tenant_key=$4 and clock_timestamp()<$5::timestamptz
- and (select count(*) from integration.external_identity_map x where x.tenant_id=$1 and x.user_id=$2 and x.provider='VIVA')=1
+ and ((a.provider='VIVA' and a.issuer=$3 and
+ (select count(*) from integration.external_identity_map x where x.tenant_id=$1 and x.user_id=$2 and x.provider='VIVA')=1)
+ or ($6::boolean and ${directYandexActorSql}))
  and not exists(select 1 from identity.player_identity_links l where l.tenant_id=$1 and (l.actor_id=$2 or l.player_id=$2))
  and not exists(select 1 from eligibility.cup_player_level_projections p where p.tenant_id=$1 and p.player_id=$2 and p.sport_code='PADEL')
- for update of i`,
-    [t, a, issuer, input.providerTenantKey, input.expiresAt],
+ for update of a`,
+    [t, a, issuer, input.providerTenantKey, input.expiresAt, directYandexOtp && !!phone],
   );
   if (actor.rowCount !== 1 || (!phone && actor.rows[0]?.subject !== subject))
     throw new PlayerConflict();

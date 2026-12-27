@@ -177,6 +177,11 @@ export class PhoneSubjectLinkService {
       !(await this.options.repository.canStartPlayerLink?.(
         input.actor.tenantId,
         input.actor.userId,
+        Boolean(
+          this.options.lookupPlayer &&
+          input.actor.tenantKey === this.options.config.VIVA_PLAYER_LINK_TENANT_KEY &&
+          binding.providerTenantKey === this.options.config.VIVA_AUTH_TENANT_KEY,
+        ),
       ))
     )
       throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
