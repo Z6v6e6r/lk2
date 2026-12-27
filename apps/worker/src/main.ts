@@ -1307,13 +1307,14 @@ async function runProfileMailCycle() {
   if (shuttingDown) return;
   const enabled = config.PROFILE_EMAIL_VERIFICATION_ENABLED && Boolean(smtpRuntime);
   try {
-    const tenants = await pool.query<{ id: string }>(
-      'select id from identity.tenants where active=true order by id',
+    // Expiry still applies when a tenant is deactivated. Only active tenants may send.
+    const tenants = await pool.query<{ id: string; active: boolean }>(
+      'select id, active from identity.tenants order by id',
     );
-    for (const { id: tenantId } of tenants.rows) {
+    for (const { id: tenantId, active } of tenants.rows) {
       if (shuttingDown) break;
       try {
-        const message = await claimProfileEmail(pool, tenantId, enabled);
+        const message = await claimProfileEmail(pool, tenantId, enabled && active);
         if (message && smtpRuntime) {
           const sent = await smtpRuntime.send({
             address: message.address,

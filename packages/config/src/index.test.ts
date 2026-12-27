@@ -24,6 +24,19 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('keeps editor, avatar and mail off until rollout and refuses a mail worker without SMTP', () => {
+    expect(loadConfig(validEnvironment)).toMatchObject({
+      PROFILE_EDITOR_ENABLED: false,
+      PROFILE_AVATAR_UPLOAD_ENABLED: false,
+      PROFILE_EMAIL_VERIFICATION_ENABLED: false,
+    });
+    expect(() =>
+      loadWorkerConfig({ ...validEnvironment, PROFILE_EMAIL_VERIFICATION_ENABLED: 'true' }),
+    ).toThrow('Profile verification requires SMTP on the worker');
+    expect(
+      loadConfig({ ...validEnvironment, PROFILE_EDITOR_ENABLED: 'true' }).PROFILE_EDITOR_ENABLED,
+    ).toBe(true);
+  });
   it('isolates automatic player linking from generic OTP and requires scoped server access', () => {
     expect(loadConfig(validEnvironment).VIVA_PLAYER_LINK_TENANT_KEY).toBeUndefined();
     const options = {
