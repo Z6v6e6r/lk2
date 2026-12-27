@@ -1000,7 +1000,7 @@ export function App({
   const [auth, dispatch] = useReducer(reducer, initialState);
   const [completed, setCompleted] = useState<{
     session: AuthenticatedSession;
-    status: OnboardingStatus;
+    status: OnboardingStatus & { editedAvatar?: string };
     gateway: AuthGateway;
   } | null>(null);
   const completeOnboarding = useCallback(
@@ -3434,12 +3434,40 @@ export function App({
       }
       return (
         <ProfilePage
+          onProfileEdited={({ userId, firstName, lastName, avatarUrl }) => {
+            setCompleted((current) =>
+              current &&
+              current.session === session &&
+              current.gateway === gateway &&
+              current.status.userId === userId
+                ? {
+                    ...current,
+                    status: {
+                      ...current.status,
+                      ...(firstName && lastName ? { displayName: firstName + ' ' + lastName } : {}),
+                      ...(avatarUrl ? { editedAvatar: avatarUrl } : {}),
+                    },
+                  }
+                : current,
+            );
+          }}
+          editorApi={
+            showingOwnProfile &&
+            clientPlatform === 'web' &&
+            session?.context.runtimeCapabilities?.profileEditor
+              ? gateway.profileEditor
+              : undefined
+          }
           subscriptionRenewalAvailable={clientPlatform === 'web'}
           profile={
             showingOwnProfile && checked && userProfile.profile.userId === checked.userId
               ? {
                   ...userProfile,
-                  profile: { ...userProfile.profile, displayName: checked.displayName },
+                  profile: {
+                    ...userProfile.profile,
+                    displayName: checked.displayName,
+                    ...(checked.editedAvatar ? { avatarUrl: checked.editedAvatar } : {}),
+                  },
                 }
               : userProfile
           }

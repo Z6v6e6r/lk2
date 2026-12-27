@@ -42,11 +42,18 @@ export interface ProfileSummaryRepository {
     tenantId: string,
     clientIds: readonly string[],
   ): Promise<ReadonlyMap<string, CupProjectedProfileLevel>>;
+  findOwnerAvatarReplay?(
+    tenantId: string,
+    userId: string,
+    key: string,
+    digest: string,
+  ): Promise<string | undefined>;
   reserveClientAssistedPhoto?(input: {
     readonly tenantId: string;
     readonly userId: string;
     readonly objectKey: string;
     readonly contentSha256: string;
+    readonly ownerUpload?: boolean;
     readonly requestSha256: string;
     readonly idempotencyKey: string;
     readonly grantId: string;
@@ -58,6 +65,7 @@ export interface ProfileSummaryRepository {
     readonly userId: string;
     readonly objectKey: string;
     readonly contentSha256: string;
+    readonly ownerUpload?: boolean;
     readonly requestSha256: string;
     readonly idempotencyKey: string;
     readonly grantId: string;
@@ -102,6 +110,7 @@ interface ProfileSummaryRow extends QueryResultRow {
 }
 
 interface ClientPhotoCommandRow extends QueryResultRow {
+  readonly owner_upload?: boolean;
   readonly command_kind: 'UPSERT' | 'DELETE';
   readonly idempotency_key: string;
   readonly grant_id: string;
@@ -116,6 +125,7 @@ interface CurrentPhotoRow extends QueryResultRow {
   readonly delivery_id: string;
   readonly object_key: string;
   readonly content_sha256: string;
+  readonly owner_selected?: boolean;
   readonly source_url: string | null;
   readonly synced_at: Date | string;
   readonly client_grant_issued_at: Date | string | null;
@@ -140,6 +150,7 @@ function commandMatches(
   input: {
     readonly idempotencyKey: string;
     readonly grantId: string;
+    readonly ownerUpload?: boolean;
     readonly requestSha256: string;
     readonly contentSha256: string;
     readonly objectKey: string;
@@ -153,7 +164,9 @@ function commandMatches(
     row.request_sha256 === input.requestSha256 &&
     row.content_sha256 === input.contentSha256 &&
     row.object_key === input.objectKey &&
-    timestampMs(row.grant_issued_at) === timestampMs(input.grantIssuedAt)
+    Boolean(row.owner_upload) === Boolean(input.ownerUpload) &&
+    (input.ownerUpload === true ||
+      timestampMs(row.grant_issued_at) === timestampMs(input.grantIssuedAt))
   );
 }
 
@@ -330,12 +343,32 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
       });
     },
 
+    findOwnerAvatarReplay(tenant, user, key, digest) {
+      return withTenantTransaction(
+        pool,
+        tenant,
+        async (client) => {
+          const row = await queryOne<
+            Pick<ClientPhotoCommandRow, 'owner_upload' | 'request_sha256' | 'avatar_url'>
+          >(
+            client,
+            `select owner_upload, request_sha256, avatar_url from integration.profile_photo_client_commands
+           where tenant_id=$1 and user_id=$2 and idempotency_key=$3`,
+            [tenant, user, key],
+          );
+          if (row && (!row.owner_upload || row.request_sha256 !== digest))
+            throw new ProfilePhotoIdempotencyConflictError();
+          return row?.avatar_url ?? undefined;
+        },
+        'read-snapshot',
+      );
+    },
     reserveClientAssistedPhoto(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [input.userId]);
         const previousCommand = await queryOne<ClientPhotoCommandRow>(
           client,
-          `select command_kind, idempotency_key, grant_id, request_sha256, content_sha256, object_key,
+          `select owner_upload, command_kind, idempotency_key, grant_id, request_sha256, content_sha256, object_key,
                   grant_issued_at, avatar_url
              from integration.profile_photo_client_commands
             where tenant_id = $1 and user_id = $2
@@ -353,7 +386,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         const current = await queryOne<CurrentPhotoRow>(
           client,
           `select delivery_id, object_key, content_sha256, source_url, synced_at,
-                  client_grant_issued_at
+                  client_grant_issued_at, owner_selected
              from integration.user_profile_photo_sync
             where tenant_id = $1 and user_id = $2
             for update`,
@@ -367,9 +400,22 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
             for update`,
           [input.tenantId, input.userId],
         );
+        let issuedAt = input.grantIssuedAt;
+        if (input.ownerUpload) {
+          const stamp =
+            previousCommand ??
+            (await queryOne<{ grant_issued_at: Date }>(
+              client,
+              'select clock_timestamp() as grant_issued_at',
+              [],
+            ));
+          if (!stamp) throw new ProfilePhotoGrantStaleError();
+          issuedAt = new Date(stamp.grant_issued_at).toISOString();
+        }
         if (
-          grantIsStale(current, input.grantIssuedAt) ||
-          watermarkIsStale(watermark, input.grantIssuedAt)
+          (current?.owner_selected && !input.ownerUpload) ||
+          grantIsStale(current, issuedAt) ||
+          watermarkIsStale(watermark, issuedAt)
         ) {
           throw new ProfilePhotoGrantStaleError();
         }
@@ -377,8 +423,8 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
           await client.query(
             `insert into integration.profile_photo_client_commands (
                tenant_id, user_id, idempotency_key, grant_id, command_kind, request_sha256,
-               content_sha256, object_key, grant_issued_at, expires_at
-             ) values ($1, $2, $3, $4, 'UPSERT', $5, $6, $7, $8, $9)`,
+               content_sha256, object_key, grant_issued_at, expires_at, owner_upload
+             ) values ($1, $2, $3, $4, 'UPSERT', $5, $6, $7, $8, $9, $10)`,
             [
               input.tenantId,
               input.userId,
@@ -387,8 +433,9 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
               input.requestSha256,
               input.contentSha256,
               input.objectKey,
-              input.grantIssuedAt,
+              issuedAt,
               input.expiresAt,
+              input.ownerUpload ?? false,
             ],
           );
           if (current?.object_key !== input.objectKey) {
@@ -412,7 +459,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [input.userId]);
         const command = await queryOne<ClientPhotoCommandRow>(
           client,
-          `select command_kind, idempotency_key, grant_id, request_sha256, content_sha256, object_key,
+          `select owner_upload, command_kind, idempotency_key, grant_id, request_sha256, content_sha256, object_key,
                   grant_issued_at, avatar_url
              from integration.profile_photo_client_commands
             where tenant_id = $1 and user_id = $2 and idempotency_key = $3
@@ -427,7 +474,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         const current = await queryOne<CurrentPhotoRow>(
           client,
           `select delivery_id, object_key, content_sha256, source_url, synced_at,
-                  client_grant_issued_at
+                  client_grant_issued_at, owner_selected
              from integration.user_profile_photo_sync
             where tenant_id = $1 and user_id = $2
             for update`,
@@ -441,9 +488,14 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
             for update`,
           [input.tenantId, input.userId],
         );
+        const issuedAt =
+          input.ownerUpload && command
+            ? new Date(command.grant_issued_at).toISOString()
+            : input.grantIssuedAt;
         if (
-          grantIsStale(current, input.grantIssuedAt) ||
-          watermarkIsStale(watermark, input.grantIssuedAt)
+          (current?.owner_selected && !input.ownerUpload) ||
+          grantIsStale(current, issuedAt) ||
+          watermarkIsStale(watermark, issuedAt)
         ) {
           throw new ProfilePhotoGrantStaleError();
         }
@@ -459,9 +511,10 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         await client.query(
           `insert into integration.user_profile_photo_sync (
              tenant_id, user_id, delivery_id, source_url, source_etag, source_last_modified,
-             content_sha256, object_key, synced_at, client_grant_issued_at
-           ) values ($1, $2, $3, null, null, null, $4, $5, $6, $7)
+             content_sha256, object_key, synced_at, client_grant_issued_at, owner_selected
+           ) values ($1, $2, $3, null, null, null, $4, $5, $6, $7, $8)
            on conflict (tenant_id, user_id) do update set
+             owner_selected = excluded.owner_selected,
              source_url = null,
              source_etag = null,
              source_last_modified = null,
@@ -477,7 +530,8 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
             input.contentSha256,
             input.objectKey,
             input.syncedAt,
-            input.grantIssuedAt,
+            issuedAt,
+            input.ownerUpload ?? false,
           ],
         );
         await client.query(
@@ -488,7 +542,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
              observed_at = greatest(integration.profile_photo_observation_watermarks.observed_at,
                                     excluded.observed_at),
              updated_at = now()`,
-          [input.tenantId, input.userId, input.grantIssuedAt],
+          [input.tenantId, input.userId, issuedAt],
         );
         if (current?.object_key && current.object_key !== input.objectKey) {
           await client.query(
@@ -533,6 +587,17 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
             }),
           ],
         );
+        if (input.ownerUpload)
+          await client.query(
+            `insert into audit.outbox_events(tenant_id,event_type,aggregate_id,correlation_id,payload)
+            values($1,'profile.avatar.changed.v1',$2,$3,$4::jsonb)`,
+            [
+              input.tenantId,
+              input.userId,
+              input.correlationId,
+              JSON.stringify({ userId: input.userId }),
+            ],
+          );
         return {
           avatarUrl,
           replayed:
@@ -564,7 +629,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
         const current = await queryOne<CurrentPhotoRow>(
           client,
           `select delivery_id, object_key, content_sha256, source_url, synced_at,
-                  client_grant_issued_at
+                  client_grant_issued_at, owner_selected
              from integration.user_profile_photo_sync
             where tenant_id = $1 and user_id = $2
             for update`,
@@ -579,6 +644,7 @@ export function createProfileSummaryRepository(pool: Pool): ProfileSummaryReposi
           [input.tenantId, input.userId],
         );
         if (
+          current?.owner_selected ||
           grantIsStale(current, input.grantIssuedAt) ||
           watermarkIsStale(watermark, input.grantIssuedAt)
         ) {

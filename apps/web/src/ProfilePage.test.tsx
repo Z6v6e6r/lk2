@@ -53,6 +53,121 @@ function selfProfile(level: string): PlayerProfileView {
 }
 
 describe('ProfilePage', () => {
+  it('edits the owner, keeps drafts across email verification and separates preferences from booking', async () => {
+    const profile = selfProfile('D+');
+    const { userId } = profile.profile;
+    const initial = {
+      userId,
+      firstName: 'Анна',
+      lastName: 'Тестовая',
+      gender: 'F',
+      birthDate: '2000-01-01',
+      telegram: null,
+      hand: null,
+      side: null,
+      style: null,
+      email: 'old@example.test',
+      verified: true,
+      pendingEmail: null,
+      challengeId: null,
+      avatarUrl: null,
+      version: 0,
+    };
+    const updateProfileEditor = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...initial,
+        pendingEmail: 'new@example.test',
+        challengeId: 'test',
+        version: 1,
+      })
+      .mockRejectedValueOnce({ code: 'PROFILE_EMAIL_CODE_INVALID' })
+      .mockResolvedValueOnce({ ...initial, email: 'new@example.test', version: 2 })
+      .mockResolvedValueOnce({
+        ...initial,
+        firstName: 'Ирина',
+        version: 3,
+        email: 'new@example.test',
+        hand: 'LEFT',
+        side: 'BOTH',
+        style: 'BALANCED',
+      });
+    const api = {
+      getProfileEditor: vi.fn().mockResolvedValue(initial),
+      updateProfileEditor,
+      uploadProfileAvatar: vi.fn(),
+    };
+    render(<ProfilePage profile={profile} editorApi={api} logoutBusy={false} onLogout={vi.fn()} />);
+    const open = screen.getByRole('link', { name: 'редактировать профиль' });
+    open.focus();
+    fireEvent.click(open);
+    const modal = within(await screen.findByRole('dialog', { name: 'Редактирование профиля' }));
+    fireEvent.change(await modal.findByLabelText('Имя'), { target: { value: 'Ирина' } });
+    fireEvent.change(modal.getByLabelText('Ник в Telegram'), { target: { value: '@example' } });
+    fireEvent.change(modal.getByLabelText('Электронная почта'), {
+      target: { value: 'new@example.test' },
+    });
+    expect(modal.queryByText('Подтверждена')).toBeNull();
+    fireEvent.click(modal.getByText('Получить код'));
+    const code = await modal.findByLabelText('Код из письма');
+    fireEvent.change(code, { target: { value: '00000000' } });
+    fireEvent.click(modal.getByText('Подтвердить почту'));
+    expect(await modal.findByRole('alert')).toHaveTextContent('Код неверный');
+    fireEvent.change(code, { target: { value: '12345678' } });
+    fireEvent.click(modal.getByText('Подтвердить почту'));
+    await modal.findByText('Почта подтверждена');
+    for (const text of ['Левая', 'Оба', 'Баланс']) fireEvent.click(modal.getByText(text));
+    fireEvent.click(modal.getByText('Сохранить изменения'));
+    await modal.findByText('Изменения сохранены');
+    expect(updateProfileEditor).toHaveBeenLastCalledWith(
+      {
+        userId,
+        version: 2,
+        action: 'save',
+        fields: {
+          firstName: 'Ирина',
+          lastName: 'Тестовая',
+          gender: 'F',
+          birthDate: '2000-01-01',
+          telegram: 'example',
+          hand: 'LEFT',
+          side: 'BOTH',
+          style: 'BALANCED',
+        },
+      },
+      expect.any(String),
+    );
+    fireEvent.keyDown(modal.getByText('Изменения сохранены'), { key: 'Escape' });
+    expect(open).toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'Ирина Тестовая' })).toBeVisible();
+    fireEvent.click(screen.getByText('Игровые предпочтения'));
+    await screen.findByText('Ведущая рука');
+    expect(screen.queryByLabelText('Электронная почта')).toBeNull();
+    expect(screen.getByText('Когда и где мне удобно')).toBeVisible();
+  });
+  it('never renders a mismatched editor subject and retries safely', async () => {
+    const api = {
+      getProfileEditor: vi
+        .fn()
+        .mockResolvedValueOnce({ userId: 'other', email: 'other@example.test' })
+        .mockRejectedValue(new Error('unavailable')),
+      updateProfileEditor: vi.fn(),
+      uploadProfileAvatar: vi.fn(),
+    };
+    render(
+      <ProfilePage
+        profile={selfProfile('D')}
+        editorApi={api}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('link', { name: 'редактировать профиль' }));
+    fireEvent.click(await screen.findByText('Повторить'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить');
+    expect(api.getProfileEditor).toHaveBeenCalledTimes(2);
+    expect(screen.queryByLabelText('Электронная почта')).toBeNull();
+  });
   it('shares only the level after explicit player confirmation', async () => {
     const start = vi.fn().mockResolvedValue({ challengeId: 'synthetic' });
     const verify = vi.fn().mockResolvedValue({ status: 'linked' });

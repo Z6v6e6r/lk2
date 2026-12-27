@@ -53,6 +53,7 @@ import {
   createParticipationCommandRepository,
   createProfileFriendshipRepository,
 } from '@phub/database';
+import { claimProfileEmail, recordProfileDelivery } from '@phub/database';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';
@@ -1302,6 +1303,50 @@ const runLifecycleCycle = async (): Promise<void> => {
     if (!shuttingDown) setTimeout(() => void runLifecycleCycle(), 60_000);
   }
 };
+async function runProfileMailCycle() {
+  if (shuttingDown) return;
+  const enabled = config.PROFILE_EMAIL_VERIFICATION_ENABLED && Boolean(smtpRuntime);
+  try {
+    const tenants = await pool.query<{ id: string }>(
+      'select id from identity.tenants where active=true order by id',
+    );
+    for (const { id: tenantId } of tenants.rows) {
+      if (shuttingDown) break;
+      try {
+        const message = await claimProfileEmail(pool, tenantId, enabled);
+        if (message && smtpRuntime) {
+          const sent = await smtpRuntime.send({
+            address: message.address,
+            deliveryId: message.deliveryId,
+            title: 'Подтверждение почты в ПадлхАБ',
+            body:
+              'Код для подтверждения почты в профиле ПадлхАБ — ' +
+              message.code +
+              '. Он действует 10 минут с момента запроса. Если вы не запрашивали код, проигнорируйте письмо.',
+          });
+          await recordProfileDelivery(
+            pool,
+            tenantId,
+            message,
+            sent.outcome === 'accepted'
+              ? 'ACCEPTED'
+              : sent.errorCode === 'SMTP_OUTCOME_UNKNOWN'
+                ? 'UNKNOWN'
+                : 'FAILED',
+          );
+          if (sent.outcome !== 'accepted')
+            logger.warn({ code: sent.errorCode }, 'profile verification delivery unsuccessful');
+        }
+      } catch {
+        logger.error({ code: 'PROFILE_EMAIL_FAILED' }, 'profile verification unavailable');
+      }
+    }
+  } catch {
+    logger.error({ code: 'PROFILE_EMAIL_TENANTS_FAILED' }, 'profile verification unavailable');
+  } finally {
+    if (!shuttingDown) setTimeout(() => void runProfileMailCycle(), enabled ? 5000 : 60000);
+  }
+}
 let scenarioTenantOffset = 0;
 const runScenarioCycle = async (): Promise<void> => {
   if (shuttingDown || !config.NOTIFICATION_SCENARIOS_ENABLED) return;
@@ -1833,6 +1878,7 @@ const runGameResultAutoConfirmCycle = async (): Promise<void> => {
 void runCycle();
 void runBookingReminderCycle();
 void runGameResultAutoConfirmCycle();
+void runProfileMailCycle();
 void runScenarioCycle();
 void runLifecycleCycle();
 if (telemetry) void runOperationalMetricsCycle();

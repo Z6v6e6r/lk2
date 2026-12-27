@@ -224,6 +224,7 @@ export interface UserContext {
     readonly cupSupport?: boolean;
     readonly phoneSubjectLink: boolean;
     readonly playerIdentityLink?: boolean;
+    readonly profileEditor?: boolean;
     readonly profileOnboarding?: boolean;
     readonly communityDirectory: boolean;
     readonly communityReadDetail: boolean;
@@ -502,6 +503,10 @@ export interface LegalAcceptance {
 }
 
 export interface AuthGateway {
+  readonly profileEditor?: Pick<
+    PadlHubApiClient,
+    'getProfileEditor' | 'updateProfileEditor' | 'uploadProfileAvatar'
+  >;
   readonly onboarding?: Pick<
     PadlHubApiClient,
     'getProfileOnboarding' | 'saveProfileOnboarding' | 'getOwnLevelAssessment'
@@ -996,6 +1001,7 @@ function normalizeContext(payload: ApiUserContext, tenantKey: string): UserConte
     roles: payload.roles,
     permissions: payload.permissions,
     runtimeCapabilities: {
+      ...(payload.runtimeCapabilities?.profileEditor === true ? { profileEditor: true } : {}),
       ...(payload.runtimeCapabilities?.profileOnboarding === true
         ? { profileOnboarding: true }
         : {}),
@@ -2775,6 +2781,15 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return guardedRequest;
     },
 
+    ...(!nativeClient
+      ? {
+          profileEditor: {
+            getProfileEditor: () => client.getProfileEditor(),
+            updateProfileEditor: (input, key) => client.updateProfileEditor(input, key),
+            uploadProfileAvatar: (user, file, key) => client.uploadProfileAvatar(user, file, key),
+          },
+        }
+      : {}),
     onboarding: {
       getProfileOnboarding: () => client.getProfileOnboarding(),
       saveProfileOnboarding: (input) =>

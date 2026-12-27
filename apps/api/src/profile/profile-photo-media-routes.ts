@@ -95,7 +95,10 @@ export function registerProfilePhotoMediaRoutes(
       Partial<
         Pick<
           ProfileSummaryRepository,
-          'reserveClientAssistedPhoto' | 'finalizeClientAssistedPhoto' | 'removeClientAssistedPhoto'
+          | 'findOwnerAvatarReplay'
+          | 'reserveClientAssistedPhoto'
+          | 'finalizeClientAssistedPhoto'
+          | 'removeClientAssistedPhoto'
         >
       >;
     readonly store?: ProfilePhotoMediaStore;
@@ -103,6 +106,7 @@ export function registerProfilePhotoMediaRoutes(
     readonly maxDimension: number;
     readonly webpQuality: number;
     readonly previousObjectRetentionSeconds: number;
+    readonly ownerUploadEnabled?: boolean;
     readonly clientSyncEnabled: boolean;
     readonly scopedSyncAllowed?: (
       tenantId: string,
@@ -129,182 +133,262 @@ export function registerProfilePhotoMediaRoutes(
     return options.scopedSyncAllowed(tenantId, userId, tenantKey).catch(() => false);
   }
 
-  app.post(
-    '/user/api/v1/:tenantKey/profile/photo',
-    { preHandler: [...options.commandHandlers], bodyLimit: options.maxBytes },
-    async (request, reply) => {
-      reply.header('Cache-Control', 'private, no-store');
-      const tenantId = request.tenantId;
-      const userId = request.padlHubClaims?.sub;
-      const sessionId = request.padlHubClaims?.sid;
-      if (!tenantId || !userId || !sessionId) {
-        return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
-      }
-      if (!(await syncAllowed(request, tenantId, userId))) {
-        return sendApiError(
-          request,
-          reply,
-          503,
-          'PROFILE_PHOTO_SYNC_DISABLED',
-          'Синхронизация аватара ещё не включена.',
-        );
-      }
-      if (
-        !options.repository?.reserveClientAssistedPhoto ||
-        !options.repository.finalizeClientAssistedPhoto ||
-        !options.store?.put
-      ) {
-        return sendApiError(
-          request,
-          reply,
-          503,
-          'PROFILE_PHOTO_SYNC_UNAVAILABLE',
-          'Загрузка аватара временно недоступна.',
-        );
-      }
-      const grant = await verifyProfilePhotoGrant({
-        token:
-          typeof request.headers['x-profile-photo-grant'] === 'string'
-            ? request.headers['x-profile-photo-grant']
-            : undefined,
-        tenantId,
-        userId,
-        sessionId,
-        issuer: options.grantIssuer,
-        audience: options.grantAudience,
-        secret: options.grantSecret,
-      });
-      if (!grant) {
-        return sendApiError(
-          request,
-          reply,
-          403,
-          'PROFILE_PHOTO_GRANT_REQUIRED',
-          'Разрешение на синхронизацию аватара отсутствует или истекло.',
-        );
-      }
-      const source = request.body;
-      const idempotencyKey = request.headers['idempotency-key'];
-      const contentType = String(request.headers['content-type'] ?? '')
-        .split(';')[0]
-        ?.toLowerCase();
-      if (Buffer.isBuffer(source) && source.byteLength > options.maxBytes) {
-        return sendApiError(
-          request,
-          reply,
-          413,
-          'PROFILE_PHOTO_TOO_LARGE',
-          'Размер аватара превышает допустимый предел.',
-        );
-      }
-      if (!Buffer.isBuffer(source) || !contentType || !IMAGE_CONTENT_TYPES.has(contentType)) {
-        return sendApiError(
-          request,
-          reply,
-          415,
-          'PROFILE_PHOTO_TYPE_INVALID',
-          'Поддерживаются AVIF, JPEG, PNG и WebP.',
-        );
-      }
-      let webp: Buffer;
-      try {
-        webp = await sharp(source, { failOn: 'error', limitInputPixels: 40_000_000 })
-          .rotate()
-          .resize({
-            width: options.maxDimension,
-            height: options.maxDimension,
-            fit: 'inside',
-            withoutEnlargement: true,
-          })
-          .webp({ quality: options.webpQuality, effort: 4 })
-          .toBuffer();
-        if (webp.byteLength === 0 || webp.byteLength > options.maxBytes) {
-          throw new Error('PROFILE_PHOTO_INVALID');
+  for (const ownerUpload of [false, true])
+    app.post(
+      ownerUpload
+        ? '/user/api/v1/:tenantKey/profile/editor/avatar/:userId'
+        : '/user/api/v1/:tenantKey/profile/photo',
+      {
+        preHandler: [...options.commandHandlers],
+        bodyLimit: options.maxBytes,
+        ...(ownerUpload
+          ? {
+              config: {
+                rateLimit: {
+                  max: 8,
+                  timeWindow: '1 hour',
+                  keyGenerator: (req: FastifyRequest) =>
+                    'profile-avatar:' + req.tenantId + ':' + req.padlHubClaims?.sub,
+                },
+              },
+            }
+          : {}),
+      },
+      async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        const tenantId = request.tenantId;
+        const userId = request.padlHubClaims?.sub;
+        const sessionId = request.padlHubClaims?.sid;
+        if (!tenantId || !userId || !sessionId) {
+          return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
         }
-      } catch (error) {
-        request.log.warn({ error }, 'client-assisted profile photo preparation failed');
-        return sendApiError(
-          request,
-          reply,
-          422,
-          'PROFILE_PHOTO_INVALID',
-          'Аватар повреждён или превышает допустимые размеры.',
-        );
-      }
-      const contentSha256 = createHash('sha256').update(webp).digest('hex');
-      const requestSha256 = createHash('sha256').update(source).digest('hex');
-      const objectKey = `profile-photos/${tenantId}/${userId}/${contentSha256}.webp`;
-      const syncedAt = new Date();
-      const command = {
-        tenantId,
-        userId,
-        objectKey,
-        contentSha256,
-        requestSha256,
-        idempotencyKey: idempotencyKey as string,
-        grantId: grant.grantId,
-        grantIssuedAt: grant.issuedAt,
-      } as const;
-      try {
-        const reservation = await options.repository.reserveClientAssistedPhoto({
-          ...command,
-          expiresAt: new Date(
-            syncedAt.getTime() + options.previousObjectRetentionSeconds * 1_000,
-          ).toISOString(),
-        });
-        if (reservation.avatarUrl) {
-          reply.status(200);
-          return { avatarUrl: reservation.avatarUrl, replayed: true };
-        }
-        await options.store.put({ key: objectKey, body: webp, sha256: contentSha256 });
-        const result = await options.repository.finalizeClientAssistedPhoto({
-          ...command,
-          syncedAt: syncedAt.toISOString(),
-          previousObjectRetentionSeconds: options.previousObjectRetentionSeconds,
-          correlationId: request.id,
-        });
-        reply.status(result.replayed ? 200 : 201);
-        return result;
-      } catch (error) {
-        if (error instanceof ProfilePhotoIdempotencyConflictError) {
-          logPhotoCommandRejection(request, {
-            code: 'PROFILE_PHOTO_IDEMPOTENCY_CONFLICT',
-            tenantId,
-            userId,
-          });
+        const key = request.headers['idempotency-key'];
+        if (
+          ownerUpload &&
+          ((request.params as { userId: string }).userId !== userId ||
+            !request.padlHubClaims?.permissions.includes('profile.read'))
+        )
           return sendApiError(
             request,
             reply,
-            409,
-            'PROFILE_PHOTO_IDEMPOTENCY_CONFLICT',
-            'Этот Idempotency-Key уже использован для другого изображения.',
+            403,
+            'PROFILE_EDITOR_FORBIDDEN',
+            'Нет доступа к профилю.',
           );
-        }
-        if (error instanceof ProfilePhotoGrantStaleError) {
-          logPhotoCommandRejection(request, {
-            code: 'PROFILE_PHOTO_GRANT_STALE',
-            tenantId,
-            userId,
-          });
+        if (ownerUpload && (typeof key !== 'string' || !UUID_PATTERN.test(key)))
           return sendApiError(
             request,
             reply,
-            409,
-            'PROFILE_PHOTO_GRANT_STALE',
-            'Получено устаревшее разрешение на синхронизацию аватара.',
+            400,
+            'PROFILE_EDITOR_INVALID',
+            'Неверный ключ команды.',
+          );
+        if (ownerUpload && !options.ownerUploadEnabled)
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'PROFILE_AVATAR_DISABLED',
+            'Загрузка фото временно недоступна.',
+          );
+        if (!ownerUpload && !(await syncAllowed(request, tenantId, userId))) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'PROFILE_PHOTO_SYNC_DISABLED',
+            'Синхронизация аватара ещё не включена.',
           );
         }
-        request.log.error({ error, tenantId, userId }, 'client-assisted profile photo sync failed');
-        return sendApiError(
-          request,
-          reply,
-          503,
-          'PROFILE_PHOTO_STORAGE_UNAVAILABLE',
-          'Хранилище аватаров временно недоступно.',
-        );
-      }
-    },
-  );
+        if (
+          !options.repository?.reserveClientAssistedPhoto ||
+          !options.repository.finalizeClientAssistedPhoto ||
+          !options.store?.put
+        ) {
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'PROFILE_PHOTO_SYNC_UNAVAILABLE',
+            'Загрузка аватара временно недоступна.',
+          );
+        }
+        const grant = ownerUpload
+          ? { grantId: String(key), issuedAt: new Date().toISOString() }
+          : await verifyProfilePhotoGrant({
+              token:
+                typeof request.headers['x-profile-photo-grant'] === 'string'
+                  ? request.headers['x-profile-photo-grant']
+                  : undefined,
+              tenantId,
+              userId,
+              sessionId,
+              issuer: options.grantIssuer,
+              audience: options.grantAudience,
+              secret: options.grantSecret,
+            });
+        if (!grant) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'PROFILE_PHOTO_GRANT_REQUIRED',
+            'Разрешение на синхронизацию аватара отсутствует или истекло.',
+          );
+        }
+        const source = request.body;
+        const idempotencyKey = request.headers['idempotency-key'];
+        const contentType = String(request.headers['content-type'] ?? '')
+          .split(';')[0]
+          ?.toLowerCase();
+        if (Buffer.isBuffer(source) && source.byteLength > options.maxBytes) {
+          return sendApiError(
+            request,
+            reply,
+            413,
+            'PROFILE_PHOTO_TOO_LARGE',
+            'Размер аватара превышает допустимый предел.',
+          );
+        }
+        if (!Buffer.isBuffer(source) || !contentType || !IMAGE_CONTENT_TYPES.has(contentType)) {
+          return sendApiError(
+            request,
+            reply,
+            415,
+            'PROFILE_PHOTO_TYPE_INVALID',
+            'Поддерживаются AVIF, JPEG, PNG и WebP.',
+          );
+        }
+        const requestSha256 = createHash('sha256').update(source).digest('hex');
+        if (ownerUpload) {
+          try {
+            if (!options.repository.findOwnerAvatarReplay)
+              throw new Error('AVATAR_REPLAY_UNAVAILABLE');
+            const replay = await options.repository.findOwnerAvatarReplay(
+              tenantId,
+              userId,
+              String(key),
+              requestSha256,
+            );
+            if (replay) return { avatarUrl: replay, replayed: true };
+          } catch (e) {
+            if (e instanceof ProfilePhotoIdempotencyConflictError)
+              return sendApiError(
+                request,
+                reply,
+                409,
+                'PROFILE_PHOTO_IDEMPOTENCY_CONFLICT',
+                'Этот ключ уже использован для другого фото.',
+              );
+            return sendApiError(
+              request,
+              reply,
+              503,
+              'PROFILE_PHOTO_STORAGE_UNAVAILABLE',
+              'Загрузка фото временно недоступна.',
+            );
+          }
+        }
+        let webp: Buffer;
+        try {
+          webp = await sharp(source, { failOn: 'error', limitInputPixels: 40_000_000 })
+            .rotate()
+            .resize({
+              width: options.maxDimension,
+              height: options.maxDimension,
+              fit: 'inside',
+              withoutEnlargement: true,
+            })
+            .webp({ quality: options.webpQuality, effort: 4 })
+            .toBuffer();
+          if (webp.byteLength === 0 || webp.byteLength > options.maxBytes) {
+            throw new Error('PROFILE_PHOTO_INVALID');
+          }
+        } catch {
+          request.log.warn({ correlationId: request.id }, 'profile photo preparation failed');
+          return sendApiError(
+            request,
+            reply,
+            422,
+            'PROFILE_PHOTO_INVALID',
+            'Аватар повреждён или превышает допустимые размеры.',
+          );
+        }
+        const contentSha256 = createHash('sha256').update(webp).digest('hex');
+
+        const objectKey = `profile-photos/${tenantId}/${userId}/${contentSha256}.webp`;
+        const syncedAt = new Date();
+        const command = {
+          tenantId,
+          userId,
+          ...(ownerUpload ? { ownerUpload: true } : {}),
+          objectKey,
+          contentSha256,
+          requestSha256,
+          idempotencyKey: idempotencyKey as string,
+          grantId: grant.grantId,
+          grantIssuedAt: grant.issuedAt,
+        } as const;
+        try {
+          const reservation = await options.repository.reserveClientAssistedPhoto({
+            ...command,
+            expiresAt: new Date(
+              syncedAt.getTime() + options.previousObjectRetentionSeconds * 1_000,
+            ).toISOString(),
+          });
+          if (reservation.avatarUrl) {
+            reply.status(200);
+            return { avatarUrl: reservation.avatarUrl, replayed: true };
+          }
+          await options.store.put({ key: objectKey, body: webp, sha256: contentSha256 });
+          const result = await options.repository.finalizeClientAssistedPhoto({
+            ...command,
+            syncedAt: syncedAt.toISOString(),
+            previousObjectRetentionSeconds: options.previousObjectRetentionSeconds,
+            correlationId: request.id,
+          });
+          reply.status(result.replayed ? 200 : 201);
+          return result;
+        } catch (error) {
+          if (error instanceof ProfilePhotoIdempotencyConflictError) {
+            logPhotoCommandRejection(request, {
+              code: 'PROFILE_PHOTO_IDEMPOTENCY_CONFLICT',
+              tenantId,
+              userId,
+            });
+            return sendApiError(
+              request,
+              reply,
+              409,
+              'PROFILE_PHOTO_IDEMPOTENCY_CONFLICT',
+              'Этот Idempotency-Key уже использован для другого изображения.',
+            );
+          }
+          if (error instanceof ProfilePhotoGrantStaleError) {
+            logPhotoCommandRejection(request, {
+              code: 'PROFILE_PHOTO_GRANT_STALE',
+              tenantId,
+              userId,
+            });
+            return sendApiError(
+              request,
+              reply,
+              409,
+              'PROFILE_PHOTO_GRANT_STALE',
+              'Получено устаревшее разрешение на синхронизацию аватара.',
+            );
+          }
+          request.log.error({ correlationId: request.id }, 'profile photo sync failed');
+          return sendApiError(
+            request,
+            reply,
+            503,
+            'PROFILE_PHOTO_STORAGE_UNAVAILABLE',
+            'Хранилище аватаров временно недоступно.',
+          );
+        }
+      },
+    );
 
   app.delete(
     '/user/api/v1/:tenantKey/profile/photo',

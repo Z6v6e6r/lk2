@@ -5,6 +5,7 @@ import type {
   HomeDashboard,
   PlayerProfileView,
   ProfileActionCapability,
+  ProfileEditor,
   ProfileFriendPage,
   ProfileFriendRequestSummary,
   ProfileFriendship,
@@ -17,6 +18,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { MainBottomNavigation, NotificationBellLink } from './HomeDashboardPage.js';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
+import { ProfileEditorPanel } from './ProfileEditor.js';
+import type { AuthGateway } from './auth-gateway.js';
 import { ProfilePackIcon } from './ProfilePackIcon.js';
 import { ProfileSportIcon } from './ProfileSportIcon.js';
 import backIcon from './assets/game-schedule-back.svg';
@@ -50,6 +53,10 @@ interface HistoryCounts {
 }
 
 interface ProfilePageProps {
+  readonly editorApi?: AuthGateway['profileEditor'];
+  readonly onProfileEdited?: (
+    profile: Pick<ProfileEditor, 'userId' | 'firstName' | 'lastName' | 'avatarUrl'>,
+  ) => void;
   readonly historyCounts?: HistoryCounts;
   readonly levelPending?: boolean;
   readonly onReloadLevel?: () => void;
@@ -919,7 +926,7 @@ function ProfileDialog({
           }
           if (event.key !== 'Tab') return;
           const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:enabled, a[href], input:enabled:not([type="hidden"]), select:enabled, textarea:enabled',
+            'button:enabled, a[href], input:enabled:not([type="hidden"]):not([hidden]), select:enabled, textarea:enabled',
           );
           const first = controls[0],
             last = controls[controls.length - 1];
@@ -2249,6 +2256,8 @@ export function ProfilePage({
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
+  editorApi,
+  onProfileEdited,
   initialCity,
   preliminaryLevel,
   historyCounts,
@@ -2291,13 +2300,28 @@ export function ProfilePage({
   onVerifySubjectLink,
   onLogout,
 }: ProfilePageProps): React.JSX.Element {
-  const { profile, privateAccount, access } = view;
+  const { profile: original, privateAccount, access } = view;
+  const [edited, setEdited] = useState<Pick<
+    ProfileEditor,
+    'userId' | 'firstName' | 'lastName' | 'avatarUrl'
+  > | null>(null);
+  const profile =
+    access.audience === 'SELF' && edited?.userId === original.userId
+      ? {
+          ...original,
+          displayName:
+            edited.firstName && edited.lastName
+              ? edited.firstName + ' ' + edited.lastName
+              : original.displayName,
+          avatarUrl: edited.avatarUrl ?? original.avatarUrl,
+        }
+      : original;
   const isSelf = access.audience === 'SELF';
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const [activeSettings, setActiveSettings] = useState<
-    'preferences' | 'visibility' | 'identity' | 'player' | null
+    'editor' | 'preferences' | 'visibility' | 'identity' | 'player' | null
   >(null);
   const [activeSport, setActiveSport] = useState<ProfileSport>('PADEL');
   const [choices, setChoices] = useState<ProfileChoiceState>(() => ({
@@ -2312,6 +2336,8 @@ export function ProfilePage({
   // Reset before committing a different profile, as the formerly keyed facts did.
   if (choices.userId !== profile.userId || choices.isSelf !== isSelf) {
     setActiveDirectory(null);
+    setEdited(null);
+    setActiveSettings(null);
     setChoices({
       userId: profile.userId,
       isSelf,
@@ -2369,6 +2395,7 @@ export function ProfilePage({
   useEffect(() => {
     if (!isSelf || isIndependentSport) return;
     const openDeepLinkedSettings = (): void => {
+      if (editorApi && window.location.hash === '#profile-edit') setActiveSettings('editor');
       if (window.location.hash === '#booking-preferences-title') {
         setActiveDirectory(null);
         setActiveSettings('preferences');
@@ -2377,7 +2404,7 @@ export function ProfilePage({
     openDeepLinkedSettings();
     window.addEventListener('hashchange', openDeepLinkedSettings);
     return () => window.removeEventListener('hashchange', openDeepLinkedSettings);
-  }, [isIndependentSport, isSelf]);
+  }, [editorApi, isIndependentSport, isSelf]);
 
   useEffect(() => {
     if (!qrOpen) return;
@@ -2513,7 +2540,16 @@ export function ProfilePage({
             {isSelf && !isIndependentSport ? (
               <a
                 className="profile-edit-link"
-                href="#profile-settings"
+                href={editorApi ? '#profile-edit' : '#profile-settings'}
+                {...(editorApi
+                  ? {
+                      'aria-haspopup': 'dialog' as const,
+                      onClick: (e: React.MouseEvent) => {
+                        e.preventDefault();
+                        setActiveSettings('editor');
+                      },
+                    }
+                  : {})}
                 aria-label="редактировать профиль"
                 title="Редактировать профиль"
               >
@@ -2909,18 +2945,34 @@ export function ProfilePage({
         {isSelf && activeSettings ? (
           <ProfileDirectorySheet
             title={
-              activeSettings === 'preferences'
-                ? 'Предпочтения'
-                : activeSettings === 'visibility'
-                  ? 'Видимость профиля'
-                  : activeSettings === 'player'
-                    ? 'ID игрока'
-                    : 'Вход в ЦУП'
+              activeSettings === 'editor'
+                ? 'Редактирование профиля'
+                : activeSettings === 'preferences'
+                  ? 'Предпочтения'
+                  : activeSettings === 'visibility'
+                    ? 'Видимость профиля'
+                    : activeSettings === 'player'
+                      ? 'ID игрока'
+                      : 'Вход в ЦУП'
             }
             closeLabel="Закрыть настройки"
             onClose={() => setActiveSettings(null)}
           >
-            {activeSettings === 'preferences' ? (
+            {editorApi && (activeSettings === 'editor' || activeSettings === 'preferences') && (
+              <ProfileEditorPanel
+                key={profile.userId + activeSettings}
+                api={editorApi}
+                userId={profile.userId}
+                photo={profile.avatarUrl ?? null}
+                preferencesOnly={activeSettings === 'preferences'}
+                onSaved={({ userId, firstName, lastName, avatarUrl }) => {
+                  const identity = { userId, firstName, lastName, avatarUrl };
+                  setEdited(identity);
+                  onProfileEdited?.(identity);
+                }}
+              />
+            )}
+            {activeSettings === 'editor' ? null : activeSettings === 'preferences' ? (
               <BookingPreferencesSettings
                 key={bookingPreferences?.version ?? 'loading'}
                 {...(bookingPreferences !== undefined ? { settings: bookingPreferences } : {})}
