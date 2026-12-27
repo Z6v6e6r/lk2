@@ -59,17 +59,29 @@ it.each([
       const request = vi.fn<AndroidSessionPlugin['request']>(async (input) => {
         const suffix = input.path.split('?')[0]?.replace(`/user/api/v1/${config.tenantKey}`, '');
         const body =
-          suffix === '/auth/session/refresh'
-            ? auth
-            : suffix === '/profile'
-              ? profile
-              : suffix === '/home'
-                ? homeDashboard
-                : suffix === '/profile/booking-preferences'
-                  ? fixtureReply({ operation: 'read', resource: 'preferences', headers: {} })
-                  : suffix === '/profile/privacy'
-                    ? fixtureReply({ operation: 'read', resource: 'privacy', headers: {} })
-                    : { items: [] };
+          suffix === '/profile/level'
+            ? {
+                sportCode: 'PADEL',
+                projectionStatus: 'PROJECTED',
+                currentLevel: {
+                  playerId: viewerId,
+                  sportCode: 'PADEL',
+                  source: 'CALCULATED',
+                  code: 'B+',
+                  numericValue: 4.70001,
+                },
+              }
+            : suffix === '/auth/session/refresh'
+              ? auth
+              : suffix === '/profile'
+                ? profile
+                : suffix === '/home'
+                  ? homeDashboard
+                  : suffix === '/profile/booking-preferences'
+                    ? fixtureReply({ operation: 'read', resource: 'preferences', headers: {} })
+                    : suffix === '/profile/privacy'
+                      ? fixtureReply({ operation: 'read', resource: 'privacy', headers: {} })
+                      : { items: [] };
         const payload =
           typeof body === 'object' && 'body' in body ? (JSON.parse(body.body) as unknown) : body;
         return await Promise.resolve({
@@ -96,11 +108,12 @@ it.each([
     fireEvent.click(await screen.findByRole('button', { name: /^Подписки/ }));
     await screen.findByRole('region', { name: 'Подписки и абонементы' });
     expect(await screen.findByRole('heading', { name: profile.displayName })).toBeVisible();
-    expect(
-      screen.getByRole('img', { name: /Анна Петрова, уровень C\+/ }).querySelector('img'),
-    ).toHaveAttribute('src', config.apiBaseUrl + photo);
+    const levelName =
+      platform === 'android' ? /Анна Петрова, уровень B\+/ : /Анна Петрова, уровень C\+/;
+    const avatar = await screen.findByRole('img', { name: levelName });
+    expect(avatar.querySelector('img')).toHaveAttribute('src', config.apiBaseUrl + photo);
     const account = screen.getByLabelText('Данные профиля');
-    expect(screen.getByRole('img', { name: /Анна Петрова, уровень C\+/ })).toBeVisible();
+    expect(avatar).toBeVisible();
     expect(account).toHaveTextContent('540');
     if (unavailableDashboard) {
       const subscriptions = screen.getByRole('region', { name: 'Подписки и абонементы' });

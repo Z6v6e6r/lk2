@@ -2318,10 +2318,25 @@ describe('health endpoints', () => {
         HOME_READ_MODE: 'projection' as const,
         VIVA_MODE: 'sandbox' as const,
         VIVA_DIRECT_READ_ENABLED: false,
+        PLAYER_IDENTITY_LINK_ENABLED: true,
       },
       logger: createLogger('api-test', 'silent'),
       pool: fakePool(),
       homeDashboardRepository: { get: vi.fn().mockResolvedValue(undefined) },
+      playerLevelRepository: {
+        getState: vi.fn().mockResolvedValue({
+          sportCode: 'PADEL',
+          projectionStatus: 'PROJECTED',
+          currentLevel: {
+            playerId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+            sportCode: 'PADEL',
+            source: 'MANUAL',
+            code: 'B+',
+            numericValue: 4.70001,
+          },
+        }),
+        setLevel: vi.fn(),
+      },
       userVivaAdminSource: { listSubscriptions } as unknown as UserVivaAdminSource,
       resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
     });
@@ -2337,7 +2352,10 @@ describe('health endpoints', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     expect(response.json()).toMatchObject({
       snapshot: { source: 'LOCAL_PROJECTION' },
-      profile: { userId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca' },
+      profile: {
+        userId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+        level: { label: 'B+', value: 4.70001 },
+      },
       subscriptions: [
         {
           title: 'Падел.Дружба 2.0',
