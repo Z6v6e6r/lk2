@@ -1,6 +1,6 @@
 import type { ProfileEditorRepository } from '@phub/database';
 import { personalNamePart } from '@phub/domain';
-import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 import { sendApiError } from '../http-errors.js';
 
@@ -63,7 +63,7 @@ export function registerProfileEditorRoutes(
               rateLimit: {
                 max: 15,
                 timeWindow: '1 minute',
-                keyGenerator: (req: import('fastify').FastifyRequest) =>
+                keyGenerator: (req: FastifyRequest) =>
                   'profile-editor:' + req.tenantId + ':' + req.padlHubClaims?.sub,
               },
             },

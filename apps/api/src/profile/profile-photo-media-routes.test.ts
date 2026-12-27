@@ -137,7 +137,7 @@ describe('profile photo media route', () => {
     findOwnerAvatarReplay.mockResolvedValue(
       '/public/api/v1/media/profile-photos/' + tenantId + '/' + deliveryId,
     );
-    expect((await upload(userId, image)).json().replayed).toBe(true);
+    expect((await upload(userId, image)).json<{ replayed: boolean }>().replayed).toBe(true);
     expect(put).toHaveBeenCalledTimes(1);
     expect(reserveClientAssistedPhoto).toHaveBeenCalledTimes(1);
     for (let i = 0; i < 4; i++) await upload(userId, image);

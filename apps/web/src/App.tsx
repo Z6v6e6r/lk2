@@ -3445,7 +3445,7 @@ export function App({
                     status: {
                       ...current.status,
                       ...(firstName && lastName ? { displayName: firstName + ' ' + lastName } : {}),
-                      ...(avatarUrl ? { editedAvatar: avatarUrl } : {}),
+                      ...(typeof avatarUrl === 'string' ? { editedAvatar: avatarUrl } : {}),
                     },
                   }
                 : current,
