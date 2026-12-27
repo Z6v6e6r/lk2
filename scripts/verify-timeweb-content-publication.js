@@ -10,7 +10,17 @@ const migrations = '09dbe7deb72b47bcee16aaf42cd561f8ebb22ef4';
 const priorBase = 'e0ed12f84b4c68a506f933c00d004d0e4a4072f9';
 const games = '922e2347ba76b4520fb1a9cf655cbd700ff356ba';
 const gamesTree = '0827254e728e415a2c1549198d983d0447b4a006';
+const metrics = '96afbe8b4ddf14d88dc378a1e96080853c59fcfe';
+const metricsBase = '85aa5d3f84505f102bb8d63be88a15b0d0a79a01';
+const metricsMerge = '5bff69c8d92ce1f42ac6200f1e14a936dd7b52c8';
 function profile(source) {
+  if (source === metrics)
+    return {
+      tree: 'a2fe9ffcba5ef2190153ba958830d908e7c6f7d0',
+      base: metricsBase,
+      ci: '52088683073',
+      pr: 813,
+    };
   if (source === installed)
     return { tree: installedTree, base: priorBase, ci: '49377812520', pr: 762 };
   if (source === games) return { tree: gamesTree, base: installed, ci: '49463380627', pr: 760 };
@@ -29,13 +39,54 @@ export function checkContentTrees(source, workflow, git) {
   requireMatch(/^[0-9a-f]{40}$/u.test(workflow) && source !== workflow, 'identity');
   requireMatch(git('rev-parse', 'HEAD') === workflow, 'workflow checkout');
   requireMatch(git('rev-parse', source + '^{tree}') === tree, 'application tree');
-  requireMatch(git('merge-base', source, workflow) === predecessor, 'common predecessor');
-  requireMatch(git('merge-base', source, base) === base, 'PR base');
-  for (const sha of [predecessor, installed]) {
+  if (source === metrics) {
+    // The PR head precedes the #813 merge. The merge itself also contains #814 and #817.
     requireMatch(
-      git('rev-parse', sha + ':packages/database/migrations') === migrations,
-      'ledger 125',
+      git('merge-base', metricsMerge, workflow) === metricsMerge &&
+        git('rev-parse', metricsMerge + '^2') === source &&
+        git('rev-parse', source + '~2') === base,
+      'profile ancestry',
     );
+    for (const helper of [
+      'verify-timeweb-base-images.js',
+      'timeweb-buildkit-bootstrap-readiness.sh',
+      'assert-timeweb-publication-tag-absent.js',
+      'verify-timeweb-provenance-materials.js',
+    ]) {
+      requireMatch(
+        git('rev-parse', source + ':scripts/' + helper) ===
+          git('rev-parse', workflow + ':scripts/' + helper),
+        'profile build helper',
+      );
+    }
+    // The publisher may contain later migrations. Only the pinned source is built.
+    for (const ref of [base, source]) {
+      requireMatch(
+        git('rev-parse', ref + ':packages/database/migrations') ===
+          'de0c08e3a36afa07c76e5d59f48e59bbab23afce' &&
+          git('rev-parse', ref + ':package-lock.json') ===
+            'd5dc89dd65279f4a865a74feb0fc71d7e3b235a7',
+        'profile ledger or lock',
+      );
+    }
+    requireMatch(
+      git('rev-parse', workflow + ':package-lock.json') ===
+        git('rev-parse', source + ':package-lock.json'),
+      'publisher lock',
+    );
+    requireMatch(
+      git('rev-parse', source + ':deploy/timeweb') === git('rev-parse', base + ':deploy/timeweb'),
+      'profile runtime',
+    );
+  } else {
+    requireMatch(git('merge-base', source, workflow) === predecessor, 'common predecessor');
+    requireMatch(git('merge-base', source, base) === base, 'PR base');
+    for (const sha of [predecessor, installed]) {
+      requireMatch(
+        git('rev-parse', sha + ':packages/database/migrations') === migrations,
+        'ledger 125',
+      );
+    }
   }
   if (source === games) {
     requireMatch(
@@ -101,15 +152,24 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
   } else {
     const { ci, pr: number, base } = profile(sha);
     const pr = run.pull_requests?.[0];
-    requireMatch(
-      id === ci &&
-        run.event === 'pull_request' &&
-        run.pull_requests?.length === 1 &&
-        pr?.number === number &&
-        pr.head?.sha === sha &&
-        pr.base?.sha === base,
-      'PR CI',
-    );
+    const linked =
+      run.pull_requests?.length === 1 &&
+      pr?.number === number &&
+      pr.head?.sha === sha &&
+      pr.base?.sha === base;
+    // GitHub dropped the PR association after merge. Pin the original run and suite
+    // alongside the Git ancestry check above. Never infer a PR from a branch alone.
+    if (sha === metrics) {
+      requireMatch(
+        run.check_suite_id === 140828527309 &&
+          run.workflow_id === 312217097 &&
+          run.head_branch === 'codex/lk2-profile-metrics' &&
+          Array.isArray(run.pull_requests) &&
+          (run.pull_requests.length === 0 || linked),
+        'profile PR CI',
+      );
+    }
+    requireMatch(id === ci && run.event === 'pull_request' && (sha === metrics || linked), 'PR CI');
   }
   requireMatch(
     Array.isArray(inventory.jobs) && inventory.total_count === inventory.jobs.length,
@@ -127,6 +187,29 @@ export function checkContentCi(run, inventory, id, sha, isMain) {
     'pr-gate',
   ];
   if (!isMain) required.push(...services.map((service) => 'docker-build (' + service + ')'));
+  if (!isMain && sha === metrics) {
+    required.push('docker-selection');
+    const skipped = [
+      'quality-docs',
+      'quality-web',
+      'timeweb-provenance-probe (${{ matrix.service }})',
+    ];
+    requireMatch(inventory.jobs.length === required.length + skipped.length, 'profile job count');
+    for (const name of skipped) {
+      requireMatch(
+        inventory.jobs.some(
+          (job) =>
+            job.name === name &&
+            job.conclusion === 'skipped' &&
+            job.status === 'completed' &&
+            job.run_id === run.id &&
+            job.run_attempt === 1 &&
+            job.head_sha === sha,
+        ),
+        'profile skipped job',
+      );
+    }
+  }
   for (const name of required) {
     const matches = inventory.jobs.filter((job) => job.name === name);
     const job = matches[0];
