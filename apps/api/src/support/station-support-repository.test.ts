@@ -54,32 +54,20 @@ describe('station support bindings', () => {
     ).resolves.toEqual({ providerPhoneE164: null, verifiedPhoneE164: null });
   });
 
-  it('prefers a raw legacy station key over the public-clone pseudonym', async () => {
-    const pseudonym = 'a'.repeat(64);
-    const { pool, query } = poolWith(() => ({
-      rows: [{ external_id: pseudonym }, { external_id: 'Yasenevo' }],
-      rowCount: 2,
-    }));
-
-    await expect(
-      createStationSupportRepository(pool as never).readLegacyStationExternalId({
-        tenantId,
-        stationId,
-      }),
-    ).resolves.toBe('Yasenevo');
-    const parameterised = query.mock.calls.find(([text]) => text.includes('game_station'));
-    expect(parameterised?.[1]).toEqual([tenantId, stationId]);
-  });
-
-  it('falls back to the only stored key when every candidate is pseudonymous', async () => {
-    const pseudonym = 'b'.repeat(64);
-    const { pool } = poolWith(() => ({ rows: [{ external_id: pseudonym }], rowCount: 1 }));
-    await expect(
-      createStationSupportRepository(pool as never).readLegacyStationExternalId({
-        tenantId,
-        stationId,
-      }),
-    ).resolves.toBe(pseudonym);
+  it('fails closed for missing or ambiguous bindings, even when game aliases exist', async () => {
+    for (const rows of [[], [{ external_id: 'Piter' }, { external_id: 'Yasenevo' }]]) {
+      const { pool, query } = poolWith(() => ({ rows, rowCount: rows.length }));
+      await expect(
+        createStationSupportRepository(pool as never).readLegacyStationExternalId({
+          tenantId,
+          stationId,
+        }),
+      ).resolves.toBeNull();
+      const reads = query.mock.calls.filter(([sql]) => sql.includes('external_entity_map'));
+      expect(reads).toHaveLength(1);
+      expect(reads[0]?.[0]).not.toContain('game_station');
+      expect(reads[0]?.[1]).toEqual([tenantId, stationId]);
+    }
   });
 
   it('maps provider station keys back to PadlHub stations without querying for an empty set', async () => {
@@ -102,5 +90,28 @@ describe('station support bindings', () => {
       }),
     ).resolves.toEqual(new Map());
     expect(empty.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('dedicated CUP directory', () => {
+  it('uses only the tenant-scoped CUP directory in both directions', async () => {
+    const { pool, query } = poolWith((sql, values) => {
+      expect(values[0]).toBe(tenantId);
+      expect(sql).toContain(
+        "tenant_id = $1 and external_system = 'CUP' and entity_type = 'support_station'",
+      );
+      expect(sql).toContain("sync_status = 'synced' and sync_error_code is null");
+      expect(sql).not.toContain('game_station');
+      return { rows: [{ external_id: 'novatorskaya', internal_id: stationId }], rowCount: 1 };
+    });
+    const repo = createStationSupportRepository(pool as never);
+    const key = await repo.readLegacyStationExternalId({ tenantId, stationId });
+    expect(key).toBe('novatorskaya');
+    const mapped = await repo.readStationIdsByLegacyExternalIds({
+      tenantId,
+      externalIds: [key ?? ''],
+    });
+    expect(mapped.get('novatorskaya')).toBe(stationId);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('support_station'))).toHaveLength(2);
   });
 });

@@ -36,7 +36,13 @@ export interface StationSupportRepository {
   }): Promise<ReadonlyMap<string, string>>;
 }
 
-const PSEUDONYMOUS_EXTERNAL_ID = /^[0-9a-f]{64}$/;
+// CUP keys are unique in both directions under migrations 0001 and 0042. An
+// absent, pending or retired chat binding must not revive any game aliases.
+const STATION_DIRECTORY = `select internal_id, external_id
+  from integration.external_entity_map
+ where tenant_id = $1 and external_system = 'CUP' and entity_type = 'support_station'
+   and sync_status = 'synced' and sync_error_code is null
+   and external_id ~ '^[A-Za-z0-9_-]{1,120}$'`;
 
 export function createStationSupportRepository(pool: Pool): StationSupportRepository {
   return {
@@ -72,23 +78,12 @@ export function createStationSupportRepository(pool: Pool): StationSupportReposi
     readLegacyStationExternalId(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const rows = (
-          await client.query<{ external_id: string }>(
-            `select external_id
-               from integration.external_entity_map
-              where tenant_id = $1
-                and external_system = 'LK_LEGACY_SNAPSHOT'
-                and entity_type = 'game_station'
-                and internal_id = $2
-              order by external_id`,
-            [input.tenantId, input.stationId],
-          )
+          await client.query<{ external_id: string }>(`${STATION_DIRECTORY} and internal_id = $2`, [
+            input.tenantId,
+            input.stationId,
+          ])
         ).rows;
-        // The public legacy clone stores a one-way pseudonym as its canonical external id and keeps
-        // the raw legacy key only as an alias, so a raw key must win whenever both rows exist.
-        const preferred = rows
-          .map((row) => row.external_id)
-          .find((id) => !PSEUDONYMOUS_EXTERNAL_ID.test(id));
-        return preferred ?? rows[0]?.external_id ?? null;
+        return rows.length === 1 ? rows[0]!.external_id : null;
       });
     },
 
@@ -98,13 +93,7 @@ export function createStationSupportRepository(pool: Pool): StationSupportReposi
       return withTenantTransaction(pool, input.tenantId, async (client) => {
         const rows = (
           await client.query<{ external_id: string; internal_id: string }>(
-            `select distinct on (external_id) external_id, internal_id
-               from integration.external_entity_map
-              where tenant_id = $1
-                and external_system = 'LK_LEGACY_SNAPSHOT'
-                and entity_type = 'game_station'
-                and external_id = any($2::text[])
-              order by external_id, internal_id`,
+            `${STATION_DIRECTORY} and external_id = any($2::text[])`,
             [input.tenantId, externalIds],
           )
         ).rows;
