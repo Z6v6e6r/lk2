@@ -1,3 +1,4 @@
+import { readBotSenders, startBotSender } from './bot-notifications.js';
 import { customerProjection } from './customer-projection.js';
 import { TournamentMessageNotificationRepository } from '@phub/database/tournament-message-notifications';
 import { createTournamentNotificationRecipientResolver } from '@phub/database/tournament-notifications';
@@ -1907,6 +1908,20 @@ async function runTournamentNotifications(): Promise<void> {
   } finally {
     if (!shuttingDown) setTimeout(() => void runTournamentNotifications(), 2000).unref();
   }
+}
+if (process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE) {
+  const senders = await readBotSenders(process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE);
+  for (const sender of senders)
+    startBotSender(
+      pool,
+      sender,
+      () => shuttingDown,
+      () =>
+        logger.warn(
+          { provider: sender.provider, code: 'BOT_DISPATCH_HELD' },
+          'bot notifications paused',
+        ),
+    );
 }
 void runTournamentNotifications();
 void runStationNotifications();

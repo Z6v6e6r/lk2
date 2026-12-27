@@ -76,6 +76,8 @@ import type {
   GameTestCourtList,
   NotificationInboxPage,
   NotificationPreferencesUpdateRequest,
+  BotNotificationsView,
+  BotNotificationsUpdateRequest,
   NotificationPreferencesView,
   MessagingRealtimeTicket,
   RealtimeTicket,
@@ -157,6 +159,8 @@ export type {
   LocationList,
   NotificationInboxPage,
   NotificationPreferencesUpdateRequest,
+  BotNotificationsView,
+  BotNotificationsUpdateRequest,
   NotificationPreferencesView,
   RealtimeTicket,
   PlayerProfileView,
@@ -912,6 +916,10 @@ export interface AuthGateway {
   ) => Promise<ConversationNotificationPolicyResult>;
   readonly listNotifications: () => Promise<NotificationInboxPage>;
   readonly markNotificationsRead: (throughId: string) => Promise<void>;
+  readonly getBotNotifications?: () => Promise<BotNotificationsView>;
+  readonly updateBotNotifications?: (
+    input: BotNotificationsUpdateRequest,
+  ) => Promise<BotNotificationsView>;
   readonly getNotificationPreferences: () => Promise<NotificationPreferencesView>;
   readonly updateNotificationPreferences: (
     input: NotificationPreferencesUpdateRequest,
@@ -3870,6 +3878,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       notificationsPromise = undefined;
     },
 
+    getBotNotifications: () => client.getBotNotifications(),
+    updateBotNotifications: (input) => client.updateBotNotifications(input),
     getNotificationPreferences() {
       return client.getNotificationPreferences();
     },

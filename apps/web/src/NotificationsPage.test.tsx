@@ -553,3 +553,61 @@ describe('NotificationsPage settings', () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe('personal notification bots', () => {
+  it('lets a push subscriber opt in and revoke each bot independently using server state', async () => {
+    const max = { provider: 'MAX', available: true, linked: true, enabled: false };
+    const tg = { ...max, provider: 'TELEGRAM', enabled: true };
+    const updateBotNotifications = vi
+      .fn()
+      .mockResolvedValueOnce({ channels: [{ ...max, enabled: true }, tg] })
+      .mockResolvedValueOnce({
+        channels: [
+          { ...max, enabled: true },
+          { ...tg, enabled: false },
+        ],
+      });
+    const botGateway = {
+      getBotNotifications: vi.fn().mockResolvedValue({ channels: [max, tg] }),
+      updateBotNotifications,
+    };
+    render(
+      <NotificationsPage {...defaultProps} browserState="subscribed" botGateway={botGateway} />,
+    );
+    expect(screen.getByText('Проверяем подключение…')).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: 'Подключить уведомления в MAX' }));
+    expect(
+      await screen.findByRole('button', { name: 'Отключить уведомления в MAX' }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Отключить уведомления в Telegram' }));
+    expect(
+      await screen.findByRole('button', { name: 'Подключить уведомления в Telegram' }),
+    ).toBeVisible();
+    expect(updateBotNotifications.mock.calls).toEqual([
+      [{ provider: 'MAX', enabled: true }],
+      [{ provider: 'TELEGRAM', enabled: false }],
+    ]);
+  });
+  it('does not imply delivery without a verified link, allows opt-out during outages and recovers after failure', async () => {
+    const getBotNotifications = vi.fn().mockResolvedValue({
+      channels: [
+        { provider: 'MAX', available: true, linked: false, enabled: false },
+        { provider: 'TELEGRAM', available: false, linked: true, enabled: true },
+      ],
+    });
+    const updateBotNotifications = vi.fn().mockRejectedValue(new Error('unavailable'));
+    render(
+      <NotificationsPage
+        {...defaultProps}
+        botGateway={{ getBotNotifications, updateBotNotifications }}
+      />,
+    );
+    expect(await screen.findByText(/войдите в ЛК через MAX/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Подключить уведомления в MAX' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Отключить уведомления в Telegram' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить');
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Доставка временно недоступна')).toBeVisible();
+    expect(getBotNotifications).toHaveBeenCalledTimes(2);
+  });
+});

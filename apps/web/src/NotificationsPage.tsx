@@ -9,6 +9,7 @@ import type {
   ProfileFriendRequestSummary,
   WebPushConfiguration,
 } from './auth-gateway.js';
+import { BotNotifications, type BotGateway } from './notifications-ui/BotNotifications.js';
 import { NotificationFilters } from './notifications-ui/NotificationFilters.js';
 import { NotificationIcon } from './notifications-ui/NotificationIcon.js';
 import { NotificationList } from './notifications-ui/NotificationList.js';
@@ -34,6 +35,7 @@ import styles from './notifications-ui/NotificationsUi.module.css';
 import type { WebPushBrowserState } from './web-push-client.js';
 
 interface NotificationsPageProps {
+  readonly botGateway?: BotGateway;
   readonly platform?: 'web' | 'android' | 'ios';
   readonly page: NotificationInboxPage;
   readonly webPush: WebPushConfiguration;
@@ -62,6 +64,7 @@ interface NotificationsPageProps {
 type NotificationView = 'inbox' | 'settings' | 'quiet-hours';
 
 export function NotificationsPage({
+  botGateway,
   platform = 'web',
   page,
   webPush,
@@ -218,6 +221,10 @@ export function NotificationsPage({
               </button>
             )}
           </section>
+        ) : null}
+
+        {botGateway?.getBotNotifications && botGateway.updateBotNotifications ? (
+          <BotNotifications gateway={botGateway} />
         ) : null}
 
         {error ? (

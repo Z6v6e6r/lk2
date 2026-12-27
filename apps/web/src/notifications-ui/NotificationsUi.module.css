@@ -85,6 +85,47 @@
   height: 20px;
 }
 
+.headerAction .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.bots {
+  padding: 14px 18px 4px;
+  background: #fbfaff;
+  border-block: 1px solid var(--notifications-line);
+}
+.pushPanel + .bots {
+  border-top: 0;
+}
+.botRow {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.botRow + .botRow {
+  border-top: 1px solid var(--notifications-line);
+}
+.botRow > div {
+  grid-column: 2 / -1;
+}
+.botRow > div:has(+ button) {
+  grid-column: 2;
+}
+.bots > button {
+  margin-bottom: 10px;
+}
+.bots > p {
+  margin-top: 4px;
+}
+.bots p[role='alert'] {
+  margin-bottom: 8px;
+  color: #a42a3c;
+}
+
 .pushPanel {
   display: flex;
   min-height: 82px;
@@ -103,18 +144,22 @@
   gap: 4px;
 }
 
+.bots h2,
+.bots p,
 .pushPanel h2,
 .pushPanel p {
   margin: 0;
 }
 
+.bots h2,
 .pushPanel h2 {
   font-size: 13px;
 }
 
+.bots p,
 .pushPanel p {
-  color: var(--notifications-muted);
-  font-size: 11px;
+  color: #67646f;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -124,6 +169,7 @@
   color: var(--notifications-text, #33151f);
 }
 
+.bots button,
 .pushPanel button,
 .markAllButton {
   min-height: 42px;
@@ -139,6 +185,7 @@
   cursor: pointer;
 }
 
+.bots button:disabled,
 .pushPanel button:disabled,
 .markAllButton:disabled {
   cursor: not-allowed;
@@ -690,6 +737,16 @@
 
 .switchCompact.switchOn > span {
   transform: translateX(16px);
+}
+
+@media (max-width: 370px) {
+  .header {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .header h1 {
+    font-size: 20px;
+  }
 }
 
 @media (min-width: 768px) {

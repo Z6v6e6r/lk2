@@ -4489,6 +4489,71 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/notifications/bots:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      operationId: getBotNotifications
+      summary: Read personal bot delivery status for the authenticated user
+      responses:
+        '200':
+          description: Category and channel preferences for the JWT subject.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotNotificationsView'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      operationId: updateBotNotifications
+      summary: Enable or revoke personal bot notifications for the authenticated user
+      description: Requires one verified account and a ready sender to enable. Revocation is independent of sender availability.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotNotificationsUpdateRequest'
+      responses:
+        '200':
+          description: The stored preferences after the command.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotNotificationsView'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/notifications/preferences:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -6810,6 +6875,38 @@ paths:
 
 components:
   schemas:
+    BotNotificationsUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, enabled]
+      properties:
+        provider:
+          type: string
+          enum: [MAX, TELEGRAM]
+        enabled:
+          type: boolean
+    BotNotificationsView:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, enabled, linked, available]
+            properties:
+              provider:
+                type: string
+                enum: [MAX, TELEGRAM]
+              enabled:
+                type: boolean
+              linked:
+                type: boolean
+              available:
+                type: boolean
     LegacyGameDiscoveryPage:
       type: object
       additionalProperties: false

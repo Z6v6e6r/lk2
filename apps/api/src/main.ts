@@ -79,6 +79,7 @@ import {
   createMessagingRepository,
   createNotificationEndpointRepository,
   createNotificationInboxRepository,
+  createBotNotificationRepository,
   createNotificationPreferenceRepository,
   createParticipationCommandRepository,
   createProfilePrivacyRepository,
@@ -1557,6 +1558,7 @@ const app = await buildApp({
     : {}),
   clientRoutingPlanRepository,
   notificationRepository: createNotificationInboxRepository(pool),
+  botNotificationRepository: createBotNotificationRepository(pool),
   notificationPreferenceRepository: createNotificationPreferenceRepository(pool, {
     scenariosEnabled: config.NOTIFICATION_SCENARIOS_ENABLED,
   }),

@@ -3648,6 +3648,8 @@ export function App({
       }
       return (
         <NotificationsPage
+          key={session?.context.user.id}
+          botGateway={gateway}
           page={notifications}
           webPush={devicePush ? { enabled: devicePush.enabled } : webPushConfiguration}
           browserState={devicePush?.state ?? webPushBrowserState}

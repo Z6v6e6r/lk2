@@ -312,6 +312,8 @@ export interface StationSupportAttachment {
 export type MessagingRealtimeTicket = components['schemas']['MessagingRealtimeTicket'];
 export type NotificationInboxPage = components['schemas']['NotificationInboxPage'];
 export type NotificationReadCursorResult = components['schemas']['NotificationReadCursorResult'];
+export type BotNotificationsView = components['schemas']['BotNotificationsView'];
+export type BotNotificationsUpdateRequest = components['schemas']['BotNotificationsUpdateRequest'];
 export type NotificationPreferencesView = components['schemas']['NotificationPreferencesView'];
 export type NotificationPreferencesUpdateRequest =
   components['schemas']['NotificationPreferencesUpdateRequest'];
@@ -3412,6 +3414,23 @@ export class PadlHubApiClient {
         method: 'PUT',
         idempotencyKey,
         body: jsonRequestBody({ throughId }),
+      }),
+    );
+  }
+
+  public getBotNotifications(): Promise<BotNotificationsView> {
+    return this.request<BotNotificationsView>('/notifications/bots');
+  }
+
+  public updateBotNotifications(
+    input: BotNotificationsUpdateRequest,
+  ): Promise<BotNotificationsView> {
+    const idempotencyKey = createCorrelationId();
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<BotNotificationsView>('/notifications/bots', {
+        method: 'PUT',
+        idempotencyKey,
+        body: jsonRequestBody(input),
       }),
     );
   }

@@ -5,6 +5,8 @@ import { createLogger, shouldIgnoreUndiciRequestPath } from './index.js';
 
 describe('telemetry URL privacy', () => {
   it.each([
+    '/botSYNTHETIC/sendMessage',
+    '/messages?user_id=123',
     '/api/v2/search/clients?q=79990000000',
     '/api/v1/clients?phone=79990000000',
     '/api/v1/clients/11111111-1111-4111-8111-111111111111',
