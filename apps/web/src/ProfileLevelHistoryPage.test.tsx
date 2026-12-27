@@ -34,11 +34,11 @@ describe('ProfileLevelHistoryPage', () => {
       .mockResolvedValueOnce(page(10, 3));
     render(<ProfileLevelHistoryPage userId={userId} load={load} />);
     expect(screen.getByRole('heading', { name: 'История уровня' })).toBeVisible();
-    expect(screen.getByRole('link', { name: 'Назад в профиль' })).toHaveAttribute(
-      'href',
-      '/profile',
-    );
+    const back = screen.getByRole('link', { name: 'Назад в профиль' });
+    expect(back).toHaveAttribute('href', '/profile');
+    back.focus();
     expect(await screen.findAllByRole('listitem')).toHaveLength(4);
+    expect(back).toHaveFocus();
     expect(screen.getByText('4 события')).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByText('10 событий'));
     fireEvent.click(screen.getByText(/Ранее · 6 событий/));

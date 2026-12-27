@@ -293,13 +293,23 @@ function Navigation({ show, rows }: { show: (s: Sheet) => void; rows: Change[] }
   );
 }
 
-function History({ items, footer }: { items: Change[]; footer: ReactNode }) {
-  const [sheet, show] = useState<Sheet>();
+function History({
+  items,
+  footer,
+  size,
+  resize,
+  show,
+}: {
+  items: Change[];
+  footer: ReactNode;
+  size: number;
+  resize: (size: number) => void;
+  show: (sheet?: Sheet) => void;
+}) {
   const [filter, setFilter] = useState('ALL');
   const [expanded, expand] = useState(false);
   const [selection, select] = useState(0);
   const selected = selection < items.length ? selection : 0;
-  const [size, resize] = useState(4);
   const chart = useRef<HTMLDivElement>(null);
   const offset = Math.floor(selected / size) * size;
   const rows = items.slice(offset, offset + size);
@@ -338,133 +348,129 @@ function History({ items, footer }: { items: Change[]; footer: ReactNode }) {
     });
   }
   return (
-    <>
-      <Navigation show={show} rows={items.slice(0, size)} />
-      <div className="lh-layout">
-        <section aria-label="Текущий уровень" className="lh-panel lh-main">
-          <Current row={items[0]!} show={show} />
-          <div className="lh-plot" ref={chart} tabIndex={-1}>
-            <div className="lh-row">
-              <h2>Динамика</h2>
-              {offset > 0 ? (
-                <button type="button" className="lh-link" onClick={() => pick(0)}>
-                  К последним
-                </button>
-              ) : (
-                items.length > 4 && (
-                  <div className="lh-switch" role="group" aria-label="Последние события на графике">
-                    {[4, 10].map((n) => (
-                      <button
-                        type="button"
-                        key={n}
-                        aria-pressed={size === n}
-                        onClick={() => {
-                          resize(n);
-                          pick(0);
-                        }}
-                      >
-                        {countLabel(Math.min(n, items.length))}
-                      </button>
-                    ))}
-                  </div>
-                )
-              )}
-            </div>
-            <p className="lh-summary">
-              <Delta value={total} />
-              <span>{period(rows)}</span>
-            </p>
-            <LevelHistoryChart
-              rows={rows}
-              index={selected - offset}
-              choose={(i) => pick(offset + i)}
-              show={openDetail}
-            />
-          </div>
-        </section>
-        <div className="lh-side">
-          <section className="lh-panel lh-events">
-            <div className="lh-row">
-              <h2>События</h2>
-              {types.length > 1 && (
-                <select
-                  aria-label="Тип события"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                >
-                  <option value="ALL">Все</option>
-                  {types.map((kind: Kind) => (
-                    <option value={kind} key={kind}>
-                      {labels[kind]}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <ol>
-              {visible.map(({ row, i }) => {
-                const when = stamp(row),
-                  diff = change(row),
-                  move = transition(row);
-                return (
-                  <li key={i}>
-                    <button
-                      className="lh-event"
-                      type="button"
-                      aria-haspopup="dialog"
-                      aria-current={selected === i ? 'true' : undefined}
-                      aria-label={
-                        date(row) +
-                        ', ' +
-                        names[row.kind] +
-                        ', ' +
-                        format(units(row.levelValue)) +
-                        (diff === null ? '' : ', ' + signed(diff, true)) +
-                        (move ? ', ' + move : '')
-                      }
-                      onClick={() => {
-                        pick(i);
-                        openDetail(row);
-                      }}
-                    >
-                      <time dateTime={row.changedAt}>
-                        <b>{when.day}</b>
-                        {when.month}
-                        {when.year !== latestYear && <small>{when.year}</small>}
-                      </time>
-                      <span className="lh-what">
-                        <b>{names[row.kind]}</b>
-                        <RatingMove row={row} />
-                      </span>
-                      <span className="lh-value">
-                        <Delta value={diff} />
-                        {move && <small>{move}</small>}
-                      </span>
-                      <span className="lh-chevron" aria-hidden="true">
-                        ›
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-            {hidden.length > 0 ? (
-              <button type="button" className="lh-earlier" onClick={() => expand(true)}>
-                <span>Ранее · {countLabel(hidden.length)}</span>
-                <Delta value={hiddenTotal} />
-                <span className="lh-chevron" aria-hidden="true">
-                  ›
-                </span>
+    <div className="lh-layout">
+      <section aria-label="Текущий уровень" className="lh-panel lh-main">
+        <Current row={items[0]!} show={show} />
+        <div className="lh-plot" ref={chart} tabIndex={-1}>
+          <div className="lh-row">
+            <h2>Динамика</h2>
+            {offset > 0 ? (
+              <button type="button" className="lh-link" onClick={() => pick(0)}>
+                К последним
               </button>
             ) : (
-              footer
+              items.length > 4 && (
+                <div className="lh-switch" role="group" aria-label="Последние события на графике">
+                  {[4, 10].map((n) => (
+                    <button
+                      type="button"
+                      key={n}
+                      aria-pressed={size === n}
+                      onClick={() => {
+                        resize(n);
+                        pick(0);
+                      }}
+                    >
+                      {countLabel(Math.min(n, items.length))}
+                    </button>
+                  ))}
+                </div>
+              )
             )}
-          </section>
-          <Impact rows={rows} show={show} />
+          </div>
+          <p className="lh-summary">
+            <Delta value={total} />
+            <span>{period(rows)}</span>
+          </p>
+          <LevelHistoryChart
+            rows={rows}
+            index={selected - offset}
+            choose={(i) => pick(offset + i)}
+            show={openDetail}
+          />
         </div>
+      </section>
+      <div className="lh-side">
+        <section className="lh-panel lh-events">
+          <div className="lh-row">
+            <h2>События</h2>
+            {types.length > 1 && (
+              <select
+                aria-label="Тип события"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              >
+                <option value="ALL">Все</option>
+                {types.map((kind: Kind) => (
+                  <option value={kind} key={kind}>
+                    {labels[kind]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <ol>
+            {visible.map(({ row, i }) => {
+              const when = stamp(row),
+                diff = change(row),
+                move = transition(row);
+              return (
+                <li key={i}>
+                  <button
+                    className="lh-event"
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-current={selected === i ? 'true' : undefined}
+                    aria-label={
+                      date(row) +
+                      ', ' +
+                      names[row.kind] +
+                      ', ' +
+                      format(units(row.levelValue)) +
+                      (diff === null ? '' : ', ' + signed(diff, true)) +
+                      (move ? ', ' + move : '')
+                    }
+                    onClick={() => {
+                      pick(i);
+                      openDetail(row);
+                    }}
+                  >
+                    <time dateTime={row.changedAt}>
+                      <b>{when.day}</b>
+                      {when.month}
+                      {when.year !== latestYear && <small>{when.year}</small>}
+                    </time>
+                    <span className="lh-what">
+                      <b>{names[row.kind]}</b>
+                      <RatingMove row={row} />
+                    </span>
+                    <span className="lh-value">
+                      <Delta value={diff} />
+                      {move && <small>{move}</small>}
+                    </span>
+                    <span className="lh-chevron" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          {hidden.length > 0 ? (
+            <button type="button" className="lh-earlier" onClick={() => expand(true)}>
+              <span>Ранее · {countLabel(hidden.length)}</span>
+              <Delta value={hiddenTotal} />
+              <span className="lh-chevron" aria-hidden="true">
+                ›
+              </span>
+            </button>
+          ) : (
+            footer
+          )}
+        </section>
+        <Impact rows={rows} show={show} />
       </div>
-      {sheet && <SheetDialog sheet={sheet} close={() => show(undefined)} />}
-    </>
+    </div>
   );
 }
 // Reset all local state when the authenticated viewer changes, even outside the app shell.
@@ -472,6 +478,8 @@ export function ProfileLevelHistoryPage(props: Props) {
   return <ViewerHistory key={props.userId} {...props} />;
 }
 function ViewerHistory({ load, userId }: Props) {
+  const [sheet, show] = useState<Sheet>();
+  const [size, resize] = useState(4);
   const [page, setPage] = useState<ProfileLevelChanges>();
   const [request, setRequest] = useState<{ cursor?: string }>({});
   const [busy, setBusy] = useState(true);
@@ -487,6 +495,10 @@ function ViewerHistory({ load, userId }: Props) {
         if (cursor && data.status === 'READY' && data.nextCursor === cursor) {
           setError('refresh');
           return;
+        }
+        if (!cursor || data.status !== 'READY') {
+          show(undefined);
+          resize(4);
         }
         setPage((prev) => {
           if (data.status !== 'READY') return { ...data, items: [], nextCursor: null };
@@ -546,11 +558,11 @@ function ViewerHistory({ load, userId }: Props) {
   );
   return (
     <main className="level-history">
+      <Navigation show={show} rows={items?.slice(0, size) ?? []} />
       {items?.length ? (
-        <History items={items} footer={footer} />
+        <History items={items} footer={footer} size={size} resize={resize} show={show} />
       ) : (
         <>
-          <Navigation rows={[]} show={() => undefined} />
           {page && (
             <p className="lh-message" role="status">
               {page.status === 'UNLINKED'
@@ -561,6 +573,7 @@ function ViewerHistory({ load, userId }: Props) {
           {footer}
         </>
       )}
+      {items?.length && sheet ? <SheetDialog sheet={sheet} close={() => show(undefined)} /> : null}
     </main>
   );
 }
