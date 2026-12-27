@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, rm, symlink, readFile, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path';
 import { Pool } from 'pg';
 import type { PoolClient, QueryConfig } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import original from '../../../deploy/timeweb/notification-migration-catalogs.v1.json';
 import reviewed from '../../../deploy/timeweb/r1-tail108-119-catalogs.v1.json';
 import closed from '../../../deploy/timeweb/closed-application-migrations-0103-0104.v1.json';
@@ -89,23 +89,77 @@ const qualified = (name: string) => name.split('.').map(quote).join('.');
 // pg supports per-query query_timeout; @types/pg exposes it only on ClientConfig.
 const cleanupQuery = (
   text: string,
-  values: string[] = [],
-  timeout = 1000,
+  values: string[],
+  timeout: number,
 ): QueryConfig<string[]> & { query_timeout: number } => ({ text, values, query_timeout: timeout });
-async function waitForOwnedDatabaseDisconnect(admin: Pool, name: string): Promise<void> {
+async function waitForOwnedDatabaseDisconnect(readCount: (timeout: number) => Promise<number>) {
   const deadline = Date.now() + 5000;
   for (;;) {
-    const remaining = await admin.query<{ count: number }>(
-      cleanupQuery(
-        'select count(*)::int as count from pg_catalog.pg_stat_activity where datname=$1',
-        [name],
-      ),
-    );
-    if (remaining.rows[0]!.count === 0) return;
-    if (Date.now() >= deadline) throw Error('R1_TAIL_SYNTHETIC_CONNECTIONS_NOT_CLOSED');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const budget = deadline - Date.now();
+    if (budget <= 0) break;
+    try {
+      // Let the server report its 1s timeout before the client watchdog fires.
+      const count = await readCount(Math.min(2000, budget));
+      if (count === 0 && Date.now() <= deadline) return;
+    } catch (error) {
+      // SQLSTATE 57014 also covers explicit cancellation. Only retry a timed-out read.
+      if (
+        !(error instanceof Error) ||
+        !('code' in error) ||
+        error.code !== '57014' ||
+        error.message !== 'canceling statement due to statement timeout'
+      )
+        throw error;
+    }
+    const delay = Math.min(50, deadline - Date.now());
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   }
+  throw Error('R1_TAIL_SYNTHETIC_CONNECTIONS_NOT_CLOSED');
 }
+
+describe('owned database disconnect polling', () => {
+  const timeout = () =>
+    Object.assign(Error('canceling statement due to statement timeout'), { code: '57014' });
+
+  it('requires a confirmed zero after a statement timeout and a closing connection', async () => {
+    const read = vi
+      .fn<(ms: number) => Promise<number>>()
+      .mockRejectedValueOnce(timeout())
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0);
+    await waitForOwnedDatabaseDisconnect(read);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates an explicit cancellation immediately', async () => {
+    const cancel = Object.assign(Error('canceling statement due to user request'), {
+      code: '57014',
+    });
+    const read = vi.fn().mockRejectedValue(cancel);
+    await expect(waitForOwnedDatabaseDisconnect(read)).rejects.toBe(cancel);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the original deadline across timeouts', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const read = vi.fn(async (ms: number) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000, ms)));
+        throw timeout();
+      });
+      const failure = expect(waitForOwnedDatabaseDisconnect(read)).rejects.toThrow(
+        'R1_TAIL_SYNTHETIC_CONNECTIONS_NOT_CLOSED',
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      await failure;
+      expect(Date.now() - start).toBe(5000);
+      expect(read).toHaveBeenLastCalledWith(800);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 const originalRole = (name: string) =>
   name === 'MIGRATOR' ? 'phub_migrator' : name === 'RUNTIME' ? 'phub_runtime' : name;
@@ -735,20 +789,36 @@ const exported: Record<string, Record<string, { prepared: Point; cleaned: Point 
             owner.release();
           }
         } finally {
+          // Pool.query discards a client on error. Keep both limits on every replacement.
+          const cleanup = new Pool({
+            connectionString: target,
+            max: 1,
+            connectionTimeoutMillis: 2000,
+            statement_timeout: 1000,
+            lock_timeout: 1000,
+          });
           try {
-            await Promise.all(pools.map((pool) => pool.end()));
-            await admin.query(cleanupQuery("set statement_timeout='1s';set lock_timeout='1s'"));
+            await Promise.all([...pools, admin].map((pool) => pool.end()));
             for (const name of databases.reverse()) {
               // pg-pool can resolve end() before every closing socket has left PostgreSQL.
               // FORCE races those sockets and emits unhandled57P01 after passing tests.
-              await waitForOwnedDatabaseDisconnect(admin, name);
-              // Never terminate an unexpected connection to make cleanup pass.
-              await admin.query(cleanupQuery(`drop database ${quote(name)}`, [], 2000));
+              await waitForOwnedDatabaseDisconnect(async (timeout) => {
+                const remaining = await cleanup.query<{ count: number }>(
+                  cleanupQuery(
+                    'select count(*)::int as count from pg_catalog.pg_stat_activity where datname=$1',
+                    [name],
+                    timeout,
+                  ),
+                );
+                return remaining.rows[0]!.count;
+              });
+              // Never terminate an unexpected connection or retry DDL.
+              await cleanup.query(cleanupQuery(`drop database ${quote(name)}`, [], 2000));
             }
             for (const role of ownedRoles.reverse())
-              await admin.query(cleanupQuery(`drop role ${quote(role)}`, [], 2000));
+              await cleanup.query(cleanupQuery(`drop role ${quote(role)}`, [], 2000));
           } finally {
-            await admin.end();
+            await cleanup.end();
           }
         }
       },
