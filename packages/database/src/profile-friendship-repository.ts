@@ -26,6 +26,7 @@ export interface FriendSummary {
 }
 
 export interface FriendPage {
+  readonly totalCount?: number;
   readonly items: readonly FriendSummary[];
 }
 
@@ -139,6 +140,7 @@ interface FriendshipRow extends QueryResultRow {
 }
 
 interface FriendRow extends QueryResultRow {
+  readonly total_count: number;
   readonly user_id: string;
   readonly display_name: string;
   readonly level_label: string | null;
@@ -689,14 +691,14 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
                       when left_user_id = $2 then right_user_id
                       else left_user_id
                     end as user_id,
-                    created_at
+                    created_at, count(*) over ()::int as total_count
                from profile.friendships
               where tenant_id = $1
                 and (left_user_id = $2 or right_user_id = $2)
               order by created_at desc
               limit $3
            )
-           select f.user_id,
+           select f.user_id, f.total_count,
                   coalesce(nullif(btrim(s.display_name), ''), 'Игрок ПадлхАБ') as display_name,
                   case when cup.player_id is not null then s.level_label end as level_label,
                   p.delivery_id,
@@ -713,6 +715,7 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
           [tenantId, viewerUserId, limit],
         );
         return {
+          totalCount: result.rows[0]?.total_count ?? 0,
           items: result.rows.map((row) => ({
             userId: row.user_id,
             displayName: publicPlayerName(row.display_name),

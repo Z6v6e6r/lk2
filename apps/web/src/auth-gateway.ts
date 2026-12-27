@@ -561,10 +561,11 @@ export interface AuthGateway {
       | 'EXPIRED';
     readonly expiresAt: string;
   }>;
-  readonly completeBotAuth?: (input: {
-    readonly attemptId: string;
-    readonly completionCode?: string;
-  }) => Promise<AuthenticatedSession>;
+  readonly completeBotAuth?: (
+    input: {
+      readonly attemptId: string;
+    } & ({ readonly completionCode: string } | { readonly returnToken: string }),
+  ) => Promise<AuthenticatedSession>;
   readonly cancelBotAuth?: (attemptId: string) => Promise<void>;
   readonly getVivaAccessToken: () => string | undefined;
   readonly refreshVivaAccessToken: () => Promise<string>;
@@ -2693,7 +2694,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       const tournamentAuthenticationOutsideLogout = tournamentLogoutPending === 0;
       const session = await client.completeBotAuthAttempt(
         input.attemptId,
-        input.completionCode ? { completionCode: input.completionCode } : {},
+        'returnToken' in input
+          ? { returnToken: input.returnToken }
+          : { completionCode: input.completionCode },
         idempotencyKey,
       );
       const normalized = normalizeSession(session);

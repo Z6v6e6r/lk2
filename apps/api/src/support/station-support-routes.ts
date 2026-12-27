@@ -187,11 +187,12 @@ function attachmentSignature(
   return (attachments ?? []).map((item) => `${item.name ?? ''}|${item.size ?? 0}`).join(';');
 }
 
-/** Digests of the inline pictures the provider stored; `null` marks a value that is not one. */
+/** Digests of the original pictures before CUP re-encoding or of stored inline pictures. `null` marks a value that is not one. */
 function inlineAttachmentDigests(
-  attachments: readonly { readonly url?: string }[] | undefined,
+  attachments: readonly { readonly url?: string; readonly sourceSha256?: string }[] | undefined,
 ): (string | null)[] {
   return (attachments ?? []).map((attachment) => {
+    if (attachment.sourceSha256) return attachment.sourceSha256;
     const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=]+)$/i.exec(attachment.url ?? '');
     const base64 = match?.[1];
     return base64 ? createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex') : null;
@@ -348,7 +349,14 @@ export function stationSupportExternalMessageId(
   return `phub:${digest.slice(0, 48)}`;
 }
 
+function stationViewer(current: Principal): string {
+  return createHash('sha256')
+    .update(`station-viewer-v1:${current.tenantId}:${current.userId}`)
+    .digest('hex');
+}
+
 export interface StationSupportRoutesOptions {
+  readonly tenantKey: string | undefined;
   readonly enabled: boolean;
   readonly provider?: StationSupportProvider;
   readonly repository?: StationSupportRepository;
@@ -369,8 +377,10 @@ export function registerStationSupportRoutes(
   app: FastifyInstance,
   options: StationSupportRoutesOptions,
 ): void {
-  const ready = (): boolean =>
+  const ready = (request: FastifyRequest): boolean =>
     options.enabled &&
+    !!options.tenantKey &&
+    (request.params as { tenantKey: string }).tenantKey === options.tenantKey &&
     Boolean(options.provider && options.repository && options.locationRepository);
 
   const mediaOptions = {
@@ -438,9 +448,8 @@ export function registerStationSupportRoutes(
     repository: StationSupportRepository,
     provider: StationSupportProvider,
     correlationId: string,
-    phoneDigits: string,
   ) {
-    const listed = await provider.listDialogs({ phoneDigits, correlationId });
+    const listed = await provider.listDialogs({ viewer: stationViewer(current), correlationId });
     // The published contract caps the list at 200, and the reverse station mapping below is capped
     // the same way, so the newest 200 dialogs are selected explicitly instead of truncated later.
     const dialogs = [...listed]
@@ -458,7 +467,7 @@ export function registerStationSupportRoutes(
     { preHandler: [...options.authenticatedTenantHandlers] },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -480,7 +489,7 @@ export function registerStationSupportRoutes(
     { preHandler: [...options.authenticatedTenantHandlers] },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -493,7 +502,6 @@ export function registerStationSupportRoutes(
           options.repository!,
           options.provider!,
           request.id,
-          phone,
         );
         return {
           items: dialogs.map((dialog) => viewDialog(current.tenantId, dialog, stationIds)),
@@ -511,7 +519,7 @@ export function registerStationSupportRoutes(
     { preHandler: [...options.authenticatedTenantHandlers] },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -539,7 +547,6 @@ export function registerStationSupportRoutes(
           options.repository!,
           options.provider!,
           request.id,
-          phone,
         );
         const dialog = dialogs.find(
           (item) => derivedPublicId(current.tenantId, 'dialog', item.dialogId) === dialogId,
@@ -548,6 +555,7 @@ export function registerStationSupportRoutes(
           return sendApiError(request, reply, 404, 'SUPPORT_DIALOG_NOT_FOUND', 'Диалог не найден.');
         }
         const messages = await options.provider!.listMessages({
+          viewer: stationViewer(current),
           dialogId: dialog.dialogId,
           limit: MESSAGE_PAGE_LIMIT,
           beforeTs,
@@ -584,7 +592,7 @@ export function registerStationSupportRoutes(
     },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -711,7 +719,7 @@ export function registerStationSupportRoutes(
 
       let target: { dialogId: string | null; stationId: string; stationName: string };
       if (dialogId !== null) {
-        const loaded = await loadDialogs(current, repository, provider, request.id, phone).catch(
+        const loaded = await loadDialogs(current, repository, provider, request.id).catch(
           (error: unknown) => {
             if (error instanceof StationSupportProviderError) return null;
             throw error;
@@ -733,9 +741,30 @@ export function registerStationSupportRoutes(
             'Обращение закрыто. Начните новое обращение к станции.',
           );
         }
+        if (!match.stationId || !loaded.stationIds.has(match.stationId)) {
+          return sendApiError(
+            request,
+            reply,
+            409,
+            'SUPPORT_STATION_NOT_BOUND',
+            'Станция недоступна.',
+          );
+        }
+        const published = await options.locationRepository!.listPublished(current.tenantId, {
+          limit: 100,
+        });
+        if (!published.some((item) => item.id === loaded.stationIds.get(match.stationId!))) {
+          return sendApiError(
+            request,
+            reply,
+            404,
+            'SUPPORT_STATION_UNKNOWN',
+            'Станция недоступна.',
+          );
+        }
         target = {
           dialogId: match.dialogId,
-          stationId: match.stationId ?? 'UNASSIGNED',
+          stationId: match.stationId,
           stationName: match.stationName,
         };
       } else {
@@ -765,7 +794,7 @@ export function registerStationSupportRoutes(
             'Станция не найдена.',
           );
         }
-        const existing = await loadDialogs(current, repository, provider, request.id, phone).catch(
+        const existing = await loadDialogs(current, repository, provider, request.id).catch(
           (error: unknown) => {
             if (error instanceof StationSupportProviderError) return null;
             throw error;
@@ -794,6 +823,7 @@ export function registerStationSupportRoutes(
       if (target.dialogId) {
         const replayed = await findSentMessage(
           provider,
+          stationViewer(current),
           target.dialogId,
           providerMessageId,
           request.id,
@@ -828,9 +858,7 @@ export function registerStationSupportRoutes(
       try {
         const sent = await provider.sendEvent({
           phoneDigits: phone,
-          externalUserId: current.userId,
-          externalChatId: `lk2:${current.userId}`,
-          displayName: 'Игрок ПадлхАБ',
+          viewer: stationViewer(current),
           text: sentText,
           stationId: target.stationId,
           stationName: target.stationName,
@@ -840,17 +868,28 @@ export function registerStationSupportRoutes(
         });
         // A 2xx without a parsable dialog id is still an accepted write for a new dialog, so the
         // same read-back recovery runs before the command may be reported as failed.
-        const resolvedDialogId = sent.dialogId ?? target.dialogId;
+        if (target.dialogId && sent.dialogId && target.dialogId !== sent.dialogId)
+          return providerUnavailable(request, reply);
+        const resolvedDialogId = sent.dialogId;
         if (!resolvedDialogId) {
           const recoveredOnly = await recoverSentMessage(
             provider,
             request.id,
-            phone,
-            null,
+            stationViewer(current),
+            target.dialogId,
             target.stationId,
             providerMessageId,
           ).catch(() => null);
           if (recoveredOnly) {
+            if (
+              replayedCommandDiffers(
+                recoveredOnly.message,
+                sentText,
+                sentAttachmentHashes,
+                sentAttachmentSignature,
+              )
+            )
+              return conflict(request, reply);
             return {
               dialogId: derivedPublicId(current.tenantId, 'dialog', recoveredOnly.dialogId),
               message: await viewMessage(
@@ -868,6 +907,7 @@ export function registerStationSupportRoutes(
         }
         const message = await findSentMessage(
           provider,
+          stationViewer(current),
           resolvedDialogId,
           providerMessageId,
           request.id,
@@ -888,6 +928,7 @@ export function registerStationSupportRoutes(
         };
       } catch (error) {
         if (!(error instanceof StationSupportProviderError)) throw error;
+        if (error.code === 'SUPPORT_PROVIDER_CONFLICT') return conflict(request, reply);
         if (error.code === 'SUPPORT_PROVIDER_REJECTED') {
           return sendApiError(
             request,
@@ -902,12 +943,21 @@ export function registerStationSupportRoutes(
         const recovered = await recoverSentMessage(
           provider,
           request.id,
-          phone,
+          stationViewer(current),
           target.dialogId,
           target.stationId,
           providerMessageId,
         ).catch(() => null);
         if (recovered) {
+          if (
+            replayedCommandDiffers(
+              recovered.message,
+              sentText,
+              sentAttachmentHashes,
+              sentAttachmentSignature,
+            )
+          )
+            return conflict(request, reply);
           return {
             dialogId: derivedPublicId(current.tenantId, 'dialog', recovered.dialogId),
             message: await viewMessage(
@@ -940,7 +990,7 @@ export function registerStationSupportRoutes(
     },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -1031,7 +1081,7 @@ export function registerStationSupportRoutes(
     },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (!ready()) return disabled(request, reply);
+      if (!ready(request)) return disabled(request, reply);
       const current = principal(request);
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
@@ -1098,11 +1148,13 @@ export function registerStationSupportRoutes(
 
 async function findSentMessage(
   provider: StationSupportProvider,
+  viewer: string,
   dialogId: string,
   externalMessageId: string,
   correlationId: string,
 ): Promise<StationSupportProviderMessage | null> {
   const messages = await provider.listMessages({
+    viewer,
     dialogId,
     limit: MESSAGE_PAGE_LIMIT,
     beforeTs: Date.now() + 1,
@@ -1114,18 +1166,21 @@ async function findSentMessage(
 async function recoverSentMessage(
   provider: StationSupportProvider,
   correlationId: string,
-  phoneDigits: string,
+  viewer: string,
   knownDialogId: string | null,
   legacyStationId: string,
   externalMessageId: string,
 ): Promise<{ readonly dialogId: string; readonly message: StationSupportProviderMessage } | null> {
-  const dialogs = await provider.listDialogs({ phoneDigits, correlationId });
+  const dialogs = await provider.listDialogs({ viewer, correlationId });
   const candidates = knownDialogId
-    ? dialogs.filter((dialog) => dialog.dialogId === knownDialogId)
+    ? dialogs.filter(
+        (dialog) => dialog.dialogId === knownDialogId && dialog.stationId === legacyStationId,
+      )
     : dialogs.filter((dialog) => dialog.stationId === legacyStationId);
   for (const dialog of candidates) {
     const message = await findSentMessage(
       provider,
+      viewer,
       dialog.dialogId,
       externalMessageId,
       correlationId,

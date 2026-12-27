@@ -996,17 +996,17 @@ function ProfileOverview({
       : value.endsWith('+')
         ? `не менее ${value.slice(0, -1)}`
         : value;
-  // Neither contract contains a total. A plus only reports a known lower bound.
   const friendCount =
     loadedFriends === undefined || !friendsAvailable
       ? '—'
-      : loadedFriends === 0
-        ? '0'
-        : `${loadedFriends}+`;
+      : String(friends?.totalCount ?? (loadedFriends ? `${loadedFriends}+` : 0));
   const communityCount =
     loadedCommunities === undefined
       ? '—'
-      : `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`;
+      : String(
+          communities?.totalCount ?? `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`,
+        );
+  const leagues = String(communities?.leagueCount ?? '—');
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
       <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
@@ -1016,22 +1016,18 @@ function ProfileOverview({
       {/* Tournament history is not a league membership count. */}
       <button
         type="button"
-        aria-label="Лиги: число пока недоступно"
+        aria-label={`Лиги: ${describeCount(leagues)}`}
         aria-haspopup="dialog"
         onClick={onLeagues}
       >
-        <strong>{UNKNOWN_VALUE_PLACEHOLDER}</strong>
+        <strong>{leagues}</strong>
         <span>Лиги</span>
       </button>
       <button
         type="button"
         disabled={!friendsAvailable}
         onClick={onFriends}
-        aria-label={
-          loadedFriends === undefined || !friendsAvailable
-            ? 'Открыть друзей: число неизвестно'
-            : `Открыть друзей: загружено ${loadedFriends}, общее число неизвестно`
-        }
+        aria-label={`Открыть друзей: ${friendCount === '—' ? 'число неизвестно' : describeCount(friendCount)}`}
       >
         <strong>{friendCount}</strong>
         <span>Друзья</span>
@@ -1039,7 +1035,7 @@ function ProfileOverview({
       <button
         type="button"
         onClick={onCommunities}
-        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : communityCount}`}
+        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : describeCount(communityCount)}`}
       >
         <strong>{communityCount}</strong>
         <span>Сообщества</span>
@@ -2760,7 +2756,13 @@ export function ProfilePage({
 
           {isSelf && !isIndependentSport && activeDirectory === 'leagues' ? (
             <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
-              <p>Данные об участии в лигах пока недоступны.</p>
+              <p>
+                {communities?.leagueCount === undefined
+                  ? 'Данные об участии в лигах пока недоступны.'
+                  : communities.leagueCount === 0
+                    ? 'Вы пока не вступили ни в одну лигу.'
+                    : `Лиг среди ваших сообществ: ${communities.leagueCount}`}
+              </p>
               <div className="profile-menu">
                 <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
                   <ProfileIcon name="trophy" />

@@ -26,6 +26,7 @@ export interface ActivityHistoryItem {
 }
 
 export interface ActivityHistoryPage {
+  readonly completedGameCount?: number;
   readonly items: readonly ActivityHistoryItem[];
   readonly next?: { readonly occurredAt: string; readonly id: string };
 }
@@ -134,6 +135,7 @@ export interface ActivityHistoryRepository {
 }
 
 interface ActivityHistoryRow extends QueryResultRow {
+  readonly completed_game_count?: number;
   readonly id: string;
   readonly user_id: string;
   readonly kind: ActivityHistoryKind;
@@ -364,8 +366,9 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
     list(input) {
       const limit = Math.max(1, Math.min(input.limit, 100));
       return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const countGames = !input.after && !input.kind && input.status === 'COMPLETED';
         const result = await client.query<ActivityHistoryRow>(
-          `select ${HISTORY_COLUMNS}
+          `select ${HISTORY_COLUMNS}${countGames ? ", (count(*) filter (where kind = 'GAME') over ())::int as completed_game_count" : ''}
              from booking.activity_history_projection
             where tenant_id = $1
               and user_id = $2
@@ -399,6 +402,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
         const last = items.at(-1);
         return {
           items,
+          ...(countGames ? { completedGameCount: result.rows[0]?.completed_game_count ?? 0 } : {}),
           ...(result.rows.length > limit && last
             ? { next: { occurredAt: last.occurredAt, id: last.id } }
             : {}),

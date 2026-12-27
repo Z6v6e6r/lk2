@@ -317,6 +317,22 @@ card is omitted from the profile; server filtering and privacy settings remain u
 is a source rollback: existing tables/receipts remain compatible and removed friendships require
 new user consent through the normal request flow, never automatic restoration.
 
+## Own profile metrics
+
+The web profile reads optional totals from the existing authenticated pages. Friends count accepted
+relationships before the list limit. The legacy membership directory counts all matched memberships
+before pagination and reports the league subset only when every membership has a known type.
+The local directory provides a total on its first page and has no league classification. Only an
+empty directory proves zero leagues in that mode. Tournament history does not establish league
+membership. Failed reads leave the corresponding
+metrics unknown. Older responses without totals retain the page-based lower bounds.
+
+The first completed activity page without a kind filter can include a game count over the same
+viewer projection. Fresh, complete coverage permits an exact total. Partial coverage only proves
+a positive lower bound. If that read provides no usable count, a single viewer history page can
+establish a lower bound from distinct completed games as organizer or participant. The client
+never adds the two sources or treats an empty fallback as proof of zero.
+
 ## Web profile editor
 
 The pencil opens the authenticated owner's editor. GET and PUT on `/profile/editor` are

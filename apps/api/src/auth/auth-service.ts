@@ -2425,8 +2425,20 @@ export class AuthService {
     return this.botAuthCode('bot-auth-presence-v1', tenantKey, attemptId);
   }
 
-  private botAuthCompletionCode(tenantKey: string, attemptId: string): string {
-    return this.botAuthCode('bot-auth-completion-v1', tenantKey, attemptId);
+  // The integration alone receives these independent proofs. A duplicate contact must
+  // reproduce the same secrets without extending their deadline or storing them in Redis.
+  private botAuthProofs(attempt: BotAuthAttempt) {
+    if (!attempt.proofNonce || !attempt.returnExpiresAt)
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    const values = [attempt.tenantKey, attempt.provider, attempt.id, attempt.proofNonce];
+    return {
+      completionCode: this.botAuthCode(
+        'bot-auth-completion-v2',
+        attempt.tenantKey,
+        attempt.proofNonce,
+      ),
+      returnToken: this.deriveRefreshToken('bot-auth-return-v1', values),
+    };
   }
 
   private botAuthDigest(value: string): string {
@@ -2677,7 +2689,11 @@ export class AuthService {
     readonly phoneE164: string;
     readonly correlationId: string;
     readonly providerDisplayName?: string;
-  }): Promise<{ readonly state: BotAuthAttempt['state']; readonly completionCode?: string }> {
+  }): Promise<{
+    readonly state: BotAuthAttempt['state'];
+    readonly completionCode?: string;
+    readonly returnToken?: string;
+  }> {
     const store = this.botAuthStore();
     const phone = normalizePhoneE164(input.phoneE164);
     if (!phone) throw new AuthServiceError('AUTH_PHONE_INVALID');
@@ -2697,10 +2713,13 @@ export class AuthService {
       }
       if (current.state === 'APPROVED' || current.state === 'CONSUMED') {
         if (current.phoneE164 !== phone) throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+        if (current.state === 'CONSUMED') return { state: current.state };
+        const proofs = this.botAuthProofs(current);
         return {
           state: current.state,
-          ...(current.state === 'APPROVED'
-            ? { completionCode: this.botAuthCompletionCode(current.tenantKey, current.id) }
+          completionCode: proofs.completionCode,
+          ...(Date.parse(current.returnExpiresAt ?? '') > this.now().getTime()
+            ? { returnToken: proofs.returnToken }
             : {}),
         };
       }
@@ -2754,13 +2773,17 @@ export class AuthService {
         ...current,
         revision: current.revision + 1,
         state: 'APPROVED',
+        proofNonce: randomBytes(32).toString('base64url'),
+        returnExpiresAt: new Date(
+          Math.min(Date.parse(current.expiresAt), this.now().getTime() + 120_000),
+        ).toISOString(),
         phoneE164: phone,
         userId: user.id,
       };
       if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
         return {
           state: next.state,
-          completionCode: this.botAuthCompletionCode(next.tenantKey, next.id),
+          ...this.botAuthProofs(next),
         };
       }
     }
@@ -2774,9 +2797,13 @@ export class AuthService {
     readonly idempotencyKey: string;
     readonly correlationId: string;
     readonly completionCode?: string;
+    readonly returnToken?: string;
   }): Promise<AuthSessionResult> {
     const store = this.botAuthStore();
-    const requestKeyHash = this.botAuthDigest(input.idempotencyKey);
+    const requestKeyHash = this.deriveRefreshToken('bot-auth-receipt-v2', [
+      input.idempotencyKey,
+      input.returnToken ?? input.completionCode ?? '',
+    ]);
     let attempt: BotAuthAttempt | undefined;
     for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) {
       const current = await store.get(input.attemptId);
@@ -2790,31 +2817,37 @@ export class AuthService {
       if (Date.parse(current.expiresAt) <= this.now().getTime()) {
         throw new AuthServiceError('AUTH_CODE_EXPIRED');
       }
+      if (current.state !== 'APPROVED' && current.state !== 'CONSUMED') {
+        throw new AuthServiceError('AUTH_CODE_INVALID');
+      }
+      const manual = input.completionCode !== undefined;
+      if (manual === (input.returnToken !== undefined))
+        throw new AuthServiceError('AUTH_CODE_INVALID');
+      const proofs = this.botAuthProofs(current);
+      if (!manual && !(Date.parse(current.returnExpiresAt ?? '') > this.now().getTime())) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      const supplied = input.completionCode ?? input.returnToken ?? '';
+      const proofHash = this.botAuthDigest(manual ? proofs.completionCode : proofs.returnToken);
       if (current.state === 'CONSUMED') {
-        if (current.consumedByIdempotencyHash !== requestKeyHash) {
+        if (
+          current.consumedByIdempotencyHash !== requestKeyHash ||
+          !this.botAuthDigestMatches(supplied, proofHash)
+        ) {
           throw new AuthServiceError('AUTH_SESSION_REVOKED');
         }
         attempt = current;
         break;
       }
-      if (current.state !== 'APPROVED') throw new AuthServiceError('AUTH_CODE_INVALID');
-      if (input.completionCode !== undefined) {
-        const expected = this.botAuthCompletionCode(current.tenantKey, current.id);
-        if (input.completionCode !== expected) {
-          const next: BotAuthAttempt = {
-            ...current,
-            revision: current.revision + 1,
-            completionAttempts: (current.completionAttempts ?? 0) + 1,
-          };
-          await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current));
-          if (
-            (next.completionAttempts ?? 0) >=
-            this.options.config.BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS
-          ) {
-            throw new AuthServiceError('AUTH_RATE_LIMITED');
-          }
-          throw new AuthServiceError('AUTH_CODE_INVALID');
-        }
+      const limit = this.options.config.BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS;
+      const used = current.completionAttempts ?? 0;
+      if (manual && used >= limit) throw new AuthServiceError('AUTH_RATE_LIMITED');
+      if (!this.botAuthDigestMatches(supplied, proofHash)) {
+        if (!manual) throw new AuthServiceError('AUTH_CODE_INVALID');
+        const failed = { ...current, revision: current.revision + 1, completionAttempts: used + 1 };
+        if (!(await store.save(failed, current.revision, this.botAuthAttemptTtlSeconds(current))))
+          continue;
+        throw new AuthServiceError(used + 1 >= limit ? 'AUTH_RATE_LIMITED' : 'AUTH_CODE_INVALID');
       }
       const next: BotAuthAttempt = {
         ...current,
@@ -2831,12 +2864,14 @@ export class AuthService {
     if (!attempt.userId) throw new AuthServiceError('AUTH_CODE_INVALID');
     const user = await this.options.repository.getUserContext(attempt.tenantId, attempt.userId);
     if (!user) throw new AuthServiceError('AUTH_SESSION_REVOKED');
-    const sessionId = this.deriveUuid('bot-auth-session-v1', [
+    const sessionId = this.deriveUuid('bot-auth-session-v2', [
+      attempt.proofNonce ?? '',
       attempt.tenantKey,
       attempt.id,
       input.idempotencyKey,
     ]);
-    const refreshToken = this.deriveRefreshToken('bot-auth-refresh-v1', [
+    const refreshToken = this.deriveRefreshToken('bot-auth-refresh-v2', [
+      attempt.proofNonce ?? '',
       attempt.tenantKey,
       attempt.id,
       input.idempotencyKey,
@@ -2868,7 +2903,7 @@ export class AuthService {
         attempt.tenantKey,
         sessionId,
       );
-      if (!replay) throw error;
+      if (!replay || replay.user.id !== attempt.userId) throw error;
       return this.sessionResult(replay, refreshToken, input.correlationId);
     }
     return this.sessionResult(

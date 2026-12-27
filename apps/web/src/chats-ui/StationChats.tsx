@@ -126,7 +126,7 @@ export function StationDialogList({
           ))}
         </div>
       ) : null}
-      {!loading && stations.length === 0 ? (
+      {!loading && !error && stations.length === 0 ? (
         <div className={styles.emptyState} role="status">
           <span className={styles.emptyIcon} aria-hidden="true">
             <ChatCategoryIcon name="STATION" />

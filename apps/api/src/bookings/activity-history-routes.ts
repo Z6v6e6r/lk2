@@ -809,6 +809,9 @@ export function registerActivityHistoryRoutes(
           ),
         ),
         nextCursor,
+        ...(page.completedGameCount === undefined
+          ? {}
+          : { completedGameCount: page.completedGameCount }),
         freshness: state.freshness === 'FRESH' ? 'FRESH' : 'STALE',
         coverage: state.coverageStatus === 'COMPLETE' ? 'COMPLETE' : 'PARTIAL',
         generatedAt: state.lastSuccessAt ?? lastItem?.syncedAt ?? new Date().toISOString(),

@@ -2084,6 +2084,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerStationSupportRoutes(app as unknown as FastifyInstance, {
     enabled: options.config.SUPPORT_STATIONS_ENABLED,
+    tenantKey: options.config.SUPPORT_STATIONS_TENANT_KEY,
     ...(options.stationSupportProvider ? { provider: options.stationSupportProvider } : {}),
     ...(options.stationSupportRepository ? { repository: options.stationSupportRepository } : {}),
     ...(options.locationRepository ? { locationRepository: options.locationRepository } : {}),

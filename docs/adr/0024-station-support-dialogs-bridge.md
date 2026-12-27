@@ -28,7 +28,7 @@ legacy contour directly:
 - `GET /user/api/v1/{tenantKey}/support/stations` lists the tenant's published PadlHub stations —
   the same editorial aggregate `GET /locations` already serves, so the picker uses PadlHub UUIDs.
 - `GET .../support/dialogs`, `GET .../support/dialogs/{dialogId}/messages` and
-  `POST .../support/messages` proxy the LK1 support contour from the server.
+  `POST .../support/messages` call the dedicated CUP /support/lk2 endpoints from the server.
 - The viewer identity is resolved server-side from integration custody. The verified login phone is
   the primary key because it is the stronger identity, matching the existing legacy bridge; the
   provider-asserted `legacy_viewer_phone` is only a fallback. Exactly one phone is forwarded: the
@@ -54,14 +54,11 @@ legacy contour directly:
   counts towards the shared circuit breaker nor pretends to be an outage.
 - The dialog list is bounded to the newest 200 dialogs, matching the published `maxItems`, and a
   write into a `CLOSED` dialog is refused with `SUPPORT_DIALOG_CLOSED`.
-- The event body carries only properties the CUP ingest DTO declares. The ingest validates with
-  `whitelist: true, forbidNonWhitelisted: true`, so one undeclared property refuses the entire
-  command with HTTP 400: an earlier body sent `phoneNumber`, which that DTO does not declare (it
-  declares `phone` and `primaryPhone`), and every station message was rejected before the station
-  was read. `kind: 'TEXT'` keeps the message an actionable client text; without it the ingest reads
-  a station-carrying event as a `STATION_SELECTION` system event, which the operator inbox does not
-  treat as a message waiting for an answer. The station itself is routed by `selectedStationId`,
-  which the web connector derives from the event's `stationId`.
+- CUP accepts a narrow station event with `dialogScope: STATION`, the station key and name,
+  one server-resolved phone, message key, text and optional pictures. CUP fixes the web connector
+  and inbound direction. Each request sends a dedicated service credential and the digest of
+  tenant + user in headers. Reads do not transmit the phone. The provider rejects generic ingress
+  for station dialogs and serves only messages of the exact bound thread.
 - `POST .../support/attachments` uploads one picture: the bytes are validated, re-encoded to WebP
   (bounded dimension and quality, 8 MiB in, 3 MiB out, which keeps the forwarded inline data URL
   inside the 4 MiB the CUP workspace itself already sends) and stored under the caller's own
@@ -72,14 +69,15 @@ legacy contour directly:
   key from the caller's verified identity before answering a redirect to a short-lived signed URL,
   which needs the bearer token for exactly that reason.
 - A provider picture is materialized on the history read: an inline base64 image is decoded locally
-  and a linked image is downloaded only from the host `SUPPORT_LEGACY_BASE_URL` names, bounded by
-  timeout and byte budget, then converted to the same WebP form and stored under the caller's own
+  and a linked image is downloaded only from the bridge host or the exact configured
+  `SUPPORT_STATIONS_MEDIA_HOST` for signed CUP links. Downloads are bounded by
+  timeout and byte budget. Pictures are converted to WebP and stored under the caller's own
   key. A picture the deployment refuses leaves the message text-only, and the provider's raw value
   never reaches the browser.
 - `POST .../support/messages` accepts up to four `attachmentIds` belonging to the caller. Each one is
-  read from storage and forwarded to the CUP ingest as an inline WebP data URL, because the provider
-  stores the URL in its own message record and a signed link would expire inside the operator's
-  history. A picture-only message carries the preview text the CUP workspace itself writes
+  read from storage and forwarded to CUP as an inline WebP data URL. With managed media CUP
+  stores the original digest for replay checks and returns a fresh link for its converted image.
+  A picture-only message carries the preview text the CUP workspace itself writes
   (`Фото: <name>`), and a replay must match both the text and the attachment signature, otherwise the
   reused key is refused with `IDEMPOTENCY_KEY_REUSED`.
 - The message view exposes the operator name the provider stored (`authorName`), so the viewer sees
@@ -91,22 +89,20 @@ legacy contour directly:
 
 ## Consequences
 
-- CUP keeps one support inbox and one open dialog per client and connector. Existing LK1 dialogs stay
-  visible when the viewer's verified phone is the number CUP already stored; when the two phones
-  differ, the verified identity wins and older dialogs under the provider-asserted number are not
-  enumerated. That trade is deliberate: reading a recycled number's history is the worse failure.
-- The provider receives the PadlHub user UUID (`externalUserId`, `externalChatId`) so it can link the
-  CUP client to a PadlHub account. That value is a pseudonymous internal identifier, not PII, and it
-  is the only PadlHub identifier shared with the legacy contour.
+- CUP keeps the operator inbox. LK2 conversations are keyed by tenant, user and station.
+  The legacy LK1 dialog and its previous messages stay in LK1. No cross-station reads, migration,
+  reassignment or duplicate delivery to a shared web identity are needed.
+- Activate only after the CUP station endpoint and its dedicated credential are provisioned.
+  Set `SUPPORT_STATIONS_TENANT_KEY`, the dedicated API-only `SUPPORT_STATIONS_TOKEN` and the HTTPS
+  `SUPPORT_LEGACY_BASE_URL` ending in `/support/lk2`, then enable `SUPPORT_STATIONS_ENABLED`.
+  Verify A → B → A and two staff replies with synthetic accounts. Disable the flag first on
+  rollback. Retain the scope-aware CUP reader and resolver while station rows exist.
 - The Chats «Станции» tab lists every published station as a chat destination, not only the
   stations the viewer already wrote to. Tapping a station opens the viewer's own thread with it and
   the first message sends that station to the provider; a station without history shows an empty
   thread, and a dialog whose station the published list cannot map stays visible so its history is
   never hidden. The API contract is unchanged: the client joins the published station list it
-  already reads with its own dialog list. The provider keeps one open dialog per client and
-  connector rather than one per station, so an explicitly selected station moves that dialog's
-  station (and the CUP client's current station), exactly as the LK1 widget does; per-station
-  threads remain the provider's behaviour to change.
+  already reads with its own dialog list. The active station never changes another dialog.
 - The station tab is provider-backed and deliberately outside the LK2 conversation contract: it has
   no realtime subscription, no notification policy and no unread cursor. It carries pictures through
   the shared media bucket, but it is not the messaging media pipeline: there is no quarantine scan, no
@@ -126,14 +122,8 @@ legacy contour directly:
 
 ## Known limitations
 
-- The ingest request contract is verified against the live CUP backend, but the message page
-  (`beforeTs` + `limit`) is still assumed to return the newest messages, so replay and recovery can
-  miss a write if the provider pages the other way. One history page stays capped at 50 messages. The
-  history read walks backwards with the `nextBefore` cursor the server derives from the provider's
-  ordering instant of the oldest message in the page — never from that message's display timestamp,
-  which may be absent — and reports `hasMore` for a full page, so a provider that pages the other way
-  ends the walk on the repeated page instead of looping, and an incomplete provider page silently
-  ends the history at that point.
+- A history page contains at most 50 messages. Verify persistence, paging, provider media hosts
+  and recovery in the target environment before enabling the integration.
 - `SUPPORT_LEGACY_BASE_URL` is only accepted with HTTPS outside localhost; an operator must configure
   the live contour before the flag can be enabled.
 - Provider attempts are logged as metrics only; a counter for circuit state is a follow-up.

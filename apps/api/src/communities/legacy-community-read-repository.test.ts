@@ -166,6 +166,8 @@ describe('legacy community read repository', () => {
       correlationId: 'community-public-test',
       limit: 20,
     });
+    expect(publicPage.totalCount).toBe(1);
+    expect(publicPage.leagueCount).toBeUndefined();
     expect(publicPage.items[0]?.logoUrl).toBe('https://media.padlhub.test/community.webp?sig=test');
     expect(JSON.stringify(publicPage)).not.toContain('legacy.padlhub.test');
     expect(JSON.stringify(publicPage)).not.toContain('legacyLogoSourceUrl');
@@ -177,6 +179,44 @@ describe('legacy community read repository', () => {
       limit: 20,
     });
     expect(fetchImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts only the viewer’s classified memberships before pagination, including leagues on later pages', async () => {
+    const source = payload();
+    const mine = source.communities[0]!;
+    const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        communities: [
+          { ...mine, communityType: 'STATION' },
+          { ...mine, id: 'second', communityType: 'LEAGUE', updatedAt: '2026-07-01T10:00:00.000Z' },
+          { ...source.communities[2], communityType: 'LEAGUE' },
+        ],
+      }),
+    );
+    const service = createCommunityDirectoryService(
+      new LegacyCommunityReadRepository({
+        baseUrl: 'https://legacy.padlhub.test',
+        timeoutMs: 1000,
+        maxAttempts: 1,
+        circuitFailureThreshold: 3,
+        circuitResetMs: 30000,
+        cacheTtlMs: 30000,
+        staleTtlMs: 0,
+        bridge: bridge(),
+        fetchImplementation,
+      }),
+    );
+    const first = await service.listMemberships({
+      tenantId,
+      userId,
+      correlationId: 'test-counts',
+      limit: 1,
+    });
+    expect(first).toMatchObject({ totalCount: 2, leagueCount: 1 });
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).toBeTruthy();
+    expect(JSON.stringify(first)).not.toMatch(/isLeague|communityType|legacy-client/);
+    expect(fetchImplementation).toHaveBeenCalledOnce();
   });
 
   it('never fans a directory page out into legacy rating reads', async () => {
