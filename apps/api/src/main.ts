@@ -678,9 +678,10 @@ const promotionEngagementSink = config.PROMOTIONS_ENGAGEMENT_SECRET
     })
   : undefined;
 const stationSupportProvider =
-  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL
+  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL && config.SUPPORT_STATIONS_TOKEN
     ? new LegacyStationSupportClient({
         baseUrl: config.SUPPORT_LEGACY_BASE_URL,
+        token: config.SUPPORT_STATIONS_TOKEN,
         timeoutMs: config.SUPPORT_LEGACY_TIMEOUT_MS,
         maxAttempts: config.SUPPORT_LEGACY_MAX_ATTEMPTS,
         circuitFailureThreshold: config.SUPPORT_LEGACY_CIRCUIT_FAILURE_THRESHOLD,

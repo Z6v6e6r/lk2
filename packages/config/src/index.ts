@@ -646,11 +646,13 @@ const environmentSchema = z.object({
    * Station support dialogs. Owner: chats vertical. Purpose: bridge the station dialogs that CUP
    * operators already answer in the LK1 support contour into the Chats «Станции» tab behind one
    * PadlHub API boundary, so the browser never calls the legacy support API directly.
-   * Activation criterion: SUPPORT_LEGACY_BASE_URL points at the live LK1 support contour and the
+   * Activation criterion: SUPPORT_LEGACY_BASE_URL points at the authenticated CUP /support/lk2 endpoint and the
    * slice is verified end to end. Removal/review condition: drop the flag when station dialogs move
    * to the native PadlHub SUPPORT conversation kind.
    */
   SUPPORT_STATIONS_ENABLED: booleanFromEnvironment,
+  SUPPORT_STATIONS_TENANT_KEY: z.string().trim().min(1).optional(),
+  SUPPORT_STATIONS_TOKEN: z.string().trim().min(32).optional(),
   SUPPORT_LEGACY_BASE_URL: z.string().url().optional(),
   SUPPORT_LEGACY_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(8_000),
   SUPPORT_LEGACY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(2).default(2),
@@ -1081,6 +1083,11 @@ export function loadConfig(
       environment,
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS',
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS_FILE',
+    ),
+    SUPPORT_STATIONS_TOKEN: materializeFileSecret(
+      environment,
+      'SUPPORT_STATIONS_TOKEN',
+      'SUPPORT_STATIONS_TOKEN_FILE',
     ),
     CUP_RATING_SERVICE_TOKEN: materializeFileSecret(
       environment,
@@ -2397,6 +2404,20 @@ export function loadConfig(
       throw new Error('COMMUNITY_INVITE_ACTIVE_KEY_ID must select a configured token key');
     }
   }
+  if (
+    parsed.data.SUPPORT_STATIONS_TOKEN &&
+    [
+      parsed.data.JWT_ACCESS_SECRET,
+      parsed.data.JWT_REFRESH_SECRET,
+      parsed.data.CUP_ADMIN_DELEGATION_TOKEN,
+      parsed.data.CUP_GIFT_CATALOG_DELEGATION_TOKEN,
+      parsed.data.CUP_RATING_SERVICE_TOKEN,
+      parsed.data.CUP_PLAYER_LEVEL_PROJECTION_TOKEN,
+      parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN,
+    ].some((value) => value?.trim() === parsed.data.SUPPORT_STATIONS_TOKEN)
+  ) {
+    throw new Error('SUPPORT_STATIONS_TOKEN must be dedicated to station chats');
+  }
   if (parsed.data.SUPPORT_STATIONS_ENABLED && !parsed.data.SUPPORT_LEGACY_BASE_URL) {
     throw new Error('SUPPORT_STATIONS_ENABLED requires SUPPORT_LEGACY_BASE_URL');
   }
@@ -2406,6 +2427,16 @@ export function loadConfig(
       supportUrl.hostname === 'localhost' || supportUrl.hostname === '127.0.0.1';
     if (supportUrl.protocol !== 'https:' && !supportLocalHost) {
       throw new Error('SUPPORT_LEGACY_BASE_URL must use https outside localhost');
+    }
+    if (
+      parsed.data.SUPPORT_STATIONS_ENABLED &&
+      (!parsed.data.SUPPORT_STATIONS_TOKEN ||
+        !parsed.data.SUPPORT_STATIONS_TENANT_KEY ||
+        !supportUrl.pathname.endsWith('/support/lk2'))
+    ) {
+      throw new Error(
+        'Station chats require a tenant, dedicated token and CUP /support/lk2 endpoint',
+      );
     }
   }
   if (parsed.data.APP_ENV === 'production' && parsed.data.PROMOTIONS_READ_MODE === 'mock') {

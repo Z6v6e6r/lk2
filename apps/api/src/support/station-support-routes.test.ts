@@ -41,7 +41,9 @@ const baseConfig = loadConfig({
   JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-characters',
   JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-characters',
   SUPPORT_STATIONS_ENABLED: 'true',
-  SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/lk/support',
+  SUPPORT_STATIONS_TOKEN: 'x'.repeat(32),
+  SUPPORT_STATIONS_TENANT_KEY: 'local-padel',
+  SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/support/lk2',
 });
 
 function fakePool(): Pool {
@@ -251,6 +253,21 @@ describe('station support routes', () => {
     });
     expect(response.statusCode).toBe(401);
     expect(response.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(listDialogs).not.toHaveBeenCalled();
+  });
+
+  it('does not open the bridge for a different tenant', async () => {
+    const listDialogs = vi.fn();
+    const app = await build({
+      config: { ...baseConfig, SUPPORT_STATIONS_TENANT_KEY: 'another-tenant' },
+      provider: provider({ listDialogs }),
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/support/dialogs',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+    expect(response.statusCode).toBe(404);
     expect(listDialogs).not.toHaveBeenCalled();
   });
 
@@ -580,7 +597,7 @@ describe('station support routes', () => {
         stationName: 'Ясенево',
         text: 'Здравствуйте',
         externalMessageId: providerMessageId,
-        externalUserId: userId,
+        viewer: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
     );
   });
@@ -658,6 +675,36 @@ describe('station support routes', () => {
     expect(failed.json()).toMatchObject({ code: 'SUPPORT_PROVIDER_UNAVAILABLE' });
   });
 
+  it('checks recovered text when a concurrent send won the same key', async () => {
+    const sendEvent = vi
+      .fn()
+      .mockRejectedValue(new StationSupportProviderError('SUPPORT_PROVIDER_TIMEOUT'));
+    const listMessages = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        providerMessage({
+          direction: 'INBOUND',
+          authorType: 'CLIENT',
+          text: 'original',
+          externalMessageId: providerMessageId,
+        }),
+      ]);
+    const app = await build({ provider: provider({ sendEvent, listMessages }) });
+    const result = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/support/messages',
+      headers: {
+        authorization: `Bearer ${await accessToken()}`,
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { stationId, text: 'different' },
+    });
+    expect(result.statusCode).toBe(409);
+    expect(result.json()).toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
+    expect(sendEvent).toHaveBeenCalledTimes(1);
+  });
+
   it('validates the message target and text', async () => {
     const sendEvent = vi.fn();
     const app = await build({ provider: provider({ sendEvent }) });
@@ -728,7 +775,7 @@ describe('station support routes', () => {
       headers: { authorization },
     });
     expect(listDialogs).toHaveBeenCalledWith(
-      expect.objectContaining({ phoneDigits: '79990000002' }),
+      expect.objectContaining({ viewer: expect.stringMatching(/^[a-f0-9]{64}$/) }),
     );
     await app.inject({
       method: 'POST',

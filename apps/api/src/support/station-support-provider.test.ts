@@ -5,7 +5,9 @@ import {
   normalizeSupportPhoneDigits,
 } from './station-support-provider.js';
 
-const baseUrl = 'https://support.padlhub.test/lk/support';
+const viewer = 'a'.repeat(64);
+const token = 'x'.repeat(32);
+const baseUrl = 'https://support.padlhub.test/support/lk2';
 
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -27,6 +29,7 @@ function client(overrides: {
 }) {
   return new LegacyStationSupportClient({
     baseUrl,
+    token,
     timeoutMs: overrides.timeoutMs ?? 1_000,
     maxAttempts: overrides.maxAttempts ?? 2,
     circuitFailureThreshold: overrides.circuitFailureThreshold ?? 3,
@@ -44,7 +47,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 describe('legacy station support client', () => {
-  it('reads dialogs and messages with the viewer phone and no leaked identifiers', async () => {
+  it('reads dialogs and messages with a server-only viewer binding and no phone in the URL', async () => {
     const fetchImplementation = vi.fn<typeof fetch>().mockImplementation((request) => {
       const url = requestUrl(request);
       if (url.includes('/messages')) {
@@ -69,6 +72,7 @@ describe('legacy station support client', () => {
           dialogs: [
             {
               id: 'd1',
+              dialogScope: 'STATION',
               stationId: 'Yasenevo',
               stationName: 'Ясенево',
               status: 'OPEN',
@@ -81,7 +85,7 @@ describe('legacy station support client', () => {
     });
     const support = client({ fetchImplementation });
     const dialogs = await support.listDialogs({
-      phoneDigits: '79990000001',
+      viewer,
       correlationId: 'correlation-1',
     });
     expect(dialogs).toHaveLength(1);
@@ -91,12 +95,15 @@ describe('legacy station support client', () => {
       lastMessage: { direction: 'INBOUND', authorType: 'CLIENT' },
     });
     const firstUrl = requestUrl(fetchImplementation.mock.calls[0]?.[0] ?? new URL(baseUrl));
-    expect(firstUrl).toContain('/lk/support/dialogs?');
-    expect(firstUrl).toContain('phone=79990000001');
-    expect(firstUrl).toContain('channel=WEB');
+    expect(firstUrl).toBe(`${baseUrl}/dialogs`);
+    expect(fetchImplementation.mock.calls[0]?.[1]?.headers).toMatchObject({
+      'X-LK2-Stations-Token': token,
+      'X-LK2-Viewer': viewer,
+    });
     expect(fetchImplementation.mock.calls[0]?.[1]?.redirect).toBe('error');
 
     const messages = await support.listMessages({
+      viewer,
       dialogId: 'd1',
       limit: 50,
       beforeTs: 1_758_532_800_001,
@@ -109,15 +116,16 @@ describe('legacy station support client', () => {
   });
 
   it('sends exactly one viewer phone and never asks the provider to merge identities', async () => {
-    const fetchImplementation = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(jsonResponse({ ok: true, dialog: { id: 'd1' } }));
+    const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        ok: true,
+        dialog: { id: 'd1', stationId: 'Yasenevo', dialogScope: 'STATION' },
+      }),
+    );
     const support = client({ fetchImplementation });
     const result = await support.sendEvent({
       phoneDigits: '79990000001',
-      externalUserId: 'user-1',
-      externalChatId: 'lk2:user-1',
-      displayName: 'Игрок ПадлхАБ',
+      viewer,
       text: 'Здравствуйте',
       stationId: 'Yasenevo',
       stationName: 'Ясенево',
@@ -135,37 +143,66 @@ describe('legacy station support client', () => {
       stationId: 'Yasenevo',
       externalMessageId: 'station-message-000001',
     });
-    // The CUP ingest validates with `forbidNonWhitelisted`, so the body may carry only properties
-    // that DTO declares: an extra one refuses the whole command with HTTP 400. `phoneNumber` was
-    // exactly that extra property and every station message was rejected by it.
-    expect(body).not.toHaveProperty('phoneNumber');
+    expect(body.dialogScope).toBe('STATION');
     expect(Object.keys(body).sort()).toEqual([
-      'authStatus',
-      'authorType',
-      'channel',
-      'connector',
-      'direction',
-      'displayName',
-      'eventType',
-      'externalChatId',
+      'dialogScope',
       'externalMessageId',
-      'externalUserId',
-      'kind',
       'phone',
-      'primaryPhone',
       'stationId',
       'stationName',
       'text',
     ]);
-    // An explicit `kind` keeps the message an actionable client text; without it the ingest reads
-    // the station-carrying event as a `STATION_SELECTION` system event.
-    expect(body).toMatchObject({
-      kind: 'TEXT',
-      direction: 'INBOUND',
-      authorType: 'CLIENT',
+  });
+
+  it('rejects legacy results and messages from another dialog', async () => {
+    const support = client({
+      fetchImplementation: vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({ dialogs: [{ id: 'd1', stationId: 'A' }] }))
+        .mockResolvedValueOnce(jsonResponse({ messages: [{ id: 'm', dialogId: 'd2' }] })),
     });
-    // Exactly one viewer number: the provider asked never to merge two numbers into one client.
-    expect(body.primaryPhone).toBe(body.phone);
+    await expect(support.listDialogs({ viewer, correlationId: 'test' })).rejects.toMatchObject({
+      code: 'SUPPORT_PROVIDER_INVALID_RESPONSE',
+    });
+    await expect(
+      support.listMessages({
+        viewer,
+        dialogId: 'd1',
+        beforeTs: 1,
+        limit: 1,
+        correlationId: 'test',
+      }),
+    ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_INVALID_RESPONSE' });
+  });
+
+  it('fails the whole page on a missing message or dialog ID', async () => {
+    const support = client({
+      fetchImplementation: vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          jsonResponse({
+            dialogs: [
+              { id: 'd1', dialogScope: 'STATION', stationId: 'A' },
+              { dialogScope: 'STATION', stationId: 'B' },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({ messages: [{ id: 'm1', dialogId: 'd1' }, { dialogId: 'd1' }] }),
+        ),
+    });
+    await expect(support.listDialogs({ viewer, correlationId: 'test' })).rejects.toMatchObject({
+      code: 'SUPPORT_PROVIDER_INVALID_RESPONSE',
+    });
+    await expect(
+      support.listMessages({
+        viewer,
+        dialogId: 'd1',
+        beforeTs: 1,
+        limit: 1,
+        correlationId: 'test',
+      }),
+    ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_INVALID_RESPONSE' });
   });
 
   it('retries a bounded transient failure and reports only redacted metrics', async () => {
@@ -175,9 +212,9 @@ describe('legacy station support client', () => {
       .mockResolvedValueOnce(jsonResponse({ dialogs: [] }));
     const onMetric = vi.fn();
     const support = client({ fetchImplementation, onMetric });
-    await expect(
-      support.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
-    ).resolves.toEqual([]);
+    await expect(support.listDialogs({ viewer, correlationId: 'correlation-1' })).resolves.toEqual(
+      [],
+    );
     expect(fetchImplementation).toHaveBeenCalledTimes(2);
     expect(onMetric).toHaveBeenLastCalledWith(
       expect.objectContaining({ operation: 'list-dialogs', outcome: 'success', attempt: 2 }),
@@ -193,9 +230,7 @@ describe('legacy station support client', () => {
     const send = () =>
       support.sendEvent({
         phoneDigits: '79990000001',
-        externalUserId: 'user-1',
-        externalChatId: 'lk2:user-1',
-        displayName: 'Игрок ПадлхАБ',
+        viewer,
         text: 'Здравствуйте',
         stationId: 'Yasenevo',
         stationName: 'Ясенево',
@@ -208,7 +243,7 @@ describe('legacy station support client', () => {
     expect(fetchImplementation).toHaveBeenCalledTimes(3);
     // Three refused commands must not open the shared circuit.
     await expect(
-      support.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
+      support.listDialogs({ viewer, correlationId: 'correlation-1' }),
     ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_REJECTED' });
   });
 
@@ -220,9 +255,7 @@ describe('legacy station support client', () => {
     const send = () =>
       support.sendEvent({
         phoneDigits: '79990000001',
-        externalUserId: 'user-1',
-        externalChatId: 'lk2:user-1',
-        displayName: 'Игрок ПадлхАБ',
+        viewer,
         text: 'Здравствуйте',
         stationId: 'Yasenevo',
         stationName: 'Ясенево',
@@ -248,7 +281,7 @@ describe('legacy station support client', () => {
       onMetric,
     });
     await expect(
-      support.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
+      support.listDialogs({ viewer, correlationId: 'correlation-1' }),
     ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_INVALID_RESPONSE' });
     expect(onMetric).toHaveBeenCalledTimes(1);
     expect(onMetric).toHaveBeenCalledWith(
@@ -258,12 +291,14 @@ describe('legacy station support client', () => {
 
   it('accepts a numeric provider station id instead of collapsing it to null', async () => {
     const support = client({
-      fetchImplementation: vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(jsonResponse({ dialogs: [{ id: 42, stationId: 7, status: 'OPEN' }] })),
+      fetchImplementation: vi.fn<typeof fetch>().mockResolvedValue(
+        jsonResponse({
+          dialogs: [{ id: 42, dialogScope: 'STATION', stationId: 7, status: 'OPEN' }],
+        }),
+      ),
     });
     await expect(
-      support.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
+      support.listDialogs({ viewer, correlationId: 'correlation-1' }),
     ).resolves.toMatchObject([{ dialogId: '42', stationId: '7' }]);
   });
 
@@ -299,6 +334,7 @@ describe('legacy station support client', () => {
       ),
     });
     const messages = await support.listMessages({
+      viewer,
       dialogId: 'd1',
       limit: 50,
       beforeTs: 1,
@@ -312,15 +348,16 @@ describe('legacy station support client', () => {
   });
 
   it('adds the attachment array only when a picture is actually attached', async () => {
-    const fetchImplementation = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(jsonResponse({ ok: true, dialog: { id: 'd1' } }));
+    const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        ok: true,
+        dialog: { id: 'd1', stationId: 'Yasenevo', dialogScope: 'STATION' },
+      }),
+    );
     const support = client({ fetchImplementation });
     await support.sendEvent({
       phoneDigits: '79990000001',
-      externalUserId: 'user-1',
-      externalChatId: 'lk2:user-1',
-      displayName: 'Игрок ПадлхАБ',
+      viewer,
       text: 'Фото: корт.png',
       stationId: 'Yasenevo',
       stationName: 'Ясенево',
@@ -359,8 +396,7 @@ describe('legacy station support client', () => {
       maxAttempts: 1,
       circuitFailureThreshold: 2,
     });
-    const call = () =>
-      support.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' });
+    const call = () => support.listDialogs({ viewer, correlationId: 'correlation-1' });
     await expect(call()).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_UNAVAILABLE' });
     await expect(call()).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_UNAVAILABLE' });
     const callsBeforeOpen = fetchImplementation.mock.calls.length;
@@ -379,7 +415,7 @@ describe('legacy station support client', () => {
     );
     const timingOut = client({ fetchImplementation: hanging, timeoutMs: 5, maxAttempts: 1 });
     await expect(
-      timingOut.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
+      timingOut.listDialogs({ viewer, correlationId: 'correlation-1' }),
     ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_TIMEOUT' });
 
     const oversized = client({
@@ -392,7 +428,7 @@ describe('legacy station support client', () => {
       maxAttempts: 1,
     });
     await expect(
-      oversized.listDialogs({ phoneDigits: '79990000001', correlationId: 'correlation-1' }),
+      oversized.listDialogs({ viewer, correlationId: 'correlation-1' }),
     ).rejects.toMatchObject({ code: 'SUPPORT_PROVIDER_INVALID_RESPONSE' });
   });
 
@@ -400,7 +436,8 @@ describe('legacy station support client', () => {
     expect(
       () =>
         new LegacyStationSupportClient({
-          baseUrl: 'http://support.padlhub.test/lk/support',
+          token,
+          baseUrl: 'http://support.padlhub.test/support/lk2',
           timeoutMs: 1_000,
           maxAttempts: 1,
           circuitFailureThreshold: 3,

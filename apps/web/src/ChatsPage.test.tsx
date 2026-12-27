@@ -1363,6 +1363,48 @@ describe('ChatsPage', () => {
     await waitFor(() => expect(loadMessages).toHaveBeenCalledWith(stationDialogId));
   });
 
+  it('isolates station drafts and ignores a late send failure from another station', async () => {
+    let rejectSend!: (error: Error) => void;
+    const source = stationSource({
+      loadStations: vi.fn().mockResolvedValue([
+        { id: stationUuid, name: 'Ясенево' },
+        { id: otherStationUuid, name: 'Нагатинская' },
+      ]),
+      sendMessage: vi.fn().mockReturnValue(
+        new Promise((_, reject) => {
+          rejectSend = reject;
+        }),
+      ),
+    });
+    render(
+      <ChatsPage
+        {...defaultProps}
+        mode="list"
+        hasExplicitRecipient={false}
+        stationSupport={source}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Станции' }));
+    const a = await screen.findByRole('button', { name: /Ясенево/ });
+    const b = screen.getByRole('button', { name: /Нагатинская/ });
+    fireEvent.click(a);
+    await userEvent.type(screen.getByLabelText('Сообщение'), 'Только для А');
+    fireEvent.click(b);
+    expect(screen.getByLabelText('Сообщение')).toHaveValue('');
+    await userEvent.type(screen.getByLabelText('Сообщение'), 'Только для Б');
+    fireEvent.submit(screen.getByLabelText('Сообщение').closest('form')!);
+    expect(source.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ stationId: otherStationUuid }),
+    );
+    fireEvent.click(a);
+    await act(async () => {
+      rejectSend(new Error('timeout'));
+    });
+    expect(screen.queryByText(/Только для Б/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Повторить отправку/ })).toBeNull();
+    expect(screen.getByLabelText('Сообщение')).toHaveValue('');
+  });
+
   it('swaps the phone shell onto the station thread once a station is picked', async () => {
     const source = stationSource({
       loadStations: vi.fn().mockResolvedValue([{ id: stationUuid, name: 'Ясенево' }]),
@@ -1468,6 +1510,7 @@ describe('ChatsPage', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Станции' }));
     expect(await screen.findByText(/ещё не включены для этой организации/)).toBeVisible();
+    expect(screen.queryByText('Станции готовятся к публикации')).toBeNull();
   });
 
   it('combines unread, type and search filters without altering the supplied conversation list', () => {
