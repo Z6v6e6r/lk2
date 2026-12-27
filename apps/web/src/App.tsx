@@ -800,6 +800,11 @@ function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): s
       .map((item) => item.id),
   ).size;
   if (page.freshness !== 'FRESH') return '—';
+  if (kind === 'GAME' && page.completedGameCount !== undefined) {
+    const total = page.completedGameCount;
+    if (page.coverage === 'COMPLETE') return String(total);
+    return total ? `${total}+` : '—';
+  }
   if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
   return count ? `${count}+` : '—';
 }
@@ -1487,26 +1492,64 @@ export function App({
     if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void gateway.getActivityHistory({ status: 'COMPLETED', limit: 50 }).then(
-        (page) => {
+      void (async () => {
+        const page = await gateway
+          .getActivityHistory({ status: 'COMPLETED', limit: 50 })
+          .catch(() => null);
+        if (!active) return;
+        let games = page ? historyCount(page, 'GAME') : '—';
+        if (games === '—') {
+          // A viewer card can prove participation even when the booking projection is unavailable.
+          // Never add the two counts or infer zero from an empty fallback.
+          const cards = await gateway
+            .listMyGames({ scope: 'HISTORY', limit: 50 })
+            .catch(() => null);
           if (!active) return;
-          setProfileHistory({
-            session,
-            gateway,
-            games: historyCount(page, 'GAME'),
-            tournaments: historyCount(page, 'TOURNAMENT'),
-          });
-        },
-        () => {
-          if (active) setProfileHistory(null);
-        },
-      );
+          const played = new Set(
+            cards?.items
+              .filter(
+                (card) =>
+                  card.displayState === 'COMPLETED' &&
+                  (card.viewerRelation === 'ORGANIZER' || card.viewerRelation === 'PARTICIPANT'),
+              )
+              .map((card) => card.id),
+          );
+          if (played.size) games = `${played.size}+`;
+        }
+        setProfileHistory({
+          session,
+          gateway,
+          games,
+          tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
+        });
+      })();
     }, 0);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
   }, [session, gateway, showingOwnProfile, clientPlatform]);
+
+  const [friendsRevision, setFriendsRevision] = useState(0);
+  useEffect(() => {
+    if (!session || !showingOwnProfile) return;
+    let active = true;
+    void gateway.listProfileFriends(8).then(
+      (page) => {
+        if (!active) return;
+        setProfileFriends(page);
+        setProfileFriendsError(null);
+      },
+      () => {
+        if (!active) return;
+        setProfileFriends(null);
+        setProfileFriendsError('Не удалось загрузить друзей.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session, showingOwnProfile, gateway, friendsRevision]);
 
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
@@ -1813,7 +1856,7 @@ export function App({
           },
           () => {
             if (!active) return;
-            setProfileCommunities({ items: [] });
+            setProfileCommunities(null);
             setProfileCommunitiesError('Не удалось загрузить сообщества.');
           },
         );
@@ -1827,18 +1870,6 @@ export function App({
             if (!active) return;
             setProfileSubscriptions(null);
             setProfileSubscriptionsUnavailable(true);
-          },
-        );
-        void gateway.listProfileFriends(8).then(
-          (page) => {
-            if (!active) return;
-            setProfileFriends(page);
-            setProfileFriendsError(null);
-          },
-          () => {
-            if (!active) return;
-            setProfileFriends({ items: [] });
-            setProfileFriendsError('Не удалось загрузить друзей.');
           },
         );
         // Pending requests belong to the profile's friends block, not only to the notifications
@@ -2733,6 +2764,8 @@ export function App({
           setHomeBase(null);
           setHomeError(null);
           setHomeViewer(null);
+          setProfileFriends(null);
+          setProfileFriendsError(null);
           setHomeUpcoming(null);
           setHomeUpcomingRequested(false);
           setLocations(null);
@@ -3357,6 +3390,7 @@ export function App({
           current.filter((request) => request.requestId !== requestId),
         );
         setFriendRequestBusyId(null);
+        if (action === 'accept') setFriendsRevision((revision) => revision + 1);
         if (profileFriendship?.requestId === requestId) {
           void gateway.getProfileFriendship(profileFriendship.userId).then(
             (friendship) => setProfileFriendship(friendship),

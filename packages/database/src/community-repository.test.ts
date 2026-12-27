@@ -209,6 +209,7 @@ describe('community repositories', () => {
               logo_object_key: null,
               logo_delivery_url: null,
               ranking_position: 4,
+              total_count: 1,
               pinned: true,
               sort_at: new Date('2026-07-17T10:00:00.000Z'),
             },
@@ -238,8 +239,31 @@ describe('community repositories', () => {
           sortAt: '2026-07-17T10:00:00.000Z',
         },
       ],
+      totalCount: 1,
       hasMore: false,
     });
+  });
+
+  it('only infers zero leagues from an empty first page, never from a continuation', async () => {
+    const { pool } = poolWithQueries((sql) => {
+      expect(sql).toContain('m.tenant_id = $1');
+      expect(sql).toContain('m.user_id = $2');
+      return { rows: [] };
+    });
+    const repo = createLocalCommunityDirectoryRepository(pool);
+    const input = { tenantId, userId, correlationId: 'empty-directory', limit: 20 };
+    await expect(repo.listMemberships(input)).resolves.toEqual({
+      items: [],
+      hasMore: false,
+      totalCount: 0,
+      leagueCount: 0,
+    });
+    await expect(
+      repo.listMemberships({
+        ...input,
+        after: { id: userId, pinned: false, sortAt: '2026-07-17T10:00:00.000Z' },
+      }),
+    ).resolves.toEqual({ items: [], hasMore: false });
   });
 
   it('publishes a stable local logo only when the rollout flag is enabled', async () => {

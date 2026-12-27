@@ -28647,11 +28647,17 @@ var communitySummarySchema = external_exports.object({
   memberRank: external_exports.number().int().positive().optional(),
   route
 }).strict();
+var membershipCounts = {
+  totalCount: external_exports.number().int().nonnegative().optional(),
+  leagueCount: external_exports.number().int().nonnegative().optional()
+};
 var communityMembershipPageSchema = external_exports.object({
+  ...membershipCounts,
   items: external_exports.array(communitySummarySchema).max(50),
   nextCursor: external_exports.string().min(16).max(512).optional()
 }).strict();
 var communityDirectoryItemSchema = communitySummarySchema.omit({ route: true }).extend({
+  isLeague: external_exports.boolean().optional(),
   pinned: external_exports.boolean(),
   sortAt: dateTime8,
   // Integration-only source hint. The directory service deliberately omits it from

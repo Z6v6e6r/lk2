@@ -31,6 +31,7 @@ interface CommunityLogoRow extends QueryResultRow {
 }
 
 interface CommunityDirectoryRow extends QueryResultRow {
+  readonly total_count?: number;
   readonly id: string;
   readonly title: string;
   readonly is_verified: boolean;
@@ -228,7 +229,7 @@ export function createLocalCommunityDirectoryRepository(
         const result = await client.query<CommunityDirectoryRow>(
           `select c.id, c.title, c.is_verified, logo.object_key as logo_object_key,
                   logo.delivery_url as logo_delivery_url,
-                  m.ranking_position,
+                  m.ranking_position,${input.after ? '' : ' (count(*) over ())::int as total_count,'}
                   (m.pinned_at is not null) as pinned,
                   greatest(c.updated_at, m.updated_at) as sort_at
              from communities.memberships m
@@ -281,7 +282,18 @@ export function createLocalCommunityDirectoryRepository(
           pinned: row.pinned,
           sortAt: timestamp(row.sort_at),
         }));
-        return { items, hasMore: result.rows.length > input.limit };
+        // The local directory has no league classification. Only an empty directory proves zero.
+        const totalCount = input.after
+          ? undefined
+          : result.rows.length
+            ? result.rows[0]?.total_count
+            : 0;
+        return {
+          items,
+          hasMore: result.rows.length > input.limit,
+          ...(totalCount === undefined ? {} : { totalCount }),
+          ...(totalCount === 0 ? { leagueCount: 0 } : {}),
+        };
       });
     },
   };

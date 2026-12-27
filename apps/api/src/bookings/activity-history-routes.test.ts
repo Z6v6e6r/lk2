@@ -205,6 +205,30 @@ describe('activity history routes', () => {
     expect(projectionInput?.page.records).toHaveLength(1);
   });
 
+  it('relays the projection count alongside the coverage that qualifies it', async () => {
+    const base = repository(state({ coverageStatus: 'PARTIAL' }));
+    const app = await buildApp({
+      config,
+      logger: createLogger('activity-history-test', 'silent'),
+      pool: fakePool(),
+      activityHistoryRepository: {
+        ...base,
+        list: async (input) => ({ ...(await base.list(input)), completedGameCount: 57 }),
+      },
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/bookings/history?status=COMPLETED',
+      headers: { authorization: `Bearer ${await token()}` },
+    });
+    await app.close();
+    expect(response.json()).toMatchObject({
+      completedGameCount: 57,
+      coverage: 'PARTIAL',
+      freshness: 'FRESH',
+    });
+  });
+
   it('returns one provider-neutral local projection page', async () => {
     const app = await buildApp({
       config,

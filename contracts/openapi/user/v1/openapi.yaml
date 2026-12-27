@@ -8046,6 +8046,10 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: Accepted friendships for the viewer before applying the page limit.
         items:
           type: array
           maxItems: 24
@@ -9335,6 +9339,10 @@ components:
       additionalProperties: false
       required: [items, freshness, coverage, generatedAt]
       properties:
+        completedGameCount:
+          type: integer
+          minimum: 0
+          description: Completed games in the current projection before pagination. Only exact for FRESH COMPLETE history. Optional on the first unfiltered-by-kind COMPLETED page.
         items:
           type: array
           maxItems: 50
@@ -9408,6 +9416,14 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: All memberships of the viewer in this snapshot before pagination.
+        leagueCount:
+          type: integer
+          minimum: 0
+          description: Memberships classified as leagues in the same snapshot. Omitted if classification is incomplete.
         items:
           type: array
           maxItems: 50

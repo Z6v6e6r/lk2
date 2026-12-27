@@ -68,6 +68,7 @@ interface CacheEntry {
 
 interface LegacyCommunityCandidate {
   readonly externalId: string;
+  readonly isLeague?: boolean;
   readonly title: string;
   readonly isVerified: boolean;
   readonly memberRank?: number;
@@ -228,6 +229,12 @@ function extractCandidates(
       externalId,
       title: title.slice(0, 120),
       isVerified: verifiedCommunity(value),
+      ...(value.communityType === 'LEAGUE'
+        ? { isLeague: true }
+        : typeof value.communityType === 'string' &&
+            ['FRIENDS', 'STATION', 'CORPORATE', 'EVENT'].includes(value.communityType)
+          ? { isLeague: false }
+          : {}),
       ...(memberRank ? { memberRank } : {}),
       sortAt: safeDate(value.lastVisibleFeedActivityAt, value.updatedAt, value.createdAt),
       ...(sourceLogoUrl ? { logoSourceUrl: sourceLogoUrl } : {}),
@@ -294,7 +301,13 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
       if (!bearer) throw new LegacyCommunityReadError('COMMUNITY_LEGACY_IDENTITY_UNAVAILABLE');
     }
     const items = await this.getMemberships({ ...input, ...(bearer ? { bearer } : {}) });
-    return paginateCommunityDirectoryItems(items, input.limit, input.after);
+    return {
+      ...paginateCommunityDirectoryItems(items, input.limit, input.after),
+      totalCount: items.length,
+      ...(items.every((item) => item.isLeague !== undefined)
+        ? { leagueCount: items.filter((item) => item.isLeague).length }
+        : {}),
+    };
   }
 
   /**
@@ -442,6 +455,7 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
         title: candidate.title,
         logoUrl: storedLogoUrls.get(id) ?? null,
         isVerified: candidate.isVerified,
+        ...(candidate.isLeague === undefined ? {} : { isLeague: candidate.isLeague }),
         unreadChatCount: 0,
         ...(candidate.memberRank ? { memberRank: candidate.memberRank } : {}),
         pinned: false,
