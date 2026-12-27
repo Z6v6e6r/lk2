@@ -24,7 +24,7 @@ on:
         required: false
         type: string
       content_main_ci_run_id:
-        description: Only for the pinned PR 762 (125) or PR 760 (127) source. First-attempt full push CI of the reviewed current main publisher
+        description: Only for pinned sources from PR 762, 760 or 813. First-attempt full push CI of the reviewed current main publisher
         required: false
         type: string
       confirmation:
@@ -85,6 +85,7 @@ jobs:
             case "$EXPECTED_SOURCE_SHA" in
               cff1a3dfe5b02b933ab8e10b3ee8917711013f8e) profile=CONTENT_125 ;;
               922e2347ba76b4520fb1a9cf655cbd700ff356ba) profile=GAMES_127 ;;
+              96afbe8b4ddf14d88dc378a1e96080853c59fcfe) profile=PROFILE_813 ;;
               *) exit 64 ;;
             esac
             test "$EXPECTED_SOURCE_SHA" != "$REQUEST_SHA"
