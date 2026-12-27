@@ -27629,10 +27629,42 @@ import { createHash as createHash5 } from "crypto";
 
 // ../../packages/database/src/verified-player-card.ts
 init_esm_shims();
+var directYandexActorSql = `a.provider='YANDEX' and a.issuer='https://login.yandex.ru'
+ and btrim(a.subject)<>''
+ and not exists(select 1 from integration.external_identity_map other
+   where other.tenant_id=a.tenant_id and other.user_id=a.user_id and other.id<>a.id)
+ and not exists(select 1 from integration.external_entity_map claim where claim.tenant_id=a.tenant_id
+   and claim.internal_id=a.user_id and claim.external_system='VIVA' and claim.entity_type='viva_player_claim')`;
 
 // ../../packages/database/src/player-identity-repository.ts
 init_connection();
 import { createHash as createHash6 } from "crypto";
+var pairSql = `select actor.id as actor_id, owner.id as player_id, a.id as actor_identity_id,
+  o.id as owner_identity_id, m.id as projection_mapping_id, m.external_id, p.phone_e164,
+  a.provider as actor_provider, a.issuer as actor_issuer, a.subject as actor_subject, o.subject as owner_subject, o.issuer, b.provider_tenant_key
+ from identity.users actor
+ join integration.identity_provider_bindings b on b.tenant_id=actor.tenant_id and b.provider='VIVA' and b.provider_tenant_key is not null
+ join profile.user_summaries ap on ap.tenant_id=actor.tenant_id and ap.user_id=actor.id and ap.phone_e164 is null
+ join integration.external_identity_map a on a.tenant_id=actor.tenant_id and a.user_id=actor.id
+ join integration.external_identity_map o on o.tenant_id=actor.tenant_id and o.provider='VIVA'
+ join identity.users owner on owner.tenant_id=o.tenant_id and owner.id=o.user_id and owner.status='ACTIVE' and owner.id<>actor.id
+ join profile.user_summaries p on p.tenant_id=owner.tenant_id and p.user_id=owner.id and p.phone_e164 is not null
+ join integration.external_entity_map m on m.tenant_id=owner.tenant_id and m.internal_id=owner.id
+  and m.external_system='VIVA' and m.entity_type='viva_profile'
+  and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
+ where actor.tenant_id=$1 and actor.id=$2 and actor.status='ACTIVE'
+  and ((a.provider='VIVA' and o.issuer=a.issuer and
+    (select count(*) from integration.external_identity_map z where z.tenant_id=actor.tenant_id and z.user_id=actor.id and z.provider='VIVA')=1)
+    or (${directYandexActorSql}))
+  and not exists(select 1 from eligibility.cup_player_level_projections projection
+   where projection.tenant_id=owner.tenant_id and projection.sport_code='PADEL'
+    and ((projection.player_id=owner.id and projection.external_mapping_id<>m.id)
+      or (projection.external_mapping_id=m.id and projection.player_id<>owner.id)))
+  and not exists(select 1 from integration.external_entity_map x where x.tenant_id=actor.tenant_id
+   and x.external_system='VIVA' and x.entity_type='viva_profile'
+   and (x.internal_id=actor.id or (x.id<>m.id and lower(x.external_id)=lower(m.external_id))))
+  and not exists(select 1 from eligibility.cup_player_level_projections x
+   where x.tenant_id=actor.tenant_id and x.player_id=actor.id and x.sport_code='PADEL')`;
 
 // ../../packages/database/src/activity-history-repository.ts
 init_esm_shims();
