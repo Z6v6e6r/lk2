@@ -125,6 +125,9 @@ export function recordLevelEligibilityBoundaryMetric(
 }
 
 export function shouldIgnoreUndiciRequestPath(path: string): boolean {
+  // Telegram embeds a credential in the path. MAX addresses a private recipient in the query.
+  if (path.startsWith('/bot') && path.includes('/sendMessage')) return true;
+  if (path.startsWith('/messages?') && path.includes('user_id=')) return true;
   if (path.includes('/sms/authentication-code')) return true;
   // Viva search and card URLs contain a phone number or a private client identifier.
   if (/^\/api\/(?:v2\/search\/clients|v1\/clients)(?:[/?]|$)/u.test(path)) return true;
@@ -175,6 +178,7 @@ export function startTelemetry(options: {
     instrumentations: [
       getNodeAutoInstrumentations({
         '@opentelemetry/instrumentation-http': {
+          ignoreOutgoingRequestHook: (request) => shouldIgnoreUndiciRequestPath(request.path ?? ''),
           redactedQueryParams: ['q', 'phoneNumber', 'phone', 'clientId', 'code', 'tenantKey'],
         },
         '@opentelemetry/instrumentation-undici': {

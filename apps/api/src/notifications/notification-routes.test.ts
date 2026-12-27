@@ -556,3 +556,64 @@ describe('notification User API', () => {
     expect(write.json()).toMatchObject({ code: 'NOTIFICATIONS_DISABLED' });
   });
 });
+
+describe('personal notification bots', () => {
+  it('requires a session, uses only its owner and rejects arbitrary recipient addresses', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValue([{ provider: 'MAX', available: true, linked: true, enabled: false }]);
+    const change = vi.fn().mockResolvedValueOnce('conflict').mockResolvedValueOnce([]);
+    const app = await buildApp({
+      config,
+      logger: createLogger('bot-api-test', 'silent'),
+      pool: fakePool(),
+      botNotificationRepository: { list, change },
+    });
+    apps.push(app);
+    const url = '/user/api/v1/local-padel/notifications/bots';
+    const authorization = 'Bearer ' + (await accessToken());
+    const headers = { authorization, 'idempotency-key': 'personal-notification-test-01' };
+    const payload = { provider: 'MAX', enabled: true };
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect(list).not.toHaveBeenCalled();
+    const result = await app.inject({ method: 'GET', url, headers });
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(result.json()).toMatchObject({ channels: [{ provider: 'MAX', enabled: false }] });
+    expect(list).toHaveBeenCalledWith({ tenantId, userId });
+    expect(
+      (await app.inject({ method: 'PUT', url, headers: { authorization }, payload })).statusCode,
+    ).toBe(400);
+    for (const extra of [
+      { userId: itemId },
+      { tenantId: itemId },
+      { subject: '456' },
+      { provider: 'SMS' },
+      { enabled: 'true' },
+    ]) {
+      expect(
+        (await app.inject({ method: 'PUT', url, headers, payload: { ...payload, ...extra } }))
+          .statusCode,
+      ).toBe(400);
+    }
+    expect(change).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'PUT', url, headers, payload })).statusCode).toBe(409);
+    expect(change).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...payload,
+        userId,
+        tenantId,
+        idempotencyKey: headers['idempotency-key'],
+      }),
+    );
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url,
+          headers: { ...headers, 'idempotency-key': 'personal-notification-test-02' },
+          payload: { provider: 'TELEGRAM', enabled: false },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+});

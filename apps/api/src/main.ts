@@ -1,3 +1,4 @@
+import { createBotNotificationRepository } from '@phub/database/bot-notifications';
 import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
@@ -1559,6 +1560,7 @@ const app = await buildApp({
     : {}),
   clientRoutingPlanRepository,
   notificationRepository: createNotificationInboxRepository(pool),
+  botNotificationRepository: createBotNotificationRepository(pool),
   notificationPreferenceRepository: createNotificationPreferenceRepository(pool, {
     scenariosEnabled: config.NOTIFICATION_SCENARIOS_ENABLED,
   }),

@@ -1,3 +1,4 @@
+import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type { ProfileEditorRepository } from '@phub/database/profile-editor';
 import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
@@ -397,6 +398,7 @@ export interface BuildAppOptions {
     >;
   readonly clientRoutingPlanRepository?: Pick<ClientRoutingPlanRepository, 'get'>;
   readonly notificationRepository?: NotificationInboxRepository;
+  readonly botNotificationRepository?: BotNotificationRepository;
   readonly notificationPreferenceRepository?: NotificationPreferenceRepository;
   readonly notificationEndpointRepository?: NotificationEndpointRepository;
   readonly notificationEndpointCipher?: NotificationEndpointCipher;
@@ -1534,6 +1536,7 @@ export async function buildApp(options: BuildAppOptions) {
 
   registerNotificationRoutes(app as unknown as FastifyInstance, {
     ...(options.notificationRepository ? { repository: options.notificationRepository } : {}),
+    ...(options.botNotificationRepository ? { bots: options.botNotificationRepository } : {}),
     ...(options.notificationPreferenceRepository
       ? { preferenceRepository: options.notificationPreferenceRepository }
       : {}),

@@ -65,6 +65,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0142_yandex_direct_identity.sql',
       '0143_bot_auth_identity.sql',
       '0144_profile_editor.sql',
+      '0145_bot_notifications.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(
