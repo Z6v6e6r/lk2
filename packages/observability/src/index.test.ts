@@ -74,3 +74,15 @@ it('redacts one-use monthly launch capabilities at all transport paths', () => {
   expect(lines[0]).not.toContain(launchCode);
   expect(lines[0]).toContain('[REDACTED]');
 });
+
+it('redacts private bot proofs in messages and request bodies', () => {
+  const lines: string[] = [];
+  const logger = createLogger('bot-fixture', 'info');
+  (logger as unknown as Record<symbol, unknown>)[symbols.streamSym] = {
+    write: (line: string) => lines.push(line),
+  };
+  const proof = { returnToken: 'fixture-private-link', completionCode: 'fixture-private-code' };
+  logger.info({ ...proof, body: proof, req: { body: proof }, payload: proof });
+  expect(lines[0]).toContain('[REDACTED]');
+  expect(lines[0]).not.toContain('fixture-private');
+});

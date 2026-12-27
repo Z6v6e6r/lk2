@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest';
+import { StrictMode } from 'react';
+import { takeBotReturn } from './bot-return.js';
 import {
   act,
   cleanup,
@@ -753,7 +755,7 @@ async function openPhoneLogin(user: ReturnType<typeof userEvent.setup>): Promise
 }
 
 describe('PadlHub web authentication', () => {
-  it('offers MAX and Telegram login and completes an approved bot attempt', async () => {
+  it('never completes from polling alone', async () => {
     const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
     const startBotAuth = vi.fn().mockResolvedValue({
@@ -780,8 +782,62 @@ describe('PadlHub web authentication', () => {
       provider: 'TELEGRAM',
       acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
     });
+    expect(await screen.findByText(/Телефон подтверждён/)).toBeVisible();
+    expect(completeBotAuth).not.toHaveBeenCalled();
+  });
+
+  it('scrubs the fragment and exchanges it exactly once before restoring any other session', async () => {
+    const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
+    const returnToken = 't'.repeat(43);
+    window.history.replaceState(null, '', '/#bot-return=' + attemptId + '.' + returnToken);
+    const proof = takeBotReturn(window);
+    expect(window.location.hash).toBe('');
+    if (!proof) throw new Error('Missing return proof');
+    const completeBotAuth = vi.fn().mockResolvedValue(session);
+    const restoreSession = vi.fn();
+    render(
+      <StrictMode>
+        <App
+          gateway={createGateway({ completeBotAuth, restoreSession })}
+          tenantKey="padlhub"
+          botReturn={proof}
+        />
+      </StrictMode>,
+    );
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
-    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId });
+    expect(completeBotAuth).toHaveBeenCalledTimes(1);
+    expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, returnToken });
+    expect(restoreSession).not.toHaveBeenCalled();
+  });
+
+  it('guides a messenger browser without the initiating cookie back to the computer', async () => {
+    const gateway = createGateway({
+      completeBotAuth: vi.fn().mockRejectedValue({ status: 410, code: 'AUTH_CODE_EXPIRED' }),
+    });
+    render(
+      <App
+        gateway={gateway}
+        tenantKey="padlhub"
+        botReturn={{ attemptId: 'test', returnToken: 't'.repeat(43) }}
+      />,
+    );
+    expect(
+      await screen.findByText(/внутри мессенджера или начали вход на компьютере/),
+    ).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('retries a transient failure with the same proof in memory', async () => {
+    const completeBotAuth = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce(session);
+    const gateway = createGateway({ completeBotAuth });
+    const proof = { attemptId: 'test', returnToken: 'a'.repeat(43) };
+    render(<App gateway={gateway} tenantKey="padlhub" botReturn={proof} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Повторить вход' }));
+    expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
+    expect(completeBotAuth.mock.calls).toEqual([[proof], [proof]]);
   });
 
   it('passes the presence code inside the bot link and completes the manual completion-code path', async () => {
@@ -813,6 +869,8 @@ describe('PadlHub web authentication', () => {
       'href',
       'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
     );
+    await user.click(screen.getByText('Открыть бота на телефоне по QR-коду'));
+    expect(screen.getByRole('img', { name: 'QR-код для перехода в бота' })).toBeVisible();
     await user.type(screen.getByLabelText('Код авторизации из бота'), '654321');
     await user.click(screen.getByRole('button', { name: 'Войти по коду' }));
     expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, completionCode: '654321' });
@@ -1720,6 +1778,117 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
     expect(getOwnPlayerLevel).toHaveBeenCalledTimes(2);
     expect(screen.queryByText('Уровень ещё не получен')).toBeNull();
+  });
+
+  it('uses the self-profile totals across pages and separates league memberships from tournaments', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getActivityHistory: vi.fn().mockResolvedValue({
+        items: [{ id: 'a', status: 'COMPLETED', kind: 'TOURNAMENT' }],
+        completedGameCount: 84,
+        coverage: 'COMPLETE',
+        freshness: 'FRESH',
+        nextCursor: 'more',
+      }),
+      listProfileFriends: vi.fn().mockResolvedValue({ items: [{ userId: 'a' }], totalCount: 13 }),
+      listMyCommunities: vi.fn().mockResolvedValue({
+        ...communityMemberships,
+        totalCount: 28,
+        leagueCount: 2,
+        nextCursor: 'more',
+      }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('link', { name: 'Игры: 84' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Открыть друзей: 13' })).toHaveTextContent('13');
+    expect(screen.getByRole('button', { name: 'Открыть мои сообщества: 28' })).toHaveTextContent(
+      '28',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Лиги: 2' }));
+    expect(screen.getByText('Лиг среди ваших сообществ: 2')).toBeVisible();
+    expect(gateway.listMyGames).not.toHaveBeenCalled();
+  });
+
+  it.each(['stale', 'unavailable', 'partial'])(
+    'recovers confirmed participation from my games when history is %s',
+    async (mode) => {
+      window.history.replaceState({}, '', '/profile');
+      const completed = { id: 'a', displayState: 'COMPLETED', viewerRelation: 'PARTICIPANT' };
+      const gateway = createGateway({
+        restoreSession: vi.fn().mockResolvedValue(session),
+        getActivityHistory:
+          mode === 'unavailable'
+            ? vi.fn().mockRejectedValue(new Error('offline'))
+            : vi.fn().mockResolvedValue({
+                items: [],
+                freshness: mode === 'stale' ? 'STALE' : 'FRESH',
+                coverage: 'PARTIAL',
+                completedGameCount: mode === 'stale' ? 100 : 0,
+              }),
+        listMyGames: vi.fn().mockResolvedValue({
+          items: [
+            completed,
+            completed,
+            { ...completed, id: 'b', viewerRelation: 'ORGANIZER' },
+            { ...completed, id: 'c', viewerRelation: 'WAITLISTED' },
+            { ...completed, id: 'd', displayState: 'CANCELLED' },
+          ],
+        }),
+        listProfileFriends: vi.fn().mockRejectedValue(new Error('offline')),
+        listMyCommunities: vi.fn().mockRejectedValue(new Error('offline')),
+      });
+      render(<App gateway={gateway} tenantKey="padlhub" />);
+      expect(await screen.findByRole('link', { name: 'Игры: не менее 2' })).toHaveTextContent('2+');
+      expect(gateway.listMyGames).toHaveBeenCalledWith({ scope: 'HISTORY', limit: 50 });
+      expect(
+        within(screen.getByRole('region', { name: 'Показатели игрока' })).getAllByText('—'),
+      ).toHaveLength(3);
+      fireEvent.click(screen.getByRole('button', { name: /Открыть друзей/ }));
+      expect(screen.getByText('Не удалось загрузить друзей.')).toBeVisible();
+    },
+  );
+
+  it('refreshes the confirmed count when an incoming friend request is accepted', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const friend = {
+      userId: '6a81e965-c508-4321-812c-4be323606a70',
+      displayName: 'Игрок',
+      avatarUrl: null,
+      levelLabel: null,
+      route: '/profile/6a81e965-c508-4321-812c-4be323606a70',
+    };
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listProfileFriends: vi
+        .fn()
+        .mockResolvedValueOnce({ items: [], totalCount: 0 })
+        .mockResolvedValue({ items: [friend], totalCount: 1 }),
+      listProfileFriendRequests: vi
+        .fn()
+        .mockResolvedValueOnce({ items: [{ ...friend, requestId: 'request' }] })
+        .mockResolvedValue({ items: [] }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть друзей: 0' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить' }));
+    await waitFor(() => expect(gateway.listProfileFriends).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть: Друзья' }));
+    expect(await screen.findByRole('button', { name: 'Открыть друзей: 1' })).toBeVisible();
+  });
+
+  it('distinguishes confirmed zeroes from unavailable data', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listMyCommunities: vi.fn().mockResolvedValue({ items: [], totalCount: 0, leagueCount: 0 }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('link', { name: 'Игры: 0' })).toBeVisible();
+    expect(
+      within(screen.getByRole('region', { name: 'Показатели игрока' })).getAllByText('0'),
+    ).toHaveLength(4);
+    expect(gateway.listMyGames).not.toHaveBeenCalled();
   });
 
   it('loads the profile route with profile details and active subscriptions', async () => {

@@ -98,14 +98,10 @@ const botAuthStartBodySchema = z
   .strict();
 const botAuthAttemptParamsSchema = paramsSchema.extend({ attemptId: z.string().uuid() });
 const botAuthIntegrationParamsSchema = z.object({ attemptId: z.string().uuid() });
-const botAuthCompletionBodySchema = z
-  .object({
-    completionCode: z
-      .string()
-      .regex(/^\d{6}$/)
-      .optional(),
-  })
-  .strict();
+const botAuthCompletionBodySchema = z.union([
+  z.object({ completionCode: z.string().regex(/^\d{6}$/) }).strict(),
+  z.object({ returnToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
+]);
 const botAuthIntegrationPresenceBodySchema = z
   .object({
     tenantKey: z.string().min(1).max(63),
@@ -234,6 +230,7 @@ export interface UserRuntimeCapabilities {
   readonly cupSupport?: boolean;
   readonly phoneSubjectLink: boolean;
   readonly playerIdentityLink?: boolean;
+  readonly profileEditor?: boolean;
   readonly profileOnboarding?: boolean;
   readonly communityDirectory: boolean;
   readonly communityReadDetail: boolean;
@@ -1231,7 +1228,7 @@ export function registerAuthRoutes(
           browserSecret,
           idempotencyKey: idempotencyKey(request),
           correlationId: request.id,
-          ...(body.completionCode ? { completionCode: body.completionCode } : {}),
+          ...body,
         });
         clearBotAuthCookie(reply, config, tenantKey);
         setRefreshCookie(reply, config, tenantKey, session);

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.30.0
+  version: 1.31.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -1752,12 +1752,12 @@ paths:
       operationId: completeBotAuthAttempt
       summary: Exchange the approved bot attempt for the ordinary PadlHub session
       description: |
-        Only the initiating browser with its attempt capability cookie may complete. The optional
-        six-digit completion code is required only for the manual path. On success the ordinary
+        Only the initiating browser with its attempt cookie and exactly one bot-delivered proof
+        (return token or six-digit code) may complete. On success the ordinary
         rotating refresh cookie is set; the refresh credential never appears in the response body.
       security: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -2273,6 +2273,128 @@ paths:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1results~1{commandId}
   /{tenantKey}/profile/provider-read-jobs/{jobId}/complete:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1complete
+  /{tenantKey}/profile/editor/avatar/{userId}:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    post:
+      tags: [profiles]
+      operationId: uploadProfileAvatar
+      summary: Upload a photo chosen by the signed-in player
+      description: Requires a UUID idempotency key. A manual selection takes precedence over provider observations.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          image/avif:
+            schema: { type: string, contentEncoding: binary }
+          image/jpeg:
+            schema: { type: string, contentEncoding: binary }
+          image/png:
+            schema: { type: string, contentEncoding: binary }
+          image/webp:
+            schema: { type: string, contentEncoding: binary }
+      responses:
+        '200':
+          description: An identical current photo was replayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfilePhotoSyncResult'
+        '201':
+          description: The normalized photo was stored and activated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfilePhotoSyncResult'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '413':
+          description: Image body exceeds the configured profile-photo limit.
+        '415':
+          description: Unsupported image media type.
+        '422':
+          description: Image bytes are invalid or unsafe to normalize.
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/editor:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileEditor
+      summary: Read the signed-in player's private editor
+      responses:
+        '200':
+          description: Private profile data. Verified email is a contact only.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileEditor'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      tags: [profiles]
+      operationId: updateProfileEditor
+      summary: Update profile fields or verify a contact address
+      description: Only the current subject can edit. Use a UUID idempotency key and the last read version. Request queues a code. Confirm replaces the email after proof.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileEditorUpdate'
+      responses:
+        '200':
+          description: Current private profile after this command or replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileEditor'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/profile/onboarding:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -7756,6 +7878,83 @@ components:
           type: [string, 'null']
           format: date-time
           description: Recorded source timestamp, not a verification or ownership proof.
+    ProfileEditor:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          userId,
+          version,
+          firstName,
+          lastName,
+          birthDate,
+          gender,
+          telegram,
+          hand,
+          side,
+          style,
+          email,
+          verified,
+          pendingEmail,
+          challengeId,
+          avatarUrl,
+        ]
+      properties:
+        userId: { type: string, format: uuid }
+        version: { type: integer, minimum: 0 }
+        firstName: { type: [string, 'null'] }
+        lastName: { type: [string, 'null'] }
+        birthDate: { type: [string, 'null'], format: date }
+        gender: { type: [string, 'null'], enum: [M, F, null] }
+        email: { type: [string, 'null'] }
+        verified: { type: boolean }
+        pendingEmail: { type: [string, 'null'] }
+        challengeId: { type: [string, 'null'], format: uuid }
+        avatarUrl: { type: [string, 'null'] }
+        telegram: { type: [string, 'null'], pattern: '^[A-Za-z][A-Za-z0-9_]{4,31}$' }
+        hand: { type: [string, 'null'], enum: [RIGHT, LEFT, null] }
+        side: { type: [string, 'null'], enum: [RIGHT, LEFT, BOTH, null] }
+        style: { type: [string, 'null'], enum: [ATTACK, DEFENCE, BALANCED, null] }
+    ProfileEditorFields:
+      type: object
+      additionalProperties: false
+      required: [firstName, lastName, birthDate, gender, telegram, hand, side, style]
+      properties:
+        firstName: { type: string, minLength: 1, maxLength: 80 }
+        lastName: { type: string, minLength: 1, maxLength: 80 }
+        birthDate: { type: string, format: date }
+        gender: { type: string, enum: [M, F] }
+        telegram: { type: [string, 'null'], pattern: '^[A-Za-z][A-Za-z0-9_]{4,31}$' }
+        hand: { type: [string, 'null'], enum: [RIGHT, LEFT, null] }
+        side: { type: [string, 'null'], enum: [RIGHT, LEFT, BOTH, null] }
+        style: { type: [string, 'null'], enum: [ATTACK, DEFENCE, BALANCED, null] }
+    ProfileEditorUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, fields]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [save] }
+            fields: { $ref: '#/components/schemas/ProfileEditorFields' }
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, email]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [request] }
+            email: { type: string, format: email, maxLength: 254 }
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, challengeId, code]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [confirm] }
+            challengeId: { type: string, format: uuid }
+            code: { type: string, pattern: '^[0-9]{8}$' }
     ProfileOnboarding:
       type: object
       additionalProperties: false
@@ -8143,6 +8342,10 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: Accepted friendships for the viewer before applying the page limit.
         items:
           type: array
           maxItems: 24
@@ -8445,12 +8648,21 @@ components:
           type: string
           format: date-time
     BotAuthAttemptCompleteRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        completionCode:
-          type: string
-          pattern: '^[0-9]{6}$'
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [completionCode]
+          properties:
+            completionCode:
+              type: string
+              pattern: '^[0-9]{6}$'
+        - type: object
+          additionalProperties: false
+          required: [returnToken]
+          properties:
+            returnToken:
+              type: string
+              pattern: '^[A-Za-z0-9_-]{43}$'
     AuthChallengeRequest:
       type: object
       additionalProperties: false
@@ -8765,6 +8977,7 @@ components:
           description: Available to the current account when CUP support conversations are enabled.
         phoneSubjectLink: { type: boolean }
         playerIdentityLink: { type: boolean }
+        profileEditor: { type: boolean }
         profileOnboarding:
           type: boolean
           description: The server supports mandatory profile completion before client commands.
@@ -9423,6 +9636,10 @@ components:
       additionalProperties: false
       required: [items, freshness, coverage, generatedAt]
       properties:
+        completedGameCount:
+          type: integer
+          minimum: 0
+          description: Completed games in the current projection before pagination. Only exact for FRESH COMPLETE history. Optional on the first unfiltered-by-kind COMPLETED page.
         items:
           type: array
           maxItems: 50
@@ -9496,6 +9713,14 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: All memberships of the viewer in this snapshot before pagination.
+        leagueCount:
+          type: integer
+          minimum: 0
+          description: Memberships classified as leagues in the same snapshot. Omitted if classification is incomplete.
         items:
           type: array
           maxItems: 50

@@ -275,7 +275,8 @@ describe('profile summary repository', () => {
         return Promise.resolve({ rows: [], rowCount: 1 });
       }
       if (text.includes('insert into integration.user_profile_photo_sync')) {
-        expect(text).toContain('values ($1, $2, $3, null, null, null, $4, $5, $6, $7)');
+        expect(text).toContain('values ($1, $2, $3, null, null, null, $4, $5, $6, $7, $8)');
+        expect(values?.[7]).toBe(false);
         return Promise.resolve({ rows: [], rowCount: 1 });
       }
       if (text.includes('insert into integration.profile_photo_observation_watermarks')) {

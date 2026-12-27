@@ -1,0 +1,206 @@
+.profile-page--v2 .profile-settings-sheet:has(.pe-editor, .pe-message) {
+  width: min(100%, 480px);
+  background: #f7f7f8;
+  padding: 0 16px calc(14px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.profile-page--v2
+  .profile-settings-sheet:has(.pe-editor, .pe-message)
+  .profile-settings-sheet__toolbar {
+  background: #f7f7f8;
+  min-height: 64px;
+}
+.profile-page--v2
+  .profile-settings-sheet:has(.pe-editor, .pe-message)
+  .profile-settings-sheet__toolbar
+  h2 {
+  font-size: 17px;
+}
+.pe-editor,
+.pe-message {
+  color: #232329;
+  font: 500 15px/1.35 var(--profile-v2-font-heading);
+  overflow-wrap: anywhere;
+}
+.pe-editor * {
+  box-sizing: border-box;
+}
+.pe-editor fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.pe-body {
+  display: grid;
+  gap: 20px;
+}
+.pe-editor h3 {
+  margin: 0 0 7px 3px;
+  color: #68666f;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  font-size: 12px;
+}
+.pe-card,
+.pe-editor label,
+.pe-mail {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.pe-card {
+  border: 1px solid #e4e3e7;
+  border-radius: 18px;
+  background: white;
+  padding: 16px;
+  gap: 14px;
+}
+.pe-names {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pe-editor label,
+.pe-choice legend {
+  font-size: 14px;
+  font-weight: 600;
+}
+.pe-editor input:not([hidden]) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 9px 11px;
+  background: #fff;
+  color: #212126;
+  border: 1px solid #dcdce2;
+  border-radius: 11px;
+  line-height: 1.25;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.pe-editor button {
+  cursor: pointer;
+  border: 0;
+  font: inherit;
+  min-height: 44px;
+}
+.pe-editor button:disabled {
+  cursor: default;
+}
+.pe-editor :is(button, input):focus-visible {
+  outline: 3px solid #6541db;
+  outline-offset: 2px;
+}
+.pe-editor .pe-link {
+  background: transparent;
+  padding: 0;
+  color: #633cd0;
+  justify-self: start;
+  font-weight: 650;
+}
+.pe-editor .pe-link:disabled {
+  color: #726d81;
+}
+.pe-photo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 4px 4px 0;
+}
+.pe-photo img,
+.pe-photo span {
+  width: 74px;
+  height: 74px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 50%;
+  background: #ebe5ff;
+  color: #633cd0;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+}
+.pe-editor small {
+  display: block;
+  color: #68666f;
+  font-size: 13px;
+  font-weight: 400;
+}
+.pe-choice legend {
+  padding: 0 0 6px;
+}
+.pe-choice > div {
+  display: flex;
+  gap: 3px;
+  background: #f3f2f6;
+  border-radius: 14px;
+  padding: 3px;
+}
+.pe-choice button {
+  flex: 1;
+  min-width: 0;
+  border-radius: 11px;
+  color: #45424f;
+  background: transparent;
+  padding: 4px 2px;
+  font-size: 14px;
+}
+.pe-choice button[aria-pressed='true'] {
+  color: #5832bd;
+  background: white;
+  box-shadow: 0 1px 5px #34236a20;
+  font-weight: 700;
+}
+.pe-save {
+  position: sticky;
+  bottom: -1px;
+  padding: 12px 0 4px;
+  box-shadow: 0 20px 0 #f7f7f8;
+  background: #f7f7f8;
+}
+.pe-save button {
+  width: 100%;
+  min-height: 50px;
+  border-radius: 15px;
+  color: white;
+  background: #6843da;
+  font-weight: 700;
+}
+.pe-save button:disabled {
+  background: #e8e5ee;
+  color: #66616f;
+}
+.pe-save p,
+.pe-ok {
+  margin: 0 0 8px;
+  color: #127048;
+  font-size: 14px;
+}
+.pe-save [role='alert'] {
+  color: #af253f;
+}
+.pe-mail .pe-link {
+  min-height: 40px;
+}
+@media (max-width: 350px) {
+  .pe-names {
+    grid-template-columns: 1fr;
+  }
+  .pe-choice button {
+    font-size: 13px;
+  }
+}
+
+.pe-save:focus {
+  outline: none;
+}
+.pe-save:focus-visible p {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.profile-settings-sheet:has(.pe-editor) {
+  scroll-padding: 76px 0 120px;
+}

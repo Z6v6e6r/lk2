@@ -2,6 +2,7 @@ import { createBotNotificationRepository } from '@phub/database/bot-notification
 import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
+import { createProfileEditorRepository } from '@phub/database/profile-editor';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
@@ -679,9 +680,10 @@ const promotionEngagementSink = config.PROMOTIONS_ENGAGEMENT_SECRET
     })
   : undefined;
 const stationSupportProvider =
-  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL
+  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL && config.SUPPORT_STATIONS_TOKEN
     ? new LegacyStationSupportClient({
         baseUrl: config.SUPPORT_LEGACY_BASE_URL,
+        token: config.SUPPORT_STATIONS_TOKEN,
         timeoutMs: config.SUPPORT_LEGACY_TIMEOUT_MS,
         maxAttempts: config.SUPPORT_LEGACY_MAX_ATTEMPTS,
         circuitFailureThreshold: config.SUPPORT_LEGACY_CIRCUIT_FAILURE_THRESHOLD,
@@ -715,12 +717,12 @@ const stationSupportMediaStore =
         maxBytes: STATION_SUPPORT_MEDIA_MAX_BYTES,
       })
     : undefined;
-/**
- * A provider picture normally arrives inline, but the legacy contour may also link one from its own
- * origin, so that exact host is the only host the bridge is allowed to download from.
- */
+// Signed CUP photo links can point to its private bucket. Never infer a host from a message.
 const stationSupportMediaAllowedHosts = config.SUPPORT_LEGACY_BASE_URL
-  ? [new URL(config.SUPPORT_LEGACY_BASE_URL).hostname]
+  ? [
+      new URL(config.SUPPORT_LEGACY_BASE_URL).hostname,
+      ...(config.SUPPORT_STATIONS_MEDIA_HOST ? [config.SUPPORT_STATIONS_MEDIA_HOST] : []),
+    ]
   : [];
 const activityHistoryGameBackfillSource = !config.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED
   ? undefined
@@ -1625,6 +1627,7 @@ const app = await buildApp({
     : {}),
   ...(giftCertificateArtifactStore ? { giftCertificateArtifactStore } : {}),
   profileContactReader: createContactReader(pool),
+  profileEditorRepository: createProfileEditorRepository(pool),
   profileOnboardingRepository: createProfileOnboardingRepository(
     pool,
     config.PLAYER_IDENTITY_LINK_ENABLED,

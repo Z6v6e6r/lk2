@@ -1,5 +1,5 @@
 /**
- * Server-side client for the legacy LK1 support contour that CUP operators already answer.
+ * Server-side client for the dedicated CUP station dialog endpoints.
  *
  * The browser never talks to this provider: `apps/api` owns the boundary, resolves the caller's
  * own verified phone number and maps provider identifiers to PadlHub ones. Every call is bounded by
@@ -37,6 +37,7 @@ export interface StationSupportProviderAttachment {
   readonly url: string;
   readonly name: string | null;
   readonly mimeType: string | null;
+  readonly sourceSha256?: string;
   readonly size: number | null;
 }
 
@@ -65,9 +66,7 @@ export interface StationSupportEventAttachment {
 
 export interface StationSupportEventInput {
   readonly phoneDigits: string;
-  readonly externalUserId: string;
-  readonly externalChatId: string;
-  readonly displayName: string;
+  readonly viewer: string;
   readonly text: string;
   readonly stationId: string;
   readonly stationName: string;
@@ -78,10 +77,11 @@ export interface StationSupportEventInput {
 
 export interface StationSupportProvider {
   listDialogs(input: {
-    readonly phoneDigits: string;
+    readonly viewer: string;
     readonly correlationId: string;
   }): Promise<readonly StationSupportProviderDialog[]>;
   listMessages(input: {
+    readonly viewer: string;
     readonly dialogId: string;
     readonly limit: number;
     readonly beforeTs: number;
@@ -98,6 +98,7 @@ export type StationSupportProviderErrorCode =
   | 'SUPPORT_PROVIDER_CIRCUIT_OPEN'
   | 'SUPPORT_PROVIDER_INVALID_RESPONSE'
   /** The provider understood and refused the command; the same request cannot succeed by retrying. */
+  | 'SUPPORT_PROVIDER_CONFLICT'
   | 'SUPPORT_PROVIDER_REJECTED';
 
 export class StationSupportProviderError extends Error {
@@ -246,6 +247,9 @@ function normalizeAttachments(value: unknown): readonly StationSupportProviderAt
       url,
       name: text(row.name)?.slice(0, 240) ?? null,
       mimeType: text(row.mimeType)?.slice(0, 120) ?? null,
+      ...(typeof row.sourceSha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sourceSha256)
+        ? { sourceSha256: row.sourceSha256 }
+        : {}),
       size: number(row.size) ?? null,
     });
     if (attachments.length >= STATION_SUPPORT_MEDIA_MAX_ATTACHMENTS) break;
@@ -283,6 +287,7 @@ export class LegacyStationSupportClient implements StationSupportProvider {
   public constructor(
     private readonly options: {
       readonly baseUrl: string;
+      readonly token: string;
       readonly timeoutMs: number;
       readonly maxAttempts: number;
       readonly circuitFailureThreshold: number;
@@ -295,6 +300,8 @@ export class LegacyStationSupportClient implements StationSupportProvider {
     const localHost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
     if (
       (parsed.protocol !== 'https:' && !localHost) ||
+      !parsed.pathname.endsWith('/support/lk2') ||
+      options.token.trim().length < 32 ||
       parsed.username ||
       parsed.password ||
       parsed.search ||
@@ -305,29 +312,39 @@ export class LegacyStationSupportClient implements StationSupportProvider {
   }
 
   public async listDialogs(input: {
-    readonly phoneDigits: string;
+    readonly viewer: string;
     readonly correlationId: string;
   }): Promise<readonly StationSupportProviderDialog[]> {
-    const query = new URLSearchParams({
-      phone: input.phoneDigits,
-      channel: 'WEB',
-      includeClosed: '1',
-    });
     const payload = await this.request({
       operation: 'list-dialogs',
-      path: `/dialogs?${query.toString()}`,
+      path: '/dialogs',
       correlationId: input.correlationId,
+      viewer: input.viewer,
       retryable: true,
     });
     if (payload === null) {
       throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
     }
-    return recordList(payload, ['dialogs', 'items', 'content', 'data'])
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.dialogs) ||
+      payload.dialogs.some(
+        (row) =>
+          !isRecord(row) ||
+          !normalizeDialog(row) ||
+          row.dialogScope !== 'STATION' ||
+          !identifier(row.stationId),
+      )
+    ) {
+      throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
+    }
+    return recordList(payload, ['dialogs'])
       .map(normalizeDialog)
       .filter((dialog): dialog is StationSupportProviderDialog => dialog !== null);
   }
 
   public async listMessages(input: {
+    readonly viewer: string;
     readonly dialogId: string;
     readonly limit: number;
     readonly beforeTs: number;
@@ -341,12 +358,25 @@ export class LegacyStationSupportClient implements StationSupportProvider {
       operation: 'list-messages',
       path: `/dialogs/${encodeURIComponent(input.dialogId)}/messages?${query.toString()}`,
       correlationId: input.correlationId,
+      viewer: input.viewer,
       retryable: true,
     });
     if (payload === null) {
       throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
     }
-    return recordList(payload, ['messages', 'items', 'content', 'data'])
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.messages) ||
+      payload.messages.some(
+        (row) =>
+          !isRecord(row) ||
+          !(identifier(row.id) ?? (isRecord(row._id) && identifier(row._id.$oid))) ||
+          row.dialogId !== input.dialogId,
+      )
+    ) {
+      throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
+    }
+    return recordList(payload, ['messages'])
       .map(normalizeMessage)
       .filter((message): message is StationSupportProviderMessage => message !== null)
       .sort((left, right) => left.createdTs - right.createdTs);
@@ -360,33 +390,15 @@ export class LegacyStationSupportClient implements StationSupportProvider {
       path: '/dialogs/events',
       method: 'POST',
       correlationId: input.correlationId,
+      viewer: input.viewer,
       retryable: false,
-      // The event body carries only properties the CUP ingest DTO declares. That DTO is validated
-      // with `whitelist: true, forbidNonWhitelisted: true`, so one undeclared property refuses the
-      // whole command with HTTP 400: `phoneNumber` was exactly that property (the DTO declares
-      // `phone` and `primaryPhone` only), and every station message was rejected before the station
-      // was even read. `kind: 'TEXT'` keeps the message an actionable client text: without it the
-      // ingest classifies an event that carries a station as `STATION_SELECTION`, which the operator
-      // inbox does not treat as a message waiting for an answer. `attachments` is declared as an
-      // optional image array, and it is omitted entirely for a text-only message so the existing
-      // request stays byte-identical.
       body: {
-        connector: 'WEB_LK',
-        channel: 'WEB',
-        direction: 'INBOUND',
-        authorType: 'CLIENT',
-        eventType: 'MESSAGE',
-        kind: 'TEXT',
+        dialogScope: 'STATION',
         phone: input.phoneDigits,
-        primaryPhone: input.phoneDigits,
-        externalUserId: input.externalUserId,
-        externalChatId: input.externalChatId,
         externalMessageId: input.externalMessageId,
-        displayName: input.displayName,
         text: input.text,
         stationId: input.stationId,
         stationName: input.stationName,
-        authStatus: 'AUTHORIZED',
         ...(input.attachments && input.attachments.length > 0
           ? { attachments: input.attachments }
           : {}),
@@ -396,6 +408,12 @@ export class LegacyStationSupportClient implements StationSupportProvider {
       throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
     }
     const dialog = isRecord(payload) && isRecord(payload.dialog) ? payload.dialog : null;
+    if (
+      dialog &&
+      (dialog.dialogScope !== 'STATION' || identifier(dialog.stationId) !== input.stationId)
+    ) {
+      throw new StationSupportProviderError('SUPPORT_PROVIDER_INVALID_RESPONSE');
+    }
     return {
       dialogId: dialog ? (identifier(dialog.id) ?? identifier(dialog._id)) : null,
     };
@@ -404,6 +422,7 @@ export class LegacyStationSupportClient implements StationSupportProvider {
   private async request(input: {
     readonly operation: StationSupportProviderMetric['operation'];
     readonly path: string;
+    readonly viewer: string;
     readonly method?: 'GET' | 'POST';
     readonly correlationId: string;
     readonly body?: unknown;
@@ -435,6 +454,8 @@ export class LegacyStationSupportClient implements StationSupportProvider {
             method: input.method ?? 'GET',
             headers: {
               Accept: 'application/json',
+              'X-LK2-Stations-Token': this.options.token,
+              'X-LK2-Viewer': input.viewer,
               'X-Correlation-ID': input.correlationId,
               ...(input.body === undefined ? {} : { 'Content-Type': 'application/json' }),
             },
@@ -455,6 +476,9 @@ export class LegacyStationSupportClient implements StationSupportProvider {
           // A 4xx other than 429 is a refused command, not a lost write or an unhealthy provider:
           // it must not consume the retry budget or count towards the shared circuit breaker.
           if (response.status !== 429 && response.status < 500) {
+            if (response.status === 409 && input.operation === 'send-event') {
+              throw new StationSupportProviderError('SUPPORT_PROVIDER_CONFLICT');
+            }
             throw new StationSupportProviderError('SUPPORT_PROVIDER_REJECTED', {
               cause: new Error(`HTTP_${response.status}`),
             });
@@ -499,7 +523,11 @@ export class LegacyStationSupportClient implements StationSupportProvider {
       } catch (error) {
         if (error instanceof StationSupportProviderError) {
           // A refused command says nothing about provider health.
-          if (error.code !== 'SUPPORT_PROVIDER_REJECTED') this.recordFailure();
+          if (
+            error.code !== 'SUPPORT_PROVIDER_REJECTED' &&
+            error.code !== 'SUPPORT_PROVIDER_CONFLICT'
+          )
+            this.recordFailure();
           throw error;
         }
         lastError = error;

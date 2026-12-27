@@ -316,3 +316,64 @@ Removal does not revoke chat/contact permissions or delete conversations. The ex
 card is omitted from the profile; server filtering and privacy settings remain unchanged. Rollback
 is a source rollback: existing tables/receipts remain compatible and removed friendships require
 new user consent through the normal request flow, never automatic restoration.
+
+## Own profile metrics
+
+The web profile reads optional totals from the existing authenticated pages. Friends count accepted
+relationships before the list limit. The legacy membership directory counts all matched memberships
+before pagination and reports the league subset only when every membership has a known type.
+The local directory provides a total on its first page and has no league classification. Only an
+empty directory proves zero leagues in that mode. Tournament history does not establish league
+membership. Failed reads leave the corresponding
+metrics unknown. Older responses without totals retain the page-based lower bounds.
+
+The first completed activity page without a kind filter can include a game count over the same
+viewer projection. Fresh, complete coverage permits an exact total. Partial coverage only proves
+a positive lower bound. If that read provides no usable count, a single viewer history page can
+establish a lower bound from distinct completed games as organizer or participant. The client
+never adds the two sources or treats an empty fallback as proof of zero.
+
+## Web profile editor
+
+The pencil opens the authenticated owner's editor. GET and PUT on `/profile/editor` are
+private, bound to the tenant and subject and independent of the fill-only onboarding flow.
+The local profile owns presentation names, date of birth, gender, Telegram handle, playing
+preferences and profile email. A handle is self-reported. Neither contact grants sign-in,
+account recovery, identity linking or tournament admission. None of these fields are copied
+to another viewer's private account or sent to Viva. The booking schedule remains separate.
+A version mismatch requires a reload. Reuse the UUID command key for an uncertain result.
+Receipts last 24 hours. Audit and `profile.editor.processed.v1` contain no field values.
+
+A request retains the existing email until confirmation. A worker claims a request once,
+generates an eight-digit code, stores only a salted proof and uses the existing SMTP adapter.
+The 10-minute lifetime starts at request time. Five failed attempts invalidate a challenge.
+Requests are limited per account and destination to one per minute and five per hour.
+An uncertain delivery stays claimed or unknown. Use a new explicit request after cooldown
+instead of replaying the send. Worker maintenance clears expired addresses and proofs even
+when sending is disabled. Observe aggregate delivery counts, aged claims, pending queue age,
+worker readiness, SMTP outcomes and `PROFILE_EMAIL_FAILED`. Never log codes or addresses.
+
+A separate self-only POST to `/profile/editor/avatar/{userId}` accepts bounded image bytes.
+The authenticated target must match the path. Provider grants remain mandatory on the
+existing sync endpoint. The manual path shares normalization, object reservation, GC,
+the per-player advisory lock and replay checks. It pins the mapping against subsequent
+provider updates and removals, and emits `profile.avatar.changed.v1` on activation.
+
+### Rollout and recovery
+
+Before an authorized rollout verify the migration ledger, backup restore, table sizes,
+lock waiters, and the role grants for the summary, photo, command, worker, audit and
+outbox tables. Rehearse 0144 and migrator replay on a disposable DB, including tenant
+RLS denial. Apply 0144 before updating any binary. Validate the NOT VALID
+`profile_editor_values` constraint separately during a measured maintenance window.
+Deploy every API and worker with all three switches off. Check old and new clients, the
+disabled delivery cleanup cycle and the new photo fences on all nodes. Only then enable `PROFILE_EDITOR_ENABLED` to advertise Web editing and allow private reads and writes. Enable
+`PROFILE_AVATAR_UPLOAD_ENABLED` on the API after storage checks. Enable
+`PROFILE_EMAIL_VERIFICATION_ENABLED` on a worker with configured SMTP and scenarios,
+verify the heartbeat and controlled delivery, then enable it on the API. Review the
+switches after the pilot. Delivery credentials stay on the worker.
+
+Disable request admission first on rollback. Keep the compatible worker for expiry
+cleanup, verify no pending addresses or proofs remain after expiry and keep schema,
+receipts and confirmed data. After any manual upload, roll back only to a compatible
+API and worker that preserve owner-selected mappings. Legacy writers can replace them.

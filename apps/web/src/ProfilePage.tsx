@@ -5,6 +5,7 @@ import type {
   HomeDashboard,
   PlayerProfileView,
   ProfileActionCapability,
+  ProfileEditor,
   ProfileFriendPage,
   ProfileFriendRequestSummary,
   ProfileFriendship,
@@ -17,6 +18,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { MainBottomNavigation, NotificationBellLink } from './HomeDashboardPage.js';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
+import { ProfileEditorPanel } from './ProfileEditor.js';
+import type { AuthGateway } from './auth-gateway.js';
 import { ProfilePackIcon } from './ProfilePackIcon.js';
 import { ProfileSportIcon } from './ProfileSportIcon.js';
 import backIcon from './assets/game-schedule-back.svg';
@@ -50,6 +53,10 @@ interface HistoryCounts {
 }
 
 interface ProfilePageProps {
+  readonly editorApi?: AuthGateway['profileEditor'];
+  readonly onProfileEdited?: (
+    profile: Pick<ProfileEditor, 'userId' | 'firstName' | 'lastName' | 'avatarUrl'>,
+  ) => void;
   readonly historyCounts?: HistoryCounts;
   readonly levelPending?: boolean;
   readonly onReloadLevel?: () => void;
@@ -919,7 +926,7 @@ function ProfileDialog({
           }
           if (event.key !== 'Tab') return;
           const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:enabled, a[href], input:enabled:not([type="hidden"]), select:enabled, textarea:enabled',
+            'button:enabled, a[href], input:enabled:not([type="hidden"]):not([hidden]), select:enabled, textarea:enabled',
           );
           const first = controls[0],
             last = controls[controls.length - 1];
@@ -989,17 +996,17 @@ function ProfileOverview({
       : value.endsWith('+')
         ? `не менее ${value.slice(0, -1)}`
         : value;
-  // Neither contract contains a total. A plus only reports a known lower bound.
   const friendCount =
     loadedFriends === undefined || !friendsAvailable
       ? '—'
-      : loadedFriends === 0
-        ? '0'
-        : `${loadedFriends}+`;
+      : String(friends?.totalCount ?? (loadedFriends ? `${loadedFriends}+` : 0));
   const communityCount =
     loadedCommunities === undefined
       ? '—'
-      : `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`;
+      : String(
+          communities?.totalCount ?? `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`,
+        );
+  const leagues = String(communities?.leagueCount ?? '—');
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
       <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
@@ -1009,22 +1016,18 @@ function ProfileOverview({
       {/* Tournament history is not a league membership count. */}
       <button
         type="button"
-        aria-label="Лиги: число пока недоступно"
+        aria-label={`Лиги: ${describeCount(leagues)}`}
         aria-haspopup="dialog"
         onClick={onLeagues}
       >
-        <strong>{UNKNOWN_VALUE_PLACEHOLDER}</strong>
+        <strong>{leagues}</strong>
         <span>Лиги</span>
       </button>
       <button
         type="button"
         disabled={!friendsAvailable}
         onClick={onFriends}
-        aria-label={
-          loadedFriends === undefined || !friendsAvailable
-            ? 'Открыть друзей: число неизвестно'
-            : `Открыть друзей: загружено ${loadedFriends}, общее число неизвестно`
-        }
+        aria-label={`Открыть друзей: ${friendCount === '—' ? 'число неизвестно' : describeCount(friendCount)}`}
       >
         <strong>{friendCount}</strong>
         <span>Друзья</span>
@@ -1032,7 +1035,7 @@ function ProfileOverview({
       <button
         type="button"
         onClick={onCommunities}
-        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : communityCount}`}
+        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : describeCount(communityCount)}`}
       >
         <strong>{communityCount}</strong>
         <span>Сообщества</span>
@@ -2249,6 +2252,8 @@ export function ProfilePage({
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
+  editorApi,
+  onProfileEdited,
   initialCity,
   preliminaryLevel,
   historyCounts,
@@ -2291,13 +2296,28 @@ export function ProfilePage({
   onVerifySubjectLink,
   onLogout,
 }: ProfilePageProps): React.JSX.Element {
-  const { profile, privateAccount, access } = view;
+  const { profile: original, privateAccount, access } = view;
+  const [edited, setEdited] = useState<Pick<
+    ProfileEditor,
+    'userId' | 'firstName' | 'lastName' | 'avatarUrl'
+  > | null>(null);
+  const profile =
+    access.audience === 'SELF' && edited?.userId === original.userId
+      ? {
+          ...original,
+          displayName:
+            edited.firstName && edited.lastName
+              ? edited.firstName + ' ' + edited.lastName
+              : original.displayName,
+          avatarUrl: edited.avatarUrl ?? original.avatarUrl,
+        }
+      : original;
   const isSelf = access.audience === 'SELF';
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const [activeSettings, setActiveSettings] = useState<
-    'preferences' | 'visibility' | 'identity' | 'player' | null
+    'editor' | 'preferences' | 'visibility' | 'identity' | 'player' | null
   >(null);
   const [activeSport, setActiveSport] = useState<ProfileSport>('PADEL');
   const [choices, setChoices] = useState<ProfileChoiceState>(() => ({
@@ -2312,6 +2332,8 @@ export function ProfilePage({
   // Reset before committing a different profile, as the formerly keyed facts did.
   if (choices.userId !== profile.userId || choices.isSelf !== isSelf) {
     setActiveDirectory(null);
+    setEdited(null);
+    setActiveSettings(null);
     setChoices({
       userId: profile.userId,
       isSelf,
@@ -2369,6 +2391,7 @@ export function ProfilePage({
   useEffect(() => {
     if (!isSelf || isIndependentSport) return;
     const openDeepLinkedSettings = (): void => {
+      if (editorApi && window.location.hash === '#profile-edit') setActiveSettings('editor');
       if (window.location.hash === '#booking-preferences-title') {
         setActiveDirectory(null);
         setActiveSettings('preferences');
@@ -2377,7 +2400,7 @@ export function ProfilePage({
     openDeepLinkedSettings();
     window.addEventListener('hashchange', openDeepLinkedSettings);
     return () => window.removeEventListener('hashchange', openDeepLinkedSettings);
-  }, [isIndependentSport, isSelf]);
+  }, [editorApi, isIndependentSport, isSelf]);
 
   useEffect(() => {
     if (!qrOpen) return;
@@ -2513,7 +2536,16 @@ export function ProfilePage({
             {isSelf && !isIndependentSport ? (
               <a
                 className="profile-edit-link"
-                href="#profile-settings"
+                href={editorApi ? '#profile-edit' : '#profile-settings'}
+                {...(editorApi
+                  ? {
+                      'aria-haspopup': 'dialog' as const,
+                      onClick: (e: React.MouseEvent) => {
+                        e.preventDefault();
+                        setActiveSettings('editor');
+                      },
+                    }
+                  : {})}
                 aria-label="редактировать профиль"
                 title="Редактировать профиль"
               >
@@ -2724,7 +2756,13 @@ export function ProfilePage({
 
           {isSelf && !isIndependentSport && activeDirectory === 'leagues' ? (
             <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
-              <p>Данные об участии в лигах пока недоступны.</p>
+              <p>
+                {communities?.leagueCount === undefined
+                  ? 'Данные об участии в лигах пока недоступны.'
+                  : communities.leagueCount === 0
+                    ? 'Вы пока не вступили ни в одну лигу.'
+                    : `Лиг среди ваших сообществ: ${communities.leagueCount}`}
+              </p>
               <div className="profile-menu">
                 <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
                   <ProfileIcon name="trophy" />
@@ -2909,18 +2947,34 @@ export function ProfilePage({
         {isSelf && activeSettings ? (
           <ProfileDirectorySheet
             title={
-              activeSettings === 'preferences'
-                ? 'Предпочтения'
-                : activeSettings === 'visibility'
-                  ? 'Видимость профиля'
-                  : activeSettings === 'player'
-                    ? 'ID игрока'
-                    : 'Вход в ЦУП'
+              activeSettings === 'editor'
+                ? 'Редактирование профиля'
+                : activeSettings === 'preferences'
+                  ? 'Предпочтения'
+                  : activeSettings === 'visibility'
+                    ? 'Видимость профиля'
+                    : activeSettings === 'player'
+                      ? 'ID игрока'
+                      : 'Вход в ЦУП'
             }
             closeLabel="Закрыть настройки"
             onClose={() => setActiveSettings(null)}
           >
-            {activeSettings === 'preferences' ? (
+            {editorApi && (activeSettings === 'editor' || activeSettings === 'preferences') && (
+              <ProfileEditorPanel
+                key={profile.userId + activeSettings}
+                api={editorApi}
+                userId={profile.userId}
+                photo={profile.avatarUrl ?? null}
+                preferencesOnly={activeSettings === 'preferences'}
+                onSaved={({ userId, firstName, lastName, avatarUrl }) => {
+                  const identity = { userId, firstName, lastName, avatarUrl };
+                  setEdited(identity);
+                  onProfileEdited?.(identity);
+                }}
+              />
+            )}
+            {activeSettings === 'editor' ? null : activeSettings === 'preferences' ? (
               <BookingPreferencesSettings
                 key={bookingPreferences?.version ?? 'loading'}
                 {...(bookingPreferences !== undefined ? { settings: bookingPreferences } : {})}

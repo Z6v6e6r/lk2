@@ -228,6 +228,7 @@ export interface UserContext {
     readonly cupSupport?: boolean;
     readonly phoneSubjectLink: boolean;
     readonly playerIdentityLink?: boolean;
+    readonly profileEditor?: boolean;
     readonly profileOnboarding?: boolean;
     readonly communityDirectory: boolean;
     readonly communityReadDetail: boolean;
@@ -506,6 +507,10 @@ export interface LegalAcceptance {
 }
 
 export interface AuthGateway {
+  readonly profileEditor?: Pick<
+    PadlHubApiClient,
+    'getProfileEditor' | 'updateProfileEditor' | 'uploadProfileAvatar'
+  >;
   readonly onboarding?: Pick<
     PadlHubApiClient,
     'getProfileOnboarding' | 'saveProfileOnboarding' | 'getOwnLevelAssessment'
@@ -560,10 +565,11 @@ export interface AuthGateway {
       | 'EXPIRED';
     readonly expiresAt: string;
   }>;
-  readonly completeBotAuth?: (input: {
-    readonly attemptId: string;
-    readonly completionCode?: string;
-  }) => Promise<AuthenticatedSession>;
+  readonly completeBotAuth?: (
+    input: {
+      readonly attemptId: string;
+    } & ({ readonly completionCode: string } | { readonly returnToken: string }),
+  ) => Promise<AuthenticatedSession>;
   readonly cancelBotAuth?: (attemptId: string) => Promise<void>;
   readonly getVivaAccessToken: () => string | undefined;
   readonly refreshVivaAccessToken: () => Promise<string>;
@@ -1004,6 +1010,7 @@ function normalizeContext(payload: ApiUserContext, tenantKey: string): UserConte
     roles: payload.roles,
     permissions: payload.permissions,
     runtimeCapabilities: {
+      ...(payload.runtimeCapabilities?.profileEditor === true ? { profileEditor: true } : {}),
       ...(payload.runtimeCapabilities?.profileOnboarding === true
         ? { profileOnboarding: true }
         : {}),
@@ -2695,7 +2702,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       const tournamentAuthenticationOutsideLogout = tournamentLogoutPending === 0;
       const session = await client.completeBotAuthAttempt(
         input.attemptId,
-        input.completionCode ? { completionCode: input.completionCode } : {},
+        'returnToken' in input
+          ? { returnToken: input.returnToken }
+          : { completionCode: input.completionCode },
         idempotencyKey,
       );
       const normalized = normalizeSession(session);
@@ -2783,6 +2792,15 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return guardedRequest;
     },
 
+    ...(!nativeClient
+      ? {
+          profileEditor: {
+            getProfileEditor: () => client.getProfileEditor(),
+            updateProfileEditor: (input, key) => client.updateProfileEditor(input, key),
+            uploadProfileAvatar: (user, file, key) => client.uploadProfileAvatar(user, file, key),
+          },
+        }
+      : {}),
     onboarding: {
       getProfileOnboarding: () => client.getProfileOnboarding(),
       saveProfileOnboarding: (input) =>

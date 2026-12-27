@@ -6,7 +6,7 @@ begin
   if current_setting('server_version_num')::integer / 10000 <> 16 or pg_is_in_recovery()
      or (select encode(sha256(convert_to(string_agg(filename||':'||checksum, E'\n'
        order by filename collate "C"),'UTF8')),'hex') from public.schema_migrations)
-       is distinct from '3f9e0064d95812e8d5879ea58c23f4cffd521b77cc8e81b737e579c305fcf9f8'
+       is distinct from 'b05331d7cdd27053c71364fce5dff4b2240e778c86afe7f2d06889072b81684e'
      or (select count(*) from pg_class where relnamespace='integration'::regnamespace
        and left(relname,9)='customer_' and relkind='r' and relrowsecurity and relforcerowsecurity) <> 29
      or exists (select from pg_roles r where r.rolname='phub_runtime' and (
