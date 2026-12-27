@@ -1376,7 +1376,7 @@ export class PadlHubApiClient {
   public getOwnPlayerLevel(sportCode = 'PADEL'): Promise<PlayerLevelState> {
     return this.request<PlayerLevelState>(
       `/profile/level?sportCode=${encodeURIComponent(sportCode)}`,
-      { cache: 'no-store' },
+      { cache: 'no-store', signal: AbortSignal.timeout(15_000) },
     );
   }
 

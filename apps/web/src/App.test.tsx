@@ -1636,25 +1636,28 @@ describe('PadlHub web authentication', () => {
     },
   );
 
-  it('renders only the separate CUP level in the web self-profile and keeps the account balance', async () => {
-    window.history.replaceState({}, '', '/profile');
-    const pending = pendingPlayerLevel();
-    const getOwnPlayerLevel = vi.fn(() => pending.promise);
-    const gateway = createGateway({
-      restoreSession: vi.fn().mockResolvedValue(session),
-      getOwnPlayerLevel,
-    });
+  it.each(['web', 'android'] as const)(
+    'renders only the separate CUP level in the %s self-profile and keeps the account balance',
+    async (clientPlatform) => {
+      window.history.replaceState({}, '', '/profile');
+      const pending = pendingPlayerLevel();
+      const getOwnPlayerLevel = vi.fn(() => pending.promise);
+      const gateway = createGateway({
+        restoreSession: vi.fn().mockResolvedValue(session),
+        getOwnPlayerLevel,
+      });
 
-    render(<App gateway={gateway} tenantKey="padlhub" />);
+      render(<App gateway={gateway} clientPlatform={clientPlatform} tenantKey="padlhub" />);
 
-    expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
-    expect(screen.getByText('540 ₽')).toBeVisible();
-    expect(screen.queryByRole('img', { name: /Анна Петрова, уровень C\+/ })).toBeNull();
-    expect(getOwnPlayerLevel).toHaveBeenCalledWith('PADEL');
+      expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
+      expect(screen.getByText('540 ₽')).toBeVisible();
+      expect(screen.queryByRole('img', { name: /Анна Петрова, уровень C\+/ })).toBeNull();
+      expect(getOwnPlayerLevel).toHaveBeenCalledWith('PADEL');
 
-    pending.resolve(cupProjectedLevel);
-    expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
-  });
+      pending.resolve(cupProjectedLevel);
+      expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
+    },
+  );
 
   it('uses the CUP level on the web Home avatar without changing the profile balance', async () => {
     window.history.replaceState({}, '', '/');
