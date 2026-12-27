@@ -39,6 +39,11 @@ describe('web PADEL profile display', () => {
 
   it.each([
     { ...state, projectionStatus: 'PENDING' },
+    {
+      ...state,
+      projectionStatus: 'PENDING',
+      currentLevel: { ...projectedLevel, source: 'VIVA' },
+    },
     { sportCode: 'PADEL', scaleVersion: 1, levels: [], currentLevel: projectedLevel },
     { ...state, currentLevel: null },
     { ...state, sportCode: 'TENNIS' },

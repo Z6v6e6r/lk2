@@ -59,9 +59,14 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
-type StoredObservation = Awaited<ReturnType<ProfileProviderObservationRepository['get']>>;
+// Older cache entries may still have the retired provider level.
+type StoredObservation = NonNullable<
+  Awaited<ReturnType<ProfileProviderObservationRepository['get']>>
+> & {
+  readonly level?: { readonly label: string; readonly value: number };
+};
 
-function observationRepository(observation: StoredObservation) {
+function observationRepository(observation: StoredObservation | undefined) {
   return {
     get: vi.fn().mockResolvedValue(observation),
     put: vi.fn().mockResolvedValue('accepted' as const),

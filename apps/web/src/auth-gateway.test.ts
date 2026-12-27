@@ -4331,7 +4331,6 @@ describe('Android profile provider observation (ADR 0023)', () => {
   };
   const providerProfile = {
     ...localSlice,
-    level: { label: 'D+', value: 4, assessmentRequired: false },
     balanceMinor: 12_500,
     currency: 'RUB',
   };
@@ -4390,7 +4389,7 @@ describe('Android profile provider observation (ADR 0023)', () => {
     return { gateway, fetchImplementation, profileReads: () => profileReads };
   }
 
-  it('fills provider level and balance from one device read and returns the canonical reread', async () => {
+  it('fills only the balance from one device read and returns the canonical reread', async () => {
     const refreshProfileObservation = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const { gateway, profileReads } = androidProfileGateway({
       profiles: [localSlice, providerProfile],
@@ -4402,7 +4401,7 @@ describe('Android profile provider observation (ADR 0023)', () => {
     expect(profileReads()).toBe(2);
   });
 
-  it('never calls the device read when the canonical profile already carries provider fields', async () => {
+  it('never requests Viva for a missing CUP level when the balance is known', async () => {
     const refreshProfileObservation = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const { gateway, profileReads } = androidProfileGateway({
       profiles: [providerProfile],

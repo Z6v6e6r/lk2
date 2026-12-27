@@ -171,22 +171,6 @@ const subscriptionSchema = z.object({
   expirationDate: z.string().date().optional(),
 });
 
-export const LEVEL_FIELD_IDS = [
-  'eabfe27b-3f72-4496-9185-1a2ec6e6465e',
-  '9018d922-6427-41a6-9ac0-4a2c0440eb8a',
-  'f9790818-25fd-4b73-a781-79c02720727d',
-] as const;
-
-export function levelLabel(value: number): string {
-  if (value < 2) return 'D';
-  if (value < 3) return 'D+';
-  if (value < 3.5) return 'C';
-  if (value < 4) return 'C+';
-  if (value < 4.7) return 'B';
-  if (value < 5.5) return 'B+';
-  return 'A';
-}
-
 function bounded(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }

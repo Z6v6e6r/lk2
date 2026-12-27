@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { LEVEL_FIELD_IDS } from './home-source.js';
 import {
   normalizeVivaProfileObservation,
   VivaProfileObservationInvalidError,
 } from './profile-observation.js';
 
 const providerProfileId = '1f6d8c19-0d6b-4a57-9f0e-2a1b3c4d5e6f';
+const LEVEL_FIELD_IDS = [
+  'eabfe27b-3f72-4496-9185-1a2ec6e6465e',
+  '9018d922-6427-41a6-9ac0-4a2c0440eb8a',
+  'f9790818-25fd-4b73-a781-79c02720727d',
+] as const;
+
 const levelFieldId = LEVEL_FIELD_IDS[0];
 
 function payload(overrides: Record<string, unknown> = {}) {
@@ -24,11 +29,10 @@ function payload(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Viva profile observation normalizer', () => {
-  it('keeps only the asserted level, the balance and the currency', () => {
+  it('keeps only the balance and the currency', () => {
     const observation = normalizeVivaProfileObservation(payload());
 
     expect(observation).toEqual({
-      level: { label: 'C+', value: 3.8, assessmentRequired: false },
       balanceMinor: 54_000,
       currency: 'RUB',
     });
@@ -48,14 +52,11 @@ describe('Viva profile observation normalizer', () => {
     }
   });
 
-  it('reads the level from any of the known provider field ids', () => {
-    for (const fieldId of LEVEL_FIELD_IDS) {
-      expect(
-        normalizeVivaProfileObservation(
-          payload({ customFields: [{ id: fieldId, value: ['4,8'] }] }),
-        ).level,
-      ).toEqual({ label: 'B+', value: 4.8, assessmentRequired: false });
-    }
+  it.each(LEVEL_FIELD_IDS)('ignores a valid rating in legacy field %s', (id) => {
+    const observation = normalizeVivaProfileObservation(
+      payload({ customFields: [{ id, value: ['4,8'] }] }),
+    );
+    expect(observation).toEqual({ balanceMinor: 54_000, currency: 'RUB' });
   });
 
   it('omits a level that the provider did not assert', () => {

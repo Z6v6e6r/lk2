@@ -1184,6 +1184,9 @@ describe('LK1 D+ quarters 2–3', () => {
       if (text.includes('eligibility.level_policies')) {
         expect(text).toContain('profile.level_value');
         expect(text).toContain('eligibility.cup_player_level_projections');
+        expect(text).toContain(
+          "(player.sport_code <> 'PADEL' and player.source <> 'VIVA') or exists",
+        );
         return {
           rows: [
             eligibilityFacts({
