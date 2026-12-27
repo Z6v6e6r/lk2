@@ -1015,6 +1015,17 @@ describe('loadConfig', () => {
         'must be dedicated',
       );
     }
+    for (const name of [
+      'JWT_REALTIME_SECRET',
+      'S3_SECRET_KEY',
+      'LK1_RESULT_BRIDGE_TOKEN',
+      'PROMOTIONS_ENGAGEMENT_SECRET',
+    ]) {
+      const token = 'synthetic-station-credential-reuse-test';
+      expect(() =>
+        loadConfig({ ...validEnvironment, [name]: token, SUPPORT_STATIONS_TOKEN: token }),
+      ).toThrow('must be dedicated');
+    }
     // An insecure contour is accepted only for a loopback host, so the documented staging value
     // cannot pass validation and then throw at client construction inside the API process.
     expect(

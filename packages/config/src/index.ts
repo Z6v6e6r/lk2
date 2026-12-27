@@ -2406,15 +2406,15 @@ export function loadConfig(
   }
   if (
     parsed.data.SUPPORT_STATIONS_TOKEN &&
-    [
-      parsed.data.JWT_ACCESS_SECRET,
-      parsed.data.JWT_REFRESH_SECRET,
-      parsed.data.CUP_ADMIN_DELEGATION_TOKEN,
-      parsed.data.CUP_GIFT_CATALOG_DELEGATION_TOKEN,
-      parsed.data.CUP_RATING_SERVICE_TOKEN,
-      parsed.data.CUP_PLAYER_LEVEL_PROJECTION_TOKEN,
-      parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN,
-    ].some((value) => value?.trim() === parsed.data.SUPPORT_STATIONS_TOKEN)
+    Object.entries(parsed.data).some(
+      ([name, value]) =>
+        name !== 'SUPPORT_STATIONS_TOKEN' &&
+        /_(TOKEN|SECRET|PASSWORD|API_KEY|SECRET_KEY|PRIVATE_KEY|ENCRYPTION_KEY|ACCESS_KEY)$/.test(
+          name,
+        ) &&
+        typeof value === 'string' &&
+        value.trim() === parsed.data.SUPPORT_STATIONS_TOKEN,
+    )
   ) {
     throw new Error('SUPPORT_STATIONS_TOKEN must be dedicated to station chats');
   }

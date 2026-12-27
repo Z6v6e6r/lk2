@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LocationRepository } from '@phub/database';
 import { loadConfig } from '@phub/config';
 import { createLogger } from '@phub/observability';
@@ -25,6 +26,7 @@ import {
 
 const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const userId = '49d4e88c-9a6b-4f2d-8d3c-1f0f5c3b9a11';
+const viewer = createHash('sha256').update(`station-viewer-v1:${tenantId}:${userId}`).digest('hex');
 const stationId = '9b993668-ff54-4cce-8dfd-cad84c4a06fa';
 const legacyStationId = 'Yasenevo';
 const dialogId = 'dialog-1';
@@ -597,7 +599,7 @@ describe('station support routes', () => {
         stationName: 'Ясенево',
         text: 'Здравствуйте',
         externalMessageId: providerMessageId,
-        viewer: expect.stringMatching(/^[a-f0-9]{64}$/),
+        viewer,
       }),
     );
   });
@@ -774,9 +776,7 @@ describe('station support routes', () => {
       url: '/user/api/v1/local-padel/support/dialogs',
       headers: { authorization },
     });
-    expect(listDialogs).toHaveBeenCalledWith(
-      expect.objectContaining({ viewer: expect.stringMatching(/^[a-f0-9]{64}$/) }),
-    );
+    expect(listDialogs).toHaveBeenCalledWith(expect.objectContaining({ viewer }));
     await app.inject({
       method: 'POST',
       url: '/user/api/v1/local-padel/support/messages',

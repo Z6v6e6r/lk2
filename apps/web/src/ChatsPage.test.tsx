@@ -1399,6 +1399,7 @@ describe('ChatsPage', () => {
     fireEvent.click(a);
     await act(async () => {
       rejectSend(new Error('timeout'));
+      await Promise.resolve();
     });
     expect(screen.queryByText(/Только для Б/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Повторить отправку/ })).toBeNull();
