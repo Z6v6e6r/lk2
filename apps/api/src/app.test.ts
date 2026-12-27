@@ -2212,7 +2212,7 @@ describe('health endpoints', () => {
     const listBookings = vi.fn().mockResolvedValue({
       items: [
         {
-          startsAt: '2026-12-26T07:00:00+03:00',
+          startsAt: new Date(Date.now() + 86_400_000).toISOString(),
           duration: 'PT1H',
           studioName: 'Люберцы',
           roomName: 'Корт №1',
