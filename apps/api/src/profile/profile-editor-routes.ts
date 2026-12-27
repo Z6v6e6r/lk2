@@ -1,4 +1,4 @@
-import type { ProfileEditorRepository } from '@phub/database';
+import type { ProfileEditorRepository } from '@phub/database/profile-editor';
 import { personalNamePart } from '@phub/domain';
 import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';

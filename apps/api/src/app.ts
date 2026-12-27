@@ -1,4 +1,4 @@
-import type { ProfileEditorRepository } from '@phub/database';
+import type { ProfileEditorRepository } from '@phub/database/profile-editor';
 import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';

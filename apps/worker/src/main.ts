@@ -53,7 +53,7 @@ import {
   createParticipationCommandRepository,
   createProfileFriendshipRepository,
 } from '@phub/database';
-import { claimProfileEmail, recordProfileDelivery } from '@phub/database';
+import { claimProfileEmail, recordProfileDelivery } from '@phub/database/profile-editor';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';
