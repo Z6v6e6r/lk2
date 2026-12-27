@@ -1,5 +1,5 @@
+import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type {
-  BotNotificationRepository,
   NotificationInboxPosition,
   NotificationInboxRepository,
   NotificationPreferenceChannelRule,

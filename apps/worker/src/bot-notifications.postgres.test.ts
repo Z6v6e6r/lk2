@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createBotNotificationRepository, withTenantTransaction } from '@phub/database';
+import { withTenantTransaction } from '@phub/database';
+import { createBotNotificationRepository } from '@phub/database/bot-notifications';
 import { Pool } from 'pg';
 import { describe, it, expect, vi } from 'vitest';
 import { dispatchBotNotification } from './bot-notifications.js';

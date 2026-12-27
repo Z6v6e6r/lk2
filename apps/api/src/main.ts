@@ -1,3 +1,4 @@
+import { createBotNotificationRepository } from '@phub/database/bot-notifications';
 import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
@@ -79,7 +80,6 @@ import {
   createMessagingRepository,
   createNotificationEndpointRepository,
   createNotificationInboxRepository,
-  createBotNotificationRepository,
   createNotificationPreferenceRepository,
   createParticipationCommandRepository,
   createProfilePrivacyRepository,

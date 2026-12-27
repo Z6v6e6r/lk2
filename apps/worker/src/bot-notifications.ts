@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { metrics } from '@opentelemetry/api';
-import { botBindingSql, withTenantTransaction, type BotChannel } from '@phub/database';
+import { withTenantTransaction } from '@phub/database';
+import { botBindingSql, type BotChannel } from '@phub/database/bot-notifications';
 import { quietHoursActive } from '@phub/notifications';
 import type { Pool } from 'pg';
 import { z } from 'zod';

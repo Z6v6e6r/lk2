@@ -1,3 +1,4 @@
+import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
 import {
@@ -90,7 +91,6 @@ import type {
   MessagingRepository,
   NotificationEndpointRepository,
   NotificationInboxRepository,
-  BotNotificationRepository,
   NotificationPreferenceRepository,
   ParticipationCommandRepository,
   ProfileFriendshipRepository,
