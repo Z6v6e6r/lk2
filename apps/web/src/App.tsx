@@ -1459,6 +1459,7 @@ export function App({
     readonly session: AuthenticatedSession;
     readonly gateway: AuthGateway;
     readonly games: string;
+    readonly gamesFromHistory: boolean;
     readonly tournaments: string;
   } | null>(null);
   const showingOwnProfile =
@@ -1496,10 +1497,19 @@ export function App({
           );
           if (played.size) games = `${played.size}+`;
         }
+        const saved = page?.completedGameCount;
+        const gamesFromHistory =
+          games === '—' &&
+          page?.freshness === 'STALE' &&
+          saved !== undefined &&
+          Number.isSafeInteger(saved) &&
+          saved > 0;
+        if (gamesFromHistory) games = page.coverage === 'COMPLETE' ? String(saved) : `${saved}+`;
         setProfileHistory({
           session,
           gateway,
           games,
+          gamesFromHistory,
           tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
         });
       })();

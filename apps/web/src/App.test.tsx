@@ -1813,6 +1813,43 @@ describe('PadlHub web authentication', () => {
     expect(gateway.listMyGames).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { count: 18, coverage: 'PARTIAL', label: '18+' },
+    { count: 5, coverage: 'COMPLETE', label: '5', unavailable: true },
+    { count: -1, coverage: 'COMPLETE', label: '—' },
+    { count: '9', coverage: 'PARTIAL', label: '—' },
+    { count: 0, coverage: 'PARTIAL', label: '—' },
+    { count: undefined, coverage: 'PARTIAL', label: '—' },
+  ])(
+    'labels saved game history when fresh cards are missing ($label)',
+    async ({ count, coverage, label, unavailable }) => {
+      window.history.replaceState({}, '', '/profile');
+      const gateway = createGateway({
+        restoreSession: vi.fn().mockResolvedValue(session),
+        getActivityHistory: vi.fn().mockResolvedValue({
+          items: [],
+          freshness: 'STALE',
+          coverage,
+          completedGameCount: count,
+        }),
+        listMyGames: unavailable
+          ? vi.fn().mockRejectedValue(new Error('unavailable'))
+          : vi.fn().mockResolvedValue({ items: [] }),
+      });
+      render(<App gateway={gateway} tenantKey="padlhub" />);
+      await waitFor(() => expect(gateway.listMyGames).toHaveBeenCalledOnce());
+      const link = await screen.findByRole('link', { name: /^Игры:/ });
+      await waitFor(() => expect(link).toHaveTextContent(label));
+      if (label === '—') {
+        expect(link).not.toHaveTextContent('Из истории');
+      } else {
+        expect(link).toHaveTextContent('Из истории');
+        expect(link).toHaveAccessibleName(/по сохранённой истории/);
+        expect(link).toHaveAttribute('href', '/bookings?scope=history&kind=GAME');
+      }
+    },
+  );
+
   it.each(['stale', 'unavailable', 'partial'])(
     'recovers confirmed participation from my games when history is %s',
     async (mode) => {
