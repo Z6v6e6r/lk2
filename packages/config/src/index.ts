@@ -838,6 +838,13 @@ const environmentSchema = z.object({
   APNS_ENVIRONMENT: z.enum(['SANDBOX', 'PRODUCTION']).default('SANDBOX'),
   APNS_CREDENTIAL_FILE: z.string().min(1).max(1024).optional(),
   APNS_CREDENTIAL_REF: z.string().min(1).max(300).default('notification-apns'),
+  // Profile team: enable after the editor schema and compatible clients are live. Review after pilot.
+  PROFILE_EDITOR_ENABLED: booleanFromEnvironment,
+  // Profile team: enable on API and SMTP worker together after migration and delivery rehearsal.
+  // Review once the first verification pilot completes.
+  PROFILE_EMAIL_VERIFICATION_ENABLED: booleanFromEnvironment,
+  // Profile team: enable after all photo writers preserve owner selection. Review after rollout.
+  PROFILE_AVATAR_UPLOAD_ENABLED: booleanFromEnvironment,
   SMTP_ENABLED: booleanFromEnvironment,
   SMTP_APP_ID: z.string().min(1).max(300).default('padlhub-email'),
   SMTP_ENVIRONMENT: z.enum(['SANDBOX', 'PRODUCTION']).default('SANDBOX'),
@@ -2543,6 +2550,8 @@ export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): 
       'CREATE location binding worker requires tenant, Mongo source and absolute dedicated credential reference',
     );
   }
+  if (config.PROFILE_EMAIL_VERIFICATION_ENABLED && !config.SMTP_ENABLED)
+    throw new Error('Profile verification requires SMTP on the worker');
   const { JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, ...workerConfig } = config;
   void JWT_ACCESS_SECRET;
   void JWT_REFRESH_SECRET;

@@ -1,3 +1,5 @@
+import type { ProfileEditorRepository } from '@phub/database/profile-editor';
+import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
 import {
@@ -436,6 +438,7 @@ export interface BuildAppOptions {
   readonly locationMediaStore?: LocationMediaStore;
   readonly giftCertificateArtifactStore?: GiftCertificateArtifactReadStore;
   readonly profileContactReader?: ContactReader;
+  readonly profileEditorRepository?: ProfileEditorRepository;
   readonly profileOnboardingRepository?: ProfileOnboardingRepository;
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
@@ -465,6 +468,7 @@ export interface BuildAppOptions {
         | 'getDisplayNames'
         | 'getCupProjectedLevels'
         | 'getPhotoDeliveryState'
+        | 'findOwnerAvatarReplay'
         | 'reserveClientAssistedPhoto'
         | 'finalizeClientAssistedPhoto'
         | 'removeClientAssistedPhoto'
@@ -1212,6 +1216,9 @@ export async function buildApp(options: BuildAppOptions) {
       : remoteEventAvatarMedia);
 
   const userRuntimeCapabilities = {
+    ...(options.profileEditorRepository && options.config.PROFILE_EDITOR_ENABLED
+      ? { profileEditor: true }
+      : {}),
     ...(options.profileOnboardingRepository ? { profileOnboarding: true } : {}),
     ...(options.config.PLAYER_IDENTITY_LINK_ENABLED && options.playerIdentityService
       ? { playerIdentityLink: true }
@@ -2179,6 +2186,8 @@ export async function buildApp(options: BuildAppOptions) {
       options.config.PROFILE_PHOTO_URL_TTL_SECONDS +
       options.config.HOME_PROJECTION_MAX_STALE_SECONDS +
       60,
+    ownerUploadEnabled:
+      options.config.PROFILE_EDITOR_ENABLED && options.config.PROFILE_AVATAR_UPLOAD_ENABLED,
     clientSyncEnabled: options.config.PROFILE_PHOTO_CLIENT_SYNC_ENABLED,
     ...(options.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB'
       ? {
@@ -2270,6 +2279,13 @@ export async function buildApp(options: BuildAppOptions) {
       : {}),
     ...(options.profileContactReader ? { reader: options.profileContactReader } : {}),
     authenticatedTenantHandlers: [authenticate, resolveTenant],
+  });
+  registerProfileEditorRoutes(app as unknown as FastifyInstance, {
+    ...(options.profileEditorRepository ? { repository: options.profileEditorRepository } : {}),
+    enabled: options.config.PROFILE_EDITOR_ENABLED,
+    mailEnabled: options.config.PROFILE_EMAIL_VERIFICATION_ENABLED,
+    authenticatedTenantHandlers: [authenticate, resolveTenant],
+    commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
   registerProfileOnboardingRoutes(app as unknown as FastifyInstance, {
     ...(options.profileOnboardingRepository

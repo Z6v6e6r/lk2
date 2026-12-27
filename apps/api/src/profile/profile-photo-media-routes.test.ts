@@ -83,6 +83,69 @@ afterEach(async () => {
 });
 
 describe('profile photo media route', () => {
+  it('allows a self-selected avatar only for its owner and normalizes bytes before storage', async () => {
+    const findOwnerAvatarReplay = vi.fn().mockResolvedValue(undefined);
+    const reserveClientAssistedPhoto = vi.fn().mockResolvedValue({ replayed: false });
+    const finalizeClientAssistedPhoto = vi.fn().mockResolvedValue({
+      avatarUrl: '/public/api/v1/media/profile-photos/' + tenantId + '/' + deliveryId,
+      replayed: false,
+    });
+    const put = vi.fn();
+    const app = await buildApp({
+      config: {
+        ...config,
+        PROFILE_EDITOR_ENABLED: true,
+        PROFILE_AVATAR_UPLOAD_ENABLED: true,
+        PROFILE_PHOTO_CLIENT_SYNC_ENABLED: false,
+      },
+      pool: fakePool(),
+      logger: createLogger('avatar-test', 'silent'),
+      profilePhotoMediaRepository: {
+        findOwnerAvatarReplay,
+        getPhotoObjectKey: vi.fn(),
+        getPhotoDeliveryIds: vi.fn(),
+        reserveClientAssistedPhoto,
+        finalizeClientAssistedPhoto,
+      },
+      profilePhotoMediaStore: { read: vi.fn(), put },
+    });
+    apps.push(app);
+    const headers = {
+      authorization: `Bearer ${await token()}`,
+      'idempotency-key': deliveryId,
+      'content-type': 'image/png',
+    };
+    const upload = (id: string, payload: Buffer) =>
+      app.inject({
+        method: 'POST',
+        url: '/user/api/v1/local-padel/profile/editor/avatar/' + id,
+        headers,
+        payload,
+      });
+    expect((await upload(deliveryId, Buffer.from('bad'))).statusCode).toBe(403);
+    expect((await upload(userId, Buffer.from('bad'))).statusCode).toBe(422);
+    expect(put).not.toHaveBeenCalled();
+    const image = await sharp({
+      create: { width: 24, height: 24, channels: 3, background: '#eee' },
+    })
+      .png()
+      .toBuffer();
+    expect((await upload(userId, image)).statusCode).toBe(201);
+    expect(reserveClientAssistedPhoto).toHaveBeenCalledWith(
+      expect.objectContaining({ userId, tenantId, ownerUpload: true, idempotencyKey: deliveryId }),
+    );
+    findOwnerAvatarReplay.mockResolvedValue(
+      '/public/api/v1/media/profile-photos/' + tenantId + '/' + deliveryId,
+    );
+    expect((await upload(userId, image)).json<{ replayed: boolean }>().replayed).toBe(true);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(reserveClientAssistedPhoto).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 4; i++) await upload(userId, image);
+    expect((await upload(userId, image)).statusCode).toBe(429);
+    expect(finalizeClientAssistedPhoto).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerUpload: true }),
+    );
+  });
   it.each(['POST', 'DELETE'] as const)(
     'rejects stale clients attempting photo sync via %s in the scoped rollout',
     async (method) => {

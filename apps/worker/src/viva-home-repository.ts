@@ -291,13 +291,14 @@ async function persistProfilePhotoWithClient(
   await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [input.userId]);
   const current = await client.query<
     {
+      owner_selected?: boolean;
       client_grant_issued_at: Date | string | null;
       object_key: string;
       source_url: string | null;
       synced_at: Date | string;
     } & QueryResultRow
   >(
-    `select client_grant_issued_at, object_key, source_url, synced_at
+    `select client_grant_issued_at, object_key, source_url, synced_at, owner_selected
        from integration.user_profile_photo_sync
       where tenant_id = $1 and user_id = $2
       for update`,
@@ -327,6 +328,7 @@ async function persistProfilePhotoWithClient(
       undefined,
     );
   if (
+    currentRow?.owner_selected ||
     sourceLessFallbackOverClientMapping ||
     (currentObservationAt &&
       Date.parse(String(currentObservationAt)) >= Date.parse(input.photo.syncedAt))

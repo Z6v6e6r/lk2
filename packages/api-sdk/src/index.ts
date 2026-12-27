@@ -198,6 +198,9 @@ export type ProfileActionCapability = components['schemas']['ProfileActionCapabi
 export type ProfileContacts = components['schemas']['ProfileContacts'];
 export type ProfileContact = components['schemas']['ProfileContact'];
 export type ProfileContactProvenance = components['schemas']['ProfileContactProvenance'];
+export type ProfileEditor = components['schemas']['ProfileEditor'];
+export type ProfileEditorFields = components['schemas']['ProfileEditorFields'];
+export type ProfileEditorUpdate = components['schemas']['ProfileEditorUpdate'];
 export type ProfileOnboarding = components['schemas']['ProfileOnboarding'];
 export type OnboardingUpdate = components['schemas']['OnboardingUpdate'];
 export type ProfilePrivacySettings = components['schemas']['ProfilePrivacySettings'];
@@ -1240,6 +1243,45 @@ export class PadlHubApiClient {
     return this.request<ProfileContacts>('/profile/contacts');
   }
 
+  public async getProfileEditor(): Promise<ProfileEditor> {
+    const profile = await this.request<ProfileEditor>('/profile/editor', { cache: 'no-store' });
+    return {
+      ...profile,
+      avatarUrl: profile.avatarUrl ? this.resolveApiMediaUrl(profile.avatarUrl) : null,
+    };
+  }
+  public async updateProfileEditor(
+    input: ProfileEditorUpdate,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<ProfileEditor> {
+    const profile = await this.request<ProfileEditor>('/profile/editor', {
+      method: 'PUT',
+      idempotencyKey,
+      retryOnUnauthorized: false,
+      body: jsonRequestBody(input),
+    });
+    return {
+      ...profile,
+      avatarUrl: profile.avatarUrl ? this.resolveApiMediaUrl(profile.avatarUrl) : null,
+    };
+  }
+  public async uploadProfileAvatar(
+    userId: string,
+    file: File,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<ProfilePhotoSyncResult> {
+    const result = await this.request<ProfilePhotoSyncResult>(
+      '/profile/editor/avatar/' + encodeURIComponent(userId),
+      {
+        method: 'POST',
+        idempotencyKey,
+        retryOnUnauthorized: false,
+        headers: { 'Content-Type': file.type },
+        body: await file.arrayBuffer(),
+      },
+    );
+    return { ...result, avatarUrl: this.resolveApiMediaUrl(result.avatarUrl) };
+  }
   public getProfileOnboarding(): Promise<ProfileOnboarding> {
     return this.request<ProfileOnboarding>('/profile/onboarding', { cache: 'no-store' });
   }
