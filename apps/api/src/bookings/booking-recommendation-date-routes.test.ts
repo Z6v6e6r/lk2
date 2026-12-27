@@ -450,7 +450,185 @@ it.each([
   },
 );
 
+function twoTournaments() {
+  return new LegacyTournamentSummaryAdapter({
+    fetchImplementation: () =>
+      Promise.resolve(
+        Response.json(
+          ['one', 'two'].map((id, i) => ({
+            id,
+            studioId: 'synthetic-station',
+            trainerName: 'Тренер',
+            trainerId: 'synthetic-trainer',
+            trainerAvatarUrl: 'https://example.test/coach.webp',
+            name: 'Tournament ' + id,
+            maxPlayers: 10,
+            participantsCount: 3,
+            rawStatus: 'REGISTRATION',
+            startsAt: i ? '2026-07-19T13:00:00Z' : '2026-07-19T12:00:00Z',
+            endsAt: '2026-07-19T14:00:00Z',
+          })),
+        ),
+      ),
+  });
+}
+
+it('reads an approved organizer for each GAMES catalog page after saving only the original coach', async () => {
+  const source = twoTournaments();
+  const read = vi
+    .spyOn(source, 'readOrganizerDisplays')
+    .mockImplementationOnce((items) =>
+      Promise.resolve(new Map(items.map((item) => [item.id, 'Организатор']))),
+    )
+    .mockImplementationOnce((items) =>
+      Promise.resolve(new Map(items.map((item) => [item.id, 'Замена']))),
+    );
+  const stationId = '00000000-0000-4000-8000-000000000005';
+  const { app, snapshots } = setup(false, {
+    tournamentSource: source,
+    bookingScreenMappingRepository: {
+      resolve: ({ stationExternalIds }) =>
+        Promise.resolve({
+          bookings: [],
+          games: [],
+          stations: [{ stationId, externalId: stationExternalIds![0]! }],
+        }),
+    },
+    locationRepository: {
+      getPublished: vi.fn().mockResolvedValue({ id: stationId, title: 'Test', address: null }),
+    },
+  });
+  const create = vi.spyOn(snapshots, 'create');
+  const start = await app.inject({
+    method: 'POST',
+    url: path,
+    payload: {
+      screen: 'EVENT_CATALOG',
+      query: {
+        surface: 'GAMES',
+        localDates: ['2026-07-19'],
+        kinds: ['TOURNAMENT'],
+        availability: 'INCLUDE_FULL',
+        limit: 1,
+      },
+    },
+  });
+  const result = await app.inject({
+    method: 'POST',
+    url: path + '/' + start.json<{ jobId: string }>().jobId + '/complete',
+    payload: { limit: 1 },
+  });
+  expect(result.json()).toMatchObject({
+    catalog: {
+      totalMatched: 2,
+      items: [
+        {
+          kind: 'TOURNAMENT',
+          tournament: { organizer: { displayName: 'Организатор', avatarUrl: null } },
+        },
+      ],
+    },
+  });
+  const next = await app.inject({
+    url:
+      '/user/api/v2/local-padel/event-catalog?limit=1&cursor=' +
+      result.json<{ catalog: { nextCursor: string } }>().catalog.nextCursor,
+  });
+  expect(next.json()).toMatchObject({
+    items: [
+      { kind: 'TOURNAMENT', tournament: { organizer: { displayName: 'Замена', avatarUrl: null } } },
+    ],
+  });
+  expect(read.mock.calls.map(([items]) => items.length)).toEqual([1, 1]);
+  expect(create.mock.calls[0]?.[0].items).toMatchObject(
+    Array.from({ length: 2 }, () => ({
+      tournament: {
+        organizer: {
+          displayName: 'Тренер',
+          avatarUrl: expect.stringContaining('/organizer-avatar') as unknown,
+        },
+      },
+    })),
+  );
+});
+
 describe('server-managed recommendation reads', () => {
+  it('decorates only returned tournament hosts, including cached recommendation pages, without retaining an assignment', async () => {
+    const source = twoTournaments();
+    const read = vi
+      .spyOn(source, 'readOrganizerDisplays')
+      .mockImplementationOnce((items) =>
+        Promise.resolve(new Map(items.map((item) => [item.id, 'Организатор']))),
+      )
+      .mockImplementationOnce((items) =>
+        Promise.resolve(new Map(items.map((item) => [item.id, 'Замена']))),
+      )
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce((items) =>
+        Promise.resolve(new Map(items.map((item) => [item.id, 'Замена']))),
+      );
+    const { app } = setup(false, {
+      tournamentSource: source,
+      exerciseSource: { readDate: vi.fn().mockResolvedValue([]), serverManaged: true },
+    });
+    const url = '/user/api/v1/local-padel/recommendations/bookings?limit=1&localDate=2026-07-19';
+    const first = await app.inject({ url });
+    expect(first.json()).toMatchObject({
+      items: [
+        {
+          kind: 'TOURNAMENT',
+          activity: { host: { role: 'ORGANIZER', displayName: 'Организатор', avatarUrl: null } },
+        },
+      ],
+    });
+    expect(read.mock.calls[0]?.[0]).toHaveLength(1);
+    const cursor = first.json<{ nextCursor: string }>().nextCursor;
+    expect(cursor).toBeTruthy();
+    const next = await app.inject({ url: url + '&cursor=' + cursor });
+    expect(next.json()).toMatchObject({
+      items: [
+        {
+          kind: 'TOURNAMENT',
+          activity: { host: { role: 'ORGANIZER', displayName: 'Замена', avatarUrl: null } },
+        },
+      ],
+    });
+    const again = await app.inject({ url: url + '&cursor=' + cursor });
+    expect(again.json()).toMatchObject({
+      items: [
+        {
+          kind: 'TOURNAMENT',
+          activity: {
+            host: {
+              displayName: 'Тренер',
+              avatarUrl: expect.stringContaining('/organizer-avatar') as unknown,
+            },
+          },
+        },
+      ],
+    });
+    const start = await app.inject({
+      method: 'POST',
+      url: path,
+      payload: { screen: 'FOR_ME', localDate: '2026-07-19' },
+    });
+    const completed = await app.inject({
+      method: 'POST',
+      url: path + '/' + start.json<{ jobId: string }>().jobId + '/complete',
+      payload: { limit: 1, phase: 'FULL' },
+    });
+    expect(completed.json()).toMatchObject({
+      page: {
+        items: [
+          {
+            kind: 'TOURNAMENT',
+            activity: { host: { role: 'ORGANIZER', displayName: 'Замена', avatarUrl: null } },
+          },
+        ],
+      },
+    });
+  });
+
   it('reads exactly localDate from the server-managed source without requesting a user Viva token', async () => {
     const readDate = vi.fn().mockResolvedValue([]);
     const getExerciseAccessToken = vi.fn();

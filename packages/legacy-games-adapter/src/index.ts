@@ -1387,6 +1387,7 @@ export interface LegacyTournamentSummaryAdapterOptions {
   readonly fetchImplementation?: typeof fetch;
   readonly now?: () => number;
   readonly onMetric?: (metric: {
+    readonly operation?: 'organizer_display';
     readonly outcome: 'success' | 'failure' | 'cache_fresh' | 'cache_stale' | 'circuit_open';
     readonly durationMs: number;
   }) => void;
@@ -1826,6 +1827,53 @@ function publicTournamentSummary(value: unknown): PublicTournamentSummary | unde
   };
 }
 
+const ORGANIZER_SCHEMA = 'viva-organizer-display-v1';
+const MOSCOW_DAY = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' });
+const ORGANIZER_NAME = /^[\p{L}][\p{L}\p{M}]*(?:[ '’-]\p{L}[\p{L}\p{M}]*)*$/u;
+
+function organizerNames(
+  body: unknown,
+  date: string,
+  expected: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const projection = body as Record<string, unknown> | null;
+  if (
+    !projection ||
+    Object.keys(projection).length !== 3 ||
+    projection.schema !== ORGANIZER_SCHEMA ||
+    projection.date !== date ||
+    !Array.isArray(projection.items) ||
+    projection.items.length > 500
+  ) {
+    throw new Error('TOURNAMENT_ORGANIZER_PROJECTION_INVALID');
+  }
+  const names = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const raw of projection.items as unknown[]) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const { id, startsAt, displayName } = raw as Record<string, unknown>;
+    if (typeof id !== 'string' || !expected.has(id)) continue;
+    if (seen.has(id)) {
+      names.delete(id);
+      continue;
+    }
+    seen.add(id);
+    if (
+      Object.keys(raw).length !== 3 ||
+      startsAt !== expected.get(id) ||
+      typeof displayName !== 'string' ||
+      displayName.length < 1 ||
+      displayName.length > 120 ||
+      displayName.normalize('NFC') !== displayName ||
+      /\p{Default_Ignorable_Code_Point}/u.test(displayName) ||
+      !ORGANIZER_NAME.test(displayName)
+    )
+      continue;
+    names.set(id, displayName);
+  }
+  return names;
+}
+
 /**
  * Reads one legacy tournament schedule response per date and immediately reduces it to anonymous
  * summaries. Fresh/stale caching and per-date single-flight ensure that a thousand page viewers do
@@ -1870,6 +1918,119 @@ export class LegacyTournamentSummaryAdapter {
     } catch {
       // Metrics must never change discovery behavior.
     }
+  }
+
+  private displayFailures = 0;
+  private displayCircuitOpenedAt: number | undefined;
+  private displayRequests = 0;
+
+  // This optional projection must not affect schedule, roster or registration availability.
+  private async fetchOrganizerNames(
+    date: string,
+    expected: ReadonlyMap<string, string>,
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, string>> {
+    const startedAt = Date.now();
+    const now = this.options.now?.() ?? startedAt;
+    if (
+      this.displayRequests >= 12 ||
+      (this.displayCircuitOpenedAt !== undefined &&
+        now - this.displayCircuitOpenedAt < (this.options.circuitResetMs ?? 30_000))
+    ) {
+      this.emit({ operation: 'organizer_display', outcome: 'circuit_open', durationMs: 0 });
+      return new Map();
+    }
+    this.displayRequests++;
+    try {
+      const url = new URL('/api/tournaments', this.options.baseUrl ?? 'https://padlhub.su');
+      if (
+        url.username ||
+        url.password ||
+        (url.protocol !== 'https:' && !(url.hostname === 'localhost' && url.protocol === 'http:'))
+      ) {
+        throw new Error('TOURNAMENT_ORGANIZER_BASE_URL_INVALID');
+      }
+      url.searchParams.set('date', date);
+      url.searchParams.set('projection', ORGANIZER_SCHEMA);
+      const response = await (this.options.fetchImplementation ?? fetch)(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        signal,
+      });
+      const maxBytes = Math.min(this.options.maxResponseBytes ?? Infinity, 256 * 1024);
+      if (response.status !== 200 || Number(response.headers.get('content-length')) > maxBytes) {
+        await response.body?.cancel();
+        throw new Error('TOURNAMENT_ORGANIZER_UNAVAILABLE');
+      }
+      const bytes = await readTournamentResultBytes(response, maxBytes);
+      const names = organizerNames(
+        JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown,
+        date,
+        expected,
+      );
+      this.displayFailures = 0;
+      this.displayCircuitOpenedAt = undefined;
+      this.emit({
+        operation: 'organizer_display',
+        outcome: 'success',
+        durationMs: Date.now() - startedAt,
+      });
+      return names;
+    } catch {
+      this.displayFailures++;
+      if (this.displayFailures >= (this.options.circuitFailureThreshold ?? 3))
+        this.displayCircuitOpenedAt = now;
+      this.emit({
+        operation: 'organizer_display',
+        outcome: 'failure',
+        durationMs: Date.now() - startedAt,
+      });
+      return new Map();
+    } finally {
+      this.displayRequests--;
+    }
+  }
+
+  /** Resolve names only for visible, unambiguous occurrences, never into a cached summary. */
+  public async readOrganizerDisplays(
+    items: readonly Pick<PublicTournamentSummary, 'id' | 'startsAt'>[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const dates = new Map<string, Map<string, string>>();
+    const seen = new Map<string, string>();
+    for (const { id, startsAt } of items) {
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))
+        continue;
+      const start = new Date(startsAt);
+      if (!Number.isFinite(start.getTime()) || start.toISOString() !== startsAt) continue;
+      const previous = seen.get(id);
+      if (previous) {
+        dates.get(previous)?.delete(id);
+        continue;
+      }
+      const date = MOSCOW_DAY.format(start);
+      seen.set(id, date);
+      if (dates.size >= 16 && !dates.has(date)) continue;
+      const expected = dates.get(date) ?? new Map<string, string>();
+      expected.set(id, startsAt);
+      dates.set(date, expected);
+    }
+    const names = new Map<string, string>();
+    if (!dates.size) return names;
+    const signal = AbortSignal.timeout(Math.min(this.options.timeoutMs ?? Infinity, 1_500));
+    const queue = dates.entries();
+    const worker = async () => {
+      for (const [date, expected] of queue) {
+        if (signal.aborted) break;
+        if (!expected.size) continue;
+        const batch = await this.fetchOrganizerNames(date, expected, signal);
+        for (const [id, name] of batch) names.set(id, name);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, dates.size) }, worker));
+    return names;
   }
 
   private async fetchDate(date: string): Promise<readonly PublicTournamentSummary[]> {
