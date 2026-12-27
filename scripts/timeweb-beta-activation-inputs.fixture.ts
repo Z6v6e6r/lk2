@@ -128,7 +128,9 @@ export function safeRuntimeEnvironments(): Record<string, Record<string, string>
     HOME_READ_MODE: 'projection',
     // The station support contour needs a real provider URL; a synthetic placeholder would fail the
     // shared config schema before the provisioner contract checks even run.
-    SUPPORT_LEGACY_BASE_URL: 'https://support.internal/lk/support',
+    SUPPORT_LEGACY_BASE_URL: 'https://support.internal/api/support/lk2',
+    SUPPORT_STATIONS_TENANT_KEY: tenantKey,
+    SUPPORT_STATIONS_TOKEN: exact32ByteValue('station-support'),
     HOME_BASE_SYNC_ENABLED: 'true',
     // The projection window must exceed both sync cadences (source and projector advance twenty users
     // every two minutes), otherwise a freshly synchronized section ages out to UNAVAILABLE between

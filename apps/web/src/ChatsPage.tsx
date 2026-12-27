@@ -557,6 +557,7 @@ export function ChatsPage({
   /** A deployment without a media bucket keeps the composer text-only instead of failing sends. */
   const [stationAttachmentsEnabled, setStationAttachmentsEnabled] = useState(true);
   const stationRequestRef = useRef(0);
+  const stationSelection = useRef(0);
   const [communityState, setCommunityState] = useState<CommunityChatsState>(() =>
     initialCommunityState(currentUserId, communityChats ?? null),
   );
@@ -764,6 +765,7 @@ export function ChatsPage({
    */
   function handleAttachStationFiles(files: readonly File[]): void {
     if (!stationSource || files.length === 0) return;
+    const generation = stationSelection.current;
     const selection = validateStationAttachmentSelection(stationAttachments.length, files);
     setStationAttachmentNotice(describeStationAttachmentRejections(selection.rejections));
     if (selection.accepted.length === 0) return;
@@ -793,6 +795,7 @@ export function ChatsPage({
         )
         .then(
           (attachment) => {
+            if (stationSelection.current !== generation) return;
             setStationAttachments((current) =>
               current.map((item) =>
                 item.localId === draft.localId
@@ -810,6 +813,7 @@ export function ChatsPage({
             );
           },
           (error: unknown) => {
+            if (stationSelection.current !== generation) return;
             if (stationAttachmentsUnavailable(error)) {
               setStationAttachmentsEnabled(false);
               setStationAttachmentNotice('Фотографии временно недоступны.');
@@ -844,11 +848,21 @@ export function ChatsPage({
     setStationReloadToken((token) => token + 1);
   }
 
+  function resetStationComposer(): void {
+    stationSelection.current += 1;
+    setStationAttachments([]);
+    setStationAttachmentNotice(null);
+  }
+
   function selectStationDialog(dialogId: string): void {
+    if (stationState.selectedDialogId === dialogId) return;
+    resetStationComposer();
     const buffered = stationThreadCache.read(currentUserId, dialogId);
     setStationState((current) => ({
       ...current,
       selectedDialogId: dialogId,
+      failedMessage: null,
+      sending: false,
       // A buffered dialog paints at once; its id match keeps the pane from showing "loading" while
       // the fresh page replaces it.
       messagesDialogId: buffered ? dialogId : null,
@@ -880,8 +894,13 @@ export function ChatsPage({
       selectStationDialog(existing.id);
       return;
     }
+    if (stationState.pendingStationId === stationId) return;
+    resetStationComposer();
     setStationState((current) => ({
       ...current,
+      failedMessage: null,
+      sending: false,
+      messagesRefreshing: false,
       selectedDialogId: null,
       messagesDialogId: null,
       hasEarlierMessages: false,
@@ -896,6 +915,7 @@ export function ChatsPage({
 
   function sendStationMessage(input: ChatComposerSend, retryClientMessageId?: string): void {
     if (!stationSource || stationState.sending) return;
+    const generation = stationSelection.current;
     const dialogId = stationState.selectedDialogId;
     const stationId = stationState.pendingStationId;
     if (!dialogId && !stationId) return;
@@ -944,6 +964,14 @@ export function ChatsPage({
       })
       .then(
         (result) => {
+          if (stationSelection.current !== generation) {
+            // The background send may have created a row, but it no longer owns the active thread.
+            void stationSource.loadDialogs().then(
+              (dialogs) => setStationState((current) => ({ ...current, dialogs })),
+              () => undefined,
+            );
+            return;
+          }
           setStationAttachments([]);
           setStationAttachmentNotice(null);
           setStationState((current) => ({
@@ -958,6 +986,7 @@ export function ChatsPage({
             stationSource.loadMessages(result.dialogId),
           ]).then(
             ([dialogs, page]) => {
+              if (stationSelection.current !== generation) return;
               stationThreadCache.write(currentUserId, result.dialogId, page.items);
               setStationState((current) => ({
                 ...current,
@@ -972,11 +1001,13 @@ export function ChatsPage({
               }));
             },
             (error: unknown) => {
+              if (stationSelection.current !== generation) return;
               setStationState((current) => ({ ...current, error: stationSupportError(error) }));
             },
           );
         },
         (error: unknown) => {
+          if (stationSelection.current !== generation) return;
           setStationState((current) => ({
             ...current,
             sending: false,
@@ -1557,6 +1588,11 @@ export function ChatsPage({
         ) : filter === 'STATION' && stationSource ? (
           stationSelectedDialog || stationState.pendingStationId ? (
             <StationThread
+              key={
+                stationSelectedDialog?.stationId ??
+                stationState.pendingStationId ??
+                stationSelectedDialog?.id
+              }
               dialog={stationSelectedDialog}
               stationName={
                 stationSelectedDialog?.stationName ?? stationState.pendingStationName ?? 'Станция'

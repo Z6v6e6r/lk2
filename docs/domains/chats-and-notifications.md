@@ -66,12 +66,13 @@ membership/privacy модели. Матрица
 доказательств и открытые вопросы: [contextual-chats-evidence-2026-08-03.md](../plans/contextual-chats-evidence-2026-08-03.md).
 
 Отдельно от вида разговора вкладка «Станции» в Web уже показывает обращения к станциям, которые
-операторы отвечают в текущем ЦУП: `apps/api` проксирует контур поддержки LK1
-(`/lk/support/...`) через `GET /support/stations`, `GET /support/dialogs`,
+операторы отвечают в текущем ЦУП: `apps/api` обращается к выделенному API ЦУП
+(`/support/lk2/...`) через `GET /support/stations`, `GET /support/dialogs`,
 `GET /support/dialogs/{dialogId}/messages` и идемпотентный `POST /support/messages`
 ([ADR 0024](../adr/0024-station-support-dialogs-bridge.md)). Границы среза: телефон зрителя
 резолвится на сервере из integration custody (первично подтверждённый телефон входа, затем
-провайдерский `legacy_viewer_phone`) и в браузер не попадает, провайдеру уходит ровно один номер,
+провайдерский `legacy_viewer_phone`) и в браузер не попадает, номер уходит только при отправке,
+история привязана к организации, пользователю и станции,
 идентификаторы диалогов и сообщений провайдера заменяются производными PadlHub UUID, станция
 берётся из опубликованных `locations.profiles`, а её legacy-ключ — из
 `integration.external_entity_map` (`LK_LEGACY_SNAPSHOT`/`game_station`). Вкладка показывает **все опубликованные станции** как
