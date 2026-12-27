@@ -71,6 +71,31 @@ describe('player level repository', () => {
     });
   });
 
+  it('requires a matching CUP projection for legacy Viva levels even in other sports', async () => {
+    const query = vi.fn((text: string) => {
+      if (text.includes('from eligibility.player_sport_levels player')) {
+        expect(text).toContain("player.source <> 'VIVA' or exists");
+        expect(text).toContain(
+          'cup.tenant_id = player.tenant_id and cup.player_id = player.player_id',
+        );
+        expect(text).toContain(
+          'cup.sport_code = player.sport_code and cup.level_id = player.level_id',
+        );
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const result = await createPlayerLevelRepository(pool(query) as never).getState(
+      tenantId,
+      playerId,
+      'TENNIS',
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('from eligibility.player_sport_levels player'),
+      [tenantId, playerId, 'TENNIS'],
+    );
+    expect(result.currentLevel).toBeNull();
+  });
+
   it('updates the other-sport level and compatibility summary atomically with audit and idempotency', async () => {
     const query = vi.fn((text: string) => {
       if (text === 'begin' || text === 'commit') return Promise.resolve({ rows: [] });

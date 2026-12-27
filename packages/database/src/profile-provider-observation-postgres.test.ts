@@ -91,7 +91,6 @@ suite('profile provider observation physical PostgreSQL (existing CI database on
         tenantId,
         userId,
         observation: {
-          level: { label: 'C', value: 3 },
           balanceMinor: 21_000,
           currency: 'RUB',
           observedAt: '2026-11-09T04:00:00.000Z',
@@ -103,15 +102,21 @@ suite('profile provider observation physical PostgreSQL (existing CI database on
         tenantId,
         userId,
         observation: {
-          level: { label: 'D', value: 0 },
           balanceMinor: 1,
           currency: 'RUB',
           observedAt: '2026-11-09T03:00:00.000Z',
         },
       }),
     ).toBe('ignored');
+    // Simulate an existing row written before provider levels were retired.
+    await withTenantTransaction(runtime, tenantId, (client) =>
+      client.query(
+        `update profile.provider_observations set level_label = 'C', level_value = 3
+           where tenant_id = $1 and user_id = $2`,
+        [tenantId, userId],
+      ),
+    );
     expect(await repository.get(tenantId, userId)).toEqual({
-      level: { label: 'C', value: 3 },
       balanceMinor: 21_000,
       currency: 'RUB',
       observedAt: '2026-11-09T04:00:00.000Z',
@@ -121,15 +126,20 @@ suite('profile provider observation physical PostgreSQL (existing CI database on
         tenantId,
         userId,
         observation: {
-          level: { label: 'B', value: 4.5 },
           balanceMinor: -500,
           currency: 'RUB',
           observedAt: '2026-11-09T05:00:00.000Z',
         },
       }),
     ).toBe('accepted');
+    const stored = await withTenantTransaction(runtime, tenantId, (client) =>
+      client.query(
+        'select level_label, level_value from profile.provider_observations where tenant_id = $1 and user_id = $2',
+        [tenantId, userId],
+      ),
+    );
+    expect(stored.rows).toEqual([{ level_label: null, level_value: null }]);
     expect(await repository.get(tenantId, userId)).toMatchObject({
-      level: { label: 'B', value: 4.5 },
       balanceMinor: -500,
       observedAt: '2026-11-09T05:00:00.000Z',
     });

@@ -321,10 +321,17 @@ final class AndroidProfileRefresh {
     }
 
     private static String relay(byte[] profile) throws Failure {
-        JSONObject payload = object(profile, PROVIDER_LIMIT);
+        JSONObject source = object(profile, PROVIDER_LIMIT);
         final String relay;
-        try { relay = new JSONObject().put("payload", payload).toString(); }
-        catch (Exception ignored) { throw rejected(); }
+        try {
+            // The profile job is balance-only. Older servers require the customFields array,
+            // but no provider rating or other profile attributes should cross this boundary.
+            JSONObject payload = new JSONObject()
+                .put("id", source.opt("id"))
+                .put("deposit", source.opt("deposit"))
+                .put("customFields", new JSONArray());
+            relay = new JSONObject().put("payload", payload).toString();
+        } catch (Exception ignored) { throw rejected(); }
         if (relay.getBytes(StandardCharsets.UTF_8).length > RELAY_LIMIT) throw rejected();
         return relay;
     }

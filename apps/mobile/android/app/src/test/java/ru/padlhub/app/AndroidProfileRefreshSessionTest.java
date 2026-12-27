@@ -135,7 +135,10 @@ public class AndroidProfileRefreshSessionTest {
     }
 
     @Test public void runsTheFixedTransportAndWipesTheProviderBuffer() throws Exception {
-        Fixture f = new Fixture(); byte[] profileBytes = f.profile.getBytes(StandardCharsets.UTF_8);
+        Fixture f = new Fixture();
+        byte[] profileBytes = new org.json.JSONObject(f.profile)
+            .put("customFields", new org.json.JSONArray("[{\"id\":\"legacy-level\",\"value\":[\"3.8\"]}]"))
+            .put("level", "C+").toString().getBytes(StandardCharsets.UTF_8);
         f.profileBodyOverride = profileBytes; f.run();
         assertEquals(Collections.singletonList("/v1/citysport/profile"), f.providerPaths);
         assertEquals(Collections.singletonList(PROVIDER_TOKEN), f.providerTokens);
@@ -145,7 +148,11 @@ public class AndroidProfileRefreshSessionTest {
         assertTrue(f.api.get(2).path.endsWith("/auth/viva/access"));
         assertEquals(ROOT + "/profile/provider-read-jobs/" + JOB + "/results/" + COMMAND, f.api.get(3).path);
         String relay = new String(f.api.get(3).body, StandardCharsets.UTF_8);
-        assertEquals(PROVIDER_ID, new org.json.JSONObject(relay).getJSONObject("payload").getString("id"));
+        org.json.JSONObject payload = new org.json.JSONObject(relay).getJSONObject("payload");
+        assertEquals(PROVIDER_ID, payload.getString("id"));
+        assertEquals(150000, payload.getInt("deposit"));
+        assertEquals(0, payload.getJSONArray("customFields").length());
+        assertEquals(3, payload.length());
         assertFalse(relay.contains(PROVIDER_TOKEN));
         for (byte value : profileBytes) assertEquals(0, value);
         assertEquals(1, f.completeAttempts);
@@ -190,7 +197,7 @@ public class AndroidProfileRefreshSessionTest {
 
     @Test public void oversizedRelayIsRejectedBeforeTheResultWrite() throws Exception {
         Fixture f = new Fixture();
-        String prefix = "{\"deposit\":0,\"padding\":\"", suffix = "\"}";
+        String prefix = "{\"deposit\":\"", suffix = "\"}";
         char[] padding = new char[AndroidProfileRefresh.PROVIDER_LIMIT - prefix.length() - suffix.length()];
         Arrays.fill(padding, 'x');
         f.profileBodyOverride = (prefix + new String(padding) + suffix).getBytes(StandardCharsets.UTF_8);

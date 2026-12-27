@@ -23,9 +23,10 @@ function repositoryWithQueries(
 }
 
 describe('profile provider observation repository', () => {
-  it('reads the tenant-scoped observation and normalizes driver values', async () => {
+  it('reads the tenant-scoped balance and discards a valid legacy provider level', async () => {
     const { repository, query } = repositoryWithQueries((text) => {
       if (text.includes('from profile.provider_observations')) {
+        expect(text).not.toContain('level_');
         return {
           rows: [
             {
@@ -42,7 +43,6 @@ describe('profile provider observation repository', () => {
     });
 
     await expect(repository.get(tenantId, userId)).resolves.toEqual({
-      level: { label: 'C+', value: 3.8 },
       balanceMinor: 54_000,
       currency: 'RUB',
       observedAt,
@@ -84,7 +84,8 @@ describe('profile provider observation repository', () => {
       expect(text).toContain(
         'where profile.provider_observations.observed_at < excluded.observed_at',
       );
-      expect(values).toEqual([tenantId, userId, 'C', 3, 12_500, 'RUB', observedAt]);
+      expect(text).toContain('values ($1, $2, null, null, $3, $4, $5, now())');
+      expect(values).toEqual([tenantId, userId, 12_500, 'RUB', observedAt]);
       return { rows: [{ observed_at: observedAt }] };
     });
 
@@ -93,7 +94,7 @@ describe('profile provider observation repository', () => {
         tenantId,
         userId,
         observation: {
-          level: { label: 'C', value: 3 },
+          ...{ level: { label: 'C', value: 3 } },
           balanceMinor: 12_500,
           currency: 'RUB',
           observedAt,
@@ -116,7 +117,7 @@ describe('profile provider observation repository', () => {
 
   it('persists an absent level and balance as null rather than as fabricated values', async () => {
     const { repository, query } = repositoryWithQueries((_text, values) => {
-      expect(values).toEqual([tenantId, userId, null, null, null, 'RUB', observedAt]);
+      expect(values).toEqual([tenantId, userId, null, 'RUB', observedAt]);
       return { rows: [{ observed_at: observedAt }] };
     });
     await expect(
@@ -127,17 +128,6 @@ describe('profile provider observation repository', () => {
 
   it('rejects an observation that the database constraints would refuse', () => {
     const { repository, connect } = repositoryWithQueries(() => ({ rows: [] }));
-    expect(() =>
-      repository.put({
-        tenantId,
-        userId,
-        observation: {
-          level: { label: 'Z', value: 3 },
-          currency: 'RUB',
-          observedAt,
-        },
-      }),
-    ).toThrow('PROFILE_PROVIDER_OBSERVATION_INVALID');
     expect(() =>
       repository.put({
         tenantId,

@@ -1748,7 +1748,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
   /**
    * ADR 0023 Android exception: the local-slice `GET /profile` cannot observe the provider-owned
-   * level and balance. One bounded device read per principal per interval fills them through a
+   * balance. Missing CUP levels never trigger a Viva read. One bounded device read per
+   * principal per interval refreshes the balance through a
    * short-lived server job, and only the canonical PadlHub reread is returned. A missing routing
    * plan, a disabled capability, a provider denial or a bridge failure keeps the local slice, so
    * the profile screen never fails because of this optional step.
@@ -1760,7 +1761,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   ): Promise<UserProfile> {
     const capability = options.refreshProfileObservation;
     if (!capability) return base;
-    if (base.level !== undefined && base.balanceMinor !== undefined) return base;
+    if (base.balanceMinor !== undefined) return base;
     const requirePrincipal = (): void => {
       if (generation !== principalGeneration || currentUserId !== userId) {
         throw new Error('AUTH_PRINCIPAL_CHANGED');
