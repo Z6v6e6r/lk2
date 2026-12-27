@@ -1026,6 +1026,16 @@ describe('loadConfig', () => {
         loadConfig({ ...validEnvironment, [name]: token, SUPPORT_STATIONS_TOKEN: token }),
       ).toThrow('must be dedicated');
     }
+    for (const host of [
+      '.example.test',
+      '*.example.test',
+      '127.0.0.1',
+      'https://media.example.test',
+    ]) {
+      expect(() =>
+        loadConfig({ ...validEnvironment, SUPPORT_STATIONS_MEDIA_HOST: host }),
+      ).toThrow();
+    }
     // An insecure contour is accepted only for a loopback host, so the documented staging value
     // cannot pass validation and then throw at client construction inside the API process.
     expect(
@@ -1054,6 +1064,7 @@ describe('loadConfig', () => {
         SUPPORT_STATIONS_TOKEN: 'x'.repeat(32),
         SUPPORT_STATIONS_TENANT_KEY: 'local-padel',
         SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/support/lk2',
+        SUPPORT_STATIONS_MEDIA_HOST: 'photos.example.test',
       }),
     ).toMatchObject({ SUPPORT_STATIONS_ENABLED: true });
   });

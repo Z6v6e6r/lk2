@@ -715,12 +715,12 @@ const stationSupportMediaStore =
         maxBytes: STATION_SUPPORT_MEDIA_MAX_BYTES,
       })
     : undefined;
-/**
- * A provider picture normally arrives inline, but the legacy contour may also link one from its own
- * origin, so that exact host is the only host the bridge is allowed to download from.
- */
+// Signed CUP photo links can point to its private bucket. Never infer a host from a message.
 const stationSupportMediaAllowedHosts = config.SUPPORT_LEGACY_BASE_URL
-  ? [new URL(config.SUPPORT_LEGACY_BASE_URL).hostname]
+  ? [
+      new URL(config.SUPPORT_LEGACY_BASE_URL).hostname,
+      ...(config.SUPPORT_STATIONS_MEDIA_HOST ? [config.SUPPORT_STATIONS_MEDIA_HOST] : []),
+    ]
   : [];
 const activityHistoryGameBackfillSource = !config.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED
   ? undefined

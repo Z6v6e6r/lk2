@@ -1345,54 +1345,60 @@ describe('station support pictures', () => {
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
-  it('replays a delivered picture when the provider re-hosted it instead of echoing it', async () => {
-    const { store, stored } = mediaStore();
-    const sha256 = 'a'.repeat(63) + 'b';
-    stored.set(stationSupportMediaObjectKey(tenantId, userId, sha256), {
-      body: Buffer.from('stored-picture'),
-      fileName: 'корт.png',
-    });
-    const sendEvent = vi.fn();
-    const app = await build({
-      mediaStore: store,
-      provider: provider({
-        sendEvent,
-        listMessages: vi.fn().mockResolvedValue([
-          providerMessage({
-            direction: 'INBOUND',
-            authorType: 'CLIENT',
-            text: 'Фото: корт.png',
-            externalMessageId: providerMessageId,
-            attachments: [
-              {
-                type: 'IMAGE',
-                url: 'https://cdn.example/photo.webp',
-                name: 'корт.png',
-                mimeType: 'image/webp',
-                size: 14,
-              },
-            ],
-          }),
-        ]),
-      }),
-    });
-    const response = await app.inject({
-      method: 'POST',
-      url: '/user/api/v1/local-padel/support/messages',
-      headers: {
-        authorization: `Bearer ${await accessToken()}`,
-        'idempotency-key': idempotencyKey,
-      },
-      payload: {
-        stationId,
-        text: 'Фото: корт.png',
-        attachmentIds: [stationSupportAttachmentId(sha256)],
-      },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json<{ replayed: boolean }>().replayed).toBe(true);
-    expect(sendEvent).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'replays a re-hosted picture with provider re-encoding %s',
+    async (converted) => {
+      const { store, stored } = mediaStore();
+      const sha256 = 'a'.repeat(63) + 'b';
+      stored.set(stationSupportMediaObjectKey(tenantId, userId, sha256), {
+        body: Buffer.from('stored-picture'),
+        fileName: 'корт.png',
+      });
+      const sendEvent = vi.fn();
+      const app = await build({
+        mediaStore: store,
+        provider: provider({
+          sendEvent,
+          listMessages: vi.fn().mockResolvedValue([
+            providerMessage({
+              direction: 'INBOUND',
+              authorType: 'CLIENT',
+              text: 'Фото: корт.png',
+              externalMessageId: providerMessageId,
+              attachments: [
+                {
+                  type: 'IMAGE',
+                  url: 'https://cdn.example/photo.webp',
+                  name: 'корт.png',
+                  mimeType: 'image/webp',
+                  size: converted ? 111 : 14,
+                  ...(converted
+                    ? { sourceSha256: createHash('sha256').update('stored-picture').digest('hex') }
+                    : {}),
+                },
+              ],
+            }),
+          ]),
+        }),
+      });
+      const response = await app.inject({
+        method: 'POST',
+        url: '/user/api/v1/local-padel/support/messages',
+        headers: {
+          authorization: `Bearer ${await accessToken()}`,
+          'idempotency-key': idempotencyKey,
+        },
+        payload: {
+          stationId,
+          text: 'Фото: корт.png',
+          attachmentIds: [stationSupportAttachmentId(sha256)],
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json<{ replayed: boolean }>().replayed).toBe(true);
+      expect(sendEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps the surface text-only when the deployment has no media bucket', async () => {
     const app = await build({});

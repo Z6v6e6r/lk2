@@ -69,14 +69,15 @@ legacy contour directly:
   key from the caller's verified identity before answering a redirect to a short-lived signed URL,
   which needs the bearer token for exactly that reason.
 - A provider picture is materialized on the history read: an inline base64 image is decoded locally
-  and a linked image is downloaded only from the host `SUPPORT_LEGACY_BASE_URL` names, bounded by
-  timeout and byte budget, then converted to the same WebP form and stored under the caller's own
+  and a linked image is downloaded only from the bridge host or the exact configured
+  `SUPPORT_STATIONS_MEDIA_HOST` for signed CUP links. Downloads are bounded by
+  timeout and byte budget. Pictures are converted to WebP and stored under the caller's own
   key. A picture the deployment refuses leaves the message text-only, and the provider's raw value
   never reaches the browser.
 - `POST .../support/messages` accepts up to four `attachmentIds` belonging to the caller. Each one is
-  read from storage and forwarded to the CUP ingest as an inline WebP data URL, because the provider
-  stores the URL in its own message record and a signed link would expire inside the operator's
-  history. A picture-only message carries the preview text the CUP workspace itself writes
+  read from storage and forwarded to CUP as an inline WebP data URL. With managed media CUP
+  stores the original digest for replay checks and returns a fresh link for its converted image.
+  A picture-only message carries the preview text the CUP workspace itself writes
   (`Фото: <name>`), and a replay must match both the text and the attachment signature, otherwise the
   reused key is refused with `IDEMPOTENCY_KEY_REUSED`.
 - The message view exposes the operator name the provider stored (`authorName`), so the viewer sees

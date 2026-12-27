@@ -322,6 +322,7 @@ describe('legacy station support client', () => {
                   name: 'мяч.png',
                   mimeType: 'image/png',
                   size: 12,
+                  sourceSha256: 'a'.repeat(64),
                 },
                 { type: 'IMAGE', url: 'https://padlhub.su/uploads/photo.png', name: 'фото.png' },
                 // A non-image and an unaddressed scheme never reach the materializer.
@@ -342,7 +343,13 @@ describe('legacy station support client', () => {
     });
     expect(messages[0]?.senderName).toBe('ПадлхАБ • Супервайзер');
     expect(messages[0]?.attachments).toEqual([
-      expect.objectContaining({ type: 'IMAGE', name: 'мяч.png', mimeType: 'image/png', size: 12 }),
+      expect.objectContaining({
+        type: 'IMAGE',
+        name: 'мяч.png',
+        mimeType: 'image/png',
+        size: 12,
+        sourceSha256: 'a'.repeat(64),
+      }),
       expect.objectContaining({ type: 'IMAGE', name: 'фото.png', mimeType: null, size: null }),
     ]);
   });

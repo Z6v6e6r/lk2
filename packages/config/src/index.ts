@@ -652,6 +652,12 @@ const environmentSchema = z.object({
    */
   SUPPORT_STATIONS_ENABLED: booleanFromEnvironment,
   SUPPORT_STATIONS_TENANT_KEY: z.string().trim().min(1).optional(),
+  SUPPORT_STATIONS_MEDIA_HOST: z
+    .string()
+    .trim()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i)
+    .optional(),
   SUPPORT_STATIONS_TOKEN: z.string().trim().min(32).optional(),
   SUPPORT_LEGACY_BASE_URL: z.string().url().optional(),
   SUPPORT_LEGACY_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(8_000),

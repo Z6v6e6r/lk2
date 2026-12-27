@@ -37,6 +37,7 @@ export interface StationSupportProviderAttachment {
   readonly url: string;
   readonly name: string | null;
   readonly mimeType: string | null;
+  readonly sourceSha256?: string;
   readonly size: number | null;
 }
 
@@ -246,6 +247,9 @@ function normalizeAttachments(value: unknown): readonly StationSupportProviderAt
       url,
       name: text(row.name)?.slice(0, 240) ?? null,
       mimeType: text(row.mimeType)?.slice(0, 120) ?? null,
+      ...(typeof row.sourceSha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sourceSha256)
+        ? { sourceSha256: row.sourceSha256 }
+        : {}),
       size: number(row.size) ?? null,
     });
     if (attachments.length >= STATION_SUPPORT_MEDIA_MAX_ATTACHMENTS) break;

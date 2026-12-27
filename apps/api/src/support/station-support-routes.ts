@@ -187,11 +187,12 @@ function attachmentSignature(
   return (attachments ?? []).map((item) => `${item.name ?? ''}|${item.size ?? 0}`).join(';');
 }
 
-/** Digests of the inline pictures the provider stored; `null` marks a value that is not one. */
+/** Digests of the original pictures before CUP re-encoding or of stored inline pictures. `null` marks a value that is not one. */
 function inlineAttachmentDigests(
-  attachments: readonly { readonly url?: string }[] | undefined,
+  attachments: readonly { readonly url?: string; readonly sourceSha256?: string }[] | undefined,
 ): (string | null)[] {
   return (attachments ?? []).map((attachment) => {
+    if (attachment.sourceSha256) return attachment.sourceSha256;
     const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=]+)$/i.exec(attachment.url ?? '');
     const base64 = match?.[1];
     return base64 ? createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex') : null;
