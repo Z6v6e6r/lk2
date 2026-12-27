@@ -178,6 +178,7 @@ export function startTelemetry(options: {
     instrumentations: [
       getNodeAutoInstrumentations({
         '@opentelemetry/instrumentation-http': {
+          ignoreOutgoingRequestHook: (request) => shouldIgnoreUndiciRequestPath(request.path ?? ''),
           redactedQueryParams: ['q', 'phoneNumber', 'phone', 'clientId', 'code', 'tenantKey'],
         },
         '@opentelemetry/instrumentation-undici': {

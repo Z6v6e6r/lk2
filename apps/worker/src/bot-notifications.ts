@@ -1,3 +1,4 @@
+import { postMaxMessage, readMaxRoot } from './max-bot-transport.js';
 import { createHash } from 'node:crypto';
 import { metrics } from '@opentelemetry/api';
 import { withTenantTransaction } from '@phub/database';
@@ -12,6 +13,7 @@ interface Sender {
   tenantId: string;
   provider: BotChannel;
   token: string;
+  maxCa?: string;
 }
 const counter = metrics.getMeter('phub.worker').createCounter('notifications.bot.dispatches');
 const credential = z
@@ -53,7 +55,10 @@ export function botSenders(value: unknown, environment: NodeJS.ProcessEnv): Send
 
 export async function readBotSenders(file: string) {
   try {
-    return botSenders(await readNotificationCredentialFile(file), process.env);
+    const senders = botSenders(await readNotificationCredentialFile(file), process.env);
+    const max = senders.find((sender) => sender.provider === 'MAX');
+    if (max) max.maxCa = await readMaxRoot();
+    return senders;
   } catch {
     throw new Error('BOT_CREDENTIAL_INVALID');
   }
@@ -92,12 +97,17 @@ async function boundedJson(response: Response): Promise<unknown> {
 export async function sendBotNotification(
   sender: Sender,
   subject: string,
-  transport: typeof fetch = fetch,
+  transport?: typeof fetch,
 ): Promise<Outcome> {
   if (!/^[1-9][0-9]{0,18}$/.test(subject)) return 'SUPPRESSED';
   const telegram = sender.provider === 'TELEGRAM';
   try {
-    const response = await transport(
+    const post =
+      transport ??
+      (telegram
+        ? fetch
+        : (url: string, init: RequestInit) => postMaxMessage(url, init, sender.maxCa ?? ''));
+    const response = await post(
       telegram
         ? `https://api.telegram.org/bot${sender.token}/sendMessage`
         : `https://platform-api2.max.ru/messages?user_id=${subject}&disable_link_preview=true`,
@@ -173,7 +183,7 @@ async function reserve(pool: Pool, { tenantId, provider }: Sender) {
 export async function dispatchBotNotification(
   pool: Pool,
   sender: Sender,
-  transport: typeof fetch = fetch,
+  transport?: typeof fetch,
 ) {
   const candidate = await reserve(pool, sender);
   if (!candidate) return;
