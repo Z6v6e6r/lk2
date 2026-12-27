@@ -2633,6 +2633,7 @@ export function App({
     }).then(
       (started) => {
         setBotAuthStarting(null);
+        setCurrentTime(Date.now());
         setBotAuthCompletionCode('');
         setBotAuthFlow({
           provider,
