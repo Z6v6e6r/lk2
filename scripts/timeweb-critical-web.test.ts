@@ -778,9 +778,11 @@ describe('one-shot direct Web #820 over #816', () => {
       assert.throws(()=>verify820Decision(decision,Buffer.concat([bytes,Buffer.from(' ')]),op),/DECISION/);
       const entries=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts',
         'docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-api-web-upgrade.js',
-        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map((path,i)=>({path,status:i>=4?'A':'M'}));
+        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map(path=>({path,status:'M'}));
       validateWebControllerDelta(entries,op);
-      for(const invalid of [entries.slice(1),entries.slice(0,-1),[...entries,{path:'apps/web/src/App.tsx',status:'M'}]])
+      for(const invalid of [entries.slice(1),entries.slice(0,-1),[...entries,{path:'apps/web/src/App.tsx',status:'M'}],
+        [...entries,{path:'apps/api/src/support/station-support-repository.ts',status:'M'}],
+        entries.map((entry,i)=>i===4?{...entry,status:'A'}:entry)])
         assert.throws(()=>validateWebControllerDelta(invalid,op),/SOURCE_DELTA/);
       assert.throws(()=>validateWebControllerDelta(entries,{...op,schema:WEB820_SCHEMA}),/SOURCE_DELTA/);
       assertCriticalWebMain(op,()=>sha+'\\trefs/heads/main');
@@ -938,6 +940,27 @@ describe('one-shot direct Web #820 over #816', () => {
       ops.rollback=async()=>{throw recovery};
       await assert.rejects(runCriticalWebTransition(ops,'deploy','PREPARED'),/ROLLBACK_UNPROVEN/);
       assert.deepEqual(errors,[['ROLLBACK_INTENT',failure],['ROLLBACK_FAILED',recovery]]);
+    `,
+    ));
+  it('requires the exact main tree containing #821 between the Web publication and controller', () =>
+    scenario(
+      direct820 +
+        `
+      const {web820ControllerBase}=await import('./scripts/timeweb-critical-web.js');
+      const base='ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d';
+      const tree='2a1e56d161ba0ea93d119c1fdaea3f00b983df1d';
+      const calls=[];
+      assert.equal(web820ControllerBase(sha,args=>{calls.push(args);return tree}),base);
+      assert.deepEqual(calls,[
+        ['rev-parse',base+'^{tree}'],
+        ['merge-base','--is-ancestor',op.candidateSha,base],
+        ['merge-base','--is-ancestor',base,sha],
+      ]);
+      assert.throws(()=>web820ControllerBase(sha,()=>op.candidateTree),/CONTROLLER_BASE/);
+      for(const missing of [base,sha])assert.throws(()=>web820ControllerBase(sha,args=>{
+        if(args.at(-1)===missing)throw Error('not ancestor');
+        return tree;
+      }),/not ancestor/);
     `,
     ));
   it('binds a post-rollback D1 to the new controller, staged Web and independent D2', () =>

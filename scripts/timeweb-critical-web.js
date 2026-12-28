@@ -525,7 +525,8 @@ export function validateWebControllerDelta(
     ]);
     if (op.schema === WEB820_DIRECT_SCHEMA) {
       paths.set('scripts/timeweb-api-web-upgrade.js', 'M');
-      paths.set('scripts/timeweb-web-820-runtime.py', 'A');
+      paths.set('scripts/timeweb-web-820.js', 'M');
+      paths.set('scripts/timeweb-web-820-runtime.py', 'M');
     }
     for (const entry of entries) {
       if (!paths.has(entry.path) || paths.get(entry.path) !== entry.status) fail('SOURCE_DELTA');
@@ -579,6 +580,17 @@ export function attestWeb712BackupScope(op, { runGit = git, readService = inspec
   }
   return 'APP_ONLY_BACKUP_SCOPE_VERIFIED';
 }
+// #821 is already in main. It changed only station support and its documentation.
+// Pin the full source tree instead of admitting any API path into the controller delta.
+export function web820ControllerBase(controller, runGit) {
+  const base = 'ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d';
+  if (runGit(['rev-parse', base + '^{tree}']) !== '2a1e56d161ba0ea93d119c1fdaea3f00b983df1d')
+    fail('CONTROLLER_BASE');
+  runGit(['merge-base', '--is-ancestor', WEB820.runtimeSource, base]);
+  runGit(['merge-base', '--is-ancestor', base, controller]);
+  return base;
+}
+
 export function validateCriticalWebSource(op, runGit = git) {
   const compatibility = compatibilityFor(op);
   const controller = compatibility === WEB820 ? op.controllerSha : op.candidateSha;
@@ -608,14 +620,11 @@ export function validateCriticalWebSource(op, runGit = git) {
     compatibility.runtimeSource,
   ]);
   if (hash(raw) !== compatibility.runtimeDeltaSha256) fail('RUNTIME_PROOF');
-  const parts = runGit([
-    'diff',
-    '--no-renames',
-    '--name-status',
-    '-z',
-    compatibility.runtimeSource,
-    controller,
-  ])
+  const base =
+    op.schema === WEB820_DIRECT_SCHEMA
+      ? web820ControllerBase(controller, runGit)
+      : compatibility.runtimeSource;
+  const parts = runGit(['diff', '--no-renames', '--name-status', '-z', base, controller])
     .split('\0')
     .filter(Boolean);
   if (parts.length % 2) fail('SOURCE_DELTA');

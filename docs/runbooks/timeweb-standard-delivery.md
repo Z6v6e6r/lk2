@@ -2512,8 +2512,11 @@ Neither an old decision nor a rehearsal permits another activation.
 ### Prepare and verify offline
 
 1. Review the merged controller against application source `8cd1b6057d05eeb95be76438bb8e2bbcc5487141`.
-   Require the four #824 paths plus only the shared API/Web archive reader and the new runtime
-   launcher. Require full first-attempt push CI, exact current main and separate approval for
+   The controller must descend from #821 (`ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d`, tree
+   `2a1e56d161ba0ea93d119c1fdaea3f00b983df1d`). This pins the already merged station support
+   changes to source only. Keep the #816 API running. From that tree require modifications to
+   exactly the four #824 paths, shared API/Web archive reader and runtime launcher. No API paths
+   are eligible. Require full first-attempt push CI, exact current main and separate approval for
    this direct profile. The controller and application have different SHAs. Never rebuild Web.
 2. On an unprivileged workstation obtain `node-v22.24.0-linux-x64.tar.xz` from
    [the official distribution](https://nodejs.org/dist/v22.24.0/). Verify the release checksum.
