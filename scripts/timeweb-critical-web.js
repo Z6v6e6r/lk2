@@ -681,10 +681,23 @@ export function assertCriticalWebMain(op, runGit = git) {
   )
     fail('MAIN_DRIFT');
 }
+// Stopping and starting the same retained Docker container changes StartedAt.
+export function attest820Previous(actual, previous, restored) {
+  if (equal(actual, previous)) return;
+  if (
+    !restored ||
+    !(Date.parse(actual.startedAt) > Date.parse(previous.startedAt)) ||
+    !equal(actual, { ...previous, startedAt: actual.startedAt })
+  )
+    fail('PREPARATION_DRIFT');
+}
+
 export async function runCriticalWebTransition(ops, mode, phase) {
   if (mode === 'reconcile') {
     if (!['SUCCESS', 'ROLLED_BACK', 'ABORTED'].includes(phase)) fail('RECONCILE_PHASE');
-    await (phase === 'SUCCESS' ? ops.attestCandidate() : ops.attestPrevious());
+    await (phase === 'SUCCESS'
+      ? ops.attestCandidate()
+      : ops.attestPrevious(phase === 'ROLLED_BACK'));
     await ops.attestBackend();
     await ops.journal('RECONCILED', phase);
     await ops.unlock();
@@ -702,7 +715,7 @@ export async function runCriticalWebTransition(ops, mode, phase) {
     await ops.journal('ROLLBACK_INTENT');
     try {
       await ops.rollback();
-      await ops.attestPrevious();
+      await ops.attestPrevious(true);
       await ops.attestBackend();
       await ops.journal('ROLLED_BACK');
     } catch {
@@ -736,7 +749,7 @@ export async function runCriticalWebTransition(ops, mode, phase) {
     try {
       await ops.journal('ROLLBACK_INTENT');
       await ops.rollback();
-      await ops.attestPrevious();
+      await ops.attestPrevious(true);
       await ops.attestBackend();
       await ops.journal('ROLLED_BACK');
     } catch {
@@ -1291,8 +1304,9 @@ export async function runCriticalWeb(mode, requestPath) {
         )
           fail('SUCCESS_WEB_DRIFT');
       },
-      attestPrevious: async () => {
+      attestPrevious: async (restored = false) => {
         const actual = attestWeb(plan.previous.web);
+        if (portable) return attest820Previous(actual, plan.previous.web, restored);
         if (
           (mode === 'deploy' || mode === 'recover') &&
           ['PREPARED', 'PREPARATION_FAILED'].includes(phase) &&

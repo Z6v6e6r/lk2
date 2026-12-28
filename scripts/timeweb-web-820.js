@@ -14,6 +14,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { hostname } from 'node:os';
 import { parseStrictJson } from './strict-json.js';
 import {
+  WEB820_DIRECT_SCHEMA,
   upgradeDocker as docker,
   secureUpgradePath,
   readUpgradeFile,
@@ -193,7 +194,46 @@ const stable = (row) =>
   row.State.Status === 'running' &&
   row.RestartCount === 0 &&
   (!row.State.Health || row.State.Health.Status === 'healthy');
-export function verify820Pair(old, next, op, recovery = false) {
+// On cgroup v2 Docker reports false at create and null once started.
+// Never normalize true, missing fields, or any difference after the first start.
+function matchingHostConfig(old, next, direct, unified) {
+  const a = old.HostConfig,
+    b = next.HostConfig;
+  if (
+    direct &&
+    ![a, b].every(
+      (v) =>
+        Object.hasOwn(v, 'OomKillDisable') &&
+        (v.OomKillDisable === null || v.OomKillDisable === false),
+    )
+  )
+    return false;
+  if (same(a, b)) return true;
+  return (
+    direct &&
+    unified &&
+    next.State.Status === 'created' &&
+    !next.State.Running &&
+    a.OomKillDisable === null &&
+    b.OomKillDisable === false &&
+    same(a, { ...b, OomKillDisable: null })
+  );
+}
+
+const webLabels = new Set([
+  'maintainer',
+  'org.opencontainers.image.revision',
+  'org.opencontainers.image.source',
+  'org.opencontainers.image.version',
+]);
+export function verify820Pair(
+  old,
+  next,
+  op,
+  recovery = false,
+  unified = existsSync('/sys/fs/cgroup/cgroup.controllers'),
+) {
+  const direct = op.schema === WEB820_DIRECT_SCHEMA;
   for (const [row, id, image, rev, runtime, allowed] of [
     [
       old,
@@ -218,6 +258,7 @@ export function verify820Pair(old, next, op, recovery = false) {
         allowed.includes(row.Name) &&
         row.Config.Image === image &&
         revision(row) === rev &&
+        (!direct || Object.keys(row.Config.Labels).every((key) => webLabels.has(key))) &&
         row.ImageManifestDescriptor?.digest === runtime &&
         row.Mounts.length === 0 &&
         row.HostConfig.Privileged === false &&
@@ -238,7 +279,7 @@ export function verify820Pair(old, next, op, recovery = false) {
   check(
     !(old.State.Running && next.State.Running) &&
       same(config(old), config(next)) &&
-      same(old.HostConfig, next.HostConfig) &&
+      matchingHostConfig(old, next, direct, unified) &&
       same(
         old.NetworkSettings.Networks[net].IPAMConfig,
         next.NetworkSettings.Networks[net].IPAMConfig,
@@ -263,6 +304,44 @@ export function switch820(pair, command, rollback) {
   if (!ready.State.Running) act('start', ready);
 }
 
+// Docker enumerates mount points from a map. Bind every field, including RW and
+// propagation, but never let map iteration order block recovery of the retained Web.
+function orderedMounts(mounts) {
+  check(
+    Array.isArray(mounts) &&
+      mounts.every((m) => typeof m?.Destination === 'string' && m.Destination.startsWith('/')) &&
+      new Set(mounts.map((m) => m.Destination)).size === mounts.length,
+    'MOUNTS',
+  );
+  return [...mounts].sort((a, b) =>
+    a.Destination < b.Destination ? -1 : a.Destination > b.Destination ? 1 : 0,
+  );
+}
+
+export function snapshot820Backend(rows, schema) {
+  const direct = schema === WEB820_DIRECT_SCHEMA;
+  if (direct)
+    check(
+      rows.every((v, i) => hex(v.Id) && (!i || rows[i - 1].Id < v.Id)),
+      'BACKEND_ORDER',
+    );
+  return hash(
+    JSON.stringify(
+      rows.map((v) => [
+        v.Id,
+        v.Name,
+        v.Image,
+        v.State.StartedAt,
+        v.RestartCount,
+        v.Config,
+        v.HostConfig,
+        direct ? orderedMounts(v.Mounts) : v.Mounts,
+        v.NetworkSettings.Networks,
+      ]),
+    ),
+  );
+}
+
 export function verify820Backend(rows, op) {
   for (const name of ['api', 'worker', 'realtime', 'pg']) {
     const row = rows.find((v) => v.Name === '/phub-' + name);
@@ -281,21 +360,7 @@ export function verify820Backend(rows, op) {
       );
   }
   check(!rows.some((v) => /migrator/i.test(v.Name + ' ' + v.Config.Image)), 'MIGRATOR');
-  const digest = hash(
-    JSON.stringify(
-      rows.map((v) => [
-        v.Id,
-        v.Name,
-        v.Image,
-        v.State.StartedAt,
-        v.RestartCount,
-        v.Config,
-        v.HostConfig,
-        v.Mounts,
-        v.NetworkSettings.Networks,
-      ]),
-    ),
-  );
+  const digest = snapshot820Backend(rows, op.schema);
   check(digest === op.backendSha256, 'BACKEND_DRIFT');
   return digest;
 }

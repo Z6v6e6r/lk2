@@ -2565,6 +2565,23 @@ A successful import does not authorize deployment.
   of the message. Recheck the request, message and decision throughout deployment. Retain the
   decision and message hash in the sealed plan. A changed or expired decision never authorizes a retry.
 
+### Docker checks for the direct profile
+
+Use the approved controller's `snapshot820Backend(rows, WEB820_DIRECT_SCHEMA)` on the independently
+reviewed non-Web inventory in ascending full container ID order. Keep the snapshot private.
+It sorts a copy of each Docker mount list by unique absolute destination before hashing all fields.
+Reject duplicate destinations or container IDs. Compare repeated reads before sealing the request.
+Never reuse an earlier backend digest or change the approved value during the rollout.
+
+On cgroup v2 Docker may report `HostConfig.OomKillDisable` as `false` on a created candidate
+and `null` on the running or retained Web. This specific difference is allowed only before
+the candidate's first start. Require all remaining host settings to match, reject disabled
+OOM killing and unexpected container labels. After start compare the full host configuration.
+Rehearse creation, activation and return with the exact two Web images in an isolated network.
+Before activation the original start time is pinned. After rollback verify the retained
+container ID, image, revision, release and restart count. Only the start time may advance
+when Docker starts that same container again.
+
 ### Run and recover
 
 Choose one approved phase at a time. Hold the existing lock across each complete invocation.
