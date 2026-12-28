@@ -743,11 +743,13 @@ const direct820 =
   const { createHash } = await import('node:crypto');
   const digest = b=>createHash('sha256').update(b).digest('hex');
   op.schema = WEB820_DIRECT_SCHEMA;
+  op.operationId='web-820-after-828';
+  rows[1].Name='/phub-web-820-after-828';
   for(const row of rows)row.HostConfig.OomKillDisable=null;
-  op.confirmation = op.confirmation.replace('820_OVER', '820_DIRECT_OVER');
+  op.confirmation = op.confirmation.replace('820_OVER', '820_AFTER_828_OVER');
   const bytes = Buffer.from(JSON.stringify(op));
   const message = Buffer.from('synthetic approval');
-  const decision = { schema:'PHUB_WEB_820_DIRECT_DECISION_V1',owner:'release-owner',
+  const decision = { schema:'PHUB_WEB_820_DIRECT_DECISION_V2',owner:'release-owner',
     ownerMessageSha256:digest(message),receivedAt:new Date(now).toISOString(),messageRef:'test/123',
     providerMonitoring:'DIRECT_API_WEB_900_SECONDS',alertTest:'NO_INDUCED_INCIDENT',
     controllerSha:sha,expiresAt:op.expiresAt,operationSha256:digest(bytes) };
@@ -776,9 +778,11 @@ describe('one-shot direct Web #820 over #816', () => {
       assert.throws(()=>verify820Decision(decision,Buffer.concat([bytes,Buffer.from(' ')]),op),/DECISION/);
       const entries=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts',
         'docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-api-web-upgrade.js',
-        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map((path,i)=>({path,status:i>=4?'A':'M'}));
+        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map(path=>({path,status:'M'}));
       validateWebControllerDelta(entries,op);
-      for(const invalid of [entries.slice(1),entries.slice(0,-1),[...entries,{path:'apps/web/src/App.tsx',status:'M'}]])
+      for(const invalid of [entries.slice(1),entries.slice(0,-1),[...entries,{path:'apps/web/src/App.tsx',status:'M'}],
+        [...entries,{path:'apps/api/src/support/station-support-repository.ts',status:'M'}],
+        entries.map((entry,i)=>i===4?{...entry,status:'A'}:entry)])
         assert.throws(()=>validateWebControllerDelta(invalid,op),/SOURCE_DELTA/);
       assert.throws(()=>validateWebControllerDelta(entries,{...op,schema:WEB820_SCHEMA}),/SOURCE_DELTA/);
       assertCriticalWebMain(op,()=>sha+'\\trefs/heads/main');
@@ -833,10 +837,10 @@ describe('one-shot direct Web #820 over #816', () => {
         operations +
         `
       let t=now;
-      ops.activate=async mark=>{mark();switch820(pair,command,false)};
+      ops.activate=async mark=>{mark();switch820(pair,command,false,op.schema)};
       ops.observe=()=>observeCriticalWeb({now:()=>t,sleep:async ms=>{t+=ms},attest:async()=>{},
         probe:async(s,external)=>{if(t-now===450000 && s==='api' && external)throw Error('outage');return 5;}},true);
-      ops.rollback=async()=>switch820(pair,command,true);
+      ops.rollback=async()=>switch820(pair,command,true,op.schema);
       await assert.rejects(runCriticalWebTransition(ops,'deploy','PREPARED'),/outage/);
       assert.equal(rows[0].Name,'/phub-web');assert.equal(rows[0].Id,op.expectedWeb.id);
       assert(rows[0].State.Running && !rows[1].State.Running);assert.equal(calls.at(-1),'ROLLED_BACK');
@@ -881,7 +885,8 @@ describe('one-shot direct Web #820 over #816', () => {
       const verify=(r,unified=true)=>verify820Pair(...r,op,false,unified);
       verify(rows);
       assert.throws(()=>verify(rows,false),/CONFIG/);
-      assert.throws(()=>verify820Pair(...rows,{...op,schema:WEB820_SCHEMA},false,true),/CONFIG/);
+      const legacy=structuredClone(rows);legacy[1].Name='/phub-web-820';
+      assert.throws(()=>verify820Pair(...legacy,{...op,schema:WEB820_SCHEMA},false,true),/CONFIG/);
       for(const edit of [v=>v.HostConfig.OomKillDisable=true,v=>delete v.HostConfig.OomKillDisable,
          v=>v.HostConfig.Memory=100,v=>v.State.Status='exited',v=>v.Config.Labels['com.docker.compose.service']='web',
          v=>v.Config.Labels['phub.release-id']='fake']){
@@ -921,6 +926,145 @@ describe('one-shot direct Web #820 over #816', () => {
       ops.rollback=async()=>{actual={...after,id:'other'}};
       await assert.rejects(runCriticalWebTransition(ops,'recover','OBSERVING'),/ROLLBACK_UNPROVEN/);
       assert.equal(calls.at(-1),'ROLLBACK_FAILED');
+    `,
+    ));
+
+  it('preserves both failure causes for the journal without skipping rollback', () =>
+    scenario(
+      operations +
+        `
+      const failure=new Error('request'), recovery=new Error('restore');
+      const errors=[];
+      ops.journal=async(status,_,error)=>{if(error)errors.push([status,error])};
+      ops.activate=async mark=>{mark();throw failure};
+      ops.rollback=async()=>{throw recovery};
+      await assert.rejects(runCriticalWebTransition(ops,'deploy','PREPARED'),/ROLLBACK_UNPROVEN/);
+      assert.deepEqual(errors,[['ROLLBACK_INTENT',failure],['ROLLBACK_FAILED',recovery]]);
+    `,
+    ));
+  it('requires the exact main tree containing #821 between the Web publication and controller', () =>
+    scenario(
+      direct820 +
+        `
+      const {web820ControllerBase}=await import('./scripts/timeweb-critical-web.js');
+      const base='ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d';
+      const tree='2a1e56d161ba0ea93d119c1fdaea3f00b983df1d';
+      const calls=[];
+      assert.equal(web820ControllerBase(sha,args=>{calls.push(args);return tree}),base);
+      assert.deepEqual(calls,[
+        ['rev-parse',base+'^{tree}'],
+        ['merge-base','--is-ancestor',op.candidateSha,base],
+        ['merge-base','--is-ancestor',base,sha],
+      ]);
+      assert.throws(()=>web820ControllerBase(sha,()=>op.candidateTree),/CONTROLLER_BASE/);
+      for(const missing of [base,sha])assert.throws(()=>web820ControllerBase(sha,args=>{
+        if(args.at(-1)===missing)throw Error('not ancestor');
+        return tree;
+      }),/not ancestor/);
+    `,
+    ));
+  it('binds a post-rollback D1 to the new controller, staged Web and independent D2', () =>
+    scenario(
+      direct820 +
+        `
+      const {validate820Capture}=await import('./scripts/timeweb-critical-web.js');
+      const buf=v=>Buffer.from(JSON.stringify(v));
+      const prev=buf({dump:'1'.repeat(64),seal:'2'.repeat(64)});
+      const started=now/1000;
+      const d1={release:op.controllerSha,staged:op.stagedWebId,started,dump:'3'.repeat(64),seal:'4'.repeat(64)};
+      function verify(change={},restore={},stamp=started,prior=digest(prev)){
+        const capture={...d1,...change},bytes=buf(capture);
+        const d2=buf({d1:digest(bytes),dump:capture.dump,seal:capture.seal,...restore});
+        validate820Capture({...op,restoreSha256:digest(d2)},new Date(now-1).toISOString(),prior,prev,bytes,d2,stamp);
+      }
+      verify();
+      for(const edit of [{release:'wrong'},{staged:'wrong'},{started:started+1},{dump:'1'.repeat(64)},{seal:'2'.repeat(64)}])
+        assert.throws(()=>verify(edit),/CAPTURE/);
+      for(const edit of [{dump:'wrong'},{seal:'wrong'},{d1:'wrong'}])assert.throws(()=>verify({},edit),/CAPTURE/);
+      assert.throws(()=>verify({started:started-1},{},started-1),/CAPTURE/);
+      assert.throws(()=>verify({},{},started,'wrong'),/CAPTURE/);
+    `,
+    ));
+  it('writes only safe diagnostic fields and tolerates a failed exclusive write', () =>
+    scenario(
+      direct820 +
+        `
+      const {record820Failure}=await import('./scripts/timeweb-critical-web.js');
+      let saved;
+      const record=write=>record820Failure('/synthetic',digest(bytes),'ROLLBACK_INTENT','OBSERVE',
+        Object.assign(new Error('CRITICAL_WEB_LATENCY_THRESHOLD'),{cause:{message:'confidential'}}),write);
+      record((path,data,exclusive)=>{saved={path,data,exclusive}});
+      assert.equal(saved.path,'/synthetic/failure-ROLLBACK_INTENT.json');
+      assert.equal(saved.exclusive,true);
+      const {at,...fields}=JSON.parse(saved.data);
+      assert.equal(new Date(at).toISOString(),at);
+      assert.deepEqual(fields,{planSha256:digest(bytes),status:'ROLLBACK_INTENT',step:'OBSERVE',reason:'LATENCY_THRESHOLD'});
+      assert.doesNotThrow(()=>record(()=>{throw new Error('inaccessible')}));
+    `,
+    ));
+  it('only admits the separate after-828 transaction with fresh approval, backup and staging', () =>
+    scenario(
+      direct820 +
+        `
+      const {verify820Predecessor,validate820Attempt}=await import('./scripts/timeweb-critical-web.js');
+      const dir=criticalWebDirectories(op).transaction;
+      assert(dir.endsWith('-1-after-828-web'));
+      assert.notEqual(dir,criticalWebDirectories({...op,schema:WEB820_SCHEMA}).transaction);
+      for(const edit of [{operationId:undefined},{operationId:'../another'},{schema:'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V1'},
+        {confirmation:op.confirmation.replace('AFTER_828','DIRECT')}]){
+        assert.throws(()=>validateCriticalWebOperation({...op,...edit},now));
+      }
+      const old=Buffer.from(JSON.stringify({...op,controllerSha:'4'.repeat(40),stagedWebId:'5'.repeat(64),restoreSha256:'6'.repeat(64)}));
+      const plan=Buffer.from(JSON.stringify({operationSha256:digest(old),directDecision:{ownerMessageSha256:'7'.repeat(64)}}));
+      const receipt={status:'RECONCILED',reconciledStatus:'ROLLED_BACK',operationSha256:digest(old),planSha256:digest(plan),reconciledAt:new Date(now-1).toISOString()};
+      validate820Attempt(op,decision,receipt,old,plan);
+      assert.throws(()=>verify820Predecessor(op,decision,()=>Buffer.from(JSON.stringify(receipt))),/PREDECESSOR_RECEIPT/);
+      for(const edit of [{status:'ROLLED_BACK'},{reconciledStatus:'SUCCESS'},{planSha256:digest(old)},{operationSha256:digest(plan)},{reconciledAt:decision.receivedAt}])
+        assert.throws(()=>validate820Attempt(op,decision,{...receipt,...edit},old,plan));
+      for(const edit of [{stagedWebId:'5'.repeat(64)},{restoreSha256:'6'.repeat(64)},{controllerSha:'4'.repeat(40)},
+        {expectedApi:{id:'other'}},{expectedWeb:{id:'other'}},{backendSha256:'other'}])
+        assert.throws(()=>validate820Attempt({...op,...edit},decision,receipt,old,plan));
+      assert.throws(()=>validate820Attempt(op,{...decision,ownerMessageSha256:'7'.repeat(64)},receipt,old,plan));
+      pair();rows[1].Name='/phub-web-820';assert.throws(pair,/PAIR/);
+      const {verify820Stopped}=await import('./scripts/timeweb-critical-web.js');
+      const parked=rows[1];parked.State={Status:'exited',Running:false};
+      verify820Stopped(parked.Id,[parked]);
+      for(const edit of [{Id:'wrong'},{Name:'/phub-web'},{State:{Status:'running',Running:true}},{Config:{Image:'other'}}])
+        assert.throws(()=>verify820Stopped(parked.Id,[{...parked,...edit}]),/PREDECESSOR_WEB/);
+    `,
+    ));
+
+  it('uses fresh Web sockets and retries only bounded private readiness transport failures', () =>
+    scenario(
+      direct820 +
+        `
+      const {wait820Ready,diagnostic820}=await import('./scripts/timeweb-web-820.js');
+      const stale=Object.assign(new TypeError('private body'),{cause:{code:'UND_ERR_SOCKET',message:'private'}});
+      let calls=0,delays=0;
+      const sleep=async ms=>{assert.equal(ms,250);delays++};
+      const ready=async(url,opts)=>{
+        assert.equal(url,'http://172.30.26.11:8080/manifest.json');assert.equal(opts.headers.connection,'close');
+        assert.equal(opts.redirect,'error');assert.equal(opts.cache,'no-store');
+        if(++calls===1)throw stale;
+        return new Response(JSON.stringify({release:op.candidateSha}));
+      };
+      await wait820Ready(op.candidateSha,ready,sleep);
+      assert.equal(calls,2);assert.equal(delays,1);
+      calls=delays=0;
+      await assert.rejects(wait820Ready(op.candidateSha,async()=>{calls++;throw stale},sleep));
+      assert.equal(calls,6);assert.equal(delays,5);
+      for(const body of ['bad',JSON.stringify({release:WEB820.baselineSource}),null]){
+        calls=0;
+        await assert.rejects(wait820Ready(op.candidateSha,async()=>{calls++;return new Response(body,{status:body?200:503})},sleep));
+        assert.equal(calls,1);
+      }
+      for(const run of [f=>smoke820(op.candidateSha,f),f=>probe820('web',true,f)]){
+        calls=0;await assert.rejects(run(async(url,opts)=>{calls++;assert.equal(opts.headers.connection,'close');throw stale}),/private body/);
+        assert.equal(calls,1);
+      }
+      assert.deepEqual(diagnostic820('READY',stale),{step:'READY',reason:'UND_ERR_SOCKET'});
+      assert.deepEqual(diagnostic820('secret',new Error('private url')),{step:'UNKNOWN',reason:'OTHER'});
+      assert.deepEqual(diagnostic820('SMOKE',new Error('CRITICAL_WEB_820_ASSET')),{step:'SMOKE',reason:'ASSET'});
     `,
     ));
 

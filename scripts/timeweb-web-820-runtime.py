@@ -16,8 +16,8 @@ ROOT = Path("/opt/phub/timeweb-beta")
 SOURCE = ROOT / "standard/source"
 MODULES = SOURCE / "node_modules"
 NODE = MODULES / ".web-820-node"
-ENROLLMENT = ROOT / "operator/web-820-runtime.json"
-INCOMING = ROOT / "standard/web-820-incoming"
+ENROLLMENT = ROOT / "operator/web-820-after-828-runtime.json"
+INCOMING = ROOT / "standard/web-820-after-828-incoming"
 DIST = "node-v22.24.0-linux-x64"
 ARCHIVE_HASH = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
 NODE_HASH = "72e21d4997cdf1d1b4046a02d2d8556a5efae6d1d734d077674bc6b1e83a117e"
@@ -241,7 +241,7 @@ def launch(mode):
     os.chdir(SOURCE)
     os.execve(NODE, [str(NODE), "--no-global-search-paths",
         str(SOURCE / "scripts/run-timeweb-standard-delivery.js"), option,
-        str(ROOT / "operator/web-upgrade.json")], env)
+        str(ROOT / "operator/web-820-after-828.json")], env)
 
 
 if __name__ == "__main__":

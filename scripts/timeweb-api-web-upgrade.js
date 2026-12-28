@@ -1619,7 +1619,7 @@ function secretHashes() {
 }
 // Restricted to the manual #820 profile. Consume the same digest-verified bytes, without
 // a host unzip installation, filesystem extraction, module search paths or user Python hooks.
-export const WEB820_DIRECT_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V1';
+export const WEB820_DIRECT_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V2';
 export function read820Archive(input) {
   const script = `import io, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:

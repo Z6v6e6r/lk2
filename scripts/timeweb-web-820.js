@@ -188,7 +188,8 @@ export function backup820(dir, op) {
 const net = 'phub-timeweb-beta';
 const live = '/phub-web',
   retained = '/phub-web-816-retained',
-  staged = '/phub-web-820';
+  staged = (schema) =>
+    schema === WEB820_DIRECT_SCHEMA ? '/phub-web-820-after-828' : '/phub-web-820';
 const revision = (row) => row.Config.Labels['org.opencontainers.image.revision'];
 const stable = (row) =>
   row.State.Status === 'running' &&
@@ -249,7 +250,7 @@ export function verify820Pair(
       nextImage,
       candidate,
       'sha256:12c0724f2aef81abb9169ca64661767989e5a1bea36f7bd2aac868f6a85fa24b',
-      [staged, live],
+      [staged(op.schema), live],
     ],
   ]) {
     const networks = row.NetworkSettings.Networks;
@@ -287,10 +288,10 @@ export function verify820Pair(
     'CONFIG',
   );
 }
-export function switch820(pair, command, rollback) {
+export function switch820(pair, command, rollback, schema = WEB820_SCHEMA) {
   const from = rollback ? 1 : 0,
     to = 1 - from;
-  const park = rollback ? staged : retained;
+  const park = rollback ? staged(schema) : retained;
   const act = (verb, row, ...args) => command([verb, row.Id, ...args]);
   const current = pair()[from];
   if (current.State.Running || current.State.Restarting) act('stop', current);
@@ -441,7 +442,7 @@ export function web820Host(op, run = docker) {
     check(
       stable(old) &&
         next.State.Status === 'created' &&
-        next.Name === staged &&
+        next.Name === staged(op.schema) &&
         !run(['diff', next.Id]).trim(),
       'STAGE',
     );
@@ -456,8 +457,102 @@ export function web820Host(op, run = docker) {
     preflight,
     change: (rollback) => {
       guard();
-      switch820(() => pair(rollback), run, rollback);
+      switch820(() => pair(rollback), run, rollback, op.schema);
     },
+  };
+}
+
+// A synchronous Docker switch can leave a closed socket in the Node connection
+// pool until the next event-loop turn. Never carry a socket across Web identities.
+const freshWeb = { connection: 'close' };
+const transient = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'UND_ERR_SOCKET',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+// Only the private readiness GET may retry a transport error. A response from
+// the wrong release, redirects, bad HTTP status and invalid JSON fail immediately.
+export async function wait820Ready(
+  expected,
+  fetcher = fetch,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  check([previous, candidate].includes(expected), 'RELEASE');
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const response = await fetcher('http://172.30.26.11:8080/manifest.json', {
+        headers: freshWeb,
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(1500),
+      });
+      check(response.status === 200, 'HTTP');
+      const manifest = parseStrictJson(Buffer.from(await response.arrayBuffer()));
+      check(manifest.release === expected, 'RELEASE');
+      return;
+    } catch (error) {
+      if (attempt === 5 || !(transient.has(error?.cause?.code) || error?.name === 'TimeoutError'))
+        throw error;
+      await sleep(250);
+    }
+  }
+}
+
+const diagnosticSteps = new Set([
+  'PREPARE',
+  'SWITCH',
+  'READY',
+  'SMOKE',
+  'OBSERVE',
+  'FINAL',
+  'RESTORE',
+  'RESTORE_READY',
+  'RESTORE_SMOKE',
+]);
+const knownFailures = new Set([
+  'HTTP',
+  'RELEASE',
+  'ASSET',
+  'HISTORY',
+  'PAIR',
+  'CONFIG',
+  'BACKEND_DRIFT',
+  'PROBE_RESPONSE',
+  'READINESS',
+  'LATENCY_THRESHOLD',
+  'OBSERVATION_WINDOW',
+  'WEB_RESTART',
+  'WEB_DRIFT',
+  'SUCCESS_WEB_DRIFT',
+  'DIRECT_AUTHORITY',
+  'BACKUP_DRIFT',
+  'EXPIRY',
+  'DIGEST',
+  'STOP',
+  'NAME',
+  'PATH',
+  'HOST_LOCK',
+  'SERVICE',
+  'RETENTION',
+]);
+
+// Never serialize raw error text, URLs, response bodies, Docker stderr or stack traces.
+export function diagnostic820(step, error) {
+  const code = error?.cause?.code;
+  const name =
+    typeof error?.message === 'string' ? error.message.replace(/^CRITICAL_WEB_(?:820_)?/, '') : '';
+  return {
+    step: diagnosticSteps.has(step) ? step : 'UNKNOWN',
+    reason: transient.has(code)
+      ? code
+      : error?.name === 'TimeoutError'
+        ? 'TIMEOUT'
+        : knownFailures.has(name)
+          ? name
+          : 'OTHER',
   };
 }
 
@@ -465,6 +560,7 @@ export async function smoke820(expected, fetcher = fetch) {
   for (const origin of ['http://172.30.26.11:8080', 'https://lk2.padlhub.su']) {
     const get = async (path) => {
       const response = await fetcher(origin + path, {
+        headers: freshWeb,
         redirect: 'error',
         signal: AbortSignal.timeout(10000),
         cache: 'no-store',
@@ -520,7 +616,7 @@ export function verify820Decision(decision, operationBytes, op) {
         'receivedAt',
         'schema',
       ]) &&
-      decision.schema === 'PHUB_WEB_820_DIRECT_DECISION_V1' &&
+      decision.schema === 'PHUB_WEB_820_DIRECT_DECISION_V2' &&
       typeof decision.owner === 'string' &&
       /^[a-zA-Z0-9._-]{1,64}$/.test(decision.owner) &&
       typeof decision.messageRef === 'string' &&
@@ -587,6 +683,7 @@ export async function probe820(service, external, fetcher = fetch) {
       : 'http://172.30.26.11:8080';
   const started = performance.now();
   const response = await fetcher(base + (api ? '/health/ready' : '/'), {
+    ...(!api ? { headers: freshWeb } : {}),
     signal: AbortSignal.timeout(10000),
     redirect: 'error',
     cache: 'no-store',
