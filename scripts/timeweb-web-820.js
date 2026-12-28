@@ -435,3 +435,102 @@ export async function smoke820(expected, fetcher = fetch) {
     }
   }
 }
+
+// The root-only decision covers the exact request bytes, including both live IDs, staged
+// Web, backend snapshot, D2, target, publication, controller CI, confirmation and deadline.
+export function verify820Decision(decision, operationBytes, op) {
+  const received = Date.parse(decision?.receivedAt);
+  const expiry = Date.parse(op.expiresAt);
+  check(
+    decision &&
+      same(Object.keys(decision).sort(), [
+        'alertTest',
+        'controllerSha',
+        'expiresAt',
+        'messageRef',
+        'operationSha256',
+        'owner',
+        'ownerMessageSha256',
+        'providerMonitoring',
+        'receivedAt',
+        'schema',
+      ]) &&
+      decision.schema === 'PHUB_WEB_820_DIRECT_DECISION_V1' &&
+      typeof decision.owner === 'string' &&
+      /^[a-zA-Z0-9._-]{1,64}$/.test(decision.owner) &&
+      typeof decision.messageRef === 'string' &&
+      /^[A-Za-z0-9._:/-]{1,256}$/.test(decision.messageRef) &&
+      hex(decision.ownerMessageSha256) &&
+      Number.isFinite(received) &&
+      new Date(received).toISOString() === decision.receivedAt &&
+      received < expiry &&
+      expiry - received <= 86400000 &&
+      decision.providerMonitoring === 'DIRECT_API_WEB_900_SECONDS' &&
+      decision.alertTest === 'NO_INDUCED_INCIDENT' &&
+      decision.controllerSha === op.controllerSha &&
+      decision.expiresAt === op.expiresAt &&
+      decision.operationSha256 === hash(operationBytes),
+    'DECISION',
+  );
+  return decision;
+}
+
+// Only deploy reads this live approval. Recovery relies on the sealed plan and must
+// remain possible after the approval expires or is withdrawn.
+export function attest820Approval(decision, operationBytes, op, message, now) {
+  verify820Decision(decision, operationBytes, op);
+  check(
+    Number.isFinite(now) &&
+      Date.parse(decision.receivedAt) <= now &&
+      now < Date.parse(op.expiresAt) &&
+      message.toString('utf8').trim().length > 0 &&
+      hash(message) === decision.ownerMessageSha256,
+    'OWNER_MESSAGE',
+  );
+  return decision;
+}
+
+// The restored #816 containers carry their effective configuration in the sealed Docker
+// snapshot. Record absent legacy Compose files explicitly, and detect appearance or loss.
+export function restored820Files(stat = lstatSync, read = readUpgradeFile) {
+  const snapshot = {};
+  for (const name of [
+    'api.env',
+    'worker.env',
+    'realtime.env',
+    'migrator.env',
+    '.release-identity.json',
+  ]) {
+    const path = '/etc/phub/timeweb-beta/' + name;
+    snapshot[name] =
+      stat(path, { throwIfNoEntry: false }) === undefined
+        ? null
+        : hash(read(path, 0o600, 131072, false));
+  }
+  return snapshot;
+}
+
+// Both readiness responses must describe an actual ready API. A proxy error page
+// with HTTP 200 must not satisfy the direct observation window.
+export async function probe820(service, external, fetcher = fetch) {
+  check(['api', 'web'].includes(service), 'PROBE_SERVICE');
+  const api = service === 'api';
+  const base = external
+    ? 'https://lk2.padlhub.su'
+    : api
+      ? 'http://172.30.26.12:3000'
+      : 'http://172.30.26.11:8080';
+  const started = performance.now();
+  const response = await fetcher(base + (api ? '/health/ready' : '/'), {
+    signal: AbortSignal.timeout(10000),
+    redirect: 'error',
+    cache: 'no-store',
+  });
+  const body = await response.text();
+  check(
+    response.status === 200 &&
+      (api ? JSON.parse(body)?.status === 'ready' : body.includes('<div id="phub-app"></div>')),
+    'PROBE_RESPONSE',
+  );
+  return performance.now() - started;
+}

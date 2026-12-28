@@ -2481,3 +2481,114 @@ A failed activation uses the retained Web, with no tag lookup or backend restart
 interruption inspect the receipt first. Use the existing `--critical-web-recover` for eligible
 unfinished phases and `--critical-web-reconcile` for verified terminal state. Preserve the lock
 on unexpected identities or failed rollback. Never launch a second deployment to clear a lock.
+
+## Single-use direct observation for Web #820 over #816 on the restored host
+
+Select `PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V1` explicitly. This profile preserves
+the #824 Web transaction, publication 52163065600, source CI 52116579056, digest, host, baseline,
+container IDs, D1/D2, ledger, smoke and recovery requirements above. It replaces only operator
+enrollment and monitoring for this one installation. No fallback from failed standard validation.
+Do not install packages, edit APT sources, enable a runner, change SSH keys, issue credentials,
+modify networking or induce incidents. No other component or later publication is eligible.
+
+### Prepare and verify offline
+
+1. Review the merged controller against application source `8cd1b6057d05eeb95be76438bb8e2bbcc5487141`.
+   Require the four #824 paths plus only the shared API/Web archive reader and the new runtime
+   launcher. Require full first-attempt push CI, exact current main and separate approval for
+   this direct profile. The controller and application have different SHAs. Never rebuild Web.
+2. On an unprivileged workstation obtain `node-v22.24.0-linux-x64.tar.xz` from
+   [the official distribution](https://nodejs.org/dist/v22.24.0/). Verify the release checksum.
+   Fetch only the six `resolved` archives for `typescript`, `yaml`, `postcss`, `picocolors`,
+   `source-map-js` and `nanoid` from their root entries in the reviewed package-lock.json.
+   Keep the original basenames in one private input directory. Run from the trusted merge.
+
+```sh
+python3 -I -S -B scripts/timeweb-web-820-runtime.py assemble "$inputs" "$new_output"
+```
+
+The assembler checks the pinned Node archive and binary, registry URLs, lockfile SHA-512
+integrities and a deterministic digest of the installed module files. It extracts regular files
+only and never executes package lifecycle scripts. Keep the output private and outside Git.
+On an isolated amd64 Linux rehearsal host prove imports using the complete payload as
+`node_modules` in a clean checkout. Use that directory's `.web-820-node --no-global-search-paths`
+with `--input-type=module -e "await import('./scripts/run-timeweb-standard-delivery.js')"`.
+A successful import does not authorize deployment.
+
+### Temporary operator and decision
+
+- Use an independently verified, owner-approved management path for this host and window,
+  including recovery. Match provider server 8886471 and project 262717, approved address and
+  ED25519 fingerprint before login. Require strict host key checks on every hop. Keep the
+  standard automatic delivery disabled. This route does not use a privileged CI token.
+- Under the existing exclusive host lock verify no competing lease, pending transaction or
+  active rollout. Preserve earlier checkouts. Prepare a root-owned, detached full-history clone
+  of the approved merge at `/opt/phub/timeweb-beta/standard/source` with clean Git metadata.
+  Do not overwrite or reset a previous checkout. If replacing the inactive #824 preparation,
+  preserve it separately under the same lock and verify the replacement before publication.
+  Independently match HEAD, tree and the launcher bytes to the reviewed merge before invoking
+  Python. Require the Ubuntu-owned system Python, safe paths and no untrusted writers.
+- Transfer the assembled directory including the hidden binary to a new root-only
+  `/opt/phub/timeweb-beta/standard/web-820-incoming` on the same filesystem. Require root:root,
+  directories and binary 0700, module files 0600. Create `/opt/phub/timeweb-beta/operator`
+  with mode 0700 if absent. Persist the independently reviewed runtime receipt there as
+  `web-820-runtime.json`, root:root 0600, canonical sorted compact JSON with one trailing LF.
+  Fields are `schema` = `PHUB_WEB_820_RUNTIME_V1`, `controllerSha`, `controllerTree`,
+  `modulesSha256` and `nodeSha256`. Use the approved merge, its tree and the launcher pins
+  `MODULE_HASH` and `NODE_HASH`. This receipt permits no activation on its own.
+- Invoke the launcher below with `install`. It verifies custody and content, syncs and renames
+  the whole payload into the absent `source/node_modules`. A retry after interruption accepts
+  only the identical complete installed payload with no incoming directory. Exact re-verification
+  is the completion evidence. The authorization file alone never proves installation. Verify the
+  Ubuntu-owned Python and Git executables against the restored system inventory before use.
+  Quarantine partial incoming transfers for
+  investigation before restaging. Never overwrite an unexpected installed tree.
+- Follow the #824 staging procedure above. Transfer only the original canonical archive into
+  `releases/8cd1b6057d05eeb95be76438bb8e2bbcc5487141-52163065600-1/artifact/canonical-artifact.zip`
+  under the release root. The controller reads the two verified ZIP members in memory using
+  isolated Python. Keep the same stopped candidate, retained Web rollback rehearsal, fresh
+  verified D1/D2 restore, 20-file seal, 149 migrations and reviewed non-Web snapshot. Existing
+  legacy service files are hashed, absence is recorded, and any change stops the transition.
+  Never create placeholder secrets. Verify both private and public readiness before activation.
+- Use the #824 operation fields, new direct schema and exact confirmation
+  `UPGRADE_WEB_820_DIRECT_OVER_816_8CD1B6057D05_FROM_9AA65F5900BC_KEEP_API_FCAB7C1346E0`.
+  Preserve the 20–60 minute admission window and the protected `operator/web-upgrade.json` path.
+  After explicit owner approval for these exact inputs, independently write
+  `operator/web-820-direct.json` under the same custody. Its only fields are `schema` =
+  `PHUB_WEB_820_DIRECT_DECISION_V1`, named `owner`, exact `controllerSha`, same `expiresAt` and
+  `operationSha256` of the complete operation file bytes, `providerMonitoring` =
+  `DIRECT_API_WEB_900_SECONDS`, `alertTest` = `NO_INDUCED_INCIDENT`, original `messageRef`,
+  canonical UTC `receivedAt` and `ownerMessageSha256`. Record the original owner authorization
+  bytes in `operator/web-820-owner.txt` under the same custody. Verify that the message authorizes
+  this precise rollout and both monitoring decisions. This is a root-operator attestation.
+  Approval for PR preparation alone is insufficient. The operation must expire within 24 hours
+  of the message. Recheck the request, message and decision throughout deployment. Retain the
+  decision and message hash in the sealed plan. A changed or expired decision never authorizes a retry.
+
+### Run and recover
+
+Choose one approved phase at a time. Hold the existing lock across each complete invocation.
+Never pass a SHA, script, package path, environment file or arbitrary command to the launcher.
+
+```sh
+(
+  flock -n 9 || exit 1
+  exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C \
+    /usr/bin/python3 -I -S -B /opt/phub/timeweb-beta/standard/source/scripts/timeweb-web-820-runtime.py "$phase"
+) 9</run/lock/phub-level-p0-backup.lock
+```
+
+Use `deploy` only after all checks pass. The direct window requires 61 rounds separated by
+15 seconds, at least 900 seconds elapsed, four private/public API and Web responses per round,
+ready API JSON, Web shell, stable identities and no restarts. Stop at API p95 ≥ 1500 ms or
+Web p95 ≥ 1000 ms, or on any failed response. History and share assets are checked separately.
+The receipt records provider monitoring as `NOT_COLLECTED_EXPLICIT_OVERRIDE` and alert testing
+as `NOT_TESTED_EXPLICIT_OVERRIDE`. Keep Timeweb monitors enabled. No regional or alert delivery
+claim follows from the direct window.
+
+On failure after activation the controller attempts rollback to the retained Web by ID, preserving
+the entire backend. On interruption inspect the durable receipt and use `recover` for eligible
+unfinished phases, then `reconcile` for verified terminal state as above. Recovery uses the sealed
+operation and decision in the plan even after expiry. Retain the exact source, runtime receipt,
+payload, archive, backup, lock records and retained container through reconciliation and the full
+rollback window. Escalate unresolved drift with the lock intact. No automatic cleanup or reuse.
