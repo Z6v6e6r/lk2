@@ -734,3 +734,211 @@ describe('Web 820 custody during observation', () => {
   `,
     ));
 });
+
+const direct820 =
+  pair820 +
+  `
+  const { WEB820_DIRECT_SCHEMA, read820Archive } = await import('./scripts/timeweb-api-web-upgrade.js');
+  const { verify820Decision, attest820Approval, restored820Files, probe820 } = await import('./scripts/timeweb-web-820.js');
+  const { createHash } = await import('node:crypto');
+  const digest = b=>createHash('sha256').update(b).digest('hex');
+  op.schema = WEB820_DIRECT_SCHEMA;
+  op.confirmation = op.confirmation.replace('820_OVER', '820_DIRECT_OVER');
+  const bytes = Buffer.from(JSON.stringify(op));
+  const message = Buffer.from('synthetic approval');
+  const decision = { schema:'PHUB_WEB_820_DIRECT_DECISION_V1',owner:'release-owner',
+    ownerMessageSha256:digest(message),receivedAt:new Date(now).toISOString(),messageRef:'test/123',
+    providerMonitoring:'DIRECT_API_WEB_900_SECONDS',alertTest:'NO_INDUCED_INCIDENT',
+    controllerSha:sha,expiresAt:op.expiresAt,operationSha256:digest(bytes) };
+`;
+
+describe('one-shot direct Web #820 over #816', () => {
+  it('requires an exact operation, distinct approval and the complete direct controller delta', () =>
+    scenario(
+      direct820 +
+        `
+      validateCriticalWebOperation(op,now);
+      attest820Approval(decision,bytes,op,message,now);
+      for(const [text,clock] of [[message,now-1],[message,Date.parse(op.expiresAt)],[Buffer.from('changed'),now]])
+        assert.throws(()=>attest820Approval(decision,bytes,op,text,clock),/OWNER_MESSAGE/);
+      for(const edit of [{alertTest:'PASSED'},{providerMonitoring:'SKIP'},{messageRef:''},{receivedAt:new Date(now-86400000).toISOString()}])
+        assert.throws(()=>verify820Decision({...decision,...edit},bytes,op),/DECISION/);
+      verify820Decision(decision,bytes,op);
+      for(const edit of [{component:'api'}, {schema:WEB820_SCHEMA},{expiresAt:new Date(now+1199999).toISOString()},
+          {restoreSha256:null},{expectedApi:{...op.expectedApi,image:WEB820.nextImage}},
+          {controllerSourceCiRunId:op.sourceCiRunId},{backupOperationSha256:'a'.repeat(64)}]) {
+        assert.throws(()=>validateCriticalWebOperation({...op,...edit},now));
+      }
+      for(const edit of [{owner:''},{enabled:true},{controllerSha:'c'.repeat(40)},
+          {expiresAt:new Date(now).toISOString()},{operationSha256:'d'.repeat(64)},{schema:WEB820_SCHEMA}])
+        assert.throws(()=>verify820Decision({...decision,...edit},bytes,op),/DECISION/);
+      assert.throws(()=>verify820Decision(decision,Buffer.concat([bytes,Buffer.from(' ')]),op),/DECISION/);
+      const entries=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts',
+        'docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-api-web-upgrade.js',
+        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map((path,i)=>({path,status:i>=4?'A':'M'}));
+      validateWebControllerDelta(entries,op);
+      for(const invalid of [entries.slice(1),entries.slice(0,-1),[...entries,{path:'apps/web/src/App.tsx',status:'M'}]])
+        assert.throws(()=>validateWebControllerDelta(invalid,op),/SOURCE_DELTA/);
+      assert.throws(()=>validateWebControllerDelta(entries,{...op,schema:WEB820_SCHEMA}),/SOURCE_DELTA/);
+      assertCriticalWebMain(op,()=>sha+'\\trefs/heads/main');
+      assert.throws(()=>assertCriticalWebMain(op,()=>op.candidateSha+'\\trefs/heads/main'),/MAIN_DRIFT/);
+    `,
+    ));
+
+  it('retains the D2, Web digest and backend snapshot binding and detects runtime file drift', () =>
+    scenario(
+      direct820 +
+        `
+      const dir=criticalWebDirectories(op);
+      const plan={compatibility:WEB820,operationSha256:digest(bytes),candidate:{image:WEB820.nextImage},
+        excluded:op.backendSha256,backup:{path:dir.transaction+'/D2-verified.json',sha256:op.restoreSha256}};
+      validateCriticalWebPlanBinding(plan,op,digest(bytes));
+      for(const edit of [{excluded:'b'.repeat(64)}, {candidate:{image:WEB820.webImage}},
+          {backup:{...plan.backup,sha256:'c'.repeat(64)}},{backup:{...plan.backup,path:dir.transaction+'/database.pgcustom'}}])
+        assert.throws(()=>validateCriticalWebPlanBinding({...plan,...edit},op,digest(bytes)),/PLAN_BINDING/);
+      const absent = restored820Files(()=>undefined,()=>assert.fail());
+      const files = text=>restored820Files(p=>p.endsWith('/api.env')?{}:undefined,()=>Buffer.from(text));
+      assert.notDeepEqual(absent,files('first'));assert.notDeepEqual(files('second'),files('first'));
+      assert.throws(()=>restored820Files(()=>({}),()=>{throw Error('unsafe')}),/unsafe/);
+    `,
+    ));
+
+  it('requires 61 complete private and public rounds, ready payloads and strict p95', () =>
+    scenario(
+      direct820 +
+        `
+      let t=now;
+      const urls=new Set();
+      const fetcher=async(url,opts)=>{
+        assert.equal(opts.redirect,'error');assert.equal(opts.cache,'no-store');urls.add(url);
+        return new Response(url.endsWith('/health/ready')?'{"status":"ready"}':'<div id="phub-app"></div>');
+      };
+      const obs={now:()=>t,sleep:async ms=>{t+=ms},attest:async()=>{},
+        probe:async(s,external)=>probe820(s,external,fetcher)};
+      const data=await observeCriticalWeb(obs,true);
+      assert.equal(t-now,900000);assert.equal(data.samples.length,61);assert.equal(urls.size,4);
+      assert(urls.has('https://lk2.padlhub.su/health/ready'));assert(urls.has('http://172.30.26.11:8080/'));
+      for(const s of ['api','web']){
+        await assert.rejects(probe820(s,true,async()=>new Response('{"status":"down"}')));
+        await assert.rejects(probe820(s,false,async()=>new Response('',{status:503})));
+        await assert.rejects(observeCriticalWeb({...obs,probe:async v=>v===s?(s==='api'?1500:1000):1},true),/LATENCY_THRESHOLD/);
+      }
+    `,
+    ));
+
+  it('rolls back the retained container by ID when direct observation fails mid-window', () =>
+    scenario(
+      direct820 +
+        operations +
+        `
+      let t=now;
+      ops.activate=async mark=>{mark();switch820(pair,command,false)};
+      ops.observe=()=>observeCriticalWeb({now:()=>t,sleep:async ms=>{t+=ms},attest:async()=>{},
+        probe:async(s,external)=>{if(t-now===450000 && s==='api' && external)throw Error('outage');return 5;}},true);
+      ops.rollback=async()=>switch820(pair,command,true);
+      await assert.rejects(runCriticalWebTransition(ops,'deploy','PREPARED'),/outage/);
+      assert.equal(rows[0].Name,'/phub-web');assert.equal(rows[0].Id,op.expectedWeb.id);
+      assert(rows[0].State.Running && !rows[1].State.Running);assert.equal(calls.at(-1),'ROLLED_BACK');
+      assert(!calls.includes('SUCCESS'));assert(!calls.includes('unlock'));
+    `,
+    ));
+
+  it('reads the two canonical ZIP members from memory and rejects a substituted inventory', () =>
+    scenario(
+      direct820 +
+        `
+      const {execFileSync}=await import('node:child_process');
+      const archive = names => execFileSync('/usr/bin/python3',['-I','-S','-B','-c',
+        'import sys,zipfile,io; b=io.BytesIO(); z=zipfile.ZipFile(b,"w"); [z.writestr(n,n) for n in sys.argv[1:]]; z.close();sys.stdout.buffer.write(b.getvalue())',...names]);
+      const names=['release-manifest.json','release-manifest.sha256'];
+      const got=read820Archive(archive(names));
+      assert.equal(got.bytes.toString(),names[0]);assert.equal(got.checksum,names[1]);
+      for(const invalid of [names.slice(1),[...names,'other'],[...names,names[0]],['../release-manifest.json',names[1]]])
+        assert.throws(()=>read820Archive(archive(invalid)));
+    `,
+    ));
+
+  it('refuses traversal, symlinks, mutated dependencies and an unapproved mode offline', () => {
+    const result = spawnSync(
+      '/usr/bin/python3',
+      [
+        '-I',
+        '-S',
+        '-B',
+        '-c',
+        `
+import io, runpy, tarfile, tempfile
+from pathlib import Path
+m=runpy.run_path('scripts/timeweb-web-820-runtime.py')
+def rejects(f):
+    try: f()
+    except ValueError: return
+    raise AssertionError('unsafe input accepted')
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d)/'modules'
+    def unpack(name,kind=tarfile.REGTYPE):
+        b=io.BytesIO()
+        with tarfile.open(fileobj=b, mode='w:gz') as t:
+            i=tarfile.TarInfo(name)
+            i.type=kind
+            t.addfile(i)
+        m['unpack_package'](b.getvalue(),p)
+    rejects(lambda: unpack('package/../escape'))
+    rejects(lambda: unpack('/absolute'))
+    rejects(lambda: unpack('package/link',tarfile.SYMTYPE))
+    unpack('package/ok')
+    old=m['inventory'](p)
+    (p/'ok').write_bytes(b'changed')
+    assert old!=m['inventory'](p)
+    (p/'bad').symlink_to('ok')
+    rejects(lambda: m['inventory'](p))
+    rejects(lambda: m['launch']('auto'))
+    import hashlib,json
+    listing=b'100644 blob '+hashlib.sha1(b'blob 7'+bytes([0])+b'changed').hexdigest().encode()+bytes([9])+b'ok'+bytes([0])
+    m['verify_tree'](p,listing,False)
+    (p/'nested').symlink_to(p, target_is_directory=True)
+    rejects(lambda:m['verify_tree'](p,listing.replace(b'ok',b'nested/ok'),False))
+    rejects(lambda:m['verify_tree'](p,listing.replace(b'ok',b'../modules/ok'),False))
+    (p/'ok').write_bytes(b'drifted')
+    rejects(lambda:m['verify_tree'](p,listing,False))
+    record=dict(schema='PHUB_WEB_820_RUNTIME_V1',controllerSha='c'*40,controllerTree='d'*40,
+                nodeSha256=m['NODE_HASH'],modulesSha256=m['MODULE_HASH'])
+    encode=lambda v:json.dumps(v,sort_keys=True,separators=(',',':')).encode()+bytes([10])
+    m['enrollment'](encode(record))
+    for k in record:
+        rejects(lambda:m['enrollment'](encode({**record,k:'bad'})))
+    # Exercise interruption across the actual directory rename in an isolated tree.
+    root=Path(d)/'root'
+    src=root/'standard/source'
+    src.mkdir(parents=True)
+    incoming=src.parent/'incoming'
+    incoming.mkdir()
+    target=src/'node_modules'
+    (incoming/'proof').write_bytes(b'complete')
+    def verify(path):
+        assert (path/'proof').read_bytes()==b'complete'
+    persisted=[]
+    def crash(path):
+        if path==incoming.parent and incoming.exists():
+            persisted.append('incoming')
+        if path==src: raise OSError('simulated fsync failure')
+    install=m['install']
+    scope=install.__globals__
+    scope.update(ROOT=root,SOURCE=src,INCOMING=incoming,MODULES=target,verify_payload=verify,sync=crash)
+    try: install()
+    except OSError: pass
+    assert persisted==['incoming'] and target.is_dir() and not incoming.exists()
+    scope['sync']=lambda path:None
+    install()
+    incoming.mkdir()
+    rejects(install)
+    incoming.rename(src.parent/'unused')
+    (root/'.lease.json').touch()
+    rejects(install)
+`,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+});
