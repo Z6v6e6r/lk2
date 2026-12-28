@@ -743,6 +743,7 @@ const direct820 =
   const { createHash } = await import('node:crypto');
   const digest = b=>createHash('sha256').update(b).digest('hex');
   op.schema = WEB820_DIRECT_SCHEMA;
+  for(const row of rows)row.HostConfig.OomKillDisable=null;
   op.confirmation = op.confirmation.replace('820_OVER', '820_DIRECT_OVER');
   const bytes = Buffer.from(JSON.stringify(op));
   const message = Buffer.from('synthetic approval');
@@ -840,6 +841,86 @@ describe('one-shot direct Web #820 over #816', () => {
       assert.equal(rows[0].Name,'/phub-web');assert.equal(rows[0].Id,op.expectedWeb.id);
       assert(rows[0].State.Running && !rows[1].State.Running);assert.equal(calls.at(-1),'ROLLED_BACK');
       assert(!calls.includes('SUCCESS'));assert(!calls.includes('unlock'));
+    `,
+    ));
+
+  it('orders Docker mounts without discarding identity, permissions or propagation', () =>
+    scenario(
+      direct820 +
+        `
+      const {snapshot820Backend, verify820Backend}=await import('./scripts/timeweb-web-820.js');
+      const backend=['api','worker','realtime','pg'].map((name,i)=>({
+        Id:String(i+1).repeat(64),Name:'/phub-'+name,Image:'image-'+i,RestartCount:0,
+        State:{Status:'running',StartedAt:'start'},HostConfig:{},NetworkSettings:{Networks:{}},
+        Mounts:['/b','/c','/a'].map(Destination=>({Destination,Source:'/src'+Destination,RW:false,Propagation:'rprivate'})),
+        Config:{Image:i===0?WEB820.apiImage:i===1?'ghcr.io/z6v6e6r/phub-worker@sha256:f515e80ee929aabed5417d652afb122f300013cfd3f87c86f5a33295638f1f8a':'image-'+i,Labels:{'org.opencontainers.image.revision':WEB820.baselineSource}}
+      }));
+      op.expectedApi.id=backend[0].Id;
+      const original=structuredClone(backend);
+      op.backendSha256=snapshot820Backend(backend,op.schema);
+      assert.deepEqual(backend,original);
+      for(const perm of [[1,2,0],[2,1,0],[0,2,1],[1,0,2],[2,0,1],[0,1,2]]){
+        backend[1].Mounts=perm.map(i=>original[1].Mounts[i]);
+        backend[3].Mounts.reverse();
+        assert.equal(verify820Backend(backend,op),op.backendSha256);
+      }
+      for(const edit of [v=>v.reverse(),v=>v[1].Id=v[0].Id,v=>v[1].Mounts.pop(),
+        ...[{Destination:'/other'},{Destination:'/b'},{Destination:null},{Source:'/other'},
+            {RW:true},{Propagation:'shared'}].map(change=>v=>Object.assign(v[1].Mounts[1],change))]){
+        const copy=structuredClone(backend);edit(copy);assert.throws(()=>verify820Backend(copy,op));
+      }
+    `,
+    ));
+
+  it('limits the Docker cgroup v2 difference to a never-started Web candidate', () =>
+    scenario(
+      direct820 +
+        `
+      rows[0].HostConfig.OomKillDisable=null;
+      rows[1].HostConfig.OomKillDisable=false;
+      const verify=(r,unified=true)=>verify820Pair(...r,op,false,unified);
+      verify(rows);
+      assert.throws(()=>verify(rows,false),/CONFIG/);
+      assert.throws(()=>verify820Pair(...rows,{...op,schema:WEB820_SCHEMA},false,true),/CONFIG/);
+      for(const edit of [v=>v.HostConfig.OomKillDisable=true,v=>delete v.HostConfig.OomKillDisable,
+         v=>v.HostConfig.Memory=100,v=>v.State.Status='exited',v=>v.Config.Labels['com.docker.compose.service']='web',
+         v=>v.Config.Labels['phub.release-id']='fake']){
+        const copy=structuredClone(rows);edit(copy[1]);assert.throws(()=>verify(copy));
+      }
+      rows[1].HostConfig.OomKillDisable=null;
+      verify(rows);
+      for(const row of rows)delete row.HostConfig.OomKillDisable;
+      assert.throws(()=>verify(rows),/CONFIG/);
+      rows[0].HostConfig.OomKillDisable=rows[1].HostConfig.OomKillDisable=true;
+      assert.throws(()=>verify(rows),/CONFIG/);
+    `,
+    ));
+
+  it('attests the retained Web after rollback with only a later Docker start time', () =>
+    scenario(
+      direct820 +
+        operations +
+        `
+      const {attest820Previous}=await import('./scripts/timeweb-critical-web.js');
+      const before={...op.expectedWeb,startedAt:'2026-10-10T09:00:00.123456789Z',restarts:0,imageId:'image'};
+      const after={...before,startedAt:'2026-10-10T10:00:01.123456789Z'};
+      let actual=before;
+      ops.attestPrevious=async restored=>attest820Previous(actual,before,restored);
+      ops.observe=async()=>{throw Error('observation failure')};
+      ops.rollback=async()=>{actual=after};
+      await assert.rejects(runCriticalWebTransition(ops,'deploy','PREPARED'),/observation failure/);
+      assert.equal(calls.at(-1),'ROLLED_BACK');
+      assert.equal(await runCriticalWebTransition(ops,'recover','ROLLBACK_FAILED'),'ROLLED_BACK');
+      assert.equal(await runCriticalWebTransition(ops,'reconcile','ROLLED_BACK'),'RECONCILED');
+      await assert.rejects(runCriticalWebTransition(ops,'recover','PREPARED'),/PREPARATION_DRIFT/);
+      await assert.rejects(runCriticalWebTransition(ops,'reconcile','ABORTED'),/PREPARATION_DRIFT/);
+      for(const change of [{startedAt:'bad'},{startedAt:'2026-10-09T00:00:00.000Z'},
+        {id:'other'},{imageId:'other'},{image:'other'},{releaseId:'other'},{restarts:1}]){
+        assert.throws(()=>attest820Previous({...after,...change},before,true),/PREPARATION_DRIFT/);
+      }
+      ops.rollback=async()=>{actual={...after,id:'other'}};
+      await assert.rejects(runCriticalWebTransition(ops,'recover','OBSERVING'),/ROLLBACK_UNPROVEN/);
+      assert.equal(calls.at(-1),'ROLLBACK_FAILED');
     `,
     ));
 
