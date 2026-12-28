@@ -11,6 +11,8 @@ import {
   backup820,
   web820Host,
   smoke820,
+  wait820Ready,
+  diagnostic820,
 } from './timeweb-web-820.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -55,7 +57,8 @@ const ROOT = '/opt/phub/timeweb-beta';
 const SOURCE = `${ROOT}/standard/source`;
 const REQUEST = `${ROOT}/operator/web-upgrade.json`;
 const LOCK = `${ROOT}/standard/active`;
-const DECISION820 = `${ROOT}/operator/web-820-direct.json`;
+const REQUEST820 = `${ROOT}/operator/web-820-after-828.json`;
+const DECISION820 = `${ROOT}/operator/web-820-after-828-direct.json`;
 const CONFIG = '/etc/phub/timeweb-beta-standard-delivery.json';
 const COMPOSE = `${SOURCE}/deploy/timeweb/compose.beta.yaml`;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -150,7 +153,8 @@ function compatibilityFor(op) {
 }
 export function criticalWebDirectories(op) {
   const compatibility = compatibilityFor(op);
-  const transaction = `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1-web`;
+  const suffix = op.schema === WEB820_DIRECT_SCHEMA ? '-after-828' : '';
+  const transaction = `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1${suffix}-web`;
   return {
     transaction,
     backupDirectory:
@@ -436,6 +440,7 @@ export function validateCriticalWebOperation(op, now) {
     'expectedWeb',
     'expiresAt',
     'confirmation',
+    ...(op.schema === WEB820_DIRECT_SCHEMA ? ['operationId'] : []),
     ...(is820(op) ? ['stagedWebId', 'restoreSha256', 'backendSha256'] : []),
     ...(op?.schema === WEB712_SCHEMA ? ['backupOperationSha256'] : []),
   ]);
@@ -487,9 +492,11 @@ export function validateCriticalWebOperation(op, now) {
     (now !== undefined && (expiry - now < 1200000 || expiry - now > 3600000))
   )
     fail('EXPIRY');
+  if (op.schema === WEB820_DIRECT_SCHEMA && op.operationId !== 'web-820-after-828')
+    fail('OPERATION_ID');
   const confirmationPrefix =
     op.schema === WEB820_DIRECT_SCHEMA
-      ? 'UPGRADE_WEB_820_DIRECT_OVER_816'
+      ? 'UPGRADE_WEB_820_AFTER_828_OVER_816'
       : compatibility === WEB820
         ? 'UPGRADE_WEB_820_OVER_816'
         : op.schema === WEB712_SCHEMA
@@ -718,8 +725,8 @@ export async function runCriticalWebTransition(ops, mode, phase) {
       await ops.attestPrevious(true);
       await ops.attestBackend();
       await ops.journal('ROLLED_BACK');
-    } catch {
-      await ops.journal('ROLLBACK_FAILED');
+    } catch (rollbackError) {
+      await ops.journal('ROLLBACK_FAILED', undefined, rollbackError);
       fail('ROLLBACK_UNPROVEN');
     }
     return 'ROLLED_BACK';
@@ -743,17 +750,17 @@ export async function runCriticalWebTransition(ops, mode, phase) {
     await ops.journal('SUCCESS');
   } catch (error) {
     if (!activated) {
-      await ops.journal('PREPARATION_FAILED');
+      await ops.journal('PREPARATION_FAILED', undefined, error);
       throw error;
     }
     try {
-      await ops.journal('ROLLBACK_INTENT');
+      await ops.journal('ROLLBACK_INTENT', undefined, error);
       await ops.rollback();
       await ops.attestPrevious(true);
       await ops.attestBackend();
       await ops.journal('ROLLED_BACK');
-    } catch {
-      await ops.journal('ROLLBACK_FAILED');
+    } catch (rollbackError) {
+      await ops.journal('ROLLBACK_FAILED', undefined, rollbackError);
       fail('ROLLBACK_UNPROVEN');
     }
     throw error;
@@ -916,10 +923,126 @@ function removeLock(pointer) {
     closeSync(fd);
   }
 }
+// The first attempt is terminal. Pin its read-only receipt and the operation
+// it sealed. Recovery of this second attempt never depends on old live inputs.
+export function verify820Predecessor(op, decision, read = readUpgradeFile) {
+  const path = criticalWebDirectories({ ...op, schema: WEB820_SCHEMA }).transaction;
+  const priorFile = (name) => read(path + '/' + name, 0o600, 4 * 1024 * 1024, false);
+  const bytes = priorFile('rollout-receipt.json');
+  if (hash(bytes) !== 'a81213635a399f102324ba55d942fa1e6ea83b51d660653daa93cb033a4a6a00')
+    fail('PREDECESSOR_RECEIPT');
+  const receipt = parseStrictJson(bytes);
+  const old = priorFile('operation.json');
+  validate820Attempt(op, decision, receipt, old, priorFile('plan.json'));
+  const prior = parseStrictJson(old);
+  const stopped = JSON.parse(docker(['inspect', '--type', 'container', prior.stagedWebId]));
+  verify820Stopped(prior.stagedWebId, stopped);
+  const dir = criticalWebDirectories(op).transaction;
+  const current = (name) => read(dir + '/' + name, 0o600, 4 * 1024 * 1024, false);
+  validate820Capture(
+    op,
+    receipt.reconciledAt,
+    prior.restoreSha256,
+    priorFile('D2-verified.json'),
+    current('D1.json'),
+    current('D2-verified.json'),
+    Number(current('started')),
+  );
+}
+
+export function verify820Stopped(id, rows) {
+  const [row] = rows;
+  if (
+    rows.length !== 1 ||
+    row.Id !== id ||
+    row.Name !== '/phub-web-820' ||
+    row.State.Status !== 'exited' ||
+    row.State.Running !== false ||
+    row.Config.Image !== WEB820.nextImage ||
+    row.Config.Labels['org.opencontainers.image.revision'] !== WEB820.runtimeSource
+  )
+    fail('PREDECESSOR_WEB');
+}
+
+export function validate820Capture(
+  op,
+  reconciledAt,
+  previousHash,
+  previousBytes,
+  d1Bytes,
+  d2Bytes,
+  started,
+) {
+  const prior = parseStrictJson(previousBytes);
+  const d1 = parseStrictJson(d1Bytes);
+  const d2 = parseStrictJson(d2Bytes);
+  if (
+    hash(previousBytes) !== previousHash ||
+    hash(d2Bytes) !== op.restoreSha256 ||
+    hash(d1Bytes) !== d2.d1 ||
+    !Number.isSafeInteger(started) ||
+    !(started * 1000 > Date.parse(reconciledAt)) ||
+    d1.started !== started ||
+    d1.release !== op.controllerSha ||
+    d1.staged !== op.stagedWebId ||
+    !HASH.test(d1.dump ?? '') ||
+    !HASH.test(d1.seal ?? '') ||
+    d1.dump !== d2.dump ||
+    d1.seal !== d2.seal ||
+    d1.dump === prior.dump ||
+    d1.seal === prior.seal
+  )
+    fail('CAPTURE');
+}
+
+export function validate820Attempt(op, decision, receipt, operationBytes, planBytes) {
+  if (
+    receipt.status !== 'RECONCILED' ||
+    receipt.reconciledStatus !== 'ROLLED_BACK' ||
+    hash(operationBytes) !== receipt.operationSha256 ||
+    hash(planBytes) !== receipt.planSha256
+  )
+    fail('PREDECESSOR');
+  const prior = parseStrictJson(operationBytes);
+  const plan = parseStrictJson(planBytes);
+  if (
+    plan.operationSha256 !== receipt.operationSha256 ||
+    prior.stagedWebId === op.stagedWebId ||
+    prior.restoreSha256 === op.restoreSha256 ||
+    prior.controllerSha === op.controllerSha ||
+    prior.expectedWeb.id !== op.expectedWeb.id ||
+    prior.expectedApi.id !== op.expectedApi.id ||
+    prior.backendSha256 !== op.backendSha256 ||
+    !(Date.parse(decision.receivedAt) > Date.parse(receipt.reconciledAt)) ||
+    decision.ownerMessageSha256 === plan.directDecision.ownerMessageSha256
+  )
+    fail('PREDECESSOR_INPUT');
+}
+
+export function record820Failure(transaction, planSha256, status, step, error, write = durable) {
+  if (!['PREPARATION_FAILED', 'ROLLBACK_INTENT', 'ROLLBACK_FAILED'].includes(status)) return;
+
+  // A diagnostic write must never prevent the mandatory rollback.
+  try {
+    write(
+      `${transaction}/failure-${status}.json`,
+      JSON.stringify({
+        planSha256,
+        status,
+        ...diagnostic820(step, error),
+        at: new Date().toISOString(),
+      }) + '\n',
+      true,
+    );
+  } catch {
+    /* The existing receipt and lock remain authoritative. */
+  }
+}
+
 export async function runCriticalWeb(mode, requestPath) {
   if (
     !['deploy', 'recover', 'reconcile'].includes(mode) ||
-    requestPath !== REQUEST ||
+    ![REQUEST, REQUEST820].includes(requestPath) ||
     process.getuid?.() !== 0 ||
     resolve(dirname(fileURLToPath(import.meta.url)), '..') !== SOURCE
   )
@@ -934,7 +1057,7 @@ export async function runCriticalWeb(mode, requestPath) {
   for (const path of git(['ls-files', '-z']).split('\0').filter(Boolean))
     secureUpgradePath(`${SOURCE}/${path}`);
   let pointer, transaction, opBytes;
-  if (mode === 'deploy') opBytes = requestBytes(REQUEST);
+  if (mode === 'deploy') opBytes = requestBytes(requestPath);
   else {
     pointer = readUpgradeFile(LOCK);
     const lock = parseStrictJson(pointer);
@@ -942,9 +1065,9 @@ export async function runCriticalWeb(mode, requestPath) {
     if (
       lock.schema !== 'PHUB_TIMEWEB_CRITICAL_WEB_LOCK_V1' ||
       !HASH.test(lock.planSha256 ?? '') ||
-      !new RegExp(`^${ROOT}/backups/[a-f0-9]{40}-[1-9][0-9]*-1-web/plan\\.json$`).test(
-        lock.planPath ?? '',
-      )
+      !new RegExp(
+        `^${ROOT}/backups/[a-f0-9]{40}-[1-9][0-9]*-1(?:-after-828)?-web/plan\\.json$`,
+      ).test(lock.planPath ?? '')
     )
       fail('LOCK');
     transaction = dirname(lock.planPath);
@@ -958,6 +1081,7 @@ export async function runCriticalWeb(mode, requestPath) {
   );
   const compatibility = compatibilityFor(op);
   const portable = op.schema === WEB820_DIRECT_SCHEMA;
+  if (requestPath !== (portable ? REQUEST820 : REQUEST)) fail('ENTRY');
   const legacyDirect = op.schema === WEB712_SCHEMA;
   const direct = legacyDirect || portable;
   if (
@@ -971,7 +1095,7 @@ export async function runCriticalWeb(mode, requestPath) {
       parseStrictJson(requestBytes(DECISION820)),
       opBytes,
       op,
-      requestBytes(`${ROOT}/operator/web-820-owner.txt`),
+      requestBytes(`${ROOT}/operator/web-820-after-828-owner.txt`),
       Date.now(),
     );
   // Recovery is authorized by the immutable plan under the existing lock, never by
@@ -985,7 +1109,7 @@ export async function runCriticalWeb(mode, requestPath) {
     ? () => {
         if (
           !equal(readDecision(), config) ||
-          !requestBytes(REQUEST).equals(opBytes) ||
+          !requestBytes(requestPath).equals(opBytes) ||
           Date.now() >= Date.parse(op.expiresAt)
         )
           fail('DIRECT_AUTHORITY');
@@ -1028,6 +1152,7 @@ export async function runCriticalWeb(mode, requestPath) {
   let plan, phase;
   if (mode === 'deploy') {
     if (existsSync(LOCK) || existsSync(planPath) || existsSync(receiptPath)) fail('UNRECONCILED');
+    if (portable) verify820Predecessor(op, config);
     if (retained) await ci(op.controllerSourceCiRunId, op.controllerSha);
     await ci(op.sourceCiRunId, op.candidateSha);
     assertCriticalWebMain(op);
@@ -1181,7 +1306,9 @@ export async function runCriticalWeb(mode, requestPath) {
     fail('READINESS');
   };
   let observationSha256, activatedWeb;
-  const journal = async (status, reconciledStatus) => {
+  let step = 'PREPARE';
+  const journal = async (status, reconciledStatus, error) => {
+    if (portable && error) record820Failure(transaction, planSha256, status, step, error);
     const finalMonitoring = status === 'SUCCESS' ? monitoring() : undefined;
     if (finalMonitoring) {
       durable(`${transaction}/provider-final.json`, finalMonitoring.provider);
@@ -1226,6 +1353,7 @@ export async function runCriticalWeb(mode, requestPath) {
     if (!equal(proof, plan.backup)) fail('BACKUP_DRIFT');
   };
   const activationAuthority = async () => {
+    if (portable) verify820Predecessor(op, config);
     validateCriticalWebOperation(op, Date.now());
     assertBackend();
     verifyBackup();
@@ -1261,14 +1389,19 @@ export async function runCriticalWeb(mode, requestPath) {
       authorizeActivation: activationAuthority,
       activate: async (markMutating) => {
         await activationAuthority();
+        step = 'SWITCH';
         markMutating();
         if (retained) retained.change(false);
         else compose(overlay, 'up');
+        step = 'READY';
         await waitWeb(plan.candidate);
+        if (portable) await wait820Ready(op.candidateSha);
         activatedWeb = attestWeb(plan.candidate);
+        step = 'SMOKE';
         if (retained) await smoke820(op.candidateSha);
       },
       observe: async () => {
+        step = 'OBSERVE';
         const evidence = await observeCriticalWeb(
           {
             now: () => Date.now(),
@@ -1294,6 +1427,7 @@ export async function runCriticalWeb(mode, requestPath) {
         observationSha256 = hash(bytes);
       },
       attestCandidate: async () => {
+        step = 'FINAL';
         if (retained) await smoke820(op.candidateSha);
         const actual = attestWeb(plan.candidate);
         if (
@@ -1318,12 +1452,16 @@ export async function runCriticalWeb(mode, requestPath) {
         assertBackend();
       },
       rollback: async () => {
+        step = 'RESTORE';
         assertBackend();
         if (!retained) webForRecovery(plan);
         imagePresent(plan.previous.web.image, compatibility.baselineSource);
         if (retained) retained.change(true);
         else compose(rollback, 'up');
+        step = 'RESTORE_READY';
         await waitWeb(plan.previous.web);
+        if (portable) await wait820Ready(compatibility.baselineSource);
+        step = 'RESTORE_SMOKE';
         if (retained) await smoke820(WEB820.baselineSource);
       },
       journal,

@@ -2482,14 +2482,32 @@ interruption inspect the receipt first. Use the existing `--critical-web-recover
 unfinished phases and `--critical-web-reconcile` for verified terminal state. Preserve the lock
 on unexpected identities or failed rollback. Never launch a second deployment to clear a lock.
 
-## Single-use direct observation for Web #820 over #816 on the restored host
+## Single-use direct observation for Web #820 over #816 after #828
 
-Select `PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V1` explicitly. This profile preserves
+Select `PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V2` explicitly. This profile preserves
 the #824 Web transaction, publication 52163065600, source CI 52116579056, digest, host, baseline,
 container IDs, D1/D2, ledger, smoke and recovery requirements above. It replaces only operator
 enrollment and monitoring for this one installation. No fallback from failed standard validation.
 Do not install packages, edit APT sources, enable a runner, change SSH keys, issue credentials,
 modify networking or induce incidents. No other component or later publication is eligible.
+
+### One new operation after the #828 rollback
+
+The V1 operation ended in a reconciled rollback. Its exact production error is unknown.
+Preserve the #828 checkout and runtime, original operator files, stopped `phub-web-820`,
+archive and `backups/8cd1b6057d05eeb95be76438bb8e2bbcc5487141-52163065600-1-web`.
+The controller checks that directory's pinned terminal receipt against the sealed plan and
+operation before deployment. Never reset, rename or reuse that transaction. Use only a newly
+created `phub-web-820-after-828` and a separate
+`backups/8cd1b6057d05eeb95be76438bb8e2bbcc5487141-52163065600-1-after-828-web`.
+Create new operator files exclusively. Require fresh owner authorization after reconciliation,
+a new controller and CI run, unchanged API, backend and #816 Web identities, a new D1 seal and
+a newly verified isolated D2 restore. Seal the D1 receipt as `D1.json` with `release` (controller
+SHA), `staged` (new container ID), `started` (Unix seconds matching the started file, after the
+rollback), `dump` and `seal`. Both digests must differ from #828. Bind these same digests and
+the SHA-256 of the entire D1 receipt as `d1` in `D2-verified.json`. Check available space and the capture process file-size
+limit before starting D1. The previous dump exceeded 64 MiB. Never change host limits.
+Neither an old decision nor a rehearsal permits another activation.
 
 ### Prepare and verify offline
 
@@ -2524,15 +2542,15 @@ A successful import does not authorize deployment.
 - Under the existing exclusive host lock verify no competing lease, pending transaction or
   active rollout. Preserve earlier checkouts. Prepare a root-owned, detached full-history clone
   of the approved merge at `/opt/phub/timeweb-beta/standard/source` with clean Git metadata.
-  Do not overwrite or reset a previous checkout. If replacing the inactive #824 preparation,
+  Do not overwrite or reset a previous checkout. When replacing the inactive #828 preparation,
   preserve it separately under the same lock and verify the replacement before publication.
   Independently match HEAD, tree and the launcher bytes to the reviewed merge before invoking
   Python. Require the Ubuntu-owned system Python, safe paths and no untrusted writers.
 - Transfer the assembled directory including the hidden binary to a new root-only
-  `/opt/phub/timeweb-beta/standard/web-820-incoming` on the same filesystem. Require root:root,
+  `/opt/phub/timeweb-beta/standard/web-820-after-828-incoming` on the same filesystem. Require root:root,
   directories and binary 0700, module files 0600. Create `/opt/phub/timeweb-beta/operator`
   with mode 0700 if absent. Persist the independently reviewed runtime receipt there as
-  `web-820-runtime.json`, root:root 0600, canonical sorted compact JSON with one trailing LF.
+  `web-820-after-828-runtime.json`, root:root 0600, canonical sorted compact JSON with one trailing LF.
   Fields are `schema` = `PHUB_WEB_820_RUNTIME_V1`, `controllerSha`, `controllerTree`,
   `modulesSha256` and `nodeSha256`. Use the approved merge, its tree and the launcher pins
   `MODULE_HASH` and `NODE_HASH`. This receipt permits no activation on its own.
@@ -2543,23 +2561,23 @@ A successful import does not authorize deployment.
   Ubuntu-owned Python and Git executables against the restored system inventory before use.
   Quarantine partial incoming transfers for
   investigation before restaging. Never overwrite an unexpected installed tree.
-- Follow the #824 staging procedure above. Transfer only the original canonical archive into
+- Follow the #824 staging procedure above. Verify the existing original canonical archive in
   `releases/8cd1b6057d05eeb95be76438bb8e2bbcc5487141-52163065600-1/artifact/canonical-artifact.zip`
   under the release root. The controller reads the two verified ZIP members in memory using
-  isolated Python. Keep the same stopped candidate, retained Web rollback rehearsal, fresh
+  isolated Python. Require a new stopped candidate, retained Web rollback rehearsal, fresh
   verified D1/D2 restore, 20-file seal, 149 migrations and reviewed non-Web snapshot. Existing
   legacy service files are hashed, absence is recorded, and any change stops the transition.
   Never create placeholder secrets. Verify both private and public readiness before activation.
-- Use the #824 operation fields, new direct schema and exact confirmation
-  `UPGRADE_WEB_820_DIRECT_OVER_816_8CD1B6057D05_FROM_9AA65F5900BC_KEEP_API_FCAB7C1346E0`.
-  Preserve the 20–60 minute admission window and the protected `operator/web-upgrade.json` path.
+- Use the #824 operation fields, new direct schema, operationId = `web-820-after-828` and exact confirmation
+  `UPGRADE_WEB_820_AFTER_828_OVER_816_8CD1B6057D05_FROM_9AA65F5900BC_KEEP_API_FCAB7C1346E0`.
+  Preserve the 20–60 minute admission window and the protected `operator/web-820-after-828.json` path.
   After explicit owner approval for these exact inputs, independently write
-  `operator/web-820-direct.json` under the same custody. Its only fields are `schema` =
-  `PHUB_WEB_820_DIRECT_DECISION_V1`, named `owner`, exact `controllerSha`, same `expiresAt` and
+  `operator/web-820-after-828-direct.json` under the same custody. Its only fields are `schema` =
+  `PHUB_WEB_820_DIRECT_DECISION_V2`, named `owner`, exact `controllerSha`, same `expiresAt` and
   `operationSha256` of the complete operation file bytes, `providerMonitoring` =
   `DIRECT_API_WEB_900_SECONDS`, `alertTest` = `NO_INDUCED_INCIDENT`, original `messageRef`,
   canonical UTC `receivedAt` and `ownerMessageSha256`. Record the original owner authorization
-  bytes in `operator/web-820-owner.txt` under the same custody. Verify that the message authorizes
+  bytes in `operator/web-820-after-828-owner.txt` under the same custody. Verify that the message authorizes
   this precise rollout and both monitoring decisions. This is a root-operator attestation.
   Approval for PR preparation alone is insufficient. The operation must expire within 24 hours
   of the message. Recheck the request, message and decision throughout deployment. Retain the
@@ -2595,7 +2613,15 @@ Never pass a SHA, script, package path, environment file or arbitrary command to
 ) 9</run/lock/phub-level-p0-backup.lock
 ```
 
-Use `deploy` only after all checks pass. The direct window requires 61 rounds separated by
+Use `deploy` only after all checks pass. Web checks close their HTTP connections.
+After either switch, check the exact private manifest release before smoke. Only this readiness
+GET retries transient transport failures (six attempts total, 1500 ms per attempt, 250 ms apart).
+A wrong release, redirect, invalid JSON or bad status fails immediately. Smoke and observation
+have no retries. On failure inspect the protected `failure-<status>.json` next to the receipt.
+It records the plan digest, phase, step, allowlisted reason and timestamp when available.
+Never log raw errors or responses. Diagnostic failure must not prevent rollback.
+
+The direct window requires 61 rounds separated by
 15 seconds, at least 900 seconds elapsed, four private/public API and Web responses per round,
 ready API JSON, Web shell, stable identities and no restarts. Stop at API p95 ≥ 1500 ms or
 Web p95 ≥ 1000 ms, or on any failed response. History and share assets are checked separately.
