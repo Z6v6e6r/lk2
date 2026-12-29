@@ -122,7 +122,12 @@ const grants: Record<Op, CourtScope['grant']> = {
   holdQuotedSlot: 'customer',
   changeGameSaleHold: 'capacity_worker',
 };
-type Result<T> = { aggregateId: string; receipt: T & { version: number }; fact: string };
+type Result<T> = {
+  aggregateId: string;
+  receipt: T & { version: number };
+  fact: string;
+  beforeCommit?: () => void;
+};
 function covered(scope: CourtScope, start: number, end: number, poolVersion: number) {
   const until = end + scope.bufferMinutes * 60000;
   return (
@@ -170,7 +175,7 @@ async function command<T extends { version: number }>(
         s.tenantId + ':' + s.courtId,
       ]);
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
-      const { aggregateId, receipt, fact } = await apply(db);
+      const { aggregateId, receipt, fact, beforeCommit } = await apply(db);
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
       const commandId = randomUUID(),
         eventId = randomUUID();
@@ -206,6 +211,10 @@ async function command<T extends { version: number }>(
           },
         ],
       );
+      // All three ledger writes can wait. A revoked grant must roll back the
+      // receipt, outbox event and capacity together, even after the last INSERT.
+      requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
+      beforeCommit?.();
       return result;
     });
   } catch (error) {
@@ -501,6 +510,10 @@ export async function holdCourt(
       return {
         aggregateId: bookingId,
         fact: 'hold.created',
+        beforeCommit() {
+          offer?.assertCurrent();
+          requireThat(row.expires_at.getTime() > Date.now(), 'SALE_HOLD_EXPIRED');
+        },
         receipt: {
           holdId,
           quoteId: byQuote ? input.quoteId : bookingId,

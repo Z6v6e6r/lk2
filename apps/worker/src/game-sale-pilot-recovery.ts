@@ -65,6 +65,22 @@ function same(row: Record<string, unknown>, job: Claim) {
     ([key, value]) => Object.hasOwn(job, key) && job[key as keyof Claim] === value,
   );
 }
+// Also used before committing a durable owner's transaction. The schema
+// requires captured payment, a confirmed booking and a scheduled game.
+export function verifiedPilotConfirmation(job: Claim, value: unknown) {
+  const confirmed = confirmation.safeParse(value);
+  if (!confirmed.success) return null;
+  const { gameState, gameVersion, bookingStatus, paymentStatus, ...ids } = confirmed.data;
+  if (
+    gameState !== 'SCHEDULED' ||
+    gameVersion < 1 ||
+    bookingStatus !== 'confirmed' ||
+    paymentStatus !== 'captured' ||
+    !same(ids, job)
+  )
+    return null;
+  return Object.freeze(confirmed.data);
+}
 export async function recoverPilotSale(
   store: PilotRecovery,
 ): Promise<Outcome | 'empty' | 'invalid'> {
@@ -85,21 +101,9 @@ export async function recoverPilotSale(
         const { status, verified: trusted, ...scope } = evidence.data;
         if (!trusted || status !== 'captured' || !same(scope, job)) outcome = 'review';
         else {
-          const confirmed = confirmation.safeParse(await store.confirmOnce(job));
-          if (!confirmed.success) outcome = 'review';
-          else {
-            const { gameState, gameVersion, bookingStatus, paymentStatus, ...ids } = confirmed.data;
-            if (
-              !same(ids, job) ||
-              gameState !== 'SCHEDULED' ||
-              gameVersion < 1 ||
-              bookingStatus !== 'confirmed' ||
-              paymentStatus !== 'captured'
-            )
-              outcome = 'review';
-            else if ((await store.projectOnce(Object.freeze(confirmed.data), job)) === true)
-              outcome = 'applied';
-          }
+          const confirmed = verifiedPilotConfirmation(job, await store.confirmOnce(job));
+          if (!confirmed) outcome = 'review';
+          else if ((await store.projectOnce(confirmed, job)) === true) outcome = 'applied';
         }
       }
     }

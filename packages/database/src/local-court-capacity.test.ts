@@ -174,6 +174,69 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
       await expect(
         holdCourt(right, { ...staff, exclusions: [b] }, randomUUID(), request(a)),
       ).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+      // Exercise the real materialization and the last authorisation check on
+      // the same connection. No part of the uncommitted hold may survive.
+      const probe = await left.query<{ intervalId: string; evidenceId: string; sellerId: string }>(
+        `
+        select i.id "intervalId", p.evidence_id "evidenceId", f.seller_id "sellerId"
+        from games.sale_intervals i join games.sale_protection p on i.tenant_id=p.tenant_id and i.id=p.interval_id
+        join games.sale_profiles f on f.tenant_id=i.tenant_id and f.profile_id=$2
+        where i.tenant_id=$1 and i.starts_at=$3`,
+        [tenantId, profileId, a.startsAt],
+      );
+      let written = false;
+      const intercepted = {
+        async connect() {
+          const client = await left.connect();
+          return {
+            release: () => client.release(),
+            async query(sql: string, params: unknown[]) {
+              const response = await client.query(sql, params);
+              if (sql.includes('insert into audit.outbox_events')) written = true;
+              return response;
+            },
+          };
+        },
+      } as unknown as Pool;
+      const staleId = randomUUID();
+      await expect(
+        holdCourt(
+          intercepted,
+          customer,
+          randomUUID(),
+          { quoteId: staleId },
+          {
+            ...a,
+            ...probe.rows[0]!,
+            proofRevision: 1,
+            sellerProfileId: profileId,
+            sellerProfileVersion: 1,
+            serviceId: schedule.serviceId,
+            serviceVersion: schedule.serviceVersion,
+            termsVersion: 1,
+            priceVersion: schedule.slots[0]!.priceVersion,
+            amountMinor: schedule.slots[0]!.amountMinor,
+            expiresAt: new Date(Date.now() + 90000).toISOString(),
+            assertCurrent() {
+              if (written) throw Error('REVOKED_AT_OUTBOX');
+            },
+          },
+        ),
+      ).rejects.toThrow('REVOKED_AT_OUTBOX');
+      expect(written).toBe(true);
+      expect(
+        (
+          await right.query(
+            `
+        select 1 from games.sale_quotes where tenant_id=$1 and id=$2
+        union all select 1 from games.sale_bookings where tenant_id=$1
+        union all select 1 from games.sale_commands where tenant_id=$1 and operation='holdQuotedSlot'
+        union all select 1 from audit.outbox_events where tenant_id=$1 and event_type='hold.created'
+        union all select 1 from audit.audit_log where tenant_id=$1 and action='holdQuotedSlot'`,
+            [tenantId, staleId],
+          )
+        ).rowCount,
+      ).toBe(0);
       const ck = randomUUID(),
         dk = randomUUID();
       const race = await Promise.allSettled([
