@@ -87,6 +87,11 @@ html:has(.game-schedule-wizard--settings) {
   cursor: not-allowed;
 }
 
+/* Keep step changes announced without a focus ring on the non-interactive title. */
+.game-schedule-header h1[tabindex='-1']:focus {
+  outline: none;
+}
+
 .game-schedule-header h1 {
   flex: 1;
   min-width: 0;
