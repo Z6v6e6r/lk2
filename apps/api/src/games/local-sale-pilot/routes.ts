@@ -1,5 +1,9 @@
 import type { FastifyInstance, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
+import { GameFactError } from '../game-service-facts.js';
+import { GameSalePaymentError } from '../local-payments/seller-profile.js';
+import { LocalGameError } from '../local-game-lifecycle.js';
+import { LocalCourtError } from '../../../../../packages/database/src/local-court-capacity.js';
 import {
   LocalGameAccessError,
   resolveLocalGameActor,
@@ -17,6 +21,8 @@ import {
   attempt,
   start,
   checkout,
+  cancel,
+  cancellation,
   keySchema,
   orderPath,
 } from './sale.js';
@@ -54,23 +60,35 @@ export function registerSalePilot(
             method === 'POST' ? keySchema.parse(request.headers['idempotency-key']) : '',
           );
           parsing = false;
-          return await execute(await resolveLocalGameActor(request, auth, audience));
+          const actor = await resolveLocalGameActor(request, auth, audience);
+          const result = await execute(actor);
+          if ((await auth.isAccessSessionActive(actor)) !== true)
+            throw new LocalGameAccessError('AUTH_REQUIRED');
+          port.assertActive?.(actor);
+          return result;
         } catch (error) {
-          const invalid = parsing && error instanceof z.ZodError;
+          const domain =
+            error instanceof GameFactError ||
+            error instanceof GameSalePaymentError ||
+            error instanceof LocalGameError ||
+            error instanceof LocalCourtError;
+          const invalid =
+            (parsing && error instanceof z.ZodError) ||
+            (domain && error.code === 'INVALID_COMMAND');
           const code = invalid
             ? 'INVALID_REQUEST'
-            : error instanceof PilotError || error instanceof LocalGameAccessError
+            : domain || error instanceof PilotError || error instanceof LocalGameAccessError
               ? error.code
               : 'GAME_ACCESS_UNAVAILABLE';
           const status = invalid
             ? 400
             : code === 'AUTH_REQUIRED'
               ? 401
-              : code === 'GAME_PERMISSION_REQUIRED'
+              : code === 'GAME_PERMISSION_REQUIRED' || code === 'FORBIDDEN'
                 ? 403
                 : code === 'GAME_SALE_NOT_FOUND'
                   ? 404
-                  : error instanceof PilotError
+                  : domain || error instanceof PilotError
                     ? 409
                     : 503;
           return reply.code(status).send({
@@ -104,5 +122,10 @@ export function registerSalePilot(
     const { orderId } = params(r);
     const input = start.parse(r.body);
     return (actor) => attempt(port, actor, orderId, input, key, r.id);
+  });
+  mount('POST', '/orders/:orderId/cancellations', (r, key) => {
+    const { orderId } = params(r);
+    const input = cancellation.parse(r.body);
+    return (actor) => cancel(port, actor, orderId, input, key, r.id);
   });
 }

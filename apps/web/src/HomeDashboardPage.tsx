@@ -49,6 +49,8 @@ interface HomeDashboardPageProps {
   readonly viewerPadelLevel?: UserProfile['level'] | null;
   readonly upcoming: HomeSectionEnvelope<UserUpcomingBookings> | null;
   readonly gameOrders?: GameOrders;
+  readonly onNewSale?: () => void;
+  readonly startWithMyBookings?: boolean;
   /** L12 supplies only independently authorized legacy games, never a copy of a sale order. */
   readonly legacyGameAccess?: {
     readonly viewerUserId: string;
@@ -1406,6 +1408,8 @@ export function HomeDashboardPage({
   viewerPadelLevel,
   upcoming,
   gameOrders,
+  onNewSale,
+  startWithMyBookings,
   legacyGameAccess,
   tenantName,
   layoutVariant = 'default',
@@ -1447,7 +1451,9 @@ export function HomeDashboardPage({
   const [selectedBookingKind, setSelectedBookingKind] = useState<'all' | HomeUpcomingItem['kind']>(
     'all',
   );
-  const [bookingTab, setBookingTab] = useState<'MY' | 'FOR_ME'>('FOR_ME');
+  const [bookingTab, setBookingTab] = useState<'MY' | 'FOR_ME'>(
+    startWithMyBookings ? 'MY' : 'FOR_ME',
+  );
   const [bookingRecommendations, setBookingRecommendations] =
     useState<BookingRecommendationPage | null>(null);
   const {
@@ -1806,6 +1812,13 @@ export function HomeDashboardPage({
             className="fh-bookings"
             aria-label={bookingTab === 'MY' ? 'Мои записи' : 'Для меня'}
           >
+            {bookingTab === 'MY' && orders.state === 'visible' && !orders.stale && onNewSale && (
+              <div className="closed-game-checkout">
+                <button type="button" onClick={onNewSale}>
+                  Оформить закрытую игру
+                </button>
+              </div>
+            )}
             {bookingTab === 'MY' && (!upcoming || upcoming.state === 'UNAVAILABLE') && (
               <UpcomingGameOrders view={orders} />
             )}

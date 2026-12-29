@@ -330,7 +330,75 @@ export async function publishCourtSchedule(
   );
 }
 
-export async function holdCourt(pool: Pool, scope: CourtScope, requestKey: string, body: unknown) {
+// A GET never creates a quote. In the isolated pilot materialize the offer
+// on the first hold, under the same resource lock, receipt and rollback.
+export interface TestCourtOffer {
+  intervalId: string;
+  evidenceId: string;
+  proofRevision: number;
+  sellerProfileId: string;
+  sellerProfileVersion: number;
+  sellerId: string;
+  serviceId: string;
+  serviceVersion: number;
+  amountMinor: number;
+  termsVersion: number;
+  priceVersion: number;
+  expiresAt: string;
+  startsAt: string;
+  endsAt: string;
+  assertCurrent(): void;
+}
+async function materialize(db: PoolClient, s: CourtScope, quoteId: string, q: TestCourtOffer) {
+  q.assertCurrent();
+  const result = await db.query(
+    `insert into games.sale_quotes(tenant_id,id,payer_id,interval_id,protection_revision,station_id,service_id,service_version,
+      profile_id,profile_version,amount_minor,currency,terms_version,expires_at)
+     select i.tenant_id,$2,$3,i.id,p.revision,i.station_id,i.service_id,i.service_version,
+      f.profile_id,f.profile_version,i.amount_minor,'RUB',$4,$5
+     from games.sale_intervals i join games.sale_protection p on p.tenant_id=i.tenant_id and p.interval_id=i.id
+     join games.sale_profiles f on f.tenant_id=i.tenant_id and f.station_id=i.station_id
+      and f.service_id=i.service_id and f.service_version=i.service_version
+     where i.tenant_id=$1 and i.id=$6 and i.court_id=$7 and i.station_id=$8 and i.pool_version=$9 and i.mapping_version=$10
+       and i.service_id=$11 and i.service_version=$12 and i.starts_at=$13 and i.ends_at=$14
+       and i.amount_minor=$15 and i.price_version=$16 and i.archived_at is null
+       and p.evidence_id=$17 and p.revision=$18 and p.state='VERIFIED' and p.valid_until>=$5::timestamptz
+       and f.profile_id=$19 and f.profile_version=$20 and f.seller_id=$21 and f.environment='test'
+       and f.revoked_at is null and $5::timestamptz>clock_timestamp()
+     on conflict (tenant_id,id) do nothing`,
+    [
+      s.tenantId,
+      quoteId,
+      s.actorId,
+      q.termsVersion,
+      q.expiresAt,
+      q.intervalId,
+      s.courtId,
+      s.stationId,
+      s.covered.poolVersion,
+      s.mappingVersion,
+      q.serviceId,
+      q.serviceVersion,
+      q.startsAt,
+      q.endsAt,
+      q.amountMinor,
+      q.priceVersion,
+      q.evidenceId,
+      q.proofRevision,
+      q.sellerProfileId,
+      q.sellerProfileVersion,
+      q.sellerId,
+    ],
+  );
+  requireThat(result.rowCount === 1, 'SALE_VERSION_CONFLICT');
+}
+export async function holdCourt(
+  pool: Pool,
+  scope: CourtScope,
+  requestKey: string,
+  body: unknown,
+  offer?: TestCourtOffer,
+) {
   scope = parse(scopeSchema, scope);
   const isDesk = scope.grant === 'game_sales.schedule.hold';
   const input = isDesk ? parse(desk, body) : parse(customer, body);
@@ -357,6 +425,13 @@ export async function holdCourt(pool: Pool, scope: CourtScope, requestKey: strin
       );
       requireThat(lock.rowCount === 1);
       const byQuote = 'quoteId' in input;
+      if (offer) {
+        requireThat(
+          byQuote && scope.grant === 'customer' && scope.environment === 'test',
+          'FORBIDDEN',
+        );
+        await materialize(db, scope, input.quoteId, offer);
+      }
       const query = byQuote
         ? `join games.sale_quotes q on q.tenant_id=i.tenant_id and q.interval_id=i.id
  join games.sale_profiles f on f.tenant_id=q.tenant_id and f.profile_id=q.profile_id and f.profile_version=q.profile_version`
@@ -421,6 +496,7 @@ export async function holdCourt(pool: Pool, scope: CourtScope, requestKey: strin
         ],
       );
       requireThat(inserted.rowCount === 1, 'SALE_HOLD_EXPIRED');
+      offer?.assertCurrent();
       // Desk holds have no payable sale_quote. Their opaque reference cannot be used at checkout.
       return {
         aggregateId: bookingId,

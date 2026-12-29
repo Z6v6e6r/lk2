@@ -14,6 +14,7 @@ import { inspectSaleWindow } from '../../../../worker/src/game-window-protection
 import { buildApp } from '../../app.js';
 import type { AuthService } from '../../auth/auth-service.js';
 import type { SalePilot } from './sale.js';
+import { GameFactError } from '../game-service-facts.js';
 
 const {
   tenantId,
@@ -235,6 +236,48 @@ async function open(
 const path = '/offers?' + new URLSearchParams(search).toString();
 const key = 'sale-001';
 const quoted = { quoteId: f.offer.quoteId };
+it('does not offer payment after the earlier hold timeout or return a checkout after revocation', async () => {
+  const { port } = fixture();
+  port.own = () =>
+    Promise.resolve({ ...original, order: ongoing, heldUntil: f.protection.verifiedAt });
+  const { sdk, raw } = await open(port);
+  expect((await sdk.resume(orderId)).nextAction).toBe('contact_support');
+  port.own = () => Promise.resolve({ ...original, order: ongoing, heldUntil: f.offer.expiresAt });
+  port.assertActive = () => {
+    throw new GameFactError('FORBIDDEN');
+  };
+  const res = await raw('/orders/' + orderId);
+  expect(res.statusCode).toBe(403);
+  expect(res.body).not.toContain(orderId);
+});
+it('allows organizer cancellation review after stop without leaking the decision or restarting payment', async () => {
+  const { port, save } = fixture();
+  save();
+  port.binding = () => null;
+  const cancel = vi.fn<NonNullable<SalePilot['cancel']>>(() => Promise.resolve('review'));
+  port.cancel = cancel;
+  const { raw, sdk } = await open(port);
+  const body = { expectedVersion: f.paid.version, reason: 'customer_request' as const };
+  const route = '/orders/' + orderId + '/cancellations';
+  expect((await raw(route, { ...body, actorId: randomUUID() }, key)).statusCode).toBe(400);
+  expect((await raw(route, body)).statusCode).toBe(400);
+  expect(cancel).not.toHaveBeenCalled();
+  const review = await sdk.cancel(orderId, body, key);
+  expect(review).toMatchObject({
+    nextAction: 'contact_support',
+    order: { orderId, bookingStatus: 'review', refundStatus: 'none' },
+  });
+  expect(cancel.mock.calls[0]?.[0]).toMatchObject({ tenantId, userId: payerId });
+  expect(cancel.mock.calls[0]?.[2]).toBe(key);
+  expect(JSON.stringify(review)).not.toContain('decisionId');
+  cancel.mockRejectedValueOnce(new GameFactError('FORBIDDEN'));
+  expect((await raw(route, body, key)).statusCode).toBe(403);
+  cancel.mockRejectedValueOnce(new GameFactError('IDEMPOTENCY_KEY_REUSED'));
+  expect((await raw(route, body, key)).statusCode).toBe(409);
+  port.own = () => Promise.resolve({ ...original, payerId: randomUUID(), order: f.paid });
+  expect((await raw(route, body, key)).statusCode).toBe(409);
+  expect(cancel).toHaveBeenCalledTimes(3);
+});
 const job = {
   tenantId,
   payerId,

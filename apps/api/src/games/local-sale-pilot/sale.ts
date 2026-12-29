@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { components } from '@phub/api-contracts';
 import { z } from 'zod';
+import { acceptsOffer } from '../local-offers/quote.js';
 import { assertLocalGameActor, type LocalGameActor } from '../local-actor/local-actor.js';
 import { readSaleRights, type ReadLegacyRights } from '../local-actor/legacy-rights.js';
 
@@ -91,7 +92,7 @@ const binding = z.strictObject({
   contractVersion: z.literal(1),
   channel: z.literal('lk2_web'),
 });
-const snapshot = z.strictObject({
+export const snapshot = z.strictObject({
   tenantId: id,
   payerId: id,
   intervalId: id,
@@ -103,7 +104,7 @@ const snapshot = z.strictObject({
   orderId: id.optional(),
 });
 const hold = z.strictObject({ holdId: id, quoteId: id, expiresAt: stamp, version });
-const order = z.strictObject({
+export const order = z.strictObject({
   ...locationFields,
   orderId: id,
   bookingId: id,
@@ -144,6 +145,7 @@ export const create = z.strictObject({
   receiptContactId: id,
 });
 export const start = z.strictObject({ expectedVersion: version });
+export const cancellation = start.extend({ reason: z.literal('customer_request') });
 export const orderPath = z.strictObject({ orderId: id });
 export const keySchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/);
 export type WindowBinding = z.infer<typeof binding>;
@@ -171,6 +173,7 @@ type Fence = {
   quote: Offer;
   profile: Snapshot['profile'];
   evidenceId: string;
+  proofRevision: number;
   until: string;
 };
 type Target = { quoteId: string } | { orderId: string } | z.infer<typeof query>;
@@ -180,6 +183,7 @@ type Target = { quoteId: string } | { orderId: string } | z.infer<typeof query>;
 // Every command persists its receipt, audit and outbox atomically. No client chooses
 // a source. The authorization read for L07 is repeated before committing.
 export interface SalePilot {
+  assertActive?(actor: LocalGameActor): void;
   readonly environment: 'test';
   readonly readRights: ReadLegacyRights;
   binding(): unknown;
@@ -209,6 +213,13 @@ export interface SalePilot {
   ): Promise<Sale['GameSalePayment']>;
   // Read the original owner even when the new-sale binding is no longer available.
   own(actor: LocalGameActor, orderId: string): Promise<unknown>;
+  cancel?(
+    actor: LocalGameActor,
+    order: Sale['GameSaleOrder'],
+    key: string,
+    correlationId: string,
+    input: z.infer<typeof cancellation>,
+  ): Promise<'review' | 'cancelled'>;
 }
 export class PilotError extends Error {
   constructor(
@@ -235,8 +246,9 @@ function requireThat(
 }
 const digest = (values: unknown) =>
   createHash('sha256').update(JSON.stringify(values)).digest('hex');
-function checkLive(port: SalePilot, actor: LocalGameActor, f: Fence) {
+export function checkLive(port: SalePilot, actor: LocalGameActor, f: Fence) {
   assertLocalGameActor(actor);
+  port.assertActive?.(actor);
   requireThat(
     port.environment === 'test' && digest(binding.parse(port.binding())) === digest(f.binding),
     'SALE_PROFILE_INACTIVE',
@@ -359,6 +371,7 @@ async function resolve(
     quote: q,
     profile: p,
     evidenceId: x.evidenceId,
+    proofRevision: x.expectedVersion + 1,
     until: new Date(limit).toISOString(),
   };
   checkLive(port, actor, f);
@@ -441,6 +454,7 @@ const refund = z.strictObject({
 const own = z.strictObject({
   receipts: z.array(document).max(64),
   refunds: z.array(refund).max(64),
+  heldUntil: stamp.nullable().optional(),
   tenantId: id,
   payerId: id,
   order,
@@ -486,6 +500,14 @@ function project(row: z.infer<typeof own>): Sale['GameSaleCheckout'] {
   const issued = receipts.length > 0 || o.receiptStatus !== 'not_started';
   const noReturn = o.refundStatus === 'none' && refunds.length === 0;
   const open = o.serviceStatus === 'not_provided' && noReturn;
+  if (
+    o.paymentStatus === 'not_started' &&
+    o.bookingStatus === 'pending' &&
+    row.heldUntil !== undefined &&
+    (!row.heldUntil || Date.parse(row.heldUntil) <= Date.now())
+  ) {
+    return { order: o, nextAction: 'contact_support', receipts, refunds };
+  }
   const active = open && o.paymentStatus === 'captured' && row.gameState === 'SCHEDULED';
   const waiting = open && row.gameState === 'DRAFT' && o.paymentStatus === 'captured';
   // L09 and L12 also read bookingStatus, independently of nextAction.
@@ -523,20 +545,24 @@ export async function checkout(port: SalePilot, actor: LocalGameActor, orderId: 
   if (result.nextAction === 'request_payment') {
     try {
       const f = await resolve(port, actor, { orderId });
-      if (f && pinned(row, f)) return result;
+      if (f && pinned(row, f)) return project(row);
     } catch {
       // An unavailable new-sale route must not hide the existing order.
     }
     assertLocalGameActor(actor);
+    port.assertActive?.(actor);
     return { ...result, nextAction: 'contact_support' as const };
   }
   return result;
+}
+function sameProfile(p: Snapshot['profile']) {
+  return digest({ ...p, validFrom: Date.parse(p.validFrom), validUntil: Date.parse(p.validUntil) });
 }
 function pinned(row: z.infer<typeof own>, f: Fence) {
   return (
     row.quoteId === f.quote.quoteId &&
     row.intervalId === f.binding.intervalId &&
-    digest(row.profile) === digest(f.profile) &&
+    sameProfile(row.profile) === sameProfile(f.profile) &&
     matches(row.order, f)
   );
 }
@@ -573,11 +599,7 @@ export async function place(
   }
   const f = await resolve(port, actor, { quoteId: input.quoteId });
   requireThat(f);
-  requireThat(
-    f.quote.amountMinor === input.acceptedAmountMinor &&
-      f.quote.termsVersion === input.termsVersion,
-    'SALE_PRICE_CHANGED',
-  );
+  requireThat(acceptsOffer(f.quote, input, Date.now()), 'SALE_PRICE_CHANGED');
   const gameId = id.parse((await port.draft(cmd, f, input)).gameId);
   checkLive(port, actor, f);
   const created = await port.attach(cmd, f, gameId, input);
@@ -626,4 +648,31 @@ export async function attempt(
   assertLocalGameActor(actor);
   requireThat(result.orderId === orderId);
   return result;
+}
+export async function cancel(
+  port: SalePilot,
+  actor: LocalGameActor,
+  orderId: string,
+  input: z.infer<typeof cancellation>,
+  key: string,
+  trace: string,
+) {
+  const { order } = await readOriginal(port, actor, orderId);
+  requireThat(typeof port.cancel === 'function', 'SALE_PROFILE_INACTIVE');
+  // L14 rechecks the organizer on the locked original. Exact replays may
+  // legitimately carry a version older than the current order.
+  const outcome = await port.cancel(
+    actor,
+    order,
+    key,
+    id.safeParse(trace).success ? trace.toLowerCase() : randomUUID(),
+    input,
+  );
+  const result = project(await readOriginal(port, actor, orderId));
+  if (outcome === 'cancelled' && result.order.bookingStatus === 'cancelled') return result;
+  return {
+    ...result,
+    order: { ...result.order, bookingStatus: 'review' as const },
+    nextAction: 'contact_support' as const,
+  };
 }

@@ -188,6 +188,7 @@ import {
 import { registerCoachGameSummaryRoutes } from './coach-games/coach-game-summary-routes.js';
 import { registerGameRoutes } from './games/game-routes.js';
 import { registerSalePilot } from './games/local-sale-pilot/routes.js';
+import { registerSaleDesk, type SaleDesk } from './games/local-sale-pilot/desk.js';
 import type { SalePilot } from './games/local-sale-pilot/sale.js';
 import type { WholeCourtRuntime } from './games/game-whole-court-create.js';
 import type { GameCommercialCreateOptions } from './games/game-create-commercial-runtime.js';
@@ -555,6 +556,7 @@ export interface BuildAppOptions {
   readonly gameWholeCourt?: WholeCourtRuntime;
   readonly gameQuarterCreate?: QuarterCreateRuntime;
   readonly gameSalePilot?: SalePilot;
+  readonly gameSaleDesk?: SaleDesk;
   readonly customerObserver?: Observer;
   readonly monthlyPurchase?: MonthlyPurchaseRuntime;
   readonly subscriptionRuntimeQuoteClient?: Pick<ManagedSubscriptionRuntimeQuoteClient, 'quote'>;
@@ -1737,6 +1739,18 @@ export async function buildApp(options: BuildAppOptions) {
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
     launchOrigins: monthlySubscriptionLaunchOrigins(options.config),
   });
+  if (
+    options.gameSaleDesk?.environment === 'test' &&
+    options.authService &&
+    (options.config.APP_ENV === 'local' || options.config.APP_ENV === 'ci') &&
+    options.config.VIVA_MODE === 'mock'
+  ) {
+    registerSaleDesk(app as unknown as FastifyInstance, {
+      port: options.gameSaleDesk,
+      audience: options.config,
+      handlers: [authenticateAdmin, resolveTenant],
+    });
+  }
   if (
     options.gameSalePilot?.environment === 'test' &&
     options.authService &&

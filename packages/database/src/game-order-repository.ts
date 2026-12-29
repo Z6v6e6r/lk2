@@ -346,9 +346,12 @@ export class GameOrderTransaction {
           and d.kind='prepayment'),'not_started') "receiptStatus",
       coalesce((select s.service_status from games.sale_attendance s where s.tenant_id=o.tenant_id and s.order_id=o.id
         order by s.revision desc limit 1),'not_provided') "serviceStatus",
-      case when o.refunded_minor=o.amount_minor then 'refunded'
-        when exists(select from games.sale_refunds f where f.tenant_id=o.tenant_id and f.order_id=o.id and f.state='unknown') then 'unknown'
-        when o.refund_reserved_minor>0 then 'pending'
+      case when exists(select from games.sale_refunds f where f.tenant_id=o.tenant_id and f.order_id=o.id and f.state='unknown') then 'unknown'
+        when o.refund_reserved_minor>0 or exists(select from games.sale_refunds f
+          where f.tenant_id=o.tenant_id and f.order_id=o.id and f.state='confirmed'
+          and not exists(select from games.sale_commands k where k.tenant_id=f.tenant_id and k.aggregate_id=f.id
+            and k.aggregate_version=f.revision and k.operation='closeGameSaleRefund')) then 'pending'
+        when o.refunded_minor=o.amount_minor then 'refunded'
         when o.refunded_minor>0 then 'partial'
         when exists(select from games.sale_refunds f where f.tenant_id=o.tenant_id and f.order_id=o.id and f.state='requested') then 'review'
         else 'none' end "refundStatus"

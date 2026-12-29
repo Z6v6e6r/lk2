@@ -32,6 +32,8 @@ export interface OrderServices {
   // root. L07 uses the same transaction and locked contact, never provider I/O.
   allows(actor: Actor, scope: 'pay' | 'reconcile', stationId: string): boolean;
   verifiedContact: ResolveReceiptContact;
+  // Only for new admissions. Recording an observation must still work after a stop.
+  admit?(booking: BookingContext, proof: ProtectionRow): void;
   port: AlfaTestPort;
 }
 
@@ -163,6 +165,7 @@ export async function admission(
   requireSale(b.quoteExpiresAt > now, 'SALE_QUOTE_EXPIRED');
   requireSale(!b.revoked, 'SALE_PROFILE_INACTIVE');
   requireSale(covered(b, proof, now), 'SALE_PROTECTION_UNVERIFIED');
+  services.admit?.(b, proof);
   const parsed = profileSchema.safeParse(b.profile);
   requireSale(parsed.success && parsed.data.state === 'published', 'SALE_PROFILE_INACTIVE');
   const profile = parsed.data;
@@ -294,7 +297,7 @@ const statusSchema = z.object({
     'declined',
   ]),
   receiptStatus: z.enum(['not_started', 'pending', 'issued', 'failed', 'unknown']),
-  serviceStatus: z.enum(['not_provided', 'provided']),
+  serviceStatus: z.enum(['not_provided', 'provided', 'cancelled', 'unknown']),
   refundStatus: z.enum(['none', 'review', 'pending', 'partial', 'refunded', 'failed', 'unknown']),
 });
 export async function resumeGameOrder(
@@ -307,39 +310,49 @@ export async function resumeGameOrder(
   return services.store.run(actor, async (tx) => {
     requireSale(await tx.activePayer(), 'FORBIDDEN');
     const { row, sale } = await locked(tx, services, actor, orderId);
-    const s = await tx.status(row.orderId);
-    requireSale(s);
-    const statuses = statusSchema.safeParse(s);
-    requireSale(
-      statuses.success &&
-        (row.capturedMinor === row.amountMinor) === (s.paymentStatus === 'captured'),
-    );
-    const { stationId, courtId, startsAt, endsAt, amountMinor, currency, saleScope } = sale.order;
-    const bookingStatus =
-      s.bookingState === 'released'
-        ? row.capturedMinor > 0 && s.refundStatus !== 'refunded'
-          ? 'review'
-          : 'cancelled'
-        : s.bookingState === 'confirmed' ||
-            s.bookingState === 'review' ||
-            s.bookingState === 'completed'
-          ? s.bookingState
-          : 'pending';
-    return {
-      orderId,
-      gameId: row.gameId,
-      bookingId: row.bookingId,
-      version: row.version,
-      stationId,
-      courtId,
-      startsAt,
-      endsAt,
-      amountMinor,
-      currency,
-      saleScope,
-      bookingStatus,
-      ...statuses.data,
-      updatedAt: s.updatedAt.toISOString(),
-    };
+    return lockedStatus(tx, row, sale);
   });
+}
+export async function lockedStatus(
+  tx: GameOrderTransaction,
+  row: OrderRow,
+  sale: ReturnType<typeof pinned>,
+): Promise<Status> {
+  const orderId = row.orderId;
+  const s = await tx.status(row.orderId);
+  requireSale(s);
+  const statuses = statusSchema.safeParse(
+    s.paymentStatus === 'registering' ? { ...s, paymentStatus: 'registration_unknown' } : s,
+  );
+  requireSale(
+    statuses.success &&
+      (row.capturedMinor === row.amountMinor) === (s.paymentStatus === 'captured'),
+  );
+  const { stationId, courtId, startsAt, endsAt, amountMinor, currency, saleScope } = sale.order;
+  const bookingStatus =
+    s.bookingState === 'released'
+      ? row.capturedMinor > 0 && s.refundStatus !== 'refunded'
+        ? 'review'
+        : 'cancelled'
+      : s.bookingState === 'confirmed' ||
+          s.bookingState === 'review' ||
+          s.bookingState === 'completed'
+        ? s.bookingState
+        : 'pending';
+  return {
+    orderId,
+    gameId: row.gameId,
+    bookingId: row.bookingId,
+    version: row.version,
+    stationId,
+    courtId,
+    startsAt,
+    endsAt,
+    amountMinor,
+    currency,
+    saleScope,
+    bookingStatus,
+    ...statuses.data,
+    updatedAt: s.updatedAt.toISOString(),
+  };
 }
