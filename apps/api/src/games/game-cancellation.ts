@@ -134,6 +134,9 @@ function decide(
     s.gameVersion >= 2147483647
   )
     return review('schedule');
+  // A prior bank return still awaits fiscal confirmation. Let L15 close it
+  // before committing the next obligation. This wait never consumes the key.
+  requireFact(s.receiptPending === false, 'SALE_PAYMENT_UNRESOLVED');
   const resolved = policy.safeParse(
     services.evaluate(
       rule,

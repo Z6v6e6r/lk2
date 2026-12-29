@@ -65,6 +65,7 @@ export type LockedSale = SaleSource &
     history: unknown[];
     projection: ServiceProjection[];
     cancellation: boolean;
+    receiptPending: boolean;
     now: string;
   };
 export class FactConflict extends Error {}
@@ -204,13 +205,20 @@ export class GameFactsTx {
         [tenantId, order.gameId],
       )
     ).rows;
-    const balances = await queryOne<{ clear: boolean; cancellation: boolean }>(
+    const balances = await queryOne<{
+      clear: boolean;
+      cancellation: boolean;
+      receiptPending: boolean;
+    }>(
       this.db,
       `select coalesce(sum(amount_minor) filter(where state='confirmed'),0)=$3
        and count(*) filter(where state not in ('confirmed','rejected') or
         (state='confirmed' and recorded_evidence_id=verified_evidence_id))=0 as clear,
        exists(select from games.sale_commands c where c.tenant_id=$1 and c.aggregate_id=$2
-         and c.operation='cancelGameSale') as cancellation
+         and c.operation='cancelGameSale') as cancellation,
+       exists(select from games.sale_refunds f where f.tenant_id=$1 and f.order_id=$2 and f.state='confirmed'
+         and not exists(select from games.sale_commands k where k.tenant_id=f.tenant_id and k.aggregate_id=f.id
+           and k.aggregate_version=f.revision and k.operation='closeGameSaleRefund')) as "receiptPending"
        from games.sale_refunds where tenant_id=$1 and order_id=$2`,
       [...args, order.refundedMinor],
     );
@@ -252,6 +260,7 @@ export class GameFactsTx {
       projection,
       settled,
       cancellation: balances.cancellation,
+      receiptPending: balances.receiptPending,
       now: clock.now,
     };
   }

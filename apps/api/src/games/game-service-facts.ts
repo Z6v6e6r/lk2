@@ -244,7 +244,13 @@ export async function applyFact<T>(
         requireFact(prior.version === body.expectedVersion + 1 && prior.version <= s.version);
         return replay(prior, s, actor);
       }
-      requireFact(!s.cancellation && s.version === body.expectedVersion && s.version < 2147483647);
+      // A disputed cancellation is not a cancellation of the game. Keep
+      // recording facts on a still active, paid booking, never on a released one.
+      requireFact(
+        (attendance || s.cancellation === false) &&
+          s.version === body.expectedVersion &&
+          s.version < 2147483647,
+      );
       const outcome = await change(tx, s, actor, cmd);
       verify();
       return outcome;

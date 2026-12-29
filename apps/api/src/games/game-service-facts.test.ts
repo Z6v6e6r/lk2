@@ -68,6 +68,7 @@ function harness(now = before) {
     history: [],
     projection: [],
     cancellation: false,
+    receiptPending: false,
   };
   const flags = {
     allowed: true,
@@ -127,7 +128,11 @@ function harness(now = before) {
       if (sql.startsWith('select b.state')) return rows(sale);
       if (sql.startsWith('select id "participantId"')) return rows(...sale.members);
       if (sql.startsWith('select coalesce'))
-        return rows({ clear: true, cancellation: sale.cancellation });
+        return rows({
+          clear: true,
+          cancellation: sale.cancellation,
+          receiptPending: sale.receiptPending,
+        });
       if (sql.startsWith('select a.new_value fact'))
         return rows(...sale.history.map((fact) => ({ fact })));
       if (sql.startsWith('select revision,service_status')) return rows(...sale.projection);
@@ -376,6 +381,45 @@ describe('organizer cancellation decisions', () => {
     expect(sale.projection[0]?.serviceStatus).toBe('provided');
     expect(data.events).toEqual(['attendance.recorded', 'reconciliation.required']);
     expect(await harness(start).request()).toMatchObject({ outcome: 'review', reason: 'schedule' });
+  });
+  it('keeps an active visit, correction and service available after a disputed cancellation', async () => {
+    const { mark, request, sale } = harness(start);
+    expect(await request()).toMatchObject({ outcome: 'review', release: 'retained', refund: null });
+    await mark({ ...initial, expectedVersion: 5 });
+    await mark({
+      ...initial,
+      expectedVersion: 6,
+      attendanceStatus: 'absent',
+      reason: 'correction',
+      correctionEvidenceId: uuid(),
+    });
+    sale.now = end;
+    expect(
+      await mark({ ...complete, expectedVersion: 7, attendanceStatus: 'absent' }),
+    ).toMatchObject({ serviceStatus: 'provided', version: 8 });
+    await expect(request({ ...cancel, expectedVersion: 8 })).rejects.toMatchObject(conflict);
+    expect(sale.projection).toHaveLength(1);
+    const released = harness();
+    expect((await released.request()).outcome).toBe('cancelled');
+    released.sale.now = end;
+    await expect(released.mark({ ...complete, expectedVersion: 5 })).rejects.toMatchObject(
+      conflict,
+    );
+  });
+  it('waits for fiscal close of an earlier partial return before binding a cancellation version', async () => {
+    const { request, sale, data, log } = harness();
+    sale.refundedMinor = 2000;
+    sale.receiptPending = true;
+    const key = uuid();
+    await expect(request(cancel, key)).rejects.toMatchObject({ code: 'SALE_PAYMENT_UNRESOLVED' });
+    expect(log.some((q) => q.includes("k.operation='closeGameSaleRefund'"))).toBe(true);
+    expect(data.receipts.size).toBe(0);
+    expect(sale).toMatchObject({ version: 4, gameState: 'SCHEDULED', bookingState: 'confirmed' });
+    sale.receiptPending = false;
+    expect(await request(cancel, key)).toMatchObject({
+      outcome: 'cancelled',
+      refund: { amountMinor: 8001, expectedVersion: 5 },
+    });
   });
   it('routes disputed rules, changed merchant, excess amounts and unresolved money to a single review', async () => {
     for (const mode of ['unavailable', 'merchant', 'excess', 'pending', 'unverified']) {
