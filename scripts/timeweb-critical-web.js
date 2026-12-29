@@ -3,6 +3,7 @@
 import {
   WEB820,
   WEB770,
+  WEB831,
   verify820Decision,
   attest820Approval,
   restored820Files,
@@ -37,6 +38,7 @@ import { GAME_INVITATIONS_0120 } from './timeweb-game-invitations-migration.js';
 import {
   WEB820_DIRECT_SCHEMA,
   WEB770_SCHEMA,
+  WEB831_SCHEMA,
   secureUpgradePath,
   readUpgradeFile,
   upgradeGit as git,
@@ -60,6 +62,7 @@ const SOURCE = `${ROOT}/standard/source`;
 const REQUEST = `${ROOT}/operator/web-upgrade.json`;
 const LOCK = `${ROOT}/standard/active`;
 const REQUEST820 = `${ROOT}/operator/web-820-after-828.json`;
+const REQUEST831 = `${ROOT}/operator/web-831-over-770.json`;
 const REQUEST770 = `${ROOT}/operator/web-770-over-820.json`;
 const DECISION820 = `${ROOT}/operator/web-820-after-828-direct.json`;
 const CONFIG = '/etc/phub/timeweb-beta-standard-delivery.json';
@@ -145,12 +148,13 @@ export const WEB712_CONTROLLER_FILES = new Set([
   'scripts/test-timeweb-database-backup.py',
 ]);
 function isPortable(op) {
-  return op?.schema === WEB820_DIRECT_SCHEMA || op?.schema === WEB770_SCHEMA;
+  return [WEB820_DIRECT_SCHEMA, WEB770_SCHEMA, WEB831_SCHEMA].includes(op?.schema);
 }
 function usesRetainedWeb(op) {
   return op?.schema === WEB820_SCHEMA || isPortable(op);
 }
 function compatibilityFor(op) {
+  if (op?.schema === WEB831_SCHEMA) return WEB831;
   if (op?.schema === WEB770_SCHEMA) return WEB770;
   if (usesRetainedWeb(op)) return WEB820;
   if (op?.schema === 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1') return WEB_COMPATIBILITY;
@@ -502,18 +506,21 @@ export function validateCriticalWebOperation(op, now) {
   if (op.schema === WEB820_DIRECT_SCHEMA && op.operationId !== 'web-820-after-828')
     fail('OPERATION_ID');
   if (op.schema === WEB770_SCHEMA && op.operationId !== 'web-770-over-820') fail('OPERATION_ID');
+  if (op.schema === WEB831_SCHEMA && op.operationId !== 'web-831-over-770') fail('OPERATION_ID');
   const confirmationPrefix =
-    op.schema === WEB770_SCHEMA
-      ? 'UPGRADE_WEB_770_OVER_820'
-      : op.schema === WEB820_DIRECT_SCHEMA
-        ? 'UPGRADE_WEB_820_AFTER_828_OVER_816'
-        : compatibility === WEB820
-          ? 'UPGRADE_WEB_820_OVER_816'
-          : op.schema === WEB712_SCHEMA
-            ? 'UPGRADE_WEB_712_DIRECT'
-            : compatibility === WEB_COMPATIBILITY
-              ? 'UPGRADE_WEB'
-              : 'UPGRADE_API8158_WEB';
+    op.schema === WEB831_SCHEMA
+      ? 'UPGRADE_WEB_831_OVER_770'
+      : op.schema === WEB770_SCHEMA
+        ? 'UPGRADE_WEB_770_OVER_820'
+        : op.schema === WEB820_DIRECT_SCHEMA
+          ? 'UPGRADE_WEB_820_AFTER_828_OVER_816'
+          : compatibility === WEB820
+            ? 'UPGRADE_WEB_820_OVER_816'
+            : op.schema === WEB712_SCHEMA
+              ? 'UPGRADE_WEB_712_DIRECT'
+              : compatibility === WEB_COMPATIBILITY
+                ? 'UPGRADE_WEB'
+                : 'UPGRADE_API8158_WEB';
   if (
     op.confirmation !==
     `${confirmationPrefix}_${op.candidateSha.slice(0, 12).toUpperCase()}_FROM_${op.expectedWeb.image.split('@')[1].slice(-12).toUpperCase()}_KEEP_API_${(compatibility.apiSource ?? compatibility.baselineSource).slice(0, 12).toUpperCase()}`
@@ -696,14 +703,20 @@ async function ci(id, sha) {
 export function assertCriticalWebMain(op, runGit = git) {
   const mainRef = 'refs/heads/main';
   const remote = 'https://github.com/Z6v6e6r/lk2.git';
-  const args = [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(
-    op.schema,
-  )
+  const args = [
+    WEB712_SCHEMA,
+    WEB820_SCHEMA,
+    WEB820_DIRECT_SCHEMA,
+    WEB770_SCHEMA,
+    WEB831_SCHEMA,
+  ].includes(op.schema)
     ? ['-C', '/', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false']
     : [];
   const response = runGit([...args, 'ls-remote', remote, mainRef]);
   if (
-    [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(op.schema)
+    [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA, WEB770_SCHEMA, WEB831_SCHEMA].includes(
+      op.schema,
+    )
       ? response !== `${usesRetainedWeb(op) ? op.controllerSha : op.candidateSha}\t${mainRef}`
       : response.split(/\s/)[0] !== op.candidateSha
   )
@@ -944,22 +957,44 @@ function removeLock(pointer) {
     closeSync(fd);
   }
 }
-// The pinned #829 SUCCESS seals the plan, operation and observation. Never treat the
-// earlier #828 rollback, a new approval for #820 or a merely matching image as its receipt.
+// Pin each successful predecessor independently. Its receipt seals the plan,
+// operation and installed Web observation, including the unchanged backend.
+function predecessorFor(schema) {
+  if (schema === WEB831_SCHEMA)
+    return {
+      target: WEB831,
+      suffix: '-web',
+      schema: WEB770_SCHEMA,
+      operation: 'web-770-over-820',
+      controller: '799f9cd16a01a2465157214ac3d77d8c44f4fc49',
+      receipt: '4216064228c246eb49d561a9efa261011036163e5635060b7be16363e5fe7828',
+    };
+  if (schema === WEB770_SCHEMA)
+    return {
+      target: WEB770,
+      suffix: '-after-828-web',
+      schema: WEB820_DIRECT_SCHEMA,
+      operation: 'web-820-after-828',
+      controller: 'ab7a3b1b4973e626f3e86e9fa8059b6b8ba2284e',
+      receipt: '71ed00e4e4afad32dab5c557a5a479a3cc486d3c99536db20744353b2b5fdd2d',
+    };
+  fail('PREDECESSOR_INPUT');
+}
 export function validate770Attempt(op, decision, previous, plan, observation) {
+  const pin = predecessorFor(op.schema);
   const installed = observation.installedWeb;
   if (
-    previous.schema !== WEB820_DIRECT_SCHEMA ||
-    previous.operationId !== 'web-820-after-828' ||
-    previous.controllerSha !== 'ab7a3b1b4973e626f3e86e9fa8059b6b8ba2284e' ||
+    previous.schema !== pin.schema ||
+    previous.operationId !== pin.operation ||
+    previous.controllerSha !== pin.controller ||
     previous.stagedWebId !== op.expectedWeb.id ||
     previous.expectedApi.id !== op.expectedApi.id ||
     previous.backendSha256 !== op.backendSha256 ||
     previous.expectedWeb.id === op.stagedWebId ||
     installed.id !== op.expectedWeb.id ||
-    installed.image !== WEB770.webImage ||
-    installed.releaseId !== WEB770.webReleaseId ||
-    installed.revision !== WEB770.baselineSource ||
+    installed.image !== pin.target.webImage ||
+    installed.releaseId !== pin.target.webReleaseId ||
+    installed.revision !== pin.target.baselineSource ||
     installed.restarts !== 0 ||
     previous.restoreSha256 === op.restoreSha256 ||
     decision.ownerMessageSha256 === plan.directDecision.ownerMessageSha256 ||
@@ -977,11 +1012,11 @@ export function validate770Baseline(prior, current) {
     fail('PREDECESSOR_DRIFT');
 }
 function verify770Predecessor(op, decision, read) {
-  const priorPath = `${ROOT}/backups/${WEB770.webReleaseId}-after-828-web`;
+  const pin = predecessorFor(op.schema);
+  const priorPath = `${ROOT}/backups/${pin.target.webReleaseId}${pin.suffix}`;
   const prior = (name) => read(priorPath + '/' + name, 0o600, 4 * 1024 * 1024, false);
   const bytes = prior('rollout-receipt.json');
-  if (hash(bytes) !== '71ed00e4e4afad32dab5c557a5a479a3cc486d3c99536db20744353b2b5fdd2d')
-    fail('PREDECESSOR_RECEIPT');
+  if (hash(bytes) !== pin.receipt) fail('PREDECESSOR_RECEIPT');
   const receipt = parseStrictJson(bytes);
   const operation = prior('operation.json');
   const plan = prior('plan.json');
@@ -1006,7 +1041,8 @@ function verify770Predecessor(op, decision, read) {
   return { installedWeb: evidence.installedWeb, plan: previousPlan };
 }
 export function verify820Predecessor(op, decision, read = readUpgradeFile) {
-  if (op.schema === WEB770_SCHEMA) return verify770Predecessor(op, decision, read);
+  if (op.schema === WEB770_SCHEMA || op.schema === WEB831_SCHEMA)
+    return verify770Predecessor(op, decision, read);
   const path = criticalWebDirectories({ ...op, schema: WEB820_SCHEMA }).transaction;
   const priorFile = (name) => read(path + '/' + name, 0o600, 4 * 1024 * 1024, false);
   const bytes = priorFile('rollout-receipt.json');
@@ -1123,7 +1159,7 @@ export function record820Failure(transaction, planSha256, status, step, error, w
 export async function runCriticalWeb(mode, requestPath) {
   if (
     !['deploy', 'recover', 'reconcile'].includes(mode) ||
-    ![REQUEST, REQUEST820, REQUEST770].includes(requestPath) ||
+    ![REQUEST, REQUEST820, REQUEST770, REQUEST831].includes(requestPath) ||
     process.getuid?.() !== 0 ||
     resolve(dirname(fileURLToPath(import.meta.url)), '..') !== SOURCE
   )
@@ -1161,9 +1197,19 @@ export async function runCriticalWeb(mode, requestPath) {
     mode === 'deploy' ? Date.now() : undefined,
   );
   const compatibility = compatibilityFor(op);
-  const clubs = op.schema === WEB770_SCHEMA;
+  const chained = op.schema === WEB770_SCHEMA || op.schema === WEB831_SCHEMA;
   const portable = isPortable(op);
-  if (requestPath !== (clubs ? REQUEST770 : portable ? REQUEST820 : REQUEST)) fail('ENTRY');
+  if (
+    requestPath !==
+    (op.schema === WEB831_SCHEMA
+      ? REQUEST831
+      : chained
+        ? REQUEST770
+        : portable
+          ? REQUEST820
+          : REQUEST)
+  )
+    fail('ENTRY');
   const legacyDirect = op.schema === WEB712_SCHEMA;
   const direct = legacyDirect || portable;
   if (
@@ -1175,13 +1221,13 @@ export async function runCriticalWeb(mode, requestPath) {
   const readDecision = () =>
     attest820Approval(
       parseStrictJson(
-        requestBytes(clubs ? `${ROOT}/operator/web-770-over-820-direct.json` : DECISION820),
+        requestBytes(chained ? `${ROOT}/operator/${op.operationId}-direct.json` : DECISION820),
       ),
       opBytes,
       op,
       requestBytes(
-        clubs
-          ? `${ROOT}/operator/web-770-over-820-owner.txt`
+        chained
+          ? `${ROOT}/operator/${op.operationId}-owner.txt`
           : `${ROOT}/operator/web-820-after-828-owner.txt`,
       ),
       Date.now(),
@@ -1229,7 +1275,7 @@ export async function runCriticalWeb(mode, requestPath) {
   const attestPredecessor = () => {
     if (!portable) return;
     const prior = verify820Predecessor(op, config);
-    if (clubs)
+    if (chained)
       validate770Baseline(prior, {
         web: serviceState('web'),
         api: serviceState('api'),
@@ -1505,7 +1551,7 @@ export async function runCriticalWeb(mode, requestPath) {
           {
             now: () => Date.now(),
             sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-            probe: clubs
+            probe: chained
               ? (service, external) => probe820(service, external, fetch, activeEntry)
               : portable
                 ? probe820
