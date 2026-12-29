@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.29.0
+  version: 1.31.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -32,6 +32,70 @@ tags:
   - name: subscriptions
     description: Authenticated subscription checks and actor-bound original monthly purchase custody.
 paths:
+  /{tenantKey}/customer-displays:
+    parameters:
+      - $ref: '../../common/components.yaml#/components/parameters/TenantKey'
+      - $ref: '../../common/components.yaml#/components/parameters/CorrelationId'
+    post:
+      operationId: submitCustomerDisplay
+      tags: [subscriptions]
+      summary: Issue or acknowledge an opaque receipt for a displayed monthly purchase status
+      description: Requires the original active client session and an enabled observer. No purchase, payment or entitlement changes. Receipts expire after 15 minutes. A repeat is bound to the same decision and session.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-App-Platform
+          in: header
+          required: true
+          schema: { type: string, enum: [web, ios, android] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action, operationId]
+                  properties:
+                    action: { type: string, const: issue }
+                    operationId: { type: string, format: uuid }
+                - type: object
+                  additionalProperties: false
+                  required: [action, receiptId, templateCode, locale]
+                  properties:
+                    action: { type: string, const: confirm }
+                    receiptId: { type: string, format: uuid }
+                    templateCode: { type: string, const: PAID }
+                    locale: { type: string, const: ru-RU }
+      responses:
+        '200':
+          description: A display receipt or an acknowledged display fact.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [receiptId, templateCode, locale, expiresAt]
+                    properties:
+                      receiptId: { type: string, format: uuid }
+                      templateCode: { type: string, const: PAID }
+                      locale: { type: string, const: ru-RU }
+                      expiresAt: { type: string, format: date-time }
+                  - type: object
+                    additionalProperties: false
+                    required: [id, replayed]
+                    properties:
+                      id: { type: string, format: uuid }
+                      replayed: { type: boolean }
+        '400': { $ref: '../../common/components.yaml#/components/responses/BadRequest' }
+        '401': { $ref: '../../common/components.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../../common/components.yaml#/components/responses/Forbidden' }
+        '404': { $ref: '../../common/components.yaml#/components/responses/NotFound' }
+        '503': { $ref: '../../common/components.yaml#/components/responses/ServiceUnavailable' }
   /{tenantKey}/subscription-purchase-operations/capability:
     $ref: ./monthly-purchase.yaml#/paths/~1{tenantKey}~1subscription-purchase-operations~1capability
   /{tenantKey}/subscription-purchase-operations/quote:
@@ -963,6 +1027,85 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/yandex/authorize:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: createYandexOAuthAuthorization
+      summary: Start direct Yandex ID OAuth with PKCE
+      description: |
+        Starts PadlHub's own Yandex ID OAuth application, not the Viva Keycloak broker.
+        The response sets a short-lived HttpOnly browser-binding cookie for the direct callback.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YandexOAuthAuthorizationRequest'
+      responses:
+        '200':
+          description: Redirect URL for Yandex ID.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+            Set-Cookie:
+              $ref: '#/components/headers/OAuthBrowserCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VivaOAuthAuthorization'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/yandex/callback:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      operationId: completeYandexOAuthAuthorization
+      summary: Complete direct Yandex ID OAuth sign-in
+      description: |
+        Exchanges the one-time Yandex authorization code with PadlHub's own OAuth client and
+        sets the PadlHub refresh cookie. The browser-binding cookie must be present.
+      security: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '302':
+          description: The browser is redirected to the configured cabinet URL.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/OAuthCallbackCookies'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '409':
+          $ref: '#/components/responses/AuthIdentityConflict'
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+
   /{tenantKey}/auth/viva/authorize:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -1519,6 +1662,159 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: createBotAuthAttempt
+      summary: Start a browser-bound MAX or Telegram bot sign-in
+      description: |
+        Creates a short-lived login attempt and returns a bot deep link whose start parameter embeds
+        a six-digit presence code. The bot verifies that code immediately when the link is opened;
+        the user is not asked to type it. The response sets the attempt capability HttpOnly cookie
+        scoped to the bot auth path; it is not a PadlHub session. The browser capability is required
+        before a session can be issued.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotAuthAttemptStartRequest'
+      responses:
+        '200':
+          description: The bot login attempt was created or safely replayed.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotAuthAttemptStart'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getBotAuthAttempt
+      summary: Read the state of the initiating browser's bot login attempt
+      description: |
+        Requires the attempt capability cookie set by createBotAuthAttempt. Returns only the
+        ephemeral state (never a phone, provider subject, user id or session credential).
+      security: []
+      responses:
+        '200':
+          description: Current ephemeral attempt state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotAuthAttemptStatus'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}/complete:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: completeBotAuthAttempt
+      summary: Exchange the approved bot attempt for the ordinary PadlHub session
+      description: |
+        Only the initiating browser with its attempt cookie and exactly one bot-delivered proof
+        (return token or six-digit code) may complete. On success the ordinary
+        rotating refresh cookie is set; the refresh credential never appears in the response body.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotAuthAttemptCompleteRequest'
+      responses:
+        '200':
+          description: A PadlHub consumer session was created or safely replayed.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+            Set-Cookie:
+              $ref: '#/components/headers/RefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthenticatedSession'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/auth/bot/attempts/{attemptId}/cancel:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - name: attemptId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: cancelBotAuthAttempt
+      summary: Cancel a browser-bound MAX or Telegram bot sign-in attempt
+      description: Requires the attempt capability cookie. Does not revoke any already issued session.
+      security: []
+      responses:
+        '204':
+          description: The attempt was cancelled.
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '410':
+          $ref: '#/components/responses/AuthenticationRejected'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/auth/session/refresh:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -1977,6 +2273,191 @@ paths:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1results~1{commandId}
   /{tenantKey}/profile/provider-read-jobs/{jobId}/complete:
     $ref: ./profile-provider-read-jobs.yaml#/paths/~1{tenantKey}~1profile~1provider-read-jobs~1{jobId}~1complete
+  /{tenantKey}/profile/editor/avatar/{userId}:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    post:
+      tags: [profiles]
+      operationId: uploadProfileAvatar
+      summary: Upload a photo chosen by the signed-in player
+      description: Requires a UUID idempotency key. A manual selection takes precedence over provider observations.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          image/avif:
+            schema: { type: string, contentEncoding: binary }
+          image/jpeg:
+            schema: { type: string, contentEncoding: binary }
+          image/png:
+            schema: { type: string, contentEncoding: binary }
+          image/webp:
+            schema: { type: string, contentEncoding: binary }
+      responses:
+        '200':
+          description: An identical current photo was replayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfilePhotoSyncResult'
+        '201':
+          description: The normalized photo was stored and activated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfilePhotoSyncResult'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '413':
+          description: Image body exceeds the configured profile-photo limit.
+        '415':
+          description: Unsupported image media type.
+        '422':
+          description: Image bytes are invalid or unsafe to normalize.
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/editor:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileEditor
+      summary: Read the signed-in player's private editor
+      responses:
+        '200':
+          description: Private profile data. Verified email is a contact only.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileEditor'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      tags: [profiles]
+      operationId: updateProfileEditor
+      summary: Update profile fields or verify a contact address
+      description: Only the current subject can edit. Use a UUID idempotency key and the last read version. Request queues a code. Confirm replaces the email after proof.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileEditorUpdate'
+      responses:
+        '200':
+          description: Current private profile after this command or replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileEditor'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/onboarding:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileOnboarding
+      summary: Load the authenticated user's missing profile fields
+      responses:
+        '200':
+          description: Own missing fields. Phone verification and CUP ratings are server-owned.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileOnboarding'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      tags: [profiles]
+      operationId: updateProfileOnboarding
+      summary: Fill the authenticated user's missing profile fields
+      description: Only missing fields can be supplied. Self-assessment never grants game admission.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardingUpdate'
+      responses:
+        '200':
+          description: Latest owner status after applying or replaying the submitted step.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileOnboarding'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/profile/privacy:
     parameters:
       - $ref: ../../common/components.yaml#/components/parameters/TenantKey
@@ -2507,6 +2988,43 @@ paths:
           $ref: ../../common/components.yaml#/components/responses/NotFound
         '409':
           $ref: '#/components/responses/CommandConflict'
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/level-history/changes:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getProfileLevelChanges
+      summary: Read the signed-in player's ten latest rating changes, newest first
+      parameters:
+        - name: cursor
+          in: query
+          description: Opaque continuation from the preceding response, scoped to this player.
+          schema:
+            type: string
+            minLength: 40
+            maxLength: 512
+            pattern: '^[A-Za-z0-9_-]+$'
+      responses:
+        '200':
+          description: Up to ten changes. UNLINKED means no confirmed profile binding.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileLevelChanges'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
         '503':
           $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
   /{tenantKey}/profile/level-history:
@@ -4079,6 +4597,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationReadCursorResult'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/notifications/bots:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      operationId: getBotNotifications
+      summary: Read personal bot delivery status for the authenticated user
+      responses:
+        '200':
+          description: Category and channel preferences for the JWT subject.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotNotificationsView'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    put:
+      operationId: updateBotNotifications
+      summary: Enable or revoke personal bot notifications for the authenticated user
+      description: Requires one verified account and a ready sender to enable. Revocation is independent of sender availability.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotNotificationsUpdateRequest'
+      responses:
+        '200':
+          description: The stored preferences after the command.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotNotificationsView'
         '400':
           $ref: ../../common/components.yaml#/components/responses/BadRequest
         '401':
@@ -6414,6 +6997,38 @@ paths:
 
 components:
   schemas:
+    BotNotificationsUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, enabled]
+      properties:
+        provider:
+          type: string
+          enum: [MAX, TELEGRAM]
+        enabled:
+          type: boolean
+    BotNotificationsView:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, enabled, linked, available]
+            properties:
+              provider:
+                type: string
+                enum: [MAX, TELEGRAM]
+              enabled:
+                type: boolean
+              linked:
+                type: boolean
+              available:
+                type: boolean
     LegacyGameDiscoveryPage:
       type: object
       additionalProperties: false
@@ -7263,6 +7878,131 @@ components:
           type: [string, 'null']
           format: date-time
           description: Recorded source timestamp, not a verification or ownership proof.
+    ProfileEditor:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          userId,
+          version,
+          firstName,
+          lastName,
+          birthDate,
+          gender,
+          telegram,
+          hand,
+          side,
+          style,
+          email,
+          verified,
+          pendingEmail,
+          challengeId,
+          avatarUrl,
+        ]
+      properties:
+        userId: { type: string, format: uuid }
+        version: { type: integer, minimum: 0 }
+        firstName: { type: [string, 'null'] }
+        lastName: { type: [string, 'null'] }
+        birthDate: { type: [string, 'null'], format: date }
+        gender: { type: [string, 'null'], enum: [M, F, null] }
+        email: { type: [string, 'null'] }
+        verified: { type: boolean }
+        pendingEmail: { type: [string, 'null'] }
+        challengeId: { type: [string, 'null'], format: uuid }
+        avatarUrl: { type: [string, 'null'] }
+        telegram: { type: [string, 'null'], pattern: '^[A-Za-z][A-Za-z0-9_]{4,31}$' }
+        hand: { type: [string, 'null'], enum: [RIGHT, LEFT, null] }
+        side: { type: [string, 'null'], enum: [RIGHT, LEFT, BOTH, null] }
+        style: { type: [string, 'null'], enum: [ATTACK, DEFENCE, BALANCED, null] }
+    ProfileEditorFields:
+      type: object
+      additionalProperties: false
+      required: [firstName, lastName, birthDate, gender, telegram, hand, side, style]
+      properties:
+        firstName: { type: string, minLength: 1, maxLength: 80 }
+        lastName: { type: string, minLength: 1, maxLength: 80 }
+        birthDate: { type: string, format: date }
+        gender: { type: string, enum: [M, F] }
+        telegram: { type: [string, 'null'], pattern: '^[A-Za-z][A-Za-z0-9_]{4,31}$' }
+        hand: { type: [string, 'null'], enum: [RIGHT, LEFT, null] }
+        side: { type: [string, 'null'], enum: [RIGHT, LEFT, BOTH, null] }
+        style: { type: [string, 'null'], enum: [ATTACK, DEFENCE, BALANCED, null] }
+    ProfileEditorUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, fields]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [save] }
+            fields: { $ref: '#/components/schemas/ProfileEditorFields' }
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, email]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [request] }
+            email: { type: string, format: email, maxLength: 254 }
+        - type: object
+          additionalProperties: false
+          required: [userId, version, action, challengeId, code]
+          properties:
+            userId: { type: string, format: uuid }
+            version: { type: integer, minimum: 0 }
+            action: { type: string, enum: [confirm] }
+            challengeId: { type: string, format: uuid }
+            code: { type: string, pattern: '^[0-9]{8}$' }
+    ProfileOnboarding:
+      type: object
+      additionalProperties: false
+      required: [userId, missing, displayName, city, preliminaryLevel]
+      properties:
+        userId: { type: string, format: uuid }
+        displayName: { type: string }
+        preliminaryLevel:
+          description: Private initial estimate only. Never used for participation.
+          type: [number, 'null']
+          minimum: 1
+          maximum: 7
+        city:
+          type: [string, 'null']
+          enum: [Москва, Питер, Сочи, Завидово, null]
+        missing:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [phone, firstName, lastName, gender, birthDate, email, city, level]
+    OnboardingUpdate:
+      type: object
+      additionalProperties: false
+      required: [userId]
+      minProperties: 2
+      properties:
+        userId: { type: string, format: uuid }
+        firstName: { type: string, minLength: 1, maxLength: 80 }
+        lastName: { type: string, minLength: 1, maxLength: 80 }
+        birthDate: { type: string, format: date }
+        gender: { type: string, enum: [M, F] }
+        city: { type: string, enum: [Москва, Питер, Сочи, Завидово] }
+        email: { type: string, format: email, maxLength: 254 }
+        level: { type: number, minimum: 1, maximum: 7 }
+        assessment:
+          type: object
+          additionalProperties: false
+          required: [version, answers]
+          properties:
+            version: { type: string, maxLength: 80 }
+            answers:
+              type: object
+              additionalProperties:
+                type: array
+                minItems: 1
+                maxItems: 8
+                items: { type: string, maxLength: 40 }
     ProfilePrivacySettings:
       type: object
       additionalProperties: false
@@ -7602,11 +8342,54 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: Accepted friendships for the viewer before applying the page limit.
         items:
           type: array
           maxItems: 24
           items:
             $ref: '#/components/schemas/ProfileFriendSummary'
+    ProfileLevelChanges:
+      type: object
+      additionalProperties: false
+      required: [userId, status, items, nextCursor]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [READY, UNLINKED]
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 512
+        items:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [changedAt, levelLabel, levelValue, previousValue, kind]
+            properties:
+              changedAt:
+                type: string
+                format: date-time
+              levelLabel:
+                type: string
+                enum: [D, D+, C, C+, B, B+, A]
+              levelValue:
+                type: number
+                minimum: 1
+                maximum: 7
+              previousValue:
+                type: [number, 'null']
+                minimum: 1
+                maximum: 7
+              kind:
+                type: string
+                enum: [INITIAL, TOURNAMENT, GAME, CORRECTION, OTHER]
     ProfileLevelHistoryPoint:
       type: object
       additionalProperties: false
@@ -7824,6 +8607,62 @@ components:
           maxItems: 200
           items:
             $ref: '#/components/schemas/ProfileLevelHistoryPoint'
+    BotAuthAttemptStartRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, acceptance]
+      properties:
+        provider:
+          type: string
+          enum: [MAX, TELEGRAM]
+        acceptance:
+          $ref: '#/components/schemas/VivaOAuthAuthorizationRequest/properties/acceptance'
+    BotAuthAttemptStart:
+      type: object
+      additionalProperties: false
+      required: [attemptId, botUrl, presenceCode, expiresAt]
+      properties:
+        attemptId:
+          type: string
+          format: uuid
+        botUrl:
+          type: string
+          format: uri
+          description: One-use bot deep link embedding the attempt id and presence code; contains no phone or account data.
+        presenceCode:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: One-time presence code, also embedded in botUrl; the originating browser cookie is still required.
+        expiresAt:
+          type: string
+          format: date-time
+    BotAuthAttemptStatus:
+      type: object
+      additionalProperties: false
+      required: [state, expiresAt]
+      properties:
+        state:
+          type: string
+          enum: [CREATED, PRESENCE_VERIFIED, APPROVED, CONSUMED, CANCELLED, FAILED, EXPIRED]
+        expiresAt:
+          type: string
+          format: date-time
+    BotAuthAttemptCompleteRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [completionCode]
+          properties:
+            completionCode:
+              type: string
+              pattern: '^[0-9]{6}$'
+        - type: object
+          additionalProperties: false
+          required: [returnToken]
+          properties:
+            returnToken:
+              type: string
+              pattern: '^[A-Za-z0-9_-]{43}$'
     AuthChallengeRequest:
       type: object
       additionalProperties: false
@@ -7977,6 +8816,23 @@ components:
         redirectUrl:
           type: string
           format: uri
+    YandexOAuthAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [acceptance]
+      properties:
+        acceptance:
+          type: object
+          additionalProperties: false
+          required: [publicOfferAccepted, personalDataPolicyAccepted]
+          properties:
+            publicOfferAccepted:
+              type: boolean
+              const: true
+            personalDataPolicyAccepted:
+              type: boolean
+              const: true
+
     VivaOAuthRecoveryRequest:
       type: object
       additionalProperties: false
@@ -8121,6 +8977,10 @@ components:
           description: Available to the current account when CUP support conversations are enabled.
         phoneSubjectLink: { type: boolean }
         playerIdentityLink: { type: boolean }
+        profileEditor: { type: boolean }
+        profileOnboarding:
+          type: boolean
+          description: The server supports mandatory profile completion before client commands.
         communityDirectory: { type: boolean }
         communityReadDetail: { type: boolean }
         communityReadFeed: { type: boolean }
@@ -8663,6 +9523,65 @@ components:
             $ref: '#/components/schemas/TournamentHistoryPlayerResult'
         viewer:
           $ref: '#/components/schemas/TournamentHistoryPlayerResult'
+    HistoryGameScorecard:
+      type: object
+      additionalProperties: false
+      required: [kind, players, sets]
+      properties:
+        kind:
+          type: string
+          enum: [FRIENDLY, RATING]
+        players:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required: [displayName, avatarUrl, level, levelValue]
+            properties:
+              displayName:
+                type: string
+                minLength: 1
+                maxLength: 32
+              avatarUrl:
+                type: [string, 'null']
+                pattern: '^/public/api/v1/media/profile-photos/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+              level:
+                oneOf:
+                  - $ref: ./games.yaml#/components/schemas/GamePlayerLevel
+                  - type: 'null'
+              levelValue:
+                type: [number, 'null']
+                minimum: 0
+                maximum: 10
+        sets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [teamA, teamB, slots]
+            properties:
+              teamA:
+                type: integer
+                minimum: 0
+                maximum: 999
+              teamB:
+                type: integer
+                minimum: 0
+                maximum: 999
+              slots:
+                description: Zero-based positions in players, first two for team A and last two for team B.
+                type: array
+                minItems: 4
+                maxItems: 4
+                uniqueItems: true
+                items:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
     ActivityHistoryItem:
       type: object
       additionalProperties: false
@@ -8703,6 +9622,11 @@ components:
         result:
           type: [string, 'null']
           maxLength: 160
+        gameScorecard:
+          $ref: '#/components/schemas/HistoryGameScorecard'
+        gameResultStatus:
+          type: string
+          enum: [CONFIRMED, PENDING_REVIEW]
         tournamentResult:
           $ref: '#/components/schemas/TournamentHistoryResult'
         game:
@@ -8712,6 +9636,10 @@ components:
       additionalProperties: false
       required: [items, freshness, coverage, generatedAt]
       properties:
+        completedGameCount:
+          type: integer
+          minimum: 0
+          description: Completed games in the current projection before pagination. Only exact for FRESH COMPLETE history. Optional on the first unfiltered-by-kind COMPLETED page.
         items:
           type: array
           maxItems: 50
@@ -8785,6 +9713,14 @@ components:
       additionalProperties: false
       required: [items]
       properties:
+        totalCount:
+          type: integer
+          minimum: 0
+          description: All memberships of the viewer in this snapshot before pagination.
+        leagueCount:
+          type: integer
+          minimum: 0
+          description: Memberships classified as leagues in the same snapshot. Omitted if classification is incomplete.
         items:
           type: array
           maxItems: 50

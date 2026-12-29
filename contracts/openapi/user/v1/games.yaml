@@ -717,6 +717,14 @@ paths:
             type: string
             minLength: 16
             maxLength: 512
+        - name: localDate
+          in: query
+          required: false
+          description: Moscow date for the recommendation day view (within the fifteen-day calendar).
+          schema:
+            type: string
+            format: date
+            pattern: '^\d{4}-\d{2}-\d{2}$'
       responses:
         '200':
           description: Ranked, explainable recommendations from current Games projections.

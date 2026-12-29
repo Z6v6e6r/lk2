@@ -1,4 +1,4 @@
-import { profilePhotoDeliveryUrl } from '@phub/domain';
+import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
@@ -501,7 +501,7 @@ function mapConversation(row: ConversationRow, tenantId: string): ConversationSu
     kind: row.kind,
     participant: {
       userId: row.other_user_id,
-      displayName: row.other_display_name,
+      displayName: publicPlayerName(row.other_display_name),
       // Only the PadlHub-owned delivery URL crosses the client boundary; a provider source URL
       // stays inside integration storage.
       ...(row.other_photo_delivery_id
@@ -547,7 +547,7 @@ function mapGameConversationParticipant(
 
   return {
     userId: row.userId,
-    displayName: row.displayName,
+    displayName: publicPlayerName(row.displayName),
     role: row.role,
     // Only the PadlHub-owned delivery URL crosses the client boundary; a provider source URL stays
     // inside integration storage.
@@ -614,7 +614,7 @@ function mapMessage(
     ...(row.client_message_id ? { clientMessageId: row.client_message_id } : {}),
     sender: {
       userId: row.sender_user_id,
-      displayName: row.sender_display_name,
+      displayName: publicPlayerName(row.sender_display_name),
       ...(row.sender_photo_delivery_id
         ? { avatarUrl: profilePhotoDeliveryUrl(tenantId, row.sender_photo_delivery_id) }
         : {}),

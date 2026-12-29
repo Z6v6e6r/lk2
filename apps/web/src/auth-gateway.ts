@@ -1,4 +1,4 @@
-import type { MonthlyPurchaseGateway } from './monthly-purchase-attempt.js';
+import { monthlyDisplayReporter, type MonthlyPurchaseGateway } from './monthly-purchase-attempt.js';
 import type { CupReplyPage, CupReplySource } from './chats-ui/CupSupportChat.js';
 import {
   profileSettingsCommand,
@@ -76,6 +76,8 @@ import type {
   GameTestCourtList,
   NotificationInboxPage,
   NotificationPreferencesUpdateRequest,
+  BotNotificationsView,
+  BotNotificationsUpdateRequest,
   NotificationPreferencesView,
   MessagingRealtimeTicket,
   RealtimeTicket,
@@ -91,7 +93,7 @@ import type {
   CreateGiftCertificateOrderRequest,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
-  ProfileLevelHistory,
+  ProfileLevelChanges,
   PlayerLevelState,
   PlayerSportLevel,
   LevelAssessmentDefinition,
@@ -157,6 +159,8 @@ export type {
   LocationList,
   NotificationInboxPage,
   NotificationPreferencesUpdateRequest,
+  BotNotificationsView,
+  BotNotificationsUpdateRequest,
   NotificationPreferencesView,
   RealtimeTicket,
   PlayerProfileView,
@@ -172,7 +176,7 @@ export type {
   CreateGiftCertificateOrderRequest,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
-  ProfileLevelHistory,
+  ProfileLevelChanges,
   PlayerLevelState,
   PlayerSportLevel,
   LevelAssessmentDefinition,
@@ -224,6 +228,8 @@ export interface UserContext {
     readonly cupSupport?: boolean;
     readonly phoneSubjectLink: boolean;
     readonly playerIdentityLink?: boolean;
+    readonly profileEditor?: boolean;
+    readonly profileOnboarding?: boolean;
     readonly communityDirectory: boolean;
     readonly communityReadDetail: boolean;
     readonly communityReadFeed: boolean;
@@ -501,6 +507,14 @@ export interface LegalAcceptance {
 }
 
 export interface AuthGateway {
+  readonly profileEditor?: Pick<
+    PadlHubApiClient,
+    'getProfileEditor' | 'updateProfileEditor' | 'uploadProfileAvatar'
+  >;
+  readonly onboarding?: Pick<
+    PadlHubApiClient,
+    'getProfileOnboarding' | 'saveProfileOnboarding' | 'getOwnLevelAssessment'
+  >;
   readonly listSupportTickets?: PadlHubApiClient['listSupportTickets'];
   readonly getSupportTicket?: PadlHubApiClient['getSupportTicket'];
   readonly createSupportTicket?: PadlHubApiClient['createSupportTicket'];
@@ -530,6 +544,33 @@ export interface AuthGateway {
     readonly provider: VivaOAuthProvider;
     readonly acceptance: LegalAcceptance;
   }) => Promise<void>;
+  readonly startYandexOAuth: (input: { readonly acceptance: LegalAcceptance }) => Promise<void>;
+  readonly startBotAuth?: (input: {
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly acceptance: LegalAcceptance;
+  }) => Promise<{
+    readonly attemptId: string;
+    readonly botUrl: string;
+    readonly presenceCode: string;
+    readonly expiresAt: string;
+  }>;
+  readonly getBotAuthAttempt?: (attemptId: string) => Promise<{
+    readonly state:
+      | 'CREATED'
+      | 'PRESENCE_VERIFIED'
+      | 'APPROVED'
+      | 'CONSUMED'
+      | 'CANCELLED'
+      | 'FAILED'
+      | 'EXPIRED';
+    readonly expiresAt: string;
+  }>;
+  readonly completeBotAuth?: (
+    input: {
+      readonly attemptId: string;
+    } & ({ readonly completionCode: string } | { readonly returnToken: string }),
+  ) => Promise<AuthenticatedSession>;
+  readonly cancelBotAuth?: (attemptId: string) => Promise<void>;
   readonly getVivaAccessToken: () => string | undefined;
   readonly refreshVivaAccessToken: () => Promise<string>;
   readonly issueCupSupportStagingHandoff?: (draft: string) => Promise<{ readonly proof: string }>;
@@ -801,7 +842,7 @@ export interface AuthGateway {
     inviteId: string,
     expectedInviteRevision: number,
   ) => Promise<CommunityDirectInviteState>;
-  readonly getProfileLevelHistory: () => Promise<ProfileLevelHistory>;
+  readonly getProfileLevelChanges: (cursor?: string) => Promise<ProfileLevelChanges>;
   readonly getOwnPlayerLevel?: (sportCode?: string) => Promise<PlayerLevelState>;
   readonly setOwnPlayerLevel?: (levelId: string, sportCode?: string) => Promise<PlayerSportLevel>;
   readonly getOwnLevelAssessment?: () => Promise<LevelAssessmentDefinition>;
@@ -881,6 +922,10 @@ export interface AuthGateway {
   ) => Promise<ConversationNotificationPolicyResult>;
   readonly listNotifications: () => Promise<NotificationInboxPage>;
   readonly markNotificationsRead: (throughId: string) => Promise<void>;
+  readonly getBotNotifications?: () => Promise<BotNotificationsView>;
+  readonly updateBotNotifications?: (
+    input: BotNotificationsUpdateRequest,
+  ) => Promise<BotNotificationsView>;
   readonly getNotificationPreferences: () => Promise<NotificationPreferencesView>;
   readonly updateNotificationPreferences: (
     input: NotificationPreferencesUpdateRequest,
@@ -965,6 +1010,10 @@ function normalizeContext(payload: ApiUserContext, tenantKey: string): UserConte
     roles: payload.roles,
     permissions: payload.permissions,
     runtimeCapabilities: {
+      ...(payload.runtimeCapabilities?.profileEditor === true ? { profileEditor: true } : {}),
+      ...(payload.runtimeCapabilities?.profileOnboarding === true
+        ? { profileOnboarding: true }
+        : {}),
       ...(payload.runtimeCapabilities?.cupSupport === true ? { cupSupport: true } : {}),
       phoneSubjectLink: payload.runtimeCapabilities?.phoneSubjectLink === true,
       ...(payload.runtimeCapabilities?.playerIdentityLink === true
@@ -1143,11 +1192,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       }
       const settingsResource =
         options.platform === 'android' && (init?.method ?? 'GET') === 'PUT'
-          ? selfPath === '/profile/privacy'
-            ? 'privacy'
-            : selfPath === '/profile/booking-preferences'
-              ? 'preferences'
-              : null
+          ? selfPath === '/profile/onboarding'
+            ? 'onboarding'
+            : selfPath === '/profile/privacy'
+              ? 'privacy'
+              : selfPath === '/profile/booking-preferences'
+                ? 'preferences'
+                : null
           : null;
       const settingsCustody = settingsResource
         ? profileSettingsRequests.get(settingsResource)
@@ -1236,6 +1287,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   let currentTenantId: string | undefined;
   const subjectLinkStartKeys = new Map<string, string>();
   const subjectLinkVerifyKeys = new Map<string, string>();
+  const botCompletionKeys = new Map<string, string>();
   const resultPrincipals = new Map<string, { principal: string; token: string }>();
   const cancellationPrincipals = new Map<
     string,
@@ -1640,6 +1692,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       playerProfilePromises.clear();
       subjectLinkStartKeys.clear();
       subjectLinkVerifyKeys.clear();
+      botCompletionKeys.clear();
       vivaReauthorizationStarted = false;
       vivaAccessPromise = undefined;
       homeDashboardPromise = undefined;
@@ -1669,6 +1722,11 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       });
     routingPlanPromise = request;
     return request;
+  }
+
+  async function clientAssistedVivaReadsAvailable(): Promise<boolean> {
+    const plan = await loadRoutingPlan().catch(() => undefined);
+    return plan?.mode === 'MIXED_END_USER_READS' && Boolean(plan.directViva);
   }
 
   function handleDirectVivaError(error: unknown, generation: number, userId: string): void {
@@ -1705,7 +1763,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
   /**
    * ADR 0023 Android exception: the local-slice `GET /profile` cannot observe the provider-owned
-   * level and balance. One bounded device read per principal per interval fills them through a
+   * balance. Missing CUP levels never trigger a Viva read. One bounded device read per
+   * principal per interval refreshes the balance through a
    * short-lived server job, and only the canonical PadlHub reread is returned. A missing routing
    * plan, a disabled capability, a provider denial or a bridge failure keeps the local slice, so
    * the profile screen never fails because of this optional step.
@@ -1717,7 +1776,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   ): Promise<UserProfile> {
     const capability = options.refreshProfileObservation;
     if (!capability) return base;
-    if (base.level !== undefined && base.balanceMinor !== undefined) return base;
+    if (base.balanceMinor !== undefined) return base;
     const requirePrincipal = (): void => {
       if (generation !== principalGeneration || currentUserId !== userId) {
         throw new Error('AUTH_PRINCIPAL_CHANGED');
@@ -1824,14 +1883,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     let directVivaViewerPhone: string | undefined;
     selfProfileExpiresAt = Number.POSITIVE_INFINITY;
     const prepareDirectProfileObservation = async (): Promise<void> => {
-      let plan = routingPlan;
+      // Always let loadRoutingPlan decide whether the cached plan is still valid. A old-tab
+      // DIRECT_VIVA plan must not outlive a server-side switch to PADLHUB-only reads.
+      const plan = await loadRoutingPlan().catch(() => undefined);
       if (!plan) {
-        try {
-          plan = await loadRoutingPlan();
-        } catch {
-          // Preserve the executor's existing plan-failure/fallback behavior below.
-          return;
-        }
+        // Preserve the executor's existing plan-failure/fallback behavior below.
+        return;
       }
       const profileOperation = plan.operations.find(
         (operation) => operation.operation === 'profile.read',
@@ -1887,8 +1944,20 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         clearProfilePhotoGrant();
       }
     };
-    const request = prepareDirectProfileObservation()
-      .then(executeProfileRead)
+    const request = (async (): Promise<UserProfile> => {
+      try {
+        await prepareDirectProfileObservation();
+      } catch (error) {
+        if (!(error instanceof ApiClientError) || error.code !== 'DIRECT_VIVA_DISABLED') {
+          throw error;
+        }
+        // Another tab loaded a DIRECT_VIVA plan before the server disabled direct reads.
+        // Re-read the plan once and retry through the server's PADLHUB API fallback.
+        await loadRoutingPlan(true);
+        await prepareDirectProfileObservation();
+      }
+      return executeProfileRead();
+    })()
       .then(async (profile) => {
         if (generation !== principalGeneration || currentUserId !== userId) {
           throw new Error('AUTH_PRINCIPAL_CHANGED');
@@ -2179,6 +2248,12 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   ): Promise<HomeBookingRecommendationPage> {
     const limit = input.limit ?? 6;
     if (input.cursor) return client.listBookingRecommendations(input);
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({
+        limit,
+        ...(input.localDate ? { localDate: input.localDate } : {}),
+      });
+    }
 
     const job = input.localDate
       ? await client.startBookingScreenReadJob('FOR_ME', input.localDate)
@@ -2197,6 +2272,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
   }
 
   async function loadInitialHomeRecommendations(limit: number): Promise<BookingRecommendationPage> {
+    if (!(await clientAssistedVivaReadsAvailable())) {
+      return client.listBookingRecommendations({ limit });
+    }
     const job = await client.startBookingScreenReadJob('FOR_ME');
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>
@@ -2583,6 +2661,70 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       window.location.assign(response.redirectUrl);
     },
 
+    async startYandexOAuth(input) {
+      if (nativeClient) return nativeUnavailable();
+      if (!input.acceptance.publicOfferAccepted || !input.acceptance.personalDataPolicyAccepted) {
+        throw new Error('Required legal acceptance is missing');
+      }
+      const response = await client.createYandexOAuthAuthorization({
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      });
+      if (!response.redirectUrl) throw new Error('Yandex OAuth redirect is unavailable');
+      window.location.assign(response.redirectUrl);
+    },
+
+    async startBotAuth(input) {
+      if (nativeClient) return nativeUnavailable();
+      if (!input.acceptance.publicOfferAccepted || !input.acceptance.personalDataPolicyAccepted) {
+        throw new Error('Required legal acceptance is missing');
+      }
+      const started = await client.createBotAuthAttempt({
+        provider: input.provider,
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      });
+      return {
+        attemptId: started.attemptId,
+        botUrl: started.botUrl,
+        presenceCode: started.presenceCode,
+        expiresAt: started.expiresAt,
+      };
+    },
+
+    getBotAuthAttempt(attemptId) {
+      return client.getBotAuthAttempt(attemptId);
+    },
+
+    async completeBotAuth(input) {
+      const idempotencyKey = botCompletionKeys.get(input.attemptId) ?? createMessagingCommandId();
+      botCompletionKeys.set(input.attemptId, idempotencyKey);
+      const quarterAuthenticationOutsideClose = !quarterClosing;
+      const tournamentAuthenticationEpoch = tournamentSessionEpoch;
+      const tournamentAuthenticationOutsideLogout = tournamentLogoutPending === 0;
+      const session = await client.completeBotAuthAttempt(
+        input.attemptId,
+        'returnToken' in input
+          ? { returnToken: input.returnToken }
+          : { completionCode: input.completionCode },
+        idempotencyKey,
+      );
+      const normalized = normalizeSession(session);
+      if (
+        tournamentAuthenticationOutsideLogout &&
+        tournamentAuthenticationEpoch === tournamentSessionEpoch &&
+        tournamentLogoutPending === 0
+      ) {
+        tournamentLogoutStarted = false;
+        if (quarterAuthenticationOutsideClose) quarterClosed = false;
+      }
+      botCompletionKeys.delete(input.attemptId);
+      return normalized;
+    },
+
+    async cancelBotAuth(attemptId) {
+      await client.cancelBotAuthAttempt(attemptId);
+      botCompletionKeys.delete(attemptId);
+    },
+
     getVivaAccessToken() {
       return vivaAccessToken && vivaAccessExpiresAt > Date.now() + 30_000
         ? vivaAccessToken
@@ -2650,6 +2792,23 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return guardedRequest;
     },
 
+    ...(!nativeClient
+      ? {
+          profileEditor: {
+            getProfileEditor: () => client.getProfileEditor(),
+            updateProfileEditor: (input, key) => client.updateProfileEditor(input, key),
+            uploadProfileAvatar: (user, file, key) => client.uploadProfileAvatar(user, file, key),
+          },
+        }
+      : {}),
+    onboarding: {
+      getProfileOnboarding: () => client.getProfileOnboarding(),
+      saveProfileOnboarding: (input) =>
+        nativeClient
+          ? nativeProfileSettings('onboarding', input)
+          : client.saveProfileOnboarding(input),
+      getOwnLevelAssessment: () => client.getOwnLevelAssessment(),
+    },
     getProfilePrivacy() {
       if (nativeClient) return client.getProfilePrivacySettings();
       profilePrivacyPromise ??= client.getProfilePrivacySettings().catch((error: unknown) => {
@@ -2835,23 +2994,40 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listEventCatalog(query, signal) {
-      if (
-        nativeClient ||
-        (query.surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-      )
-        return query.surface === 'TRAININGS'
-          ? client.listTrainingCatalogue(query)
-          : nativeUnavailable();
+      if (query.surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.listTrainingCatalogue(query);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? loadClientAssistedEventCatalog(query, signal)
+            : client.listTrainingCatalogue(query),
+        );
+      }
+      if (nativeClient) return nativeUnavailable();
       return loadClientAssistedEventCatalog(query, signal);
     },
 
     continueEventCatalog(cursor, limit, surface) {
-      return nativeClient ||
-        (surface === 'TRAININGS' &&
-          (options.tenantKey !== 'local-padel' || clientOptions.platform !== 'web'))
-        ? client.continueTrainingCatalogue(cursor, limit)
-        : client.continueEventCatalog(cursor, limit);
+      if (surface === 'TRAININGS') {
+        if (
+          nativeClient ||
+          options.tenantKey !== 'local-padel' ||
+          clientOptions.platform !== 'web'
+        ) {
+          return client.continueTrainingCatalogue(cursor, limit);
+        }
+        return clientAssistedVivaReadsAvailable().then((available) =>
+          available
+            ? client.continueEventCatalog(cursor, limit)
+            : client.continueTrainingCatalogue(cursor, limit),
+        );
+      }
+      return client.continueEventCatalog(cursor, limit);
     },
 
     getHomeBase() {
@@ -3005,6 +3181,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       ? {
           monthlyPurchase: {
             monthlyPurchasePrincipal: quarterCreatePrincipal,
+            reportPaidDisplay: monthlyDisplayReporter(client, quarterCreatePrincipal),
             getSubscriptionPurchaseCapability: () =>
               monthlyCall(() => client.getSubscriptionPurchaseCapability()),
             quoteSubscriptionPurchase: (offer, key) =>
@@ -3479,8 +3656,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return client.revokeCommunityDirectInvite(inviteId, { expectedInviteRevision });
     },
 
-    getProfileLevelHistory() {
-      return client.getProfileLevelHistory();
+    getProfileLevelChanges(cursor) {
+      return client.getProfileLevelChanges(cursor);
     },
 
     getOwnPlayerLevel(sportCode) {
@@ -3719,6 +3896,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       notificationsPromise = undefined;
     },
 
+    getBotNotifications: () => client.getBotNotifications(),
+    updateBotNotifications: (input) => client.updateBotNotifications(input),
     getNotificationPreferences() {
       return client.getNotificationPreferences();
     },

@@ -47,7 +47,7 @@ afterEach(() => {
 describe('Home push invitation', () => {
   it('checks silently and enables only on a click; closes after successful registration', async () => {
     const api = gateway();
-    render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />);
     const dialog = await screen.findByRole('dialog', { name: 'Включите уведомления' });
     expect(dialog).toBeVisible();
     expect(dialog).toHaveAccessibleDescription('Получайте уведомления на этом устройстве.');
@@ -69,7 +69,7 @@ describe('Home push invitation', () => {
     async (state) => {
       vi.mocked(getWebPushBrowserState).mockResolvedValue(state);
       const api = gateway();
-      render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+      render(<HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />);
       await waitFor(() => expect(api.getWebPushConfiguration).toHaveBeenCalled());
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     },
@@ -77,22 +77,26 @@ describe('Home push invitation', () => {
 
   it('does not interpret unavailable checks or a disabled runtime as disabled user push', async () => {
     const api = gateway({ enabled: false, publicKey: '' });
-    const { unmount } = render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    const { unmount } = render(
+      <HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />,
+    );
     await act(() => Promise.resolve());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     unmount();
     vi.mocked(getWebPushBrowserState).mockRejectedValue(new Error('check unavailable'));
-    render(<HomePushPrompt gateway={gateway()} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={gateway()} clientPlatform="web" />);
     await act(() => Promise.resolve());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('keeps Later dismissed through home refreshes and restores scroll on close', async () => {
     const api = gateway();
-    const { rerender } = render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    const { rerender } = render(
+      <HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />,
+    );
     fireEvent.click(await screen.findByRole('button', { name: 'Позже' }));
     expect(document.body.style.overflow).toBe('');
-    rerender(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    rerender(<HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />);
     fireEvent(window, new Event('focus'));
     await act(() => Promise.resolve());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -104,7 +108,7 @@ describe('Home push invitation', () => {
     ['needs_install', 'На экран Домой'],
   ] as const)('explains %s without a non-working enable button', async (state, text) => {
     vi.mocked(getWebPushBrowserState).mockResolvedValue(state);
-    render(<HomePushPrompt gateway={gateway()} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={gateway()} clientPlatform="web" />);
     expect(await screen.findByRole('dialog')).toHaveTextContent(text);
     expect(screen.queryByRole('button', { name: 'Включить уведомления' })).not.toBeInTheDocument();
     expect(screen.queryByRole('list')).not.toBeInTheDocument();
@@ -113,7 +117,7 @@ describe('Home push invitation', () => {
 
   it('keeps a failed registration visible and allows retry instead of claiming success', async () => {
     vi.mocked(enableWebPush).mockRejectedValueOnce(new Error('registration failed'));
-    render(<HomePushPrompt gateway={gateway()} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={gateway()} clientPlatform="web" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Включить уведомления' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось включить');
     fireEvent.click(screen.getByRole('button', { name: 'Включить уведомления' }));
@@ -131,7 +135,12 @@ describe('Home push invitation', () => {
       disable: vi.fn(),
     };
     const { rerender } = render(
-      <HomePushPrompt gateway={api} clientPlatform="android" devicePush={devicePush} />,
+      <HomePushPrompt
+        scope="viewer"
+        gateway={api}
+        clientPlatform="android"
+        devicePush={devicePush}
+      />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Включить уведомления' }));
     expect(devicePush.enable).toHaveBeenCalledOnce();
@@ -140,6 +149,7 @@ describe('Home push invitation', () => {
     expect(enableWebPush).not.toHaveBeenCalled();
     rerender(
       <HomePushPrompt
+        scope="viewer"
         gateway={api}
         clientPlatform="android"
         devicePush={{ ...devicePush, busy: true }}
@@ -151,6 +161,7 @@ describe('Home push invitation', () => {
     expect(devicePush.enable).toHaveBeenCalledOnce();
     rerender(
       <HomePushPrompt
+        scope="viewer"
         gateway={api}
         clientPlatform="android"
         devicePush={{ ...devicePush, state: 'subscribed' }}
@@ -161,12 +172,12 @@ describe('Home push invitation', () => {
 
   it('rechecks browser state when returning from settings and supports Escape dismissal', async () => {
     const api = gateway();
-    render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />);
     const dialog = await screen.findByRole('dialog');
     fireEvent(dialog, new Event('cancel', { bubbles: true }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     cleanup();
-    render(<HomePushPrompt gateway={api} clientPlatform="web" />);
+    render(<HomePushPrompt scope="viewer" gateway={api} clientPlatform="web" />);
     await screen.findByRole('dialog');
     vi.mocked(getWebPushBrowserState).mockResolvedValue('subscribed');
     fireEvent(window, new Event('focus'));

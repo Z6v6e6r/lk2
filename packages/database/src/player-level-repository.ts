@@ -165,7 +165,12 @@ export function createPlayerLevelRepository(
               and level.id = player.level_id
              join profile.user_summaries profile
                on profile.tenant_id = player.tenant_id and profile.user_id = player.player_id
-            where player.tenant_id = $1 and player.player_id = $2 and player.sport_code = $3`,
+            where player.tenant_id = $1 and player.player_id = $2 and player.sport_code = $3
+              and (player.source <> 'VIVA' or exists (
+                select 1 from eligibility.cup_player_level_projections cup
+                 where cup.tenant_id = player.tenant_id and cup.player_id = player.player_id
+                   and cup.sport_code = player.sport_code and cup.level_id = player.level_id
+              ))`,
                   [tenantId, playerId, sportCode],
                 );
           let visible = current;
@@ -341,7 +346,7 @@ export function createPlayerLevelRepository(
   };
 }
 
-async function readCupLevel(
+export async function readCupLevel(
   client: PoolClient,
   tenantId: string,
   playerId: string,

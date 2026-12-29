@@ -1,0 +1,31 @@
+[Unit]
+Description=Gift sales reconciliation (dedicated sales database)
+After=network-online.target
+ConditionPathExists=/etc/padlhub-gift04/approved
+
+[Service]
+User=gift04worker
+Group=gift04bridge
+RuntimeDirectory=padlhub-gift04
+RuntimeDirectoryMode=0750
+UMask=0077
+LoadCredentialEncrypted=profile:/etc/credstore.encrypted/gift04-profile
+LoadCredentialEncrypted=order-key:/etc/credstore.encrypted/gift04-order-key
+LoadCredentialEncrypted=alfa:/etc/credstore.encrypted/gift04-alfa
+LoadCredentialEncrypted=cloud:/etc/credstore.encrypted/gift04-cloud
+LoadCredential=ca:/opt/padlhub-gift04/bank-ca.pem
+ExecStart=/usr/local/bin/node /opt/padlhub-gift04/worker.cjs
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UnsetEnvironment=NODE_OPTIONS NODE_PATH NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED NODE_DEBUG SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY
+StandardInput=null
+
+[Install]
+WantedBy=multi-user.target

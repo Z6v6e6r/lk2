@@ -28,6 +28,7 @@ import {
   type VivaOAuthState,
   type VivaOAuthStateStore,
 } from './oauth-state-store.js';
+import type { YandexOAuthProviderPort } from './yandex-oauth-provider.js';
 
 const config = loadConfig({
   APP_ENV: 'ci',
@@ -166,7 +167,10 @@ class FakeRepository implements AuthRepository {
     return Promise.resolve(this.existingSubjectUser);
   }
 
-  public upsertExternalIdentity(): Promise<AuthUser> {
+  public upsertExternalIdentity(
+    input: Parameters<AuthRepository['upsertExternalIdentity']>[0],
+  ): Promise<AuthUser> {
+    void input;
     this.identityUpsertCount += 1;
     if (this.rejectIdentityUpsertAsDisabled) {
       this.rejectIdentityUpsertAsDisabled = false;
@@ -356,6 +360,138 @@ afterEach(async () => {
 });
 
 describe('provider-neutral authentication routes', () => {
+  it.each([
+    'login',
+    'restore',
+    'wrong-subject',
+    'revoked',
+    'already-linked',
+    'no-proof',
+    'unavailable',
+  ] as const)(
+    'resolves signed player during %s without exposing CRM identity',
+    async (scenario) => {
+      const repository = new FakeRepository();
+      const social = { tenantId: user.tenantId, id: user.id, displayName: user.displayName };
+      vi.spyOn(repository, 'upsertExternalIdentity').mockResolvedValue(social);
+      const proof = {
+        claim: 'clientId',
+        issuer: 'https://identity.example.test',
+        subject: 'social',
+        providerTenantKey: binding.providerTenantKey,
+        providerClientId: 'fcf8b012-b7d0-4602-8228-e444c541b75c',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+      const confirmSignedPlayer = vi
+        .fn()
+        .mockResolvedValue({ outcome: 'completed', result: 'LINKED' });
+      const refresh = vi.fn().mockResolvedValue({
+        accessToken: 'fixture',
+        refreshToken: 'rotated',
+        ...(scenario === 'no-proof'
+          ? {}
+          : {
+              playerProof: {
+                ...proof,
+                subject: scenario === 'wrong-subject' ? 'other' : proof.subject,
+              },
+            }),
+      });
+      if (scenario === 'unavailable') refresh.mockRejectedValueOnce(new Error());
+      const service = new AuthService({
+        config: {
+          ...loadVivaPhoneConfig(),
+          VIVA_OAUTH_ALLOWED_PROVIDERS: 'yandex',
+          PLAYER_IDENTITY_LINK_ENABLED: true,
+          VIVA_PLAYER_LINK_TENANT_KEY: binding.tenantKey,
+          VIVA_PLAYER_CLIENT_ID_CLAIM: 'clientId',
+        },
+        repository,
+        challengeStore: new MemoryAuthChallengeStore(),
+        providers: new Map([['VIVA', provider]]),
+        playerCards: {
+          confirmSignedPlayer,
+          suspendSignedPlayer: vi.fn().mockResolvedValue(undefined),
+          claimRestore: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+          canStartPlayerLink: () => Promise.resolve(scenario !== 'already-linked'),
+          report: vi.fn(),
+        },
+        vivaOAuthProvider: {
+          ...oauthProvider,
+          refreshUserDelegation: refresh,
+          exchangeAuthorizationCode: () =>
+            Promise.resolve({
+              identityResolution: 'SUBJECT_PROVISIONING',
+              identity: {
+                issuer: proof.issuer,
+                subject: proof.subject,
+                displayName: user.displayName,
+              },
+              accessToken: 'access',
+              refreshToken: 'refresh',
+              ...(scenario === 'login' ? { playerProof: proof } : {}),
+            }),
+        },
+        vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      });
+      const start = await service.startVivaOAuth({
+        tenantKey: binding.tenantKey,
+        provider: 'yandex',
+        publicOfferAccepted: true,
+        personalDataPolicyAccepted: true,
+        correlationId: 'start',
+      });
+      const completed = await service.completeVivaOAuth({
+        tenantKey: binding.tenantKey,
+        state: new URL(start.redirectUrl).searchParams.get('state') ?? '',
+        code: 'fixture',
+        correlationId: 'callback',
+        idempotencyKey: 'test-oauth-player',
+        oauthBrowserNonce: start.browserNonce,
+      });
+      if (!('refreshToken' in completed)) throw new Error('Missing session');
+      expect(JSON.stringify(completed)).not.toContain(proof.providerClientId);
+      if (scenario !== 'login') {
+        expect(confirmSignedPlayer).not.toHaveBeenCalled();
+        const sid = repository.activeSessionId;
+        if (!sid) throw new Error('Missing stored session');
+        vi.spyOn(repository, 'rotateRefreshSession').mockResolvedValue({
+          outcome: 'rotated',
+          identity: {
+            user: social,
+            sessionId: sid,
+            familyId: sid,
+            tenantId: user.tenantId,
+            tenantKey: binding.tenantKey,
+          },
+        });
+        if (scenario === 'revoked') repository.rejectNextGuardedDelegationSave();
+        const restored = await service.refreshSession(
+          binding.tenantKey,
+          completed.refreshToken,
+          'restore',
+          'test-refresh-player',
+        );
+        expect(JSON.stringify(restored)).not.toContain(proof.providerClientId);
+        await service.refreshSession(
+          binding.tenantKey,
+          restored.refreshToken,
+          'repeat',
+          'repeat-refresh-player',
+        );
+        expect(refresh).toHaveBeenCalledTimes(scenario === 'already-linked' ? 0 : 1);
+      }
+      if (scenario === 'login' || scenario === 'restore')
+        expect(confirmSignedPlayer).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            ...proof,
+            actorUserId: user.id,
+            presentedSessionId: repository.activeSessionId,
+          }),
+        );
+      else expect(confirmSignedPlayer).not.toHaveBeenCalled();
+    },
+  );
   it('rejects a provider outside the configured OAuth allowlist before creating state', async () => {
     const oauthConfig = loadConfig({
       APP_ENV: 'ci',
@@ -2463,5 +2599,265 @@ describe('Viva profile phone link after OTP login (ADR 0029 D5)', () => {
     expect((await login(phoneLink().link, provider, sync.sync)).statusCode).toBe(200);
     expect(sync.sync.sync).not.toHaveBeenCalled();
     expect(sync.outcomes).toEqual([]);
+  });
+});
+
+const directYandexConfig = () =>
+  loadConfig({
+    APP_ENV: 'ci',
+    DATABASE_URL: 'postgresql://phub:test@localhost:5432/phub',
+    REDIS_URL: 'redis://localhost:6379',
+    RABBITMQ_URL: 'amqp://phub:test@localhost:5672',
+    JWT_ISSUER: 'phub-identity',
+    JWT_AUDIENCE: 'phub-api',
+    JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-characters',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-characters',
+    YANDEX_OAUTH_ENABLED: 'true',
+    YANDEX_OAUTH_CLIENT_ID: 'padlhub-yandex-client',
+    YANDEX_OAUTH_CLIENT_SECRET: 'synthetic-yandex-client-secret',
+    YANDEX_OAUTH_REDIRECT_URI:
+      'https://api.example.test/user/api/v1/local-padel/auth/yandex/callback',
+    VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+    YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+  });
+
+const directYandexProvider: YandexOAuthProviderPort = {
+  createAuthorizationUrl: (input) =>
+    `https://oauth.yandex.ru/authorize?state=${encodeURIComponent(input.state)}&code_challenge=${input.codeChallenge}`,
+  exchangeAuthorizationCode: () =>
+    Promise.resolve({
+      issuer: 'https://login.yandex.ru',
+      subject: 'yandex-user-1',
+      displayName: 'Yandex User',
+      phoneE164: '+79990000001',
+    }),
+};
+
+describe('direct Yandex OAuth', () => {
+  it('completes a browser-bound direct Yandex login without creating a Viva delegation', async () => {
+    const repository = new FakeRepository();
+    const config = directYandexConfig();
+    const stateStore = new MemoryVivaOAuthStateStore();
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn().mockResolvedValue(false),
+      lookup: vi.fn().mockResolvedValue({
+        kind: 'MATCHED',
+        providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      }),
+      link: vi.fn().mockResolvedValue('linked'),
+    };
+    const service = new AuthService({
+      config,
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: stateStore,
+      vivaProfilePhoneLink: profileLink,
+    });
+
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+    expect(new URL(started.redirectUrl).origin).toBe('https://oauth.yandex.ru');
+
+    await expect(
+      service.completeYandexOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'direct-yandex-code',
+        correlationId: 'direct-yandex-cross-browser',
+        idempotencyKey: state,
+        oauthBrowserNonce: 'wrong-browser-nonce',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_OAUTH_BROWSER_MISMATCH' });
+
+    const completed = await service.completeYandexOAuth({
+      tenantKey: binding.tenantKey,
+      state,
+      code: 'direct-yandex-code',
+      correlationId: 'direct-yandex-complete',
+      idempotencyKey: state,
+      oauthBrowserNonce: started.browserNonce,
+    });
+    expect(completed.user.id).toBe(user.id);
+    expect(repository.identityUpserts).toBe(0);
+    expect(repository.legalAcceptances).toBe(1);
+    expect(repository.vivaDelegationSaves).toBe(0);
+    expect(profileLink.lookup).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
+      correlationId: 'direct-yandex-complete',
+    });
+    expect(profileLink.link).toHaveBeenCalledWith({
+      tenantId: binding.tenantId,
+      userId: user.id,
+      providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      correlationId: 'direct-yandex-complete',
+    });
+  });
+  it('links a Yandex subject to the existing phone-owner account after the unique-phone conflict', async () => {
+    const repository = new FakeRepository();
+    repository.setExistingSubjectUser(undefined);
+    let mapped = false;
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn(() => Promise.resolve(mapped)),
+      lookup: vi.fn().mockResolvedValue({
+        kind: 'MATCHED',
+        providerClientId: '93eb38cb-903f-409a-9298-8888ac44c005',
+      }),
+      link: vi.fn(() => {
+        mapped = true;
+        return Promise.resolve('linked' as const);
+      }),
+    };
+    const upsert = vi.spyOn(repository, 'upsertExternalIdentity');
+    let attempts = 0;
+    upsert.mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error('AUTH_PHONE_ALREADY_BOUND'));
+      return Promise.resolve(user);
+    });
+    const service = new AuthService({
+      config: directYandexConfig(),
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      vivaProfilePhoneLink: profileLink,
+    });
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-link-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+    const completed = await service.completeYandexOAuth({
+      tenantKey: binding.tenantKey,
+      state,
+      code: 'direct-yandex-code',
+      correlationId: 'direct-yandex-link-complete',
+      idempotencyKey: state,
+      oauthBrowserNonce: started.browserNonce,
+    });
+
+    expect(completed.user.id).toBe(user.id);
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(upsert.mock.calls[0]?.[0].linkToUserId).toBeUndefined();
+    expect(upsert.mock.calls[1]?.[0]).toMatchObject({
+      provider: 'YANDEX',
+      linkToUserId: user.id,
+    });
+    expect(profileLink.lookup).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
+      correlationId: 'direct-yandex-link-complete',
+    });
+    expect(profileLink.link).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not link a phone-conflicting Yandex subject when Viva Admin cannot confirm a client', async () => {
+    const repository = new FakeRepository();
+    repository.setExistingSubjectUser(undefined);
+    const profileLink: VivaProfilePhoneLink = {
+      enabled: true,
+      hasMapping: vi.fn().mockResolvedValue(false),
+      lookup: vi.fn().mockResolvedValue({ kind: 'NOT_FOUND' }),
+      link: vi.fn(),
+    };
+    const upsert = vi
+      .spyOn(repository, 'upsertExternalIdentity')
+      .mockRejectedValue(new Error('AUTH_PHONE_ALREADY_BOUND'));
+    const service = new AuthService({
+      config: directYandexConfig(),
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+      vivaProfilePhoneLink: profileLink,
+    });
+    const started = await service.startYandexOAuth({
+      tenantKey: binding.tenantKey,
+      publicOfferAccepted: true,
+      personalDataPolicyAccepted: true,
+      correlationId: 'direct-yandex-conflict-start',
+    });
+    const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
+
+    await expect(
+      service.completeYandexOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'direct-yandex-code',
+        correlationId: 'direct-yandex-conflict-complete',
+        idempotencyKey: state,
+        oauthBrowserNonce: started.browserNonce,
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_PHONE_ALREADY_BOUND' });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(profileLink.link).not.toHaveBeenCalled();
+    expect(repository.legalAcceptances).toBe(0);
+  });
+
+  it('uses a dedicated yandex browser-cookie path and rejects a callback without it', async () => {
+    const config = directYandexConfig();
+    const repository = new FakeRepository();
+    const service = new AuthService({
+      config,
+      repository,
+      challengeStore: new MemoryAuthChallengeStore(),
+      providers: new Map([['VIVA', provider]]),
+      yandexOAuthProvider: directYandexProvider,
+      vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+    });
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-direct-yandex-oauth-test', 'silent'),
+      authService: service,
+    });
+    apps.push(app);
+
+    const start = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/auth/yandex/authorize',
+      headers: { 'idempotency-key': 'direct-yandex-route-start-0001' },
+      payload: {
+        acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+      },
+    });
+    expect(start.statusCode).toBe(200);
+    const state =
+      new URL(start.json<{ redirectUrl: string }>().redirectUrl).searchParams.get('state') ?? '';
+    const startCookies = Array.isArray(start.headers['set-cookie'])
+      ? start.headers['set-cookie']
+      : [start.headers['set-cookie']];
+    const browserCookieHeader = startCookies.find((value) =>
+      value?.startsWith('phub_oauth_browser_'),
+    );
+    expect(browserCookieHeader).toContain('Path=/user/api/v1/local-padel/auth/yandex/callback');
+    const browserCookie = browserCookieHeader?.split(';')[0] ?? '';
+
+    const noCookie = await app.inject({
+      method: 'GET',
+      url: `/user/api/v1/local-padel/auth/yandex/callback?state=${encodeURIComponent(state)}&code=direct-code`,
+    });
+    expect(noCookie.statusCode).toBe(401);
+    expect(noCookie.json()).toMatchObject({ code: 'AUTH_OAUTH_BROWSER_MISMATCH' });
+
+    const completed = await app.inject({
+      method: 'GET',
+      url: `/user/api/v1/local-padel/auth/yandex/callback?state=${encodeURIComponent(state)}&code=direct-code`,
+      headers: { cookie: browserCookie },
+    });
+    expect(completed.statusCode).toBe(302);
+    expect(completed.headers.location).toBe('https://app.example.test/');
+    expect(String(completed.headers['set-cookie'] ?? '')).toContain('phub_refresh=');
   });
 });

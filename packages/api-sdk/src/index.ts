@@ -58,6 +58,10 @@ import type { components, PublicApiComponents, UserApiV2Components } from '@phub
 export type AuthChallengeRequest = components['schemas']['AuthChallengeRequest'];
 export type AuthChallenge = components['schemas']['AuthChallenge'];
 export type VerifyAuthChallengeRequest = components['schemas']['VerifyAuthChallengeRequest'];
+export type BotAuthAttemptStartRequest = components['schemas']['BotAuthAttemptStartRequest'];
+export type BotAuthAttemptStart = components['schemas']['BotAuthAttemptStart'];
+export type BotAuthAttemptStatus = components['schemas']['BotAuthAttemptStatus'];
+export type BotAuthAttemptCompleteRequest = components['schemas']['BotAuthAttemptCompleteRequest'];
 export type IdentitySubjectLinkChallengeRequest =
   components['schemas']['IdentitySubjectLinkChallengeRequest'];
 export type IdentitySubjectLinkVerifyRequest =
@@ -194,6 +198,11 @@ export type ProfileActionCapability = components['schemas']['ProfileActionCapabi
 export type ProfileContacts = components['schemas']['ProfileContacts'];
 export type ProfileContact = components['schemas']['ProfileContact'];
 export type ProfileContactProvenance = components['schemas']['ProfileContactProvenance'];
+export type ProfileEditor = components['schemas']['ProfileEditor'];
+export type ProfileEditorFields = components['schemas']['ProfileEditorFields'];
+export type ProfileEditorUpdate = components['schemas']['ProfileEditorUpdate'];
+export type ProfileOnboarding = components['schemas']['ProfileOnboarding'];
+export type OnboardingUpdate = components['schemas']['OnboardingUpdate'];
 export type ProfilePrivacySettings = components['schemas']['ProfilePrivacySettings'];
 export type ProfilePrivacyUpdateRequest = components['schemas']['ProfilePrivacyUpdateRequest'];
 export type ProfileFriendship = components['schemas']['ProfileFriendship'];
@@ -201,6 +210,7 @@ export type ProfileFriendSummary = components['schemas']['ProfileFriendSummary']
 export type ProfileFriendPage = components['schemas']['ProfileFriendPage'];
 export type ProfileFriendRequestSummary = components['schemas']['ProfileFriendRequestSummary'];
 export type ProfileFriendRequestPage = components['schemas']['ProfileFriendRequestPage'];
+export type ProfileLevelChanges = components['schemas']['ProfileLevelChanges'];
 export type ProfileLevelHistory = components['schemas']['ProfileLevelHistory'];
 export type ProfileLevelHistoryPoint = components['schemas']['ProfileLevelHistoryPoint'];
 export interface CanonicalProfileLevel {
@@ -305,6 +315,8 @@ export interface StationSupportAttachment {
 export type MessagingRealtimeTicket = components['schemas']['MessagingRealtimeTicket'];
 export type NotificationInboxPage = components['schemas']['NotificationInboxPage'];
 export type NotificationReadCursorResult = components['schemas']['NotificationReadCursorResult'];
+export type BotNotificationsView = components['schemas']['BotNotificationsView'];
+export type BotNotificationsUpdateRequest = components['schemas']['BotNotificationsUpdateRequest'];
 export type NotificationPreferencesView = components['schemas']['NotificationPreferencesView'];
 export type NotificationPreferencesUpdateRequest =
   components['schemas']['NotificationPreferencesUpdateRequest'];
@@ -401,6 +413,8 @@ export interface ActivityHistoryFilters {
 export interface BookingRecommendationFilters {
   readonly limit?: number;
   readonly cursor?: string;
+  /** Optional Moscow date for the server-managed recommendation view. */
+  readonly localDate?: string;
 }
 
 export interface ProfilePhotoSyncResult {
@@ -861,6 +875,71 @@ export class PadlHubApiClient {
     return session;
   }
 
+  public createBotAuthAttempt(input: BotAuthAttemptStartRequest): Promise<BotAuthAttemptStart> {
+    const idempotencyKey = createCorrelationId();
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<BotAuthAttemptStart>('/auth/bot/attempts', {
+        method: 'POST',
+        auth: 'none',
+        credentials: 'include',
+        idempotencyKey,
+        body: jsonRequestBody(input),
+      }),
+    );
+  }
+
+  public getBotAuthAttempt(attemptId: string): Promise<BotAuthAttemptStatus> {
+    return this.request<BotAuthAttemptStatus>(
+      `/auth/bot/attempts/${encodeURIComponent(attemptId)}`,
+      {
+        method: 'GET',
+        auth: 'none',
+        credentials: 'include',
+        retryOnUnauthorized: false,
+      },
+    );
+  }
+
+  public async completeBotAuthAttempt(
+    attemptId: string,
+    input: BotAuthAttemptCompleteRequest,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<AuthenticatedSession> {
+    if (this.ownsBrowserSession) this.clearAccessToken();
+    const generation = this.sessionGeneration;
+    const session = await this.retryOnceOnNetworkFailure(() => {
+      this.assertSessionGeneration(generation);
+      return this.request<AuthenticatedSession>(
+        `/auth/bot/attempts/${encodeURIComponent(attemptId)}/complete`,
+        {
+          method: 'POST',
+          auth: 'none',
+          credentials: 'include',
+          idempotencyKey,
+          body: jsonRequestBody(input),
+        },
+      );
+    });
+    this.assertSessionGeneration(generation);
+    this.applyAuthenticatedSession(session);
+    return session;
+  }
+
+  public cancelBotAuthAttempt(
+    attemptId: string,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<void> {
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<void>(`/auth/bot/attempts/${encodeURIComponent(attemptId)}/cancel`, {
+        method: 'POST',
+        auth: 'none',
+        credentials: 'include',
+        retryOnUnauthorized: false,
+        idempotencyKey,
+      }),
+    );
+  }
+
   public createIdentitySubjectLinkChallenge(
     input: IdentitySubjectLinkChallengeRequest,
     idempotencyKey = createCorrelationId(),
@@ -897,6 +976,22 @@ export class PadlHubApiClient {
         },
       ),
     );
+  }
+
+  public createYandexOAuthAuthorization(input: {
+    readonly acceptance: {
+      readonly publicOfferAccepted: true;
+      readonly personalDataPolicyAccepted: true;
+    };
+  }): Promise<{ readonly redirectUrl: string }> {
+    const idempotencyKey = createCorrelationId();
+    return this.request<{ readonly redirectUrl: string }>('/auth/yandex/authorize', {
+      method: 'POST',
+      auth: 'none',
+      credentials: 'include',
+      idempotencyKey,
+      body: jsonRequestBody(input),
+    });
   }
 
   public createVivaOAuthAuthorization(input: {
@@ -1150,6 +1245,57 @@ export class PadlHubApiClient {
     return this.request<ProfileContacts>('/profile/contacts');
   }
 
+  public async getProfileEditor(): Promise<ProfileEditor> {
+    const profile = await this.request<ProfileEditor>('/profile/editor', { cache: 'no-store' });
+    return {
+      ...profile,
+      avatarUrl: profile.avatarUrl ? this.resolveApiMediaUrl(profile.avatarUrl) : null,
+    };
+  }
+  public async updateProfileEditor(
+    input: ProfileEditorUpdate,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<ProfileEditor> {
+    const profile = await this.request<ProfileEditor>('/profile/editor', {
+      method: 'PUT',
+      idempotencyKey,
+      retryOnUnauthorized: false,
+      body: jsonRequestBody(input),
+    });
+    return {
+      ...profile,
+      avatarUrl: profile.avatarUrl ? this.resolveApiMediaUrl(profile.avatarUrl) : null,
+    };
+  }
+  public async uploadProfileAvatar(
+    userId: string,
+    file: File,
+    idempotencyKey = createCorrelationId(),
+  ): Promise<ProfilePhotoSyncResult> {
+    const result = await this.request<ProfilePhotoSyncResult>(
+      '/profile/editor/avatar/' + encodeURIComponent(userId),
+      {
+        method: 'POST',
+        idempotencyKey,
+        retryOnUnauthorized: false,
+        headers: { 'Content-Type': file.type },
+        body: await file.arrayBuffer(),
+      },
+    );
+    return { ...result, avatarUrl: this.resolveApiMediaUrl(result.avatarUrl) };
+  }
+  public getProfileOnboarding(): Promise<ProfileOnboarding> {
+    return this.request<ProfileOnboarding>('/profile/onboarding', { cache: 'no-store' });
+  }
+  public saveProfileOnboarding(input: OnboardingUpdate): Promise<ProfileOnboarding> {
+    const idempotencyKey = createCorrelationId();
+    return this.request<ProfileOnboarding>('/profile/onboarding', {
+      method: 'PUT',
+      idempotencyKey,
+      body: jsonRequestBody(input),
+    });
+  }
+
   public getProfilePrivacySettings(): Promise<ProfilePrivacySettings> {
     return this.request<ProfilePrivacySettings>('/profile/privacy');
   }
@@ -1215,6 +1361,12 @@ export class PadlHubApiClient {
     );
   }
 
+  public getProfileLevelChanges(cursor?: string): Promise<ProfileLevelChanges> {
+    return this.request<ProfileLevelChanges>(
+      '/profile/level-history/changes' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+    );
+  }
+
   public getProfileLevelHistory(limit = 100): Promise<ProfileLevelHistory> {
     return this.request<ProfileLevelHistory>(
       `/profile/level-history?limit=${encodeURIComponent(limit)}`,
@@ -1224,7 +1376,7 @@ export class PadlHubApiClient {
   public getOwnPlayerLevel(sportCode = 'PADEL'): Promise<PlayerLevelState> {
     return this.request<PlayerLevelState>(
       `/profile/level?sportCode=${encodeURIComponent(sportCode)}`,
-      { cache: 'no-store' },
+      { cache: 'no-store', signal: AbortSignal.timeout(15_000) },
     );
   }
 
@@ -1352,6 +1504,7 @@ export class PadlHubApiClient {
   ): Promise<BookingRecommendationPage> {
     const query = new URLSearchParams({ limit: String(input.limit ?? 6) });
     if (input.cursor) query.set('cursor', input.cursor);
+    if (input.localDate) query.set('localDate', input.localDate);
     return this.request<BookingRecommendationPage>(
       `/recommendations/bookings?${query.toString()}`,
     ).then((page) => this.resolveRecommendationPhotos(page));
@@ -1941,6 +2094,55 @@ export class PadlHubApiClient {
         body: jsonRequestBody(input),
       }),
     );
+  }
+
+  public issueCustomerDisplay(
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<{
+    receiptId: string;
+    templateCode: 'PAID';
+    locale: 'ru-RU';
+    expiresAt: string;
+  }> {
+    if (this.options.sessionMode === 'memory' || !this.accessToken)
+      return Promise.reject(this.sessionChangedError());
+    return this.request('/customer-displays', {
+      method: 'POST',
+      idempotencyKey: crypto.randomUUID(),
+      body: jsonRequestBody({ action: 'issue', operationId }),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      retryOnUnauthorized: false,
+      signal,
+    });
+  }
+
+  public confirmCustomerDisplay(
+    receiptId: string,
+    signal: AbortSignal,
+  ): Promise<{
+    id: string;
+    replayed: boolean;
+  }> {
+    if (this.options.sessionMode === 'memory' || !this.accessToken)
+      return Promise.reject(this.sessionChangedError());
+    return this.request('/customer-displays', {
+      method: 'POST',
+      idempotencyKey: crypto.randomUUID(),
+      body: jsonRequestBody({
+        action: 'confirm',
+        receiptId,
+        templateCode: 'PAID',
+        locale: 'ru-RU',
+      }),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      retryOnUnauthorized: false,
+      signal,
+    });
   }
 
   /**
@@ -3254,6 +3456,23 @@ export class PadlHubApiClient {
         method: 'PUT',
         idempotencyKey,
         body: jsonRequestBody({ throughId }),
+      }),
+    );
+  }
+
+  public getBotNotifications(): Promise<BotNotificationsView> {
+    return this.request<BotNotificationsView>('/notifications/bots');
+  }
+
+  public updateBotNotifications(
+    input: BotNotificationsUpdateRequest,
+  ): Promise<BotNotificationsView> {
+    const idempotencyKey = createCorrelationId();
+    return this.retryOnceOnNetworkFailure(() =>
+      this.request<BotNotificationsView>('/notifications/bots', {
+        method: 'PUT',
+        idempotencyKey,
+        body: jsonRequestBody(input),
       }),
     );
   }

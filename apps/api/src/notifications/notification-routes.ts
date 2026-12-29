@@ -1,3 +1,4 @@
+import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type {
   NotificationInboxPosition,
   NotificationInboxRepository,
@@ -163,12 +164,62 @@ export function registerNotificationRoutes(
   app: FastifyInstance,
   options: {
     readonly repository?: NotificationInboxRepository;
+    readonly bots?: BotNotificationRepository;
     readonly preferenceRepository?: NotificationPreferenceRepository;
     readonly emailEnabled?: boolean;
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  const botPath = '/user/api/v1/:tenantKey/notifications/bots';
+  app.get(
+    botPath,
+    { preHandler: [...options.authenticatedTenantHandlers] },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const owner = principal(request);
+      if (!owner)
+        return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
+      if (!options.bots) return unavailable(request, reply);
+      return { channels: await options.bots.list(owner) };
+    },
+  );
+
+  const botCommand = z
+    .object({ provider: z.enum(['MAX', 'TELEGRAM']), enabled: z.boolean() })
+    .strict();
+  app.put(botPath, { preHandler: [...options.commandHandlers] }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const owner = principal(request);
+    if (!owner) return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
+    if (!options.bots) return unavailable(request, reply);
+    const command = botCommand.safeParse(request.body);
+    const key = request.headers['idempotency-key'];
+    if (!command.success || typeof key !== 'string')
+      return sendApiError(
+        request,
+        reply,
+        400,
+        'INVALID_BOT_PREFERENCE',
+        'Проверьте канал уведомлений.',
+      );
+    const result = await options.bots.change({
+      ...owner,
+      ...command.data,
+      idempotencyKey: key,
+      correlationId: request.id,
+    });
+    if (result === 'conflict')
+      return sendApiError(
+        request,
+        reply,
+        409,
+        'BOT_PREFERENCE_CONFLICT',
+        'Проверьте подключение бота.',
+      );
+    return { channels: result };
+  });
+
   app.get(
     '/user/api/v1/:tenantKey/notifications',
     { preHandler: [...options.authenticatedTenantHandlers] },

@@ -58,16 +58,19 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly phoneE164?: string;
     };
     readonly correlationId: string;
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
+    readonly linkToUserId?: string;
   }): Promise<AuthUser> {
     return this.repository.upsertExternalUser({
       tenantId: input.binding.tenantId,
-      provider: input.binding.provider,
+      provider: input.provider ?? input.binding.provider,
       issuer: input.identity.issuer,
       subject: input.identity.subject,
       ...(input.identity.providerUserId ? { providerUserId: input.identity.providerUserId } : {}),
       displayName: input.identity.displayName,
       ...(input.identity.phoneE164 ? { phoneE164: input.identity.phoneE164 } : {}),
       correlationId: input.correlationId,
+      ...(input.linkToUserId ? { linkToUserId: input.linkToUserId } : {}),
     });
   }
 
@@ -78,14 +81,31 @@ export class PostgresAuthRepository implements AuthRepository {
       readonly subject: string;
     };
     readonly correlationId: string;
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
   }): Promise<AuthUser | undefined> {
     return this.repository.resolveExistingExternalUser({
       tenantId: input.binding.tenantId,
-      provider: input.binding.provider,
+      provider: input.provider ?? input.binding.provider,
       issuer: input.identity.issuer,
       subject: input.identity.subject,
       correlationId: input.correlationId,
     });
+  }
+
+  public resolveBotAuthUser(input: {
+    readonly tenantId: string;
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly issuer: string;
+    readonly subject: string;
+    readonly phoneE164: string;
+    readonly displayName: string;
+    readonly correlationId: string;
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+    readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly vivaProfileClientId?: string;
+  }): Promise<AuthUser> {
+    return this.repository.resolveBotAuthUser(input);
   }
 
   public async createRefreshSession(input: {
@@ -541,7 +561,7 @@ export class PostgresAuthRepository implements AuthRepository {
     readonly tenantId: string;
     readonly userId: string;
     readonly correlationId: string;
-    readonly source: 'VIVA_OAUTH';
+    readonly source: 'VIVA_OAUTH' | 'YANDEX_OAUTH';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
     readonly oauthStateHash: string;

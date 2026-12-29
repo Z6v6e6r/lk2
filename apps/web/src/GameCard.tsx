@@ -60,7 +60,9 @@ function gameKindLabel(kind: GameCardModel['kind']): string {
   }
 }
 
-function formatDate(game: GameCardModel): {
+type Schedule = Pick<GameCardModel, 'startsAt' | 'endsAt' | 'timezone'>;
+
+function formatDate(game: Schedule): {
   readonly date: string;
   readonly startTime: string;
   readonly time: string;
@@ -102,7 +104,7 @@ function formatDate(game: GameCardModel): {
   }
 }
 
-function formatDateBadge(game: GameCardModel): {
+function formatDateBadge(game: Schedule): {
   readonly day: string;
   readonly weekday: string;
 } {
@@ -147,6 +149,61 @@ function resultSets(game: GameCardModel): readonly GameScoreSummarySet[] {
   return game.resultSummary?.sets ?? [];
 }
 
+export function GameCardHeader({
+  game,
+  compact,
+  showCompactMetadata = false,
+  title,
+  price,
+}: {
+  readonly game: Schedule & {
+    readonly station: { readonly name: string };
+    readonly kind?: GameCardModel['kind'] | undefined;
+  };
+  readonly compact: boolean;
+  readonly showCompactMetadata?: boolean;
+  readonly title: React.ReactNode;
+  readonly price?: string | undefined;
+}) {
+  const schedule = formatDate(game);
+  const dateBadge = formatDateBadge(game);
+  return (
+    <div className="game-card__header">
+      <div className="game-card__heading">
+        {game.kind === 'RATING' || game.kind === 'FRIENDLY' ? (
+          <GameTypeBadge type={game.kind === 'RATING' ? 'rating' : 'friendly'} />
+        ) : game.kind ? (
+          <span className={`game-kind game-kind--${game.kind.toLowerCase()}`}>
+            ● {gameKindLabel(game.kind)}
+          </span>
+        ) : (
+          <span className="game-kind">Игра</span>
+        )}
+        {title}
+        {compact && !showCompactMetadata ? (
+          <span className="game-card__history-meta">
+            {game.station.name} · {schedule.startTime}
+          </span>
+        ) : null}
+      </div>
+      {compact ? (
+        <time
+          className="game-card__date-badge"
+          dateTime={game.startsAt}
+          aria-label={`Дата игры: ${schedule.date}`}
+        >
+          <strong>{dateBadge.day}</strong>
+          <span>{dateBadge.weekday}</span>
+        </time>
+      ) : price ? (
+        <strong className="game-card__price" aria-label={`Стоимость места: ${price}`}>
+          {price}
+        </strong>
+      ) : null}
+    </div>
+  );
+}
+
 export interface GameCardProps {
   readonly game: GameCardModel;
   readonly readOnly?: boolean;
@@ -187,7 +244,6 @@ export function GameCard({
   unsupportedActionBehavior = 'DETAILS',
 }: GameCardProps) {
   const schedule = formatDate(game);
-  const dateBadge = formatDateBadge(game);
   const usesStationTimeMetadata =
     compact && showCompactMetadata && compactMetadataVariant === 'station-time';
   const action = readOnly
@@ -237,40 +293,17 @@ export function GameCard({
       className={`game-card game-card--${game.displayState.toLowerCase()}${compact ? ' is-compact' : ''}`}
       data-display-state={game.displayState}
     >
-      <div className="game-card__header">
-        <div className="game-card__heading">
-          {game.kind === 'RATING' || game.kind === 'FRIENDLY' ? (
-            <GameTypeBadge type={game.kind === 'RATING' ? 'rating' : 'friendly'} />
-          ) : (
-            <span className={`game-kind game-kind--${game.kind.toLowerCase()}`}>
-              ● {gameKindLabel(game.kind)}
-            </span>
-          )}
+      <GameCardHeader
+        game={game}
+        compact={compact}
+        showCompactMetadata={showCompactMetadata}
+        price={compact ? undefined : priceLabel(game)}
+        title={
           <a className={compact ? 'activity-card-title' : undefined} href={detailsUrl}>
             {game.title}
           </a>
-          {compact && !showCompactMetadata ? (
-            <span className="game-card__history-meta">
-              {game.station.name} · {schedule.startTime}
-            </span>
-          ) : null}
-        </div>
-        {compact ? (
-          <time
-            className="game-card__date-badge"
-            dateTime={game.startsAt}
-            aria-label={`Дата игры: ${schedule.date}`}
-          >
-            <strong>{dateBadge.day}</strong>
-            <span>{dateBadge.weekday}</span>
-          </time>
-        ) : priceLabel(game) ? (
-          <strong className="game-card__price" aria-label={`Стоимость места: ${priceLabel(game)}`}>
-            {priceLabel(game)}
-          </strong>
-        ) : null}
-      </div>
-
+        }
+      />
       {compact && showCompactLevel && !showCompactMetadata ? (
         <span className="game-card__compact-level">
           <EventLevelIcon />

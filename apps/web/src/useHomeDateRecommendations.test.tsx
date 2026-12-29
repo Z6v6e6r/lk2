@@ -168,7 +168,11 @@ describe('Home date recommendations', () => {
       result.current.loadMore();
     });
     expect(load).toHaveBeenCalledTimes(2);
-    expect(load).toHaveBeenLastCalledWith({ limit: 12, cursor: 'day-cursor' });
+    expect(load).toHaveBeenLastCalledWith({
+      limit: 12,
+      cursor: 'day-cursor',
+      localDate: '2026-07-19',
+    });
     await act(async () => {
       await Promise.resolve();
       next.resolve(page('2026-07-19'));

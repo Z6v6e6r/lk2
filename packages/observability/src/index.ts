@@ -17,6 +17,14 @@ const REDACT_PATHS = [
   'password_hash',
   'newPassword',
   'resetToken',
+  'returnToken',
+  '*.returnToken',
+  'req.body.returnToken',
+  'completionCode',
+  '*.completionCode',
+  'req.body.completionCode',
+  'proofNonce',
+  '*.proofNonce',
   'launchCode',
   '*.launchCode',
   'req.body.launchCode',
@@ -117,7 +125,12 @@ export function recordLevelEligibilityBoundaryMetric(
 }
 
 export function shouldIgnoreUndiciRequestPath(path: string): boolean {
+  // Telegram embeds a credential in the path. MAX addresses a private recipient in the query.
+  if (path.startsWith('/bot') && path.includes('/sendMessage')) return true;
+  if (path.startsWith('/messages?') && path.includes('user_id=')) return true;
   if (path.includes('/sms/authentication-code')) return true;
+  // Viva search and card URLs contain a phone number or a private client identifier.
+  if (/^\/api\/(?:v2\/search\/clients|v1\/clients)(?:[/?]|$)/u.test(path)) return true;
   // These Bitrix methods put a webhook credential in the path and CRM identifiers in the query.
   if (/^\/rest\/\d+\/[\w-]+\/crm\.(?:deal|contact)\.get(?:\?|$)/u.test(path)) return true;
   // Legacy contours put the viewer identity in their query string. Their adapters emit safe custom
@@ -165,7 +178,8 @@ export function startTelemetry(options: {
     instrumentations: [
       getNodeAutoInstrumentations({
         '@opentelemetry/instrumentation-http': {
-          redactedQueryParams: ['phoneNumber', 'phone', 'clientId', 'code', 'tenantKey'],
+          ignoreOutgoingRequestHook: (request) => shouldIgnoreUndiciRequestPath(request.path ?? ''),
+          redactedQueryParams: ['q', 'phoneNumber', 'phone', 'clientId', 'code', 'tenantKey'],
         },
         '@opentelemetry/instrumentation-undici': {
           // Temporary legacy endpoints put identity values in their query string. Their adapters

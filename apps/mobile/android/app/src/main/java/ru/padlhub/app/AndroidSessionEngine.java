@@ -127,7 +127,21 @@ final class AndroidSessionEngine {
         this.policy = policy; this.store = store; this.sender = sender; this.cache = cache; this.clock = clock;
     }
 
+    // No lifecycle monitor across I/O and no cache/session side effects on a display rejection.
+    Response reportDisplay(NativeAccess access, Map<String, String> headers, String body, long deadline) throws Failure {
+        Request request = policy.request(policy.userRoot + "/customer-displays", "POST", headers, body);
+        requireNativeAccess(access);
+        if (!access.bearer.equals(request.headers.get("authorization")) || System.nanoTime() - deadline >= 0)
+            throw AndroidSessionPolicy.rejected();
+        Response response = checkedSend(request);
+        requireNativeAccess(access);
+        if (response.body.length > 1024 || System.nanoTime() - deadline >= 0)
+            throw AndroidSessionPolicy.rejected();
+        return response.forBridge();
+    }
+
     synchronized Response request(String path, String method, Map<String, String> headers, String body) throws Failure {
+        if ((policy.userRoot + "/customer-displays").equals(path)) throw AndroidSessionPolicy.rejected();
         return request(path, method, headers, body, null);
     }
 

@@ -41,13 +41,18 @@ export interface PhoneSubjectLinkRepository {
     readonly actorUserId: string;
     readonly presentedSessionId: string;
   }): Promise<SubjectLinkSessionContext | undefined>;
-  canStartPlayerLink?(tenantId: string, actorUserId: string): Promise<boolean>;
+  canStartPlayerLink?(
+    tenantId: string,
+    actorUserId: string,
+    scopedLookup?: boolean,
+  ): Promise<boolean>;
   inspectCommand(input: SubjectLinkCommandIdentity): Promise<SubjectLinkCommandInspection>;
   completeCommand(
     input: SubjectLinkCommandIdentity & {
       readonly presentedSessionId: string;
       readonly phoneE164: string;
       readonly expiresAt?: string;
+      readonly providerClientId?: string;
       readonly providerTenantKey?: string;
       readonly issuer: string;
       readonly subject: string;
@@ -99,7 +104,7 @@ function commandMatches(row: CommandRow, input: SubjectLinkCommandIdentity): boo
   );
 }
 
-async function inspectWithClient(
+export async function inspectWithClient(
   client: PoolClient,
   input: SubjectLinkCommandIdentity,
 ): Promise<SubjectLinkCommandInspection> {

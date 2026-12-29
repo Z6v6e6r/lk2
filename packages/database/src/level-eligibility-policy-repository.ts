@@ -383,7 +383,7 @@ export function createLevelEligibilityPolicyRepository(
                  select 1 from eligibility.player_sport_levels player
                   where player.tenant_id = person.tenant_id
                     and player.player_id = person.id and player.sport_code = $2
-                    and (player.sport_code <> 'PADEL' or exists (
+                    and ((player.sport_code <> 'PADEL' and player.source <> 'VIVA') or exists (
                       select 1 from eligibility.cup_player_level_projections cup
                        where cup.tenant_id = player.tenant_id and cup.player_id = player.player_id
                          and cup.sport_code = player.sport_code and cup.level_id = player.level_id
@@ -398,7 +398,7 @@ export function createLevelEligibilityPolicyRepository(
                   on player.tenant_id = participation.tenant_id
                  and player.player_id = participation.user_id
                  and player.sport_code = joined_game.sport_code
-                    and (player.sport_code <> 'PADEL' or exists (
+                    and ((player.sport_code <> 'PADEL' and player.source <> 'VIVA') or exists (
                       select 1 from eligibility.cup_player_level_projections cup
                        where cup.tenant_id = player.tenant_id and cup.player_id = player.player_id
                          and cup.sport_code = player.sport_code and cup.level_id = player.level_id

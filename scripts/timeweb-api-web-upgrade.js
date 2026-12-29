@@ -1617,6 +1617,40 @@ function secretHashes() {
     SECRET_NAMES.map((name) => [name, hash(read(`${RUNTIME}/${name}`, 0o600, 131072))]),
   );
 }
+// Restricted to the manual #820 profile. Consume the same digest-verified bytes, without
+// a host unzip installation, filesystem extraction, module search paths or user Python hooks.
+export const WEB820_DIRECT_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V2';
+export function read820Archive(input) {
+  const script = `import io, sys, zipfile
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
+ names = ['release-manifest.json', 'release-manifest.sha256']
+ if sorted(z.namelist()) != names or any(i.file_size > 4194304 for i in z.infolist()):
+  raise ValueError('archive inventory')
+ sys.stdout.buffer.write(z.getinfo(names[0]).file_size.to_bytes(4, 'big'))
+ for name in names:
+  sys.stdout.buffer.write(z.read(name))`;
+  const result = command('/usr/bin/python3', ['-I', '-S', '-B', '-c', script], {
+    encoding: null,
+    input,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: '/',
+    timeout: 10000,
+  });
+  const boundary = 4 + result.readUInt32BE();
+  return { bytes: result.subarray(4, boundary), checksum: result.subarray(boundary).toString() };
+}
+
+function readStandardArchive(archive) {
+  const entries = command('/usr/bin/unzip', ['-Z1', archive]).trim().split('\n').sort();
+  if (!equal(entries, ['release-manifest.json', 'release-manifest.sha256']))
+    fail('archive_inventory');
+  const bytes = command('/usr/bin/unzip', ['-p', archive, 'release-manifest.json'], {
+    encoding: null,
+  });
+  const checksum = command('/usr/bin/unzip', ['-p', archive, 'release-manifest.sha256']);
+  return { bytes, checksum };
+}
+
 async function candidateAuthority(op, directory) {
   const run = await githubPublic(`actions/runs/${op.publicationRunId}`);
   if (
@@ -1645,14 +1679,10 @@ async function candidateAuthority(op, directory) {
   )
     fail('artifact_identity');
   const archive = `${directory}/artifact/canonical-artifact.zip`;
-  if (`sha256:${hash(read(archive))}` !== op.artifactDigest) fail('archive_digest');
-  const entries = command('/usr/bin/unzip', ['-Z1', archive]).trim().split('\n').sort();
-  if (!equal(entries, ['release-manifest.json', 'release-manifest.sha256']))
-    fail('archive_inventory');
-  const bytes = command('/usr/bin/unzip', ['-p', archive, 'release-manifest.json'], {
-    encoding: null,
-  });
-  const checksum = command('/usr/bin/unzip', ['-p', archive, 'release-manifest.sha256']);
+  const input = read(archive);
+  if (`sha256:${hash(input)}` !== op.artifactDigest) fail('archive_digest');
+  const { bytes, checksum } =
+    op.schema === WEB820_DIRECT_SCHEMA ? read820Archive(input) : readStandardArchive(archive);
   if (hash(bytes) !== op.manifestSha256 || checksum !== `${hash(bytes)}  release-manifest.json\n`)
     fail('manifest_checksum');
   const manifest = JSON.parse(bytes);

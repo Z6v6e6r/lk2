@@ -15,6 +15,96 @@ import {
   type MonthlyPurchaseGateway,
 } from './monthly-purchase-attempt.js';
 import './MonthlyPurchasePanel.css';
+
+const paidMessage =
+  'Оплата подтверждена. Актуальные сроки и остаток смотрите в списке абонементов.';
+
+function usePaidDisplay(
+  gateway: MonthlyPurchaseGateway,
+  original: string | null,
+  operationId: string | null,
+) {
+  const status = useRef<HTMLParagraphElement>(null);
+  const attempted = useRef<string | null>(null);
+  useEffect(() => {
+    const node = status.current;
+    const report = gateway.reportPaidDisplay;
+    if (
+      import.meta.env.VITE_CUSTOMER_DISPLAY !== '1' ||
+      !report ||
+      !operationId ||
+      !original ||
+      !node ||
+      attempted.current === operationId ||
+      typeof IntersectionObserver !== 'function' ||
+      typeof requestAnimationFrame !== 'function'
+    )
+      return;
+
+    const controller = new AbortController();
+    let intersecting = false;
+    let frame = 0;
+    let timer: number | undefined;
+    const visible = () => {
+      if (
+        controller.signal.aborted ||
+        !intersecting ||
+        document.visibilityState !== 'visible' ||
+        node !== status.current ||
+        !node.isConnected ||
+        node.textContent !== paidMessage ||
+        original !== gateway.monthlyPurchasePrincipal()
+      )
+        return false;
+      const rect = node.getBoundingClientRect();
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.top < window.innerHeight &&
+        rect.left < window.innerWidth &&
+        rect.right > 0 &&
+        rect.bottom > 0 &&
+        (node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ??
+          getComputedStyle(node).visibility === 'visible')
+      );
+    };
+    const observePaint = () => {
+      cancelAnimationFrame(frame);
+      if (!visible()) {
+        if (attempted.current === operationId) controller.abort();
+        return;
+      }
+      if (attempted.current === operationId) return;
+      // Let the browser paint the exact PAID node before issuing the one-shot signal.
+      frame = requestAnimationFrame(() => {
+        if (!visible()) return;
+        frame = requestAnimationFrame(() => {
+          if (!visible() || attempted.current === operationId) return;
+          attempted.current = operationId;
+          timer = window.setTimeout(() => controller.abort(), 10000);
+          void report(operationId, original, visible, controller.signal)
+            .catch(() => {}) // Missing display evidence must never change payment state.
+            .finally(() => window.clearTimeout(timer));
+        });
+      });
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      intersecting = Boolean(entry?.isIntersecting && entry.intersectionRatio > 0);
+      observePaint();
+    });
+    observer.observe(node);
+    document.addEventListener('visibilitychange', observePaint);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', observePaint);
+      controller.abort();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [gateway, original, operationId]);
+  return status;
+}
+
 /** One durable original key. Neither mount nor foreground can create or retry a payment. */
 export function MonthlyPurchasePanel(props: {
   gateway: MonthlyPurchaseGateway;
@@ -43,6 +133,15 @@ function MonthlyPurchaseSession({
     [result, setResult] = useState<SubscriptionPurchaseResult | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null);
+  const status = usePaidDisplay(
+    gateway,
+    original,
+    custody?.submitted &&
+      result?.status === 'PAID' &&
+      custody.quote?.operationId === result.operationId
+      ? result.operationId
+      : null,
+  );
   const scope = principal.tenantId + ':' + principal.userId;
   const mounted = useRef({ active: true }),
     busyRef = useRef(false);
@@ -263,9 +362,9 @@ function MonthlyPurchaseSession({
       ) : null}
       {custody?.submitted ? (
         <>
-          <p role="status">
+          <p ref={status} role="status">
             {result?.status === 'PAID'
-              ? 'Оплата подтверждена. Актуальные сроки и остаток смотрите в списке абонементов.'
+              ? paidMessage
               : result?.status === 'PAYMENT_PENDING'
                 ? 'Покупка ожидает оплаты.'
                 : 'Результат покупки уточняется.'}

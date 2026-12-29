@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest';
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -112,7 +112,8 @@ describe('ActivityHistoryPanel', () => {
       .mockResolvedValueOnce(page([], 'older'))
       .mockResolvedValueOnce(page(items.filter((item) => item.kind === 'GAME')));
     render(<ActivityHistoryPanel active initialKind="GAME" loadHistory={loadHistory} />);
-    expect(await screen.findByLabelText('Счёт по сетам')).toBeVisible();
+    expect(await screen.findByLabelText('Счёт по сетам')).toHaveTextContent('6:4');
+    expect(screen.getByRole('link', { name: game.title })).toHaveAttribute('href', game.deepLink);
     expect(loadHistory).toHaveBeenLastCalledWith({
       kind: 'GAME',
       status: 'COMPLETED',
@@ -180,10 +181,109 @@ describe('ActivityHistoryPanel', () => {
 
     expect(await screen.findByText('Открытая игра')).toBeVisible();
     expect(screen.queryByText(duplicateSubtitle)).not.toBeInTheDocument();
-    expect(screen.getByText('Тестовая станция')).toBeVisible();
-    expect(screen.getByText('Результат')).toBeVisible();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText('Тестовая станция · 09:00')).toBeVisible();
+    expect(screen.getByLabelText('Счёт по сетам')).toHaveTextContent('6:4');
+    expect(screen.queryByText('Результат')).toBeNull();
     expect(screen.getByText('6:4')).toBeVisible();
   });
+
+  it.each([true, false])(
+    'opens the archived sets and preserves only an available game link (linked=%s)',
+    async (linked) => {
+      const archived: ActivityHistoryItem = {
+        id: 'history-only',
+        ...(linked ? { route: game.deepLink } : {}),
+        kind: 'GAME',
+        status: 'COMPLETED',
+        title: 'Открытая игра',
+        occurredAt: '2026-12-10T06:00:00Z',
+        startsAt: '2026-12-10T06:00:00Z',
+        endsAt: '2026-12-10T07:00:00Z',
+        venue: 'Нагатинская',
+        subtitle: 'Корт 2',
+        result: '6:3, 6:4',
+        gameResultStatus: 'PENDING_REVIEW',
+      };
+      render(
+        <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
+      );
+      const open = await screen.findByRole('button', { name: archived.title });
+      const dialog = document.querySelector('dialog')!;
+      dialog.showModal = () => {
+        dialog.open = true;
+      };
+      fireEvent.click(open);
+      const detail = within(screen.getByRole('dialog', { name: archived.title }));
+      expect(detail.getByText('На подтверждении')).toBeVisible();
+      expect(detail.getByText('Корт 2')).toBeVisible();
+      expect(detail.getByText('6:3')).toBeVisible();
+      expect(detail.getByText('6:4')).toBeVisible();
+      if (linked)
+        expect(detail.getByRole('link', { name: 'Перейти к игре в ЛК2' })).toHaveAttribute(
+          'href',
+          game.deepLink,
+        );
+      else expect(screen.queryByRole('link')).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    'shows the compact LK1 scorecard with matching pairs and a usable dialog (rotated=%s)',
+    async (rotated) => {
+      const archived: ActivityHistoryItem = {
+        id: 'card',
+        kind: 'GAME',
+        status: 'COMPLETED',
+        occurredAt: '2026-12-10T06:00:00Z',
+        route: null,
+        title: 'Открытая игра',
+        startsAt: '2026-12-10T06:00:00Z',
+        endsAt: '2026-12-10T07:00:00Z',
+        venue: 'Нагатинская',
+        gameResultStatus: rotated ? 'CONFIRMED' : 'PENDING_REVIEW',
+        result: '1:6, 6:3, 2:5',
+        gameScorecard: {
+          kind: 'RATING',
+          players: ['Михаил', 'Алексей', 'Мария', 'Ирина'].map((displayName) => ({
+            displayName,
+            level: 'C',
+            levelValue: 3.1,
+            avatarUrl: null,
+          })),
+          sets: [
+            { teamA: 1, teamB: 6, slots: [0, 1, 2, 3] },
+            { teamA: 6, teamB: 3, slots: rotated ? [0, 2, 1, 3] : [0, 1, 2, 3] },
+            { teamA: 2, teamB: 5, slots: [0, 1, 2, 3] },
+          ],
+        },
+      };
+      render(
+        <ActivityHistoryPanel active loadHistory={vi.fn().mockResolvedValue(page([archived]))} />,
+      );
+      const card = await screen.findByRole('article');
+      expect(card).toHaveClass('game-card', 'is-compact');
+      expect(screen.getByText('Игра на рейтинг')).toBeVisible();
+      expect(screen.getByText('Нагатинская · 09:00')).toBeVisible();
+      expect(screen.getByLabelText('Дата игры: чт, 10 декабря')).toHaveTextContent('10чт');
+      const table = screen.getByRole('table', { name: 'Счёт по сетам' });
+      expect(within(table).getAllByRole('row')).toHaveLength(rotated ? 4 : 2);
+      expect(table.querySelectorAll('.game-score-summary__avatar')).toHaveLength(4);
+      if (!rotated) {
+        expect(within(table).getByRole('rowheader', { name: 'Михаил, Алексей' })).toBeVisible();
+        expect(within(table).getByLabelText('Выиграно сетов: 2')).toBeVisible();
+      }
+      expect(screen.getByText(rotated ? 'Результат внесён' : 'На подтверждении')).toBeVisible();
+      expect(screen.queryByText('1:6, 6:3, 2:5')).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
+      const modal = document.querySelector('dialog')!;
+      modal.showModal = () => {
+        modal.open = true;
+      };
+      fireEvent.click(screen.getByRole('button', { name: archived.title }));
+      expect(within(screen.getByRole('dialog')).getByRole('table')).toBeVisible();
+    },
+  );
 
   it('shows the tournament name without its court and address subtitle', async () => {
     const courtAndAddress = 'Корт №1 · г Москва, ул Нижние Мнёвники, д 12а';

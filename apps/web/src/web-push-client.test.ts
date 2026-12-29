@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from 'node:crypto';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthGateway } from './auth-gateway.js';
@@ -47,6 +49,7 @@ function supportedBrowser(overrides?: {
   readonly register?: (url: string, options: { readonly scope: string }) => Promise<unknown>;
   readonly ready?: () => Promise<unknown>;
 }): void {
+  vi.stubGlobal('crypto', webcrypto);
   Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
   Object.defineProperty(navigator, 'serviceWorker', {
     configurable: true,
@@ -65,8 +68,14 @@ function supportedBrowser(overrides?: {
   });
 }
 
+function acknowledge({ installationId }: { installationId: string }) {
+  return Promise.resolve({ status: 'ACTIVE', installationId });
+}
+
 function subscriptionFixture() {
   return {
+    options: { applicationServerKey: new Uint8Array([1, 0, 1]).buffer },
+    endpoint: 'https://fcm.googleapis.com/fcm/send/browser-subscription',
     toJSON: () => ({
       endpoint: 'https://fcm.googleapis.com/fcm/send/browser-subscription',
       expirationTime: null,
@@ -109,11 +118,12 @@ describe('Web Push browser lifecycle', () => {
       pushManager: { getSubscription: vi.fn().mockResolvedValue(null), subscribe },
     });
     supportedBrowser({ register });
-    const registerWebPushEndpoint = vi.fn().mockResolvedValue(undefined);
+    const registerWebPushEndpoint = vi.fn(acknowledge);
     const gateway = { registerWebPushEndpoint } as unknown as AuthGateway;
 
     await expect(
       enableWebPush({
+        scope: 'viewer',
         gateway,
         publicKey: VAPID_PUBLIC_KEY,
         serviceWorkerUrl: '/phub-notification-sw.js',
@@ -162,10 +172,11 @@ describe('Web Push browser lifecycle', () => {
         pushManager: { getSubscription: vi.fn().mockResolvedValue(subscription), subscribe },
       }),
     });
-    const registerWebPushEndpoint = vi.fn().mockResolvedValue(undefined);
+    const registerWebPushEndpoint = vi.fn(acknowledge);
     localStorage.setItem(INSTALLATION_STORAGE_KEY, '11111111-1111-4111-8111-111111111111');
 
     await enableWebPush({
+      scope: 'viewer',
       gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
       publicKey: VAPID_PUBLIC_KEY,
       serviceWorkerUrl: '/phub-notification-sw.js',
@@ -175,6 +186,92 @@ describe('Web Push browser lifecycle', () => {
     expect(registerWebPushEndpoint.mock.calls[0]?.[0]).toMatchObject({
       installationId: '11111111-1111-4111-8111-111111111111',
     });
+  });
+
+  it('requires an acknowledged opt-in for this account and retries a failed registration without subscribing twice', async () => {
+    const subscription = subscriptionFixture();
+    const subscribe = vi.fn();
+    const registration = {
+      pushManager: { getSubscription: vi.fn().mockResolvedValue(subscription), subscribe },
+    };
+    supportedBrowser({ register: vi.fn().mockResolvedValue(registration) });
+    vi.stubGlobal('Notification', {
+      permission: 'granted',
+      requestPermission: vi.fn().mockResolvedValue('granted'),
+    });
+    vi.spyOn(navigator.serviceWorker, 'getRegistration').mockResolvedValue(
+      registration as unknown as ServiceWorkerRegistration,
+    );
+    const registerWebPushEndpoint = vi.fn(acknowledge).mockRejectedValueOnce(new Error('offline'));
+    const input = {
+      scope: 'viewer',
+      publicKey: VAPID_PUBLIC_KEY,
+      serviceWorkerUrl: '/sw.js',
+      gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
+    };
+    const state = (scope = 'viewer') => getWebPushBrowserState('/sw.js', scope, VAPID_PUBLIC_KEY);
+    localStorage.setItem(INSTALLATION_STORAGE_KEY, 'old-installation');
+    expect(await state()).toBe('ready');
+    expect(registerWebPushEndpoint).not.toHaveBeenCalled();
+    await expect(enableWebPush(input)).rejects.toThrow('offline');
+    expect(await state()).toBe('ready');
+    await enableWebPush(input);
+    expect(await state()).toBe('subscribed');
+    expect(await state('other')).toBe('ready');
+    expect(await getWebPushBrowserState('/sw.js', 'viewer', 'AQAC')).toBe('ready');
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(registerWebPushEndpoint).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(localStorage)).not.toContain(subscription.endpoint);
+    expect(JSON.stringify(localStorage)).not.toContain('viewer');
+    const unsubscribe = vi.fn().mockRejectedValue(new Error('browser offline'));
+    registration.pushManager.getSubscription.mockResolvedValue({ ...subscription, unsubscribe });
+    await expect(
+      disableWebPush({
+        serviceWorkerUrl: '/sw.js',
+        gateway: {
+          revokeWebPushEndpoint: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthGateway,
+      }),
+    ).rejects.toThrow('browser offline');
+    expect(await state()).toBe('ready');
+  });
+
+  it('rotates a stale subscription only on click and sends only the replacement', async () => {
+    const pair = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const raw = await webcrypto.subtle.exportKey('raw', pair.publicKey);
+    const publicKey = btoa(String.fromCharCode(...new Uint8Array(raw)));
+    const unsubscribe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const stale = { ...subscriptionFixture(), unsubscribe, toJSON: vi.fn() };
+    const replacement = { ...subscriptionFixture(), options: { applicationServerKey: raw } };
+    const subscribe = vi.fn().mockResolvedValue(replacement);
+    const registerWebPushEndpoint = vi.fn(acknowledge);
+    supportedBrowser({
+      register: vi.fn().mockResolvedValue({
+        pushManager: { getSubscription: vi.fn().mockResolvedValue(stale), subscribe },
+      }),
+    });
+    const input = {
+      scope: 'viewer',
+      publicKey,
+      serviceWorkerUrl: '/sw.js',
+      gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
+    };
+    await expect(enableWebPush({ ...input, publicKey: 'AQAD' })).rejects.toThrow();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    await expect(enableWebPush(input)).rejects.toThrow('WEB_PUSH_UNSUBSCRIBE_FAILED');
+    expect(registerWebPushEndpoint).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    await enableWebPush(input);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    expect(subscribe).toHaveBeenCalledWith({
+      userVisibleOnly: true,
+      applicationServerKey: new Uint8Array(raw),
+    });
+    expect(stale.toJSON).not.toHaveBeenCalled();
+    expect(registerWebPushEndpoint).toHaveBeenCalledOnce();
   });
 
   it('stops before the service worker when the user denies permission', async () => {
@@ -187,6 +284,7 @@ describe('Web Push browser lifecycle', () => {
 
     await expect(
       enableWebPush({
+        scope: 'viewer',
         gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
         publicKey: VAPID_PUBLIC_KEY,
         serviceWorkerUrl: '/phub-notification-sw.js',
@@ -204,6 +302,7 @@ describe('Web Push browser lifecycle', () => {
 
     await expect(
       enableWebPush({
+        scope: 'viewer',
         gateway: { registerWebPushEndpoint: vi.fn() } as unknown as AuthGateway,
         publicKey: VAPID_PUBLIC_KEY,
         serviceWorkerUrl: 'https://other.example.test/phub-notification-sw.js',
@@ -224,6 +323,7 @@ describe('Web Push browser lifecycle', () => {
 
     await expect(
       enableWebPush({
+        scope: 'viewer',
         gateway: { registerWebPushEndpoint: vi.fn() } as unknown as AuthGateway,
         publicKey: VAPID_PUBLIC_KEY,
         serviceWorkerUrl: '/phub-notification-sw.js',
@@ -257,9 +357,10 @@ describe('Web Push browser lifecycle', () => {
         pushManager: { getSubscription: vi.fn().mockResolvedValue(null), subscribe },
       }),
     });
-    const registerWebPushEndpoint = vi.fn().mockResolvedValue(undefined);
+    const registerWebPushEndpoint = vi.fn(acknowledge);
 
     const enabling = enableWebPush({
+      scope: 'viewer',
       gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
       publicKey: VAPID_PUBLIC_KEY,
       serviceWorkerUrl: '/phub-notification-sw.js',
@@ -288,7 +389,8 @@ describe('Web Push browser lifecycle', () => {
     });
 
     await enableWebPush({
-      gateway: { registerWebPushEndpoint: vi.fn() } as unknown as AuthGateway,
+      scope: 'viewer',
+      gateway: { registerWebPushEndpoint: vi.fn(acknowledge) } as unknown as AuthGateway,
       publicKey: VAPID_PUBLIC_KEY,
       serviceWorkerUrl: '/phub-notification-sw.js',
     });
@@ -382,7 +484,9 @@ describe('iOS Home Screen requirement', () => {
     iosBrowser();
 
     // A tab has no usable PushManager, which is exactly why the install instruction must win.
-    await expect(getWebPushBrowserState('/phub-notification-sw.js')).resolves.toBe('needs_install');
+    await expect(getWebPushBrowserState('/phub-notification-sw.js', 'viewer')).resolves.toBe(
+      'needs_install',
+    );
   });
 
   it('reports the normal pre-permission state once iOS runs the site from the Home Screen', async () => {
@@ -394,7 +498,9 @@ describe('iOS Home Screen requirement', () => {
     });
 
     // `default` is the ordinary "permission not decided yet" state, so the Home Screen app offers the button.
-    await expect(getWebPushBrowserState('/phub-notification-sw.js')).resolves.toBe('default');
+    await expect(getWebPushBrowserState('/phub-notification-sw.js', 'viewer')).resolves.toBe(
+      'default',
+    );
   });
 
   it('refuses to spend the one-time permission prompt in an iOS tab', async () => {
@@ -404,6 +510,7 @@ describe('iOS Home Screen requirement', () => {
 
     await expect(
       enableWebPush({
+        scope: 'viewer',
         gateway: {} as unknown as AuthGateway,
         publicKey: VAPID_PUBLIC_KEY,
         serviceWorkerUrl: '/phub-notification-sw.js',
@@ -422,9 +529,10 @@ describe('iOS Home Screen requirement', () => {
         pushManager: { getSubscription: vi.fn().mockResolvedValue(null), subscribe },
       }),
     });
-    const registerWebPushEndpoint = vi.fn().mockResolvedValue(undefined);
+    const registerWebPushEndpoint = vi.fn(acknowledge);
 
     await enableWebPush({
+      scope: 'viewer',
       gateway: { registerWebPushEndpoint } as unknown as AuthGateway,
       publicKey: VAPID_PUBLIC_KEY,
       serviceWorkerUrl: '/phub-notification-sw.js',

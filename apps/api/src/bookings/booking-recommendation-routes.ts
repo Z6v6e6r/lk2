@@ -67,6 +67,8 @@ type ExerciseRecommendationSource = Pick<VivaExerciseRecommendationSourceAdapter
       | 'readTrainerAvatarSource'
       | 'registerTrainerAvatarSource'
       | 'readStationExternalId'
+      | 'readExerciseExternalId'
+      | 'serverManaged'
     >
   >;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -113,6 +115,13 @@ function moscowDate(value: Date): string {
 
 function recommendationDates(now: Date): readonly string[] {
   return Array.from({ length: CLIENT_ASSISTED_DAYS }, (_, index) =>
+    moscowDate(new Date(now.getTime() + index * 24 * 60 * 60 * 1_000)),
+  );
+}
+
+function recommendationCalendarDates(now: Date): readonly string[] {
+  // Same 15-day home calendar as the previous FOR_ME client-assisted job.
+  return Array.from({ length: 15 }, (_, index) =>
     moscowDate(new Date(now.getTime() + index * 24 * 60 * 60 * 1_000)),
   );
 }
@@ -167,19 +176,25 @@ async function readActivities(input: {
   readonly sessionId: string;
   readonly correlationId: string;
   readonly now: Date;
+  readonly dates?: readonly string[];
 }): Promise<readonly VivaExerciseRecommendation[]> {
-  if (!input.source || !input.getAccessToken) return [];
+  if (!input.source) return [];
   try {
     const source = input.source;
-    const accessToken = await input.getAccessToken({
-      tenantKey: input.tenantKey,
-      tenantId: input.tenantId,
-      userId: input.userId,
-      sessionId: input.sessionId,
-      correlationId: input.correlationId,
-    });
+    const serverManaged = source.serverManaged === true;
+    if (serverManaged && input.tenantKey !== 'local-padel') return [];
+    if (!serverManaged && !input.getAccessToken) return [];
+    const accessToken = serverManaged
+      ? 'server-admin-schedule'
+      : await input.getAccessToken!({
+          tenantKey: input.tenantKey,
+          tenantId: input.tenantId,
+          userId: input.userId,
+          sessionId: input.sessionId,
+          correlationId: input.correlationId,
+        });
     const pages = await Promise.allSettled(
-      recommendationDates(input.now).map((date) =>
+      (input.dates ?? recommendationDates(input.now)).map((date) =>
         source.readDate({
           date,
           accessToken,
@@ -562,10 +577,7 @@ export function registerBookingRecommendationRoutes(
       const now = new Date();
       const localDate = body?.localDate;
       const validLocalDate =
-        typeof localDate === 'string' &&
-        Array.from({ length: 15 }, (_, index) =>
-          moscowDate(new Date(now.getTime() + index * 24 * 60 * 60 * 1_000)),
-        ).includes(localDate);
+        typeof localDate === 'string' && recommendationCalendarDates(now).includes(localDate);
       const catalogQuery =
         body?.screen === 'EVENT_CATALOG'
           ? (normalizeTrainingEventCatalogQuery(body.query) ??
@@ -983,7 +995,7 @@ export function registerBookingRecommendationRoutes(
           'Некорректное завершение чтения.',
         );
       }
-      const results = await options.clientAssistedJobStore.getResults(
+      let results = await options.clientAssistedJobStore.getResults(
         job.jobId,
         job.commands.map((command) => command.commandId),
       );
@@ -993,6 +1005,77 @@ export function registerBookingRecommendationRoutes(
         }
         const generatedAt = new Date();
         const tenantKey = (request.params as { tenantKey: string }).tenantKey;
+        const serverScheduleSource = options.exerciseSource;
+        if (
+          job.catalogQuery.surface === 'GAMES' &&
+          results.length === 0 &&
+          serverScheduleSource?.serverManaged === true &&
+          tenantKey === 'local-padel'
+        ) {
+          const serverScheduleResults = await Promise.all(
+            job.commands.flatMap((command) => {
+              if (command.operation !== 'schedule.read') return [];
+              return [
+                (async () => {
+                  try {
+                    const activities = await serverScheduleSource.readDate({
+                      date: command.date,
+                      accessToken: 'server-admin-schedule',
+                      correlationId: request.id,
+                    });
+                    return {
+                      commandId: command.commandId,
+                      kind: 'schedule' as const,
+                      activities: activities.filter(
+                        (activity) =>
+                          activity.kind === 'TRAINING' &&
+                          moscowDate(new Date(activity.startsAt)) === command.date,
+                      ),
+                      acceptedAt: new Date().toISOString(),
+                    };
+                  } catch {
+                    return undefined;
+                  }
+                })(),
+              ];
+            }),
+          );
+          const completedServerScheduleResults = serverScheduleResults.filter(
+            (result): result is NonNullable<typeof result> => result !== undefined,
+          );
+          const exerciseAssociationIdsFromSource = completedServerScheduleResults.flatMap(
+            (result) =>
+              result.activities.flatMap((activity) => {
+                const externalId = serverScheduleSource.readExerciseExternalId?.(activity.id);
+                return externalId ? exerciseAssociationIds(externalId) : [];
+              }),
+          );
+          const serverMappings =
+            options.bookingScreenMappingRepository && exerciseAssociationIdsFromSource.length > 0
+              ? await options.bookingScreenMappingRepository.resolve({
+                  tenantId: current.tenantId,
+                  bookingExternalIds: [],
+                  exerciseAssociationIds: exerciseAssociationIdsFromSource,
+                  stationExternalIds: [],
+                })
+              : { games: [] };
+          const serverGamesByAssociation = new Map(
+            serverMappings.games.map((mapping) => [mapping.associationId, mapping.gameId]),
+          );
+          const enrichedServerScheduleResults = completedServerScheduleResults.map((result) => ({
+            ...result,
+            gameAssociations: result.activities.flatMap((activity) => {
+              const externalId = serverScheduleSource.readExerciseExternalId?.(activity.id);
+              const gameId = externalId
+                ? exerciseAssociationIds(externalId)
+                    .map((associationId) => serverGamesByAssociation.get(associationId))
+                    .find((value): value is string => Boolean(value))
+                : undefined;
+              return gameId ? [{ activityId: activity.id, gameId }] : [];
+            }),
+          }));
+          results = [...results, ...enrichedServerScheduleResults];
+        }
         let catalog: {
           readonly state: 'READY' | 'PARTIAL';
           readonly items: readonly EventCatalogItem[];
@@ -1450,10 +1533,19 @@ export function registerBookingRecommendationRoutes(
               query.cursor.length <= 512
             ? query.cursor
             : null;
+      const localDate =
+        query.localDate === undefined
+          ? undefined
+          : typeof query.localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.localDate)
+            ? query.localDate
+            : null;
       if (
-        Object.keys(query).some((key) => key !== 'limit' && key !== 'cursor') ||
+        Object.keys(query).some(
+          (key) => key !== 'limit' && key !== 'cursor' && key !== 'localDate',
+        ) ||
         limit === undefined ||
-        cursor === null
+        cursor === null ||
+        localDate === null
       ) {
         return sendApiError(
           request,
@@ -1468,6 +1560,16 @@ export function registerBookingRecommendationRoutes(
       }
       try {
         const now = new Date();
+        if (localDate && !recommendationCalendarDates(now).includes(localDate)) {
+          return sendApiError(
+            request,
+            reply,
+            400,
+            'BOOKING_RECOMMENDATIONS_QUERY_INVALID',
+            'Некорректные параметры рекомендаций.',
+          );
+        }
+        const dates = localDate ? [localDate] : recommendationDates(now);
         const tenantKey = (request.params as { tenantKey: string }).tenantKey;
         const profilePromise = options.preferencesRepository.getRecommendationProfile(
           current.tenantId,
@@ -1488,12 +1590,13 @@ export function registerBookingRecommendationRoutes(
                 sessionId: current.sessionId,
                 correlationId: request.id,
                 now,
+                dates,
               }),
           cursor
             ? Promise.resolve({ items: [], complete: true })
             : readTournaments({
                 ...(options.tournamentSource ? { source: options.tournamentSource } : {}),
-                dates: recommendationDates(now),
+                dates,
               }),
           profilePromise.then((recommendationProfile) =>
             !cursor &&
@@ -1545,6 +1648,7 @@ export function registerBookingRecommendationRoutes(
           now: now.toISOString(),
           limit,
           ...(cursor ? { cursor } : {}),
+          ...(localDate ? { localDate } : {}),
         });
       } catch (error) {
         if (error instanceof Error && error.message === 'BOOKING_RECOMMENDATION_CURSOR_INVALID') {

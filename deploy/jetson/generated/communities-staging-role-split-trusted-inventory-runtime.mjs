@@ -26585,7 +26585,7 @@ var init_game_repository = __esm({
 });
 
 // ../../packages/subscription-runtime-adapter/src/station-membership.ts
-import { createHash as createHash11, createPrivateKey, randomUUID as randomUUID6, sign } from "crypto";
+import { createHash as createHash12, createPrivateKey, randomUUID as randomUUID6, sign } from "crypto";
 var init_station_membership = __esm({
   "../../packages/subscription-runtime-adapter/src/station-membership.ts"() {
     "use strict";
@@ -26602,7 +26602,7 @@ var init_booked_operation_read = __esm({
 });
 
 // ../../packages/subscription-runtime-adapter/src/booked-operation-admission.ts
-import { createHash as createHash12 } from "crypto";
+import { createHash as createHash13 } from "crypto";
 var init_booked_operation_admission = __esm({
   "../../packages/subscription-runtime-adapter/src/booked-operation-admission.ts"() {
     "use strict";
@@ -26629,7 +26629,7 @@ var init_policy_registry = __esm({
 });
 
 // ../../packages/subscription-runtime-adapter/src/managed-join.ts
-import { createHash as createHash13 } from "crypto";
+import { createHash as createHash14 } from "crypto";
 var init_managed_join = __esm({
   "../../packages/subscription-runtime-adapter/src/managed-join.ts"() {
     "use strict";
@@ -26721,7 +26721,7 @@ var init_src3 = __esm({
 });
 
 // ../../packages/domain/src/subscription-purchase.ts
-import { createHash as createHash14 } from "crypto";
+import { createHash as createHash15 } from "crypto";
 import { isIP } from "net";
 var init_subscription_purchase2 = __esm({
   "../../packages/domain/src/subscription-purchase.ts"() {
@@ -26761,7 +26761,7 @@ var init_src4 = __esm({
 });
 
 // ../../packages/database/src/game-create-location-binding-repository.ts
-import { createHash as createHash15 } from "crypto";
+import { createHash as createHash16 } from "crypto";
 var init_game_create_location_binding_repository = __esm({
   "../../packages/database/src/game-create-location-binding-repository.ts"() {
     "use strict";
@@ -26803,7 +26803,7 @@ import { fileURLToPath as fileURLToPath2 } from "url";
 
 // src/communities-staging-role-split-trusted-inventory-authorization-loader.ts
 init_esm_shims();
-import { createHash as createHash47 } from "crypto";
+import { createHash as createHash48 } from "crypto";
 import { isAbsolute as isAbsolute3, resolve as resolve2 } from "path";
 
 // ../../packages/database/src/communities-staging-role-split-trusted-inventory-authorization.ts
@@ -27604,7 +27604,7 @@ async function readRootOwnedEvidence(path2, maximumBytes, io = defaultIo) {
 
 // src/communities-staging-role-split-trusted-inventory-authorization-request.ts
 init_esm_shims();
-import { createHash as createHash46 } from "crypto";
+import { createHash as createHash47 } from "crypto";
 
 // ../../packages/database/src/index.ts
 init_esm_shims();
@@ -27621,8 +27621,50 @@ init_connection();
 
 // ../../packages/database/src/player-identity-repository.ts
 init_esm_shims();
+
+// ../../packages/database/src/signed-player-link.ts
+init_esm_shims();
 init_connection();
 import { createHash as createHash5 } from "crypto";
+
+// ../../packages/database/src/verified-player-card.ts
+init_esm_shims();
+var directYandexActorSql = `a.provider='YANDEX' and a.issuer='https://login.yandex.ru'
+ and btrim(a.subject)<>''
+ and not exists(select 1 from integration.external_identity_map other
+   where other.tenant_id=a.tenant_id and other.user_id=a.user_id and other.id<>a.id)
+ and not exists(select 1 from integration.external_entity_map claim where claim.tenant_id=a.tenant_id
+   and claim.internal_id=a.user_id and claim.external_system='VIVA' and claim.entity_type='viva_player_claim')`;
+
+// ../../packages/database/src/player-identity-repository.ts
+init_connection();
+import { createHash as createHash6 } from "crypto";
+var pairSql = `select actor.id as actor_id, owner.id as player_id, a.id as actor_identity_id,
+  o.id as owner_identity_id, m.id as projection_mapping_id, m.external_id, p.phone_e164,
+  a.provider as actor_provider, a.issuer as actor_issuer, a.subject as actor_subject, o.subject as owner_subject, o.issuer, b.provider_tenant_key
+ from identity.users actor
+ join integration.identity_provider_bindings b on b.tenant_id=actor.tenant_id and b.provider='VIVA' and b.provider_tenant_key is not null
+ join profile.user_summaries ap on ap.tenant_id=actor.tenant_id and ap.user_id=actor.id and ap.phone_e164 is null
+ join integration.external_identity_map a on a.tenant_id=actor.tenant_id and a.user_id=actor.id
+ join integration.external_identity_map o on o.tenant_id=actor.tenant_id and o.provider='VIVA'
+ join identity.users owner on owner.tenant_id=o.tenant_id and owner.id=o.user_id and owner.status='ACTIVE' and owner.id<>actor.id
+ join profile.user_summaries p on p.tenant_id=owner.tenant_id and p.user_id=owner.id and p.phone_e164 is not null
+ join integration.external_entity_map m on m.tenant_id=owner.tenant_id and m.internal_id=owner.id
+  and m.external_system='VIVA' and m.entity_type='viva_profile'
+  and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
+ where actor.tenant_id=$1 and actor.id=$2 and actor.status='ACTIVE'
+  and ((a.provider='VIVA' and o.issuer=a.issuer and
+    (select count(*) from integration.external_identity_map z where z.tenant_id=actor.tenant_id and z.user_id=actor.id and z.provider='VIVA')=1)
+    or (${directYandexActorSql}))
+  and not exists(select 1 from eligibility.cup_player_level_projections projection
+   where projection.tenant_id=owner.tenant_id and projection.sport_code='PADEL'
+    and ((projection.player_id=owner.id and projection.external_mapping_id<>m.id)
+      or (projection.external_mapping_id=m.id and projection.player_id<>owner.id)))
+  and not exists(select 1 from integration.external_entity_map x where x.tenant_id=actor.tenant_id
+   and x.external_system='VIVA' and x.entity_type='viva_profile'
+   and (x.internal_id=actor.id or (x.id<>m.id and lower(x.external_id)=lower(m.external_id))))
+  and not exists(select 1 from eligibility.cup_player_level_projections x
+   where x.tenant_id=actor.tenant_id and x.player_id=actor.id and x.sport_code='PADEL')`;
 
 // ../../packages/database/src/activity-history-repository.ts
 init_esm_shims();
@@ -27636,7 +27678,7 @@ init_connection();
 // ../../packages/database/src/booking-screen-mapping-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash6 } from "crypto";
+import { createHash as createHash7 } from "crypto";
 
 // ../../packages/database/src/index.ts
 init_connection();
@@ -28122,7 +28164,7 @@ var rejectResultSchema = external_exports.discriminatedUnion("outcome", [
 
 // ../../packages/communities/src/community-direct-invite.ts
 init_esm_shims();
-import { createHash as createHash7, createHmac } from "crypto";
+import { createHash as createHash8, createHmac } from "crypto";
 
 // ../../packages/communities/src/ownership-transfer.ts
 init_esm_shims();
@@ -28637,11 +28679,17 @@ var communitySummarySchema = external_exports.object({
   memberRank: external_exports.number().int().positive().optional(),
   route
 }).strict();
+var membershipCounts = {
+  totalCount: external_exports.number().int().nonnegative().optional(),
+  leagueCount: external_exports.number().int().nonnegative().optional()
+};
 var communityMembershipPageSchema = external_exports.object({
+  ...membershipCounts,
   items: external_exports.array(communitySummarySchema).max(50),
   nextCursor: external_exports.string().min(16).max(512).optional()
 }).strict();
 var communityDirectoryItemSchema = communitySummarySchema.omit({ route: true }).extend({
+  isLeague: external_exports.boolean().optional(),
   pinned: external_exports.boolean(),
   sortAt: dateTime8,
   // Integration-only source hint. The directory service deliberately omits it from
@@ -28720,7 +28768,7 @@ init_connection();
 // ../../packages/database/src/home-dashboard-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash8 } from "crypto";
+import { createHash as createHash9 } from "crypto";
 
 // ../../packages/database/src/home-base-repository.ts
 init_esm_shims();
@@ -28728,7 +28776,7 @@ init_connection();
 
 // ../../packages/database/src/home-base-projector.ts
 init_esm_shims();
-import { createHash as createHash9, randomUUID as randomUUID3 } from "crypto";
+import { createHash as createHash10, randomUUID as randomUUID3 } from "crypto";
 
 // ../../packages/home-projection/src/index.ts
 init_esm_shims();
@@ -29310,7 +29358,7 @@ init_connection();
 // ../../packages/database/src/legacy-game-reminder-source-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash10 } from "crypto";
+import { createHash as createHash11 } from "crypto";
 
 // ../../packages/database/src/game-result-repository.ts
 init_esm_shims();
@@ -29379,7 +29427,7 @@ var giftCertificateDesignViewSchema = giftCertificateDesignInputSchema.extend({
   id: uuid20
 });
 var giftCertificateDenominationInputSchema = external_exports.object({
-  amountMinor: external_exports.number().int().min(1e4).max(1e8),
+  amountMinor: external_exports.number().int().min(1e3).max(1e8),
   currency: external_exports.literal("RUB"),
   active: external_exports.boolean(),
   sortOrder: external_exports.number().int().min(0).max(999)
@@ -29545,6 +29593,7 @@ var createGiftCertificateOrderRequestSchema = external_exports.object({
     });
   }
 });
+var sandboxAmount = external_exports.number().int().min(1e4).max(1e8);
 var giftCertificateOrderViewSchema = external_exports.object({
   id: uuid20,
   orderNumber: external_exports.string().regex(/^GC-[A-Z0-9]{12}$/),
@@ -29559,7 +29608,7 @@ var giftCertificateOrderViewSchema = external_exports.object({
     imageUrl: giftCertificateDesignInputSchema.shape.imageUrl,
     alt: giftCertificateDesignInputSchema.shape.alt
   }).strict(),
-  amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+  amountMinor: sandboxAmount,
   currency: external_exports.literal("RUB"),
   policy: giftCertificatePolicySchema,
   buyerEmailMasked: external_exports.string().min(3).max(320),
@@ -29578,7 +29627,7 @@ var giftCertificatePaymentViewSchema = external_exports.object({
   orderId: uuid20,
   provider: external_exports.enum(["PADLHUB_SANDBOX", ...giftCertificateBankTestProviderSchema.options]),
   status: giftCertificatePaymentStatusSchema,
-  amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+  amountMinor: sandboxAmount,
   currency: external_exports.literal("RUB"),
   createdAt: dateTime12,
   confirmedAt: nullableDateTime2
@@ -29608,7 +29657,7 @@ var giftCertificateFulfillmentViewSchema = external_exports.object({
     id: uuid20,
     certificateNumber: external_exports.string().regex(/^PH-GC-[A-Z0-9]{16}$/),
     status: giftCertificateIssuanceStatusSchema,
-    amountMinor: giftCertificateDenominationInputSchema.shape.amountMinor,
+    amountMinor: sandboxAmount,
     currency: external_exports.literal("RUB"),
     issuedAt: nullableDateTime2,
     validFrom: nullableDateTime2,
@@ -29676,12 +29725,12 @@ init_connection();
 init_esm_shims();
 init_src2();
 init_connection();
-import { createHash as createHash17, randomUUID as randomUUID8 } from "crypto";
+import { createHash as createHash18, randomUUID as randomUUID8 } from "crypto";
 
 // ../../packages/database/src/legacy-game-finished-roster-preimage.ts
 init_esm_shims();
 init_src2();
-import { createHash as createHash16 } from "crypto";
+import { createHash as createHash17 } from "crypto";
 
 // ../../packages/database/src/legacy-viewer-identity-repository.ts
 init_esm_shims();
@@ -29691,7 +29740,7 @@ init_connection();
 init_esm_shims();
 init_game_roster_repository();
 init_connection();
-import { createHash as createHash18 } from "crypto";
+import { createHash as createHash19 } from "crypto";
 
 // ../../packages/database/src/legacy-game-reconciliation-repository.ts
 init_esm_shims();
@@ -29756,12 +29805,12 @@ init_connection();
 // ../../packages/database/src/notification-endpoint-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash19 } from "crypto";
+import { createHash as createHash20 } from "crypto";
 
 // ../../packages/database/src/admin-notification-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash20 } from "crypto";
+import { createHash as createHash21 } from "crypto";
 
 // ../../packages/database/src/location-repository.ts
 init_esm_shims();
@@ -29779,11 +29828,11 @@ init_esm_shims();
 
 // ../../packages/database/src/communities-staged-rehearsal-policy.ts
 init_esm_shims();
-import { createHash as createHash22 } from "crypto";
+import { createHash as createHash23 } from "crypto";
 
 // ../../packages/database/src/eligibility-payment-acl-matrix.ts
 init_esm_shims();
-import { createHash as createHash21 } from "crypto";
+import { createHash as createHash22 } from "crypto";
 var ELIGIBILITY_PAYMENT_ACL_RELATIONS = [
   {
     schemaName: "eligibility",
@@ -29967,78 +30016,78 @@ var COMMUNITIES_STAGED_REHEARSAL_34_PENDING_FILENAMES = [
 
 // ../../packages/database/src/communities-staging-role-split-restore-marker.ts
 init_esm_shims();
-import { createHash as createHash23 } from "crypto";
+import { createHash as createHash24 } from "crypto";
 
 // ../../packages/database/src/communities-role-split-acceptance.ts
 init_esm_shims();
 
 // ../../packages/database/src/communities-staging-role-split-inventory.ts
 init_esm_shims();
-import { createHash as createHash24 } from "crypto";
+import { createHash as createHash25 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-marker-ceremony.ts
 init_esm_shims();
-import { createHash as createHash25 } from "crypto";
+import { createHash as createHash26 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-restore-execution-descriptor.ts
 init_esm_shims();
-import { createHash as createHash26 } from "crypto";
+import { createHash as createHash27 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-host-authorization.ts
 init_esm_shims();
-import { createHash as createHash27 } from "crypto";
+import { createHash as createHash28 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-source-write-denial-attestation.ts
 init_esm_shims();
-import { createHash as createHash29 } from "crypto";
+import { createHash as createHash30 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-source-write-denial-observations.ts
 init_esm_shims();
-import { createHash as createHash28 } from "crypto";
+import { createHash as createHash29 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-restore-execution-evidence.ts
 init_esm_shims();
-import { createHash as createHash30 } from "crypto";
+import { createHash as createHash31 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-attested-evidence.ts
 init_esm_shims();
-import { createHash as createHash31 } from "crypto";
+import { createHash as createHash32 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-contract.ts
 init_esm_shims();
-import { createHash as createHash32 } from "crypto";
+import { createHash as createHash33 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-envelope.ts
 init_esm_shims();
-import { createHash as createHash33 } from "crypto";
+import { createHash as createHash34 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-restore-authorization.ts
 init_esm_shims();
-import { createHash as createHash34 } from "crypto";
+import { createHash as createHash35 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-durable-state-envelope.ts
 init_esm_shims();
-import { createHash as createHash35 } from "crypto";
+import { createHash as createHash36 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-durable-continuation-envelope.ts
 init_esm_shims();
-import { createHash as createHash36 } from "crypto";
+import { createHash as createHash37 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-durable-restore-authorization.ts
 init_esm_shims();
-import { createHash as createHash37 } from "crypto";
+import { createHash as createHash38 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-execution-authorization.ts
 init_esm_shims();
-import { createHash as createHash38 } from "crypto";
+import { createHash as createHash39 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-v3-attested-evidence.ts
 init_esm_shims();
-import { createHash as createHash39 } from "crypto";
+import { createHash as createHash40 } from "crypto";
 
 // ../../packages/database/src/communities-staging-role-split-inventory-preparation.ts
 init_esm_shims();
-import { createHash as createHash40 } from "crypto";
+import { createHash as createHash41 } from "crypto";
 var COMMUNITIES_STAGING_ROLE_SPLIT_INVENTORY_PREPARATION_VERSION = "communities-staging-role-split-inventory-preparation-v1";
 var COMMUNITIES_STAGING_ROLE_SPLIT_INVENTORY_PREPARATION_INPUT_CODES = [
   "MARKER_REQUEST",
@@ -30115,12 +30164,12 @@ function canonicalCommunitiesStagingRoleSplitInventoryPreparation(input2) {
 `;
 }
 function communitiesStagingRoleSplitInventoryPreparationSha256(input2) {
-  return createHash40("sha256").update(canonicalCommunitiesStagingRoleSplitInventoryPreparation(input2), "utf8").digest("hex");
+  return createHash41("sha256").update(canonicalCommunitiesStagingRoleSplitInventoryPreparation(input2), "utf8").digest("hex");
 }
 
 // ../../packages/database/src/communities-staging-role-split-trusted-inventory.ts
 init_esm_shims();
-import { createHash as createHash41 } from "crypto";
+import { createHash as createHash42 } from "crypto";
 var COMMUNITIES_STAGING_ROLE_SPLIT_TRUSTED_INVENTORY_CONNECTION_VERSION = "communities-staging-role-split-trusted-inventory-connection-v1";
 var COMMUNITIES_STAGING_ROLE_SPLIT_TRUSTED_INVENTORY_AUTHORIZATION_VERSION2 = "communities-staging-role-split-trusted-inventory-authorization-v1";
 var COMMUNITIES_STAGING_ROLE_SPLIT_TRUSTED_INVENTORY_RECEIPT_VERSION = "communities-staging-role-split-trusted-inventory-receipt-v1";
@@ -30154,7 +30203,7 @@ function exactKeys4(value, expected) {
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 function sha2562(value) {
-  return createHash41("sha256").update(value, "utf8").digest("hex");
+  return createHash42("sha256").update(value, "utf8").digest("hex");
 }
 function canonicalText(value) {
   return `${communitiesRoleSplitCanonicalJson(value)}
@@ -30289,7 +30338,7 @@ function parseCommunitiesStagingRoleSplitTrustedInventoryReceipt(text) {
 // ../../packages/database/src/messaging-media-repository.ts
 init_esm_shims();
 init_connection();
-import { createHash as createHash42, randomUUID as randomUUID10 } from "crypto";
+import { createHash as createHash43, randomUUID as randomUUID10 } from "crypto";
 var MESSAGING_MEDIA_MAX_BYTES = 15 * 1024 * 1024;
 var MESSAGING_MEDIA_MAX_DAILY_BYTES_PER_USER = 150 * 1024 * 1024;
 var MESSAGING_MEDIA_UPLOAD_TTL_MS = 15 * 60 * 1e3;
@@ -30314,7 +30363,7 @@ init_connection();
 init_esm_shims();
 init_src();
 init_connection();
-import { createHash as createHash43 } from "crypto";
+import { createHash as createHash44 } from "crypto";
 
 // ../../packages/database/src/profile-level-history-repository.ts
 init_esm_shims();
@@ -30353,12 +30402,12 @@ init_src();
 
 // src/communities-staging-role-split-trusted-inventory-gate.ts
 init_esm_shims();
-import { createHash as createHash45 } from "crypto";
+import { createHash as createHash46 } from "crypto";
 import { dirname, isAbsolute as isAbsolute2, resolve } from "path";
 
 // ../../packages/database/src/communities-staging-role-split-trusted-inventory-gate.ts
 init_esm_shims();
-import { createHash as createHash44 } from "crypto";
+import { createHash as createHash45 } from "crypto";
 var COMMUNITIES_STAGING_ROLE_SPLIT_TRUSTED_INVENTORY_GATE_VERSION = "communities-staging-role-split-trusted-inventory-gate-v1";
 var SHA2564 = /^[a-f0-9]{64}$/u;
 var COMMIT4 = /^[a-f0-9]{40}$/u;
@@ -30438,7 +30487,7 @@ function canonicalCommunitiesStagingRoleSplitTrustedInventoryGate(value) {
   return canonicalText2(value);
 }
 function communitiesStagingRoleSplitTrustedInventoryGateSha256(value) {
-  return createHash44("sha256").update(canonicalCommunitiesStagingRoleSplitTrustedInventoryGate(value), "utf8").digest("hex");
+  return createHash45("sha256").update(canonicalCommunitiesStagingRoleSplitTrustedInventoryGate(value), "utf8").digest("hex");
 }
 
 // src/communities-staging-role-split-trusted-inventory-gate.ts
@@ -30490,7 +30539,7 @@ function exactKeys6(value, expected) {
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 function sha2563(value) {
-  return createHash45("sha256").update(value, "utf8").digest("hex");
+  return createHash46("sha256").update(value, "utf8").digest("hex");
 }
 function pathSha256(path2) {
   return sha2563(`${path2}
@@ -30710,7 +30759,7 @@ function exactKeys7(value, expected) {
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 function sha2564(value) {
-  return createHash46("sha256").update(value, "utf8").digest("hex");
+  return createHash47("sha256").update(value, "utf8").digest("hex");
 }
 function subjectSha256(value) {
   return sha2564(`${communitiesRoleSplitCanonicalJson(value)}
@@ -30905,7 +30954,7 @@ function fail8(code) {
   throw new CommunitiesStagingRoleSplitTrustedInventoryAuthorizationLoaderError(code);
 }
 function digest(bytes) {
-  return createHash47("sha256").update(bytes).digest("hex");
+  return createHash48("sha256").update(bytes).digest("hex");
 }
 function pathSha2562(path2) {
   return digest(`${path2}
@@ -31177,18 +31226,18 @@ async function loadCommunitiesStagingRoleSplitTrustedInventoryAuthorization(inpu
 
 // src/communities-staging-role-split-trusted-inventory-runtime-wiring.ts
 init_esm_shims();
-import { createHash as createHash50 } from "crypto";
+import { createHash as createHash51 } from "crypto";
 import { dirname as dirname3, resolve as resolve5 } from "path";
 
 // src/communities-staging-role-split-trusted-inventory-supervised-producer.ts
 init_esm_shims();
 import { spawn } from "child_process";
-import { createHash as createHash49 } from "crypto";
+import { createHash as createHash50 } from "crypto";
 import { resolve as resolve4 } from "path";
 
 // src/communities-staging-role-split-trusted-inventory-host.ts
 init_esm_shims();
-import { createHash as createHash48, randomBytes } from "crypto";
+import { createHash as createHash49, randomBytes } from "crypto";
 import { constants as constants2 } from "fs";
 import { link, lstat as lstat2, open as open3, readFile, unlink } from "fs/promises";
 import { basename, dirname as dirname2, isAbsolute as isAbsolute4, join, resolve as resolve3 } from "path";
@@ -31263,7 +31312,7 @@ function fail10(code) {
   throw new CommunitiesStagingRoleSplitTrustedInventoryHostError(code);
 }
 function sha2565(value) {
-  return createHash48("sha256").update(value).digest("hex");
+  return createHash49("sha256").update(value).digest("hex");
 }
 function pathSha2563(path2) {
   return sha2565(`${path2}
@@ -31294,7 +31343,7 @@ async function descriptorObservation(handle) {
   }
 }
 async function sha256Handle(handle, maximumBytes) {
-  const hash2 = createHash48("sha256");
+  const hash2 = createHash49("sha256");
   const buffer = Buffer.allocUnsafe(64 * 1024);
   let offset = 0;
   try {
@@ -31704,7 +31753,7 @@ function fail11(code) {
   throw new CommunitiesStagingRoleSplitTrustedInventorySupervisedProducerError(code);
 }
 function sha2566(value) {
-  return createHash49("sha256").update(value, "utf8").digest("hex");
+  return createHash50("sha256").update(value, "utf8").digest("hex");
 }
 function pathSha2564(path2) {
   return sha2566(`${path2}
@@ -31934,7 +31983,7 @@ function fail12(code) {
   throw new CommunitiesStagingRoleSplitTrustedInventoryRuntimeWiringError(code);
 }
 function sha2567(value) {
-  return createHash50("sha256").update(value, "utf8").digest("hex");
+  return createHash51("sha256").update(value, "utf8").digest("hex");
 }
 function pathSha2565(path2) {
   return sha2567(`${path2}

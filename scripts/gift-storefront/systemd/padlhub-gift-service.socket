@@ -1,0 +1,14 @@
+[Unit]
+Description=Private CUP certificate records
+
+[Socket]
+ListenStream=/run/padlhub-gift-service.sock
+Service=padlhub-gift06.service
+FileDescriptorName=gift-service
+SocketUser=padlhub-gift-cup-bridge
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=padlhub-gift06.service

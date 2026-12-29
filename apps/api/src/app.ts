@@ -1,3 +1,8 @@
+import type { BotNotificationRepository } from '@phub/database/bot-notifications';
+import type { ProfileEditorRepository } from '@phub/database/profile-editor';
+import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
+import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
+import { redactPlayerNames } from './profile/public-player-names.js';
 import {
   registerLegacyDiscoveryRoute,
   type LegacyDiscoveryRuntime,
@@ -7,6 +12,7 @@ import {
   registerJoinableSubscriptionsRoutes,
   type JoinableSubscriptionsOptions,
 } from './subscriptions/joinable-subscriptions-routes.js';
+import { registerCustomerDisplay, type Observer } from './admin/customer-display.js';
 import { registerMonthlyPurchaseRoutes } from './subscriptions/monthly-purchase-routes.js';
 import type { MonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-runtime.js';
 import { registerTournamentChatRoutes } from './tournaments/tournament-chat-routes.js';
@@ -30,6 +36,7 @@ import { registerTrainingRegistrationRoutes } from './bookings/training-registra
 import type { TrainingRegistrationRuntime } from './bookings/training-registration-runtime.js';
 import type { ManagedSelfLeaveRuntime } from './games/game-managed-self-leave.js';
 import { attachUpcomingRosters } from './bookings/upcoming-rosters.js';
+import { refreshUpcomingBookingsFromAdmin } from './bookings/upcoming-bookings-admin-fallback.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import cors from '@fastify/cors';
@@ -103,6 +110,7 @@ import type {
 import {
   DIRECT_VIVA_READ_OPERATIONS,
   isValidIdempotencyKey,
+  padelGradeForScore,
   profilePhotoDeliveryUrl,
   type ClientPlatform,
 } from '@phub/domain';
@@ -157,6 +165,7 @@ import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-j
 import type { EventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import {
   registerActivityHistoryRoutes,
+  type ActivityHistoryArchive,
   type ActivityHistoryProjectionService,
   type ActivityHistoryRefreshService,
 } from './bookings/activity-history-routes.js';
@@ -192,6 +201,7 @@ import type { GiftCertificateMediaStore } from './gift-certificates/gift-certifi
 import { giftCertificateBankTests } from './gift-certificates/gift-certificate-bank-test.js';
 import { registerGiftCertificateSaleRoutes } from './gift-certificates/gift-certificate-sale-routes.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
+import { buildAdminSubscriptionsHomeFallback } from './home/home-subscriptions-admin-fallback.js';
 import {
   homeDashboardSchema,
   normalizeHomeDashboardPayload,
@@ -226,8 +236,13 @@ import { registerWebPushRoutes } from './notifications/web-push-routes.js';
 import { registerAndroidPushRoutes } from './notifications/android-push-routes.js';
 import { registerClientResidencyRoutes } from './residency/client-residency-routes.js';
 import type { ClientResidencyService } from './residency/client-residency-service.js';
+import {
+  registerProfileOnboardingRoutes,
+  enforceOnboarding,
+} from './profile/profile-onboarding-routes.js';
 import { registerProfilePrivacyRoutes } from './profile/profile-privacy-routes.js';
 import { registerProfileFriendshipRoutes } from './profile/profile-friendship-routes.js';
+import { registerLevelChanges, type LevelChanges } from './profile/profile-level-changes.js';
 import { registerProfileLevelHistoryRoutes } from './profile/profile-level-history-routes.js';
 import { registerProfileLevelRoutes } from './profile/profile-level-routes.js';
 import { registerCupPlayerLevelProjectionRoutes } from './profile/cup-player-level-projection-routes.js';
@@ -383,6 +398,7 @@ export interface BuildAppOptions {
     >;
   readonly clientRoutingPlanRepository?: Pick<ClientRoutingPlanRepository, 'get'>;
   readonly notificationRepository?: NotificationInboxRepository;
+  readonly botNotificationRepository?: BotNotificationRepository;
   readonly notificationPreferenceRepository?: NotificationPreferenceRepository;
   readonly notificationEndpointRepository?: NotificationEndpointRepository;
   readonly notificationEndpointCipher?: NotificationEndpointCipher;
@@ -424,9 +440,12 @@ export interface BuildAppOptions {
   readonly locationMediaStore?: LocationMediaStore;
   readonly giftCertificateArtifactStore?: GiftCertificateArtifactReadStore;
   readonly profileContactReader?: ContactReader;
+  readonly profileEditorRepository?: ProfileEditorRepository;
+  readonly profileOnboardingRepository?: ProfileOnboardingRepository;
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
   readonly profileReachabilityRepository?: ProfileReachabilityRepository;
+  readonly levelChanges?: LevelChanges;
   readonly profileLevelHistoryRepository?: ProfileLevelHistoryRepository;
   readonly profileProviderObservationRepository?: ProfileProviderObservationRepository;
   readonly profileSummaryRepository?: Pick<ProfileSummaryRepository, 'get'> &
@@ -451,6 +470,7 @@ export interface BuildAppOptions {
         | 'getDisplayNames'
         | 'getCupProjectedLevels'
         | 'getPhotoDeliveryState'
+        | 'findOwnerAvatarReplay'
         | 'reserveClientAssistedPhoto'
         | 'finalizeClientAssistedPhoto'
         | 'removeClientAssistedPhoto'
@@ -480,6 +500,7 @@ export interface BuildAppOptions {
   readonly upcomingBookingsRepository?: UpcomingBookingsRepository;
   readonly activityHistoryRepository?: ActivityHistoryRepository;
   readonly activityHistoryRefresher?: ActivityHistoryRefreshService;
+  readonly activityHistoryArchive?: ActivityHistoryArchive;
   readonly activityHistoryProjector?: ActivityHistoryProjectionService;
   /**
    * Current viewer game cards for history entries. History rows store the card snapshot taken at
@@ -531,6 +552,7 @@ export interface BuildAppOptions {
   readonly gameCommercialCreate?: GameCommercialCreateOptions;
   readonly gameWholeCourt?: WholeCourtRuntime;
   readonly gameQuarterCreate?: QuarterCreateRuntime;
+  readonly customerObserver?: Observer;
   readonly monthlyPurchase?: MonthlyPurchaseRuntime;
   readonly subscriptionRuntimeQuoteClient?: Pick<ManagedSubscriptionRuntimeQuoteClient, 'quote'>;
   readonly bookedOperationRead?: Omit<
@@ -583,6 +605,47 @@ async function readCupProfileLevels(
 ): Promise<ReadonlyMap<string, CupProjectedProfileLevel>> {
   try {
     return (await repository?.getCupProjectedLevels?.(tenantId, userIds)) ?? new Map();
+  } catch (error) {
+    if (error instanceof PlayerLevelProjectionConflictError) throw error;
+    throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
+  }
+}
+
+// A proof of ownership authorizes the viewer's personal level only. Never
+// add it to the shared map used for participants or for another user's page.
+async function withOwnCupLevel(
+  options: BuildAppOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  profile: HomeDashboard['profile'],
+) {
+  const tenantId = request.tenantId;
+  const viewer = request.padlHubClaims;
+  if (
+    !tenantId ||
+    !viewer ||
+    viewer.sub !== profile.userId ||
+    !viewer.permissions.includes('profile.read') ||
+    !options.config.PLAYER_IDENTITY_LINK_ENABLED ||
+    !options.playerLevelRepository ||
+    profile.level
+  )
+    return profile;
+  reply.header('Cache-Control', 'private, no-store');
+  try {
+    const state = await options.playerLevelRepository.getState(tenantId, viewer.sub, 'PADEL');
+    const current = state.currentLevel;
+    if (
+      state.sportCode !== 'PADEL' ||
+      state.projectionStatus !== 'PROJECTED' ||
+      current?.playerId !== viewer.sub ||
+      current.sportCode !== 'PADEL' ||
+      !['MANUAL', 'CALCULATED', 'MIGRATED', 'VIVA'].includes(current.source)
+    )
+      return profile;
+    const level = localProfileLevel(current.code, current.numericValue);
+    if (!level || level.label !== padelGradeForScore(level.value)) return profile;
+    return { ...profile, level };
   } catch (error) {
     if (error instanceof PlayerLevelProjectionConflictError) throw error;
     throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
@@ -1067,6 +1130,7 @@ async function resolveTenant(request: FastifyRequest, reply: FastifyReply): Prom
     return;
   }
   request.tenantId = tenantId;
+  if (request.server.onboarding) await enforceOnboarding(request, reply, request.server.onboarding);
 }
 
 async function resolvePublicTenant(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -1107,6 +1171,7 @@ async function resolvePublicTenant(request: FastifyRequest, reply: FastifyReply)
 
 declare module 'fastify' {
   interface FastifyInstance {
+    onboarding: ProfileOnboardingRepository | null;
     accessSessionChecker: BuildAppOptions['accessSessionChecker'] | null;
     config: AppConfig;
     pool?: Pool;
@@ -1153,6 +1218,10 @@ export async function buildApp(options: BuildAppOptions) {
       : remoteEventAvatarMedia);
 
   const userRuntimeCapabilities = {
+    ...(options.profileEditorRepository && options.config.PROFILE_EDITOR_ENABLED
+      ? { profileEditor: true }
+      : {}),
+    ...(options.profileOnboardingRepository ? { profileOnboarding: true } : {}),
     ...(options.config.PLAYER_IDENTITY_LINK_ENABLED && options.playerIdentityService
       ? { playerIdentityLink: true }
       : {}),
@@ -1192,6 +1261,7 @@ export async function buildApp(options: BuildAppOptions) {
     (typeof options.authService?.isAccessSessionActive === 'function'
       ? options.authService.isAccessSessionActive.bind(options.authService)
       : undefined);
+  app.decorate('onboarding', options.profileOnboardingRepository ?? null);
   app.decorate('accessSessionChecker', accessSessionChecker ?? null);
   if (options.pool) app.decorate('pool', options.pool);
 
@@ -1233,6 +1303,12 @@ export async function buildApp(options: BuildAppOptions) {
       message: 'Слишком много запросов. Повторите позже.',
       correlationId: correlationIdFromHeader(request),
     }),
+  });
+
+  app.addHook('preSerialization', async (request, _reply, payload) => {
+    const route = request.routeOptions.url;
+    if (!route?.startsWith('/user/api/') && !route?.startsWith('/public/api/')) return payload;
+    return redactPlayerNames(payload);
   });
 
   app.addHook('onRequest', async (request, reply) => {
@@ -1460,6 +1536,7 @@ export async function buildApp(options: BuildAppOptions) {
 
   registerNotificationRoutes(app as unknown as FastifyInstance, {
     ...(options.notificationRepository ? { repository: options.notificationRepository } : {}),
+    ...(options.botNotificationRepository ? { bots: options.botNotificationRepository } : {}),
     ...(options.notificationPreferenceRepository
       ? { preferenceRepository: options.notificationPreferenceRepository }
       : {}),
@@ -1645,6 +1722,12 @@ export async function buildApp(options: BuildAppOptions) {
       rating: userRuntimeCapabilities.communityReadRating,
     },
   });
+  if (options.customerObserver)
+    registerCustomerDisplay(app as unknown as FastifyInstance, options.customerObserver, [
+      authenticate,
+      resolveTenant,
+      requireIdempotencyKey,
+    ]);
   registerMonthlyPurchaseRoutes(app as unknown as FastifyInstance, {
     ...(options.monthlyPurchase ? { runtime: options.monthlyPurchase } : {}),
     readHandlers: [authenticate, resolveTenant],
@@ -1894,6 +1977,7 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.bookingScreenReadJobStore
       ? { clientAssistedJobStore: options.bookingScreenReadJobStore }
       : {}),
+    ...(options.activityHistoryArchive ? { readArchive: options.activityHistoryArchive } : {}),
     ...(options.activityHistoryProjector ? { projector: options.activityHistoryProjector } : {}),
     ...(options.activityHistoryGameCards
       ? { viewerGameCards: options.activityHistoryGameCards }
@@ -2045,6 +2129,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerStationSupportRoutes(app as unknown as FastifyInstance, {
     enabled: options.config.SUPPORT_STATIONS_ENABLED,
+    tenantKey: options.config.SUPPORT_STATIONS_TENANT_KEY,
     ...(options.stationSupportProvider ? { provider: options.stationSupportProvider } : {}),
     ...(options.stationSupportRepository ? { repository: options.stationSupportRepository } : {}),
     ...(options.locationRepository ? { locationRepository: options.locationRepository } : {}),
@@ -2104,6 +2189,8 @@ export async function buildApp(options: BuildAppOptions) {
       options.config.PROFILE_PHOTO_URL_TTL_SECONDS +
       options.config.HOME_PROJECTION_MAX_STALE_SECONDS +
       60,
+    ownerUploadEnabled:
+      options.config.PROFILE_EDITOR_ENABLED && options.config.PROFILE_AVATAR_UPLOAD_ENABLED,
     clientSyncEnabled: options.config.PROFILE_PHOTO_CLIENT_SYNC_ENABLED,
     ...(options.config.VIVA_DIRECT_READ_SCOPE === 'LOCAL_PADEL_WEB'
       ? {
@@ -2196,6 +2283,20 @@ export async function buildApp(options: BuildAppOptions) {
     ...(options.profileContactReader ? { reader: options.profileContactReader } : {}),
     authenticatedTenantHandlers: [authenticate, resolveTenant],
   });
+  registerProfileEditorRoutes(app as unknown as FastifyInstance, {
+    ...(options.profileEditorRepository ? { repository: options.profileEditorRepository } : {}),
+    enabled: options.config.PROFILE_EDITOR_ENABLED,
+    mailEnabled: options.config.PROFILE_EMAIL_VERIFICATION_ENABLED,
+    authenticatedTenantHandlers: [authenticate, resolveTenant],
+    commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
+  });
+  registerProfileOnboardingRoutes(app as unknown as FastifyInstance, {
+    ...(options.profileOnboardingRepository
+      ? { repository: options.profileOnboardingRepository }
+      : {}),
+    authenticatedTenantHandlers: [authenticate, resolveTenant],
+    commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
+  });
   registerProfilePrivacyRoutes(app as unknown as FastifyInstance, {
     ...(options.profilePrivacyRepository ? { repository: options.profilePrivacyRepository } : {}),
     authenticatedTenantHandlers: [authenticate, resolveTenant],
@@ -2208,6 +2309,11 @@ export async function buildApp(options: BuildAppOptions) {
     authenticatedTenantHandlers: [authenticate, resolveTenant],
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
+  registerLevelChanges(
+    app as unknown as FastifyInstance,
+    [authenticate, resolveTenant],
+    options.levelChanges,
+  );
   registerProfileLevelHistoryRoutes(app as unknown as FastifyInstance, {
     ...(options.profileLevelHistoryRepository
       ? { repository: options.profileLevelHistoryRepository }
@@ -2384,22 +2490,27 @@ export async function buildApp(options: BuildAppOptions) {
               )
             : undefined;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return buildLocalHomeProfile({
-          userId,
-          displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
-          ...(summary
-            ? {
-                avatarUrl: stableProfilePhotoUrl({
-                  tenantId,
-                  userId,
-                  currentUrl: summary.avatarUrl,
-                  deliveryIds,
-                }),
-              }
-            : {}),
-          ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
-          ...(observation ? { observation } : {}),
-        });
+        return withOwnCupLevel(
+          options,
+          request,
+          reply,
+          buildLocalHomeProfile({
+            userId,
+            displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
+            ...(summary
+              ? {
+                  avatarUrl: stableProfilePhotoUrl({
+                    tenantId,
+                    userId,
+                    currentUrl: summary.avatarUrl,
+                    deliveryIds,
+                  }),
+                }
+              : {}),
+            ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
+            ...(observation ? { observation } : {}),
+          }),
+        );
       }
       const parsedDashboard = homeDashboardSchema.safeParse(
         await normalizeProjectedHomeDashboard({
@@ -2443,7 +2554,7 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return parsedDashboard.data.profile;
+      return withOwnCupLevel(options, request, reply, parsedDashboard.data.profile);
     },
   );
 
@@ -2603,7 +2714,7 @@ export async function buildApp(options: BuildAppOptions) {
           : 'private, max-age=15, stale-while-revalidate=45',
       );
       return buildPlayerProfileView({
-        profile: parsedDashboard.data.profile,
+        profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
         viewerUserId,
         permissions,
         directChatEnabled,
@@ -2644,7 +2755,7 @@ export async function buildApp(options: BuildAppOptions) {
       }
 
       if (options.upcomingBookingsRepository) {
-        const projection = await options.upcomingBookingsRepository.get(tenantId, userId);
+        let projection = await options.upcomingBookingsRepository.get(tenantId, userId);
         if (
           options.gameReadRepository &&
           (!projection ||
@@ -2683,6 +2794,32 @@ export async function buildApp(options: BuildAppOptions) {
             request.log.warn(
               { event: 'pending_results_read_failed' },
               'Pending game results unavailable',
+            );
+          }
+        }
+        if (
+          !options.config.VIVA_DIRECT_READ_ENABLED &&
+          options.userVivaAdminSource &&
+          options.resolveUserVivaClientId &&
+          (!projection ||
+            Date.now() >
+              Date.parse(projection.staleAt) +
+                options.config.HOME_PROJECTION_MAX_STALE_SECONDS * 1_000)
+        ) {
+          try {
+            const refreshed = await refreshUpcomingBookingsFromAdmin({
+              tenantId,
+              userId,
+              repository: options.upcomingBookingsRepository,
+              resolveVivaClientId: options.resolveUserVivaClientId,
+              source: options.userVivaAdminSource,
+              correlationId: correlationIdFromHeader(request),
+            });
+            if (refreshed) projection = refreshed;
+          } catch {
+            request.log.warn(
+              { event: 'upcoming_admin_fallback_failed' },
+              'Upcoming admin fallback unavailable',
             );
           }
         }
@@ -2830,8 +2967,44 @@ export async function buildApp(options: BuildAppOptions) {
         });
       }
 
+      const adminSubscriptionsFallback = async () => {
+        if (
+          options.config.VIVA_DIRECT_READ_ENABLED ||
+          !options.userVivaAdminSource ||
+          !options.resolveUserVivaClientId
+        ) {
+          return undefined;
+        }
+        let fallback;
+        try {
+          fallback = await buildAdminSubscriptionsHomeFallback({
+            tenantId,
+            userId,
+            displayName: user?.displayName ?? 'Игрок ПадлхАБ',
+            ...(user?.phoneLast4 ? { phoneLast4: user.phoneLast4 } : {}),
+            resolveVivaClientId: options.resolveUserVivaClientId,
+            source: options.userVivaAdminSource,
+            correlationId: correlationIdFromHeader(request),
+          });
+        } catch {
+          request.log.warn(
+            { event: 'home_admin_subscriptions_fallback_failed' },
+            'Home subscriptions admin fallback unavailable',
+          );
+          return undefined;
+        }
+        if (!fallback) return undefined;
+        reply.header('Cache-Control', 'private, no-store');
+        return {
+          ...fallback,
+          profile: await withOwnCupLevel(options, request, reply, fallback.profile),
+        };
+      };
+
       const projection = await options.homeDashboardRepository?.get(tenantId, userId);
       if (!projection) {
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
@@ -2876,6 +3049,8 @@ export async function buildApp(options: BuildAppOptions) {
           },
           'invalid Home projection rejected',
         );
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
@@ -2888,6 +3063,8 @@ export async function buildApp(options: BuildAppOptions) {
       const staleAt = Date.parse(parsedDashboard.data.snapshot.staleAt);
       const staleGraceMs = options.config.HOME_PROJECTION_MAX_STALE_SECONDS * 1_000;
       if (Date.now() > staleAt + staleGraceMs) {
+        const fallback = await adminSubscriptionsFallback();
+        if (fallback) return fallback;
         return sendApiError(
           request,
           reply,
@@ -2903,7 +3080,10 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return parsedDashboard.data;
+      return {
+        ...parsedDashboard.data,
+        profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
+      };
     },
   );
 

@@ -1,3 +1,5 @@
+import { readBotSenders, startBotSender } from './bot-notifications.js';
+import { customerProjection } from './customer-projection.js';
 import { TournamentMessageNotificationRepository } from '@phub/database/tournament-message-notifications';
 import { createTournamentNotificationRecipientResolver } from '@phub/database/tournament-notifications';
 import { tournamentNotificationOwnerFromEnvironment } from './tournament-chat-notification-owner.js';
@@ -52,6 +54,7 @@ import {
   createParticipationCommandRepository,
   createProfileFriendshipRepository,
 } from '@phub/database';
+import { claimProfileEmail, recordProfileDelivery } from '@phub/database/profile-editor';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';
@@ -700,6 +703,14 @@ const fcmForwardProgress = activeFcmRuntime
   : undefined;
 let webPushTenantFailuresLastCycle = 0;
 let webPushRoundsLastCycle = 0;
+const projectionFailure = () => logger.warn('Customer projection unavailable');
+const projection = await customerProjection(
+  process.env.CUSTOMER_PROJECTION_FILE,
+  projectionFailure,
+).catch(() => {
+  projectionFailure();
+  return undefined;
+});
 const handleRabbitFailure = createRabbitFailureHandler({
   logger,
   isShuttingDown: () => shuttingDown,
@@ -1293,6 +1304,51 @@ const runLifecycleCycle = async (): Promise<void> => {
     if (!shuttingDown) setTimeout(() => void runLifecycleCycle(), 60_000);
   }
 };
+async function runProfileMailCycle() {
+  if (shuttingDown) return;
+  const enabled = config.PROFILE_EMAIL_VERIFICATION_ENABLED && Boolean(smtpRuntime);
+  try {
+    // Expiry still applies when a tenant is deactivated. Only active tenants may send.
+    const tenants = await pool.query<{ id: string; active: boolean }>(
+      'select id, active from identity.tenants order by id',
+    );
+    for (const { id: tenantId, active } of tenants.rows) {
+      if (shuttingDown) break;
+      try {
+        const message = await claimProfileEmail(pool, tenantId, enabled && active);
+        if (message && smtpRuntime) {
+          const sent = await smtpRuntime.send({
+            address: message.address,
+            deliveryId: message.deliveryId,
+            title: 'Подтверждение почты в ПадлхАБ',
+            body:
+              'Код для подтверждения почты в профиле ПадлхАБ — ' +
+              message.code +
+              '. Он действует 10 минут с момента запроса. Если вы не запрашивали код, проигнорируйте письмо.',
+          });
+          await recordProfileDelivery(
+            pool,
+            tenantId,
+            message,
+            sent.outcome === 'accepted'
+              ? 'ACCEPTED'
+              : sent.errorCode === 'SMTP_OUTCOME_UNKNOWN'
+                ? 'UNKNOWN'
+                : 'FAILED',
+          );
+          if (sent.outcome !== 'accepted')
+            logger.warn({ code: sent.errorCode }, 'profile verification delivery unsuccessful');
+        }
+      } catch {
+        logger.error({ code: 'PROFILE_EMAIL_FAILED' }, 'profile verification unavailable');
+      }
+    }
+  } catch {
+    logger.error({ code: 'PROFILE_EMAIL_TENANTS_FAILED' }, 'profile verification unavailable');
+  } finally {
+    if (!shuttingDown) setTimeout(() => void runProfileMailCycle(), enabled ? 5000 : 60000);
+  }
+}
 let scenarioTenantOffset = 0;
 const runScenarioCycle = async (): Promise<void> => {
   if (shuttingDown || !config.NOTIFICATION_SCENARIOS_ENABLED) return;
@@ -1740,6 +1796,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
     consumerChannel.close(),
     channel.close(),
     connection.close(),
+    projection?.close(),
     pool.end(),
     lifecycleRedis?.quit(),
     telemetry?.shutdown(),
@@ -1823,6 +1880,7 @@ const runGameResultAutoConfirmCycle = async (): Promise<void> => {
 void runCycle();
 void runBookingReminderCycle();
 void runGameResultAutoConfirmCycle();
+void runProfileMailCycle();
 void runScenarioCycle();
 void runLifecycleCycle();
 if (telemetry) void runOperationalMetricsCycle();
@@ -1897,6 +1955,20 @@ async function runTournamentNotifications(): Promise<void> {
   } finally {
     if (!shuttingDown) setTimeout(() => void runTournamentNotifications(), 2000).unref();
   }
+}
+if (process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE) {
+  const senders = await readBotSenders(process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE);
+  for (const sender of senders)
+    startBotSender(
+      pool,
+      sender,
+      () => shuttingDown,
+      () =>
+        logger.warn(
+          { provider: sender.provider, code: 'BOT_DISPATCH_HELD' },
+          'bot notifications paused',
+        ),
+    );
 }
 void runTournamentNotifications();
 void runStationNotifications();

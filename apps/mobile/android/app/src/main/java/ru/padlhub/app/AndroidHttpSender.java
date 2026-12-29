@@ -33,8 +33,9 @@ final class AndroidHttpSender implements AndroidSessionEngine.Sender {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setAllowUserInteraction(false);
-            connection.setConnectTimeout(15_000);
-            connection.setReadTimeout(15_000);
+            boolean display = request.path.endsWith("/customer-displays");
+            connection.setConnectTimeout(display ? 3_000 : 15_000);
+            connection.setReadTimeout(display ? 3_000 : 15_000);
             connection.setRequestMethod(request.method);
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("Cache-Control", "no-store");
@@ -46,8 +47,8 @@ final class AndroidHttpSender implements AndroidSessionEngine.Sender {
             if (request.body == null && !"GET".equals(request.method) && !"HEAD".equals(request.method))
                 connection.setRequestProperty("Content-Type", "text/plain");
             HttpsURLConnection active = connection;
-            deadline = timer.schedule(active::disconnect, 30, TimeUnit.SECONDS);
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            deadline = timer.schedule(active::disconnect, display ? 3 : 30, TimeUnit.SECONDS);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(display ? 3 : 30);
             if (request.body != null) {
                 byte[] body = request.body;
                 connection.setDoOutput(true);
@@ -98,6 +99,7 @@ final class AndroidHttpSender implements AndroidSessionEngine.Sender {
     }
 
     static int responseLimit(Request request) {
+        if (request.path.endsWith("/customer-displays")) return 1024;
         if (AndroidStationStreamRequest.history(request) || AndroidTournamentChatRequest.history(request)) return 3 * 1024 * 1024;
         String uuid = "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}";
         String relative = request.path;

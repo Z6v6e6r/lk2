@@ -118,3 +118,38 @@ it('new token owns independent custody while old completion cannot retire it', a
   pending[1]!(nativeResult({ version: 1 }));
   await expect(second).resolves.toMatchObject({ version: 1 });
 });
+it('sends an owner-only onboarding step, with a private nonce and exact native reads', async () => {
+  const status = {
+    userId: '11111111-1111-4111-8111-111111111111',
+    displayName: 'Игрок ПадлхАБ',
+    city: 'Москва',
+    missing: ['level'],
+    preliminaryLevel: null,
+  };
+  const request = vi.fn<IOSSessionPlugin['request']>((v) =>
+    Promise.resolve(
+      v.operation === 'profileSettings'
+        ? nativeResult({ ...status, missing: [], preliminaryLevel: 1 })
+        : v.operation === 'read' && v.resource === 'onboarding'
+          ? nativeResult(status)
+          : fixtureReply(v),
+    ),
+  );
+  const session = syntheticSession(request);
+  await session.restore();
+  await expect(session.read((api) => api.getProfileOnboarding())).resolves.toEqual(status);
+  await expect(
+    session.updateProfileSettings('onboarding', { userId: status.userId, level: 1 }),
+  ).resolves.toMatchObject({ missing: [], preliminaryLevel: 1 });
+  expect(request.mock.calls.at(-1)?.[0]).toMatchObject({
+    operation: 'profileSettings',
+    resource: 'onboarding',
+  });
+  expect(request.mock.calls.at(-1)?.[0].headers?.['idempotency-key']).toMatch(
+    /^profile-settings:onboarding:[a-f0-9]{64}$/,
+  );
+  await expect(
+    session.updateProfileSettings('onboarding', { userId: status.userId, level: 9 }),
+  ).rejects.toThrow();
+  expect(request.mock.calls.filter(([v]) => v.operation === 'profileSettings')).toHaveLength(1);
+});

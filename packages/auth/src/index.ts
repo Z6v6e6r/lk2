@@ -107,7 +107,18 @@ export type VivaOAuthIdentityResolution =
 
 export type VivaOAuthIdentityMode = 'STANDARD' | 'RECOVERY_SUBJECT_ONLY';
 
+/** Server-only proof. Never a login key or a field supplied by an SDK. */
+export interface VivaPlayerProof {
+  readonly claim: string;
+  readonly issuer: string;
+  readonly subject: string;
+  readonly providerTenantKey: string;
+  readonly providerClientId: string;
+  readonly expiresAt: string;
+}
+
 type VivaOAuthTokens = {
+  readonly playerProof?: VivaPlayerProof;
   readonly accessToken: string;
   readonly accessExpiresIn?: number;
   readonly refreshToken: string;
@@ -146,7 +157,9 @@ export interface VivaOAuthProviderPort {
   refreshUserDelegation(input: {
     readonly refreshToken: string;
     readonly correlationId: string;
+    readonly playerTenant?: string;
   }): Promise<{
+    readonly playerProof?: VivaPlayerProof;
     readonly accessToken: string;
     readonly accessExpiresIn?: number;
     readonly refreshToken?: string;

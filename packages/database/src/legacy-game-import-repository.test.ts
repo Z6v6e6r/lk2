@@ -205,6 +205,9 @@ describe('legacy game import repository', () => {
       text.includes('insert into profile.user_summaries'),
     );
     expect(profileSummaryUpsert?.[0]).toContain('display_name = excluded.display_name');
+    expect(profileSummaryUpsert?.[0]).toContain(
+      'where profile.user_summaries.onboarding_first_name is null',
+    );
     const conflictUpdate = profileSummaryUpsert?.[0].split('do update set')[1] ?? '';
     expect(conflictUpdate).not.toMatch(/\blevel_(?:label|value)\s*=/);
   });

@@ -217,6 +217,17 @@ const environmentSchema = z.object({
   AUTH_CHALLENGE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   AUTH_COOKIE_SECURE: booleanFromEnvironment,
   /**
+   * Вход через ботов МАКС и Телеграм. Выключено по умолчанию; активация — отдельное
+   * эксплуатационное решение. При выключении ранее созданные identity-связи не удаляются.
+   */
+  BOT_AUTH_ENABLED: booleanFromEnvironment,
+  BOT_AUTH_TELEGRAM_BOT_URL: z.string().url().optional().or(z.literal('')),
+  BOT_AUTH_MAX_BOT_URL: z.string().url().optional().or(z.literal('')),
+  BOT_AUTH_CUP_INTEGRATION_TOKEN: z.string().trim().min(32).optional(),
+  BOT_AUTH_ATTEMPT_TTL_SECONDS: z.coerce.number().int().min(120).max(900).default(300),
+  BOT_AUTH_PRESENCE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+  BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+  /**
    * Closed-beta testing switch: every client access token additionally carries
    * `FULL_CLIENT_PERMISSIONS`, and issuing a client token converges the stored
    * `identity.user_access_profiles` row with the same catalog. Owner: LK2 beta testing. Remove once
@@ -279,6 +290,13 @@ const environmentSchema = z.object({
   /** Authenticated self-service Viva subject linking. Default-off until schema and runtime gates pass. */
   AUTH_PHONE_SUBJECT_LINK_ENABLED: booleanFromEnvironment,
   PLAYER_IDENTITY_LINK_ENABLED: booleanFromEnvironment,
+  /** Auth team: enable per reviewed Viva tenant after verifying the CRM claim and Admin key scope.
+   * Remove or revise after the first integration rollout and revocation drill. */
+  VIVA_PLAYER_CLIENT_ID_CLAIM: z.enum(['viva_client_id', 'vivaClientId', 'clientId']).optional(),
+  VIVA_PLAYER_LINK_TENANT_KEY: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
+    .optional(),
   CUP_DEV_AUTH_ENABLED: booleanFromEnvironment,
   CUP_DEV_AUTH_PHONE_E164: z
     .string()
@@ -477,6 +495,7 @@ const environmentSchema = z.object({
   ACTIVITY_HISTORY_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_SYNC_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: booleanFromEnvironment,
+  ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_FRESH_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
   ACTIVITY_HISTORY_PROVIDER_PAGE_SIZE: z.coerce.number().int().min(1).max(100).default(50),
   // The old LK can supply roster changes through either a safe local public clone or the staged
@@ -627,11 +646,19 @@ const environmentSchema = z.object({
    * Station support dialogs. Owner: chats vertical. Purpose: bridge the station dialogs that CUP
    * operators already answer in the LK1 support contour into the Chats «Станции» tab behind one
    * PadlHub API boundary, so the browser never calls the legacy support API directly.
-   * Activation criterion: SUPPORT_LEGACY_BASE_URL points at the live LK1 support contour and the
+   * Activation criterion: SUPPORT_LEGACY_BASE_URL points at the authenticated CUP /support/lk2 endpoint and the
    * slice is verified end to end. Removal/review condition: drop the flag when station dialogs move
    * to the native PadlHub SUPPORT conversation kind.
    */
   SUPPORT_STATIONS_ENABLED: booleanFromEnvironment,
+  SUPPORT_STATIONS_TENANT_KEY: z.string().trim().min(1).optional(),
+  SUPPORT_STATIONS_MEDIA_HOST: z
+    .string()
+    .trim()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i)
+    .optional(),
+  SUPPORT_STATIONS_TOKEN: z.string().trim().min(32).optional(),
   SUPPORT_LEGACY_BASE_URL: z.string().url().optional(),
   SUPPORT_LEGACY_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(8_000),
   SUPPORT_LEGACY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(2).default(2),
@@ -811,6 +838,13 @@ const environmentSchema = z.object({
   APNS_ENVIRONMENT: z.enum(['SANDBOX', 'PRODUCTION']).default('SANDBOX'),
   APNS_CREDENTIAL_FILE: z.string().min(1).max(1024).optional(),
   APNS_CREDENTIAL_REF: z.string().min(1).max(300).default('notification-apns'),
+  // Profile team: enable after the editor schema and compatible clients are live. Review after pilot.
+  PROFILE_EDITOR_ENABLED: booleanFromEnvironment,
+  // Profile team: enable on API and SMTP worker together after migration and delivery rehearsal.
+  // Review once the first verification pilot completes.
+  PROFILE_EMAIL_VERIFICATION_ENABLED: booleanFromEnvironment,
+  // Profile team: enable after all photo writers preserve owner selection. Review after rollout.
+  PROFILE_AVATAR_UPLOAD_ENABLED: booleanFromEnvironment,
   SMTP_ENABLED: booleanFromEnvironment,
   SMTP_APP_ID: z.string().min(1).max(300).default('padlhub-email'),
   SMTP_ENVIRONMENT: z.enum(['SANDBOX', 'PRODUCTION']).default('SANDBOX'),
@@ -858,6 +892,11 @@ const environmentSchema = z.object({
   NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID: z.string().min(1).max(64).default('v1'),
   VIVA_API_URL: z.string().url().optional().or(z.literal('')),
   VIVA_API_KEY: z.string().optional(),
+  /** Renewing Viva service-account auth for the Admin phone lookup; values stay server-only. */
+  VIVA_SERVICE_TOKEN_URL: z.string().url().optional().or(z.literal('')),
+  VIVA_SERVICE_CLIENT_ID: z.string().optional(),
+  VIVA_SERVICE_USERNAME: z.string().optional(),
+  VIVA_SERVICE_PASSWORD: z.string().optional(),
   VIVA_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
   VIVA_DIRECT_READ_ENABLED: booleanFromEnvironment,
   LOCAL_PADEL_WEB_PHOTO_SYNC_ENABLED: booleanFromEnvironment,
@@ -878,6 +917,13 @@ const environmentSchema = z.object({
   VIVA_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SUCCESS_REDIRECT_URL: z.string().url().optional().or(z.literal('')),
   VIVA_OAUTH_SCOPES: z.string().min(1).default('openid'),
+  YANDEX_OAUTH_ENABLED: booleanFromEnvironment,
+  YANDEX_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  YANDEX_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  YANDEX_OAUTH_REDIRECT_URI: z.string().url().optional().or(z.literal('')),
+  YANDEX_OAUTH_SCOPES: z.string().default('login:default_phone'),
+  YANDEX_OAUTH_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(3000),
+  YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: booleanFromEnvironment,
   VIVA_DELEGATION_ENCRYPTION_KEY: z.string().optional(),
   VIVA_DELEGATION_KEY_VERSION: z.string().min(1).default('v1'),
   /** Exact Viva subscription product the operator created for client residency. */
@@ -1050,6 +1096,11 @@ export function loadConfig(
       environment,
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS',
       'NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS_FILE',
+    ),
+    SUPPORT_STATIONS_TOKEN: materializeFileSecret(
+      environment,
+      'SUPPORT_STATIONS_TOKEN',
+      'SUPPORT_STATIONS_TOKEN_FILE',
     ),
     CUP_RATING_SERVICE_TOKEN: materializeFileSecret(
       environment,
@@ -1504,6 +1555,12 @@ export function loadConfig(
       'ACTIVITY_HISTORY_SYNC_ENABLED requires Viva OAuth and VIVA_MODE=sandbox or production',
     );
   }
+  if (
+    parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
+    !parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED
+  ) {
+    throw new Error('ACTIVITY_HISTORY_LK1_RESULTS_ENABLED requires history sync');
+  }
   if (parsed.data.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED) {
     if (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED) {
       throw new Error(
@@ -1717,6 +1774,37 @@ export function loadConfig(
     }
     if (!/^[A-Za-z0-9_-]{43}$/.test(parsed.data.VIVA_DELEGATION_ENCRYPTION_KEY)) {
       throw new Error('Viva delegation encryption key must be 32-byte base64url');
+    }
+  }
+  if (parsed.data.YANDEX_OAUTH_ENABLED) {
+    if (
+      !parsed.data.YANDEX_OAUTH_CLIENT_ID ||
+      !parsed.data.YANDEX_OAUTH_CLIENT_SECRET ||
+      !parsed.data.YANDEX_OAUTH_REDIRECT_URI ||
+      !parsed.data.VIVA_OAUTH_SUCCESS_REDIRECT_URL
+    ) {
+      throw new Error(
+        'Yandex OAuth client, redirect URI and success redirect URL are required when YANDEX_OAUTH_ENABLED=true',
+      );
+    }
+  }
+  if (parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED && !parsed.data.YANDEX_OAUTH_ENABLED) {
+    throw new Error('YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED requires YANDEX_OAUTH_ENABLED=true');
+  }
+  if (parsed.data.BOT_AUTH_ENABLED) {
+    if (
+      !parsed.data.BOT_AUTH_TELEGRAM_BOT_URL ||
+      !parsed.data.BOT_AUTH_MAX_BOT_URL ||
+      !parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN
+    ) {
+      throw new Error('BOT_AUTH_ENABLED requires both bot URLs and BOT_AUTH_CUP_INTEGRATION_TOKEN');
+    }
+    if (
+      [parsed.data.JWT_ACCESS_SECRET, parsed.data.JWT_REFRESH_SECRET].some(
+        (credential) => credential && parsed.data.BOT_AUTH_CUP_INTEGRATION_TOKEN === credential,
+      )
+    ) {
+      throw new Error('BOT_AUTH_CUP_INTEGRATION_TOKEN must be distinct from JWT secrets');
     }
   }
   if (parsed.data.HOME_VIVA_SYNC_ENABLED) {
@@ -1940,12 +2028,65 @@ export function loadConfig(
   if (parsed.data.VIVA_DIRECT_READ_ENABLED && !parsed.data.VIVA_OAUTH_ENABLED) {
     throw new Error('VIVA_DIRECT_READ_ENABLED requires VIVA_OAUTH_ENABLED=true');
   }
+  // Keep the lookup credential out of the shared AppConfig passed to other services.
+  // Only the API bootstrap gives it to the dedicated client-search adapter.
+  const cupSecret = environment.CUP_PLAYER_LOOKUP_SECRET;
+  const lookupName =
+    cupSecret === undefined ? 'VIVA_PLAYER_LOOKUP_API_KEY' : 'CUP_PLAYER_LOOKUP_SECRET';
+  const lookupKey = environment[lookupName];
+  if (parsed.data.VIVA_PLAYER_LINK_TENANT_KEY !== undefined || lookupKey !== undefined) {
+    if (
+      !parsed.data.PLAYER_IDENTITY_LINK_ENABLED ||
+      (!parsed.data.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED &&
+        !(
+          cupSecret &&
+          parsed.data.VIVA_OAUTH_ALLOWED_PROVIDERS === 'vkid' &&
+          !parsed.data.VIVA_OAUTH_EXISTING_SUBJECT_BOOTSTRAP_ENABLED &&
+          parsed.data.PUBLIC_OFFER_VERSION !== 'pending' &&
+          parsed.data.PERSONAL_DATA_POLICY_VERSION !== 'pending' &&
+          parsed.data.YANDEX_OAUTH_ENABLED &&
+          parsed.data.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED
+        )) ||
+      !parsed.data.VIVA_OAUTH_ENABLED ||
+      parsed.data.VIVA_MODE !== 'production' ||
+      parsed.data.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||
+      parsed.data.VIVA_PLAYER_LINK_TENANT_KEY !== 'local-padel' ||
+      environment.TENANT_KEY !== 'local-padel' ||
+      (cupSecret !== undefined &&
+        (environment.VIVA_PLAYER_LOOKUP_API_KEY !== undefined ||
+          parsed.data.VIVA_PLAYER_CLIENT_ID_CLAIM !== undefined ||
+          !/^[\w-]{43}$/u.test(cupSecret) ||
+          Buffer.from(cupSecret, 'base64url').toString('base64url') !== cupSecret)) ||
+      !lookupKey ||
+      new Set(lookupKey).size < 12 ||
+      !/^[A-Za-z0-9._~+/-]{32,8192}={0,2}$/u.test(lookupKey) ||
+      Object.entries(environment).some(
+        ([name, value]) => name !== lookupName && value === lookupKey,
+      )
+    )
+      throw new Error(
+        'VIVA_PLAYER_LINK_TENANT_KEY requires an isolated player lookup credential and matching tenant',
+      );
+  }
   if (parsed.data.VIVA_PROFILE_PHONE_LINK_ENABLED) {
     if (parsed.data.VIVA_MODE !== 'sandbox' && parsed.data.VIVA_MODE !== 'production') {
       throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_MODE=sandbox or production');
     }
-    if (!parsed.data.VIVA_API_URL || !parsed.data.VIVA_API_KEY) {
-      throw new Error('VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY');
+    const serviceCredentials = [
+      parsed.data.VIVA_SERVICE_TOKEN_URL,
+      parsed.data.VIVA_SERVICE_CLIENT_ID,
+      parsed.data.VIVA_SERVICE_USERNAME,
+      parsed.data.VIVA_SERVICE_PASSWORD,
+    ];
+    const someServiceCredentials = serviceCredentials.some(Boolean);
+    const completeServiceCredentials = serviceCredentials.every(Boolean);
+    if (someServiceCredentials && !completeServiceCredentials) {
+      throw new Error('VIVA_SERVICE_* credentials must be complete');
+    }
+    if (!parsed.data.VIVA_API_URL || (!parsed.data.VIVA_API_KEY && !completeServiceCredentials)) {
+      throw new Error(
+        'VIVA_PROFILE_PHONE_LINK_ENABLED requires VIVA_API_URL and VIVA_API_KEY or VIVA_SERVICE_* credentials',
+      );
     }
   }
   if (parsed.data.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLED) {
@@ -2285,6 +2426,20 @@ export function loadConfig(
       throw new Error('COMMUNITY_INVITE_ACTIVE_KEY_ID must select a configured token key');
     }
   }
+  if (
+    parsed.data.SUPPORT_STATIONS_TOKEN &&
+    Object.entries(parsed.data).some(
+      ([name, value]) =>
+        name !== 'SUPPORT_STATIONS_TOKEN' &&
+        /_(TOKEN|SECRET|PASSWORD|API_KEY|SECRET_KEY|PRIVATE_KEY|ENCRYPTION_KEY|ACCESS_KEY)$/.test(
+          name,
+        ) &&
+        typeof value === 'string' &&
+        value.trim() === parsed.data.SUPPORT_STATIONS_TOKEN,
+    )
+  ) {
+    throw new Error('SUPPORT_STATIONS_TOKEN must be dedicated to station chats');
+  }
   if (parsed.data.SUPPORT_STATIONS_ENABLED && !parsed.data.SUPPORT_LEGACY_BASE_URL) {
     throw new Error('SUPPORT_STATIONS_ENABLED requires SUPPORT_LEGACY_BASE_URL');
   }
@@ -2294,6 +2449,16 @@ export function loadConfig(
       supportUrl.hostname === 'localhost' || supportUrl.hostname === '127.0.0.1';
     if (supportUrl.protocol !== 'https:' && !supportLocalHost) {
       throw new Error('SUPPORT_LEGACY_BASE_URL must use https outside localhost');
+    }
+    if (
+      parsed.data.SUPPORT_STATIONS_ENABLED &&
+      (!parsed.data.SUPPORT_STATIONS_TOKEN ||
+        !parsed.data.SUPPORT_STATIONS_TENANT_KEY ||
+        !supportUrl.pathname.endsWith('/support/lk2'))
+    ) {
+      throw new Error(
+        'Station chats require a tenant, dedicated token and CUP /support/lk2 endpoint',
+      );
     }
   }
   if (parsed.data.APP_ENV === 'production' && parsed.data.PROMOTIONS_READ_MODE === 'mock') {
@@ -2330,6 +2495,11 @@ const WORKER_REFRESH_SECRET_SENTINEL = 'v'.repeat(32);
  * config shape but are never accepted by an API process and are not read by the gateway.
  */
 export function loadRealtimeConfig(environment: NodeJS.ProcessEnv = process.env): AppConfig {
+  if (
+    environment.VIVA_PLAYER_LOOKUP_API_KEY !== undefined ||
+    environment.CUP_PLAYER_LOOKUP_SECRET !== undefined
+  )
+    throw new Error('Player lookup is API-only');
   if (!environment.JWT_REALTIME_SECRET) {
     throw new Error('Realtime runtime requires JWT_REALTIME_SECRET');
   }
@@ -2356,6 +2526,11 @@ export function loadRealtimeConfig(environment: NodeJS.ProcessEnv = process.env)
  * sentinels satisfy the shared config shape without widening the worker secret surface.
  */
 export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): WorkerConfig {
+  if (
+    environment.VIVA_PLAYER_LOOKUP_API_KEY !== undefined ||
+    environment.CUP_PLAYER_LOOKUP_SECRET !== undefined
+  )
+    throw new Error('Player lookup is API-only');
   const deployed = environment.APP_ENV !== 'local' && environment.APP_ENV !== 'ci';
   if (
     deployed &&
@@ -2384,6 +2559,8 @@ export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): 
       'CREATE location binding worker requires tenant, Mongo source and absolute dedicated credential reference',
     );
   }
+  if (config.PROFILE_EMAIL_VERIFICATION_ENABLED && !config.SMTP_ENABLED)
+    throw new Error('Profile verification requires SMTP on the worker');
   const { JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, ...workerConfig } = config;
   void JWT_ACCESS_SECRET;
   void JWT_REFRESH_SECRET;

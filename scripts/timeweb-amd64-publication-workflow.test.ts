@@ -506,6 +506,21 @@ describe('Timeweb amd64 publication workflow', () => {
     };
     expect(fixedRequest({ EXPECTED_SOURCE_SHA: games })).toBe(0);
     expect(fixedRequest(gamesPublish)).toBe(0);
+    const profilePublish = {
+      OPERATION: 'publish',
+      EXPECTED_SOURCE_SHA: '96afbe8b4ddf14d88dc378a1e96080853c59fcfe',
+      CONFIRMATION: 'PUBLISH_TIMEWEB_PROFILE_813_96AFBE8B4DDF_' + currentSourceSha,
+    };
+    expect(fixedRequest(profilePublish)).toBe(0);
+    for (const patch of [
+      { EXPECTED_SOURCE_SHA: '5bff69c8d92ce1f42ac6200f1e14a936dd7b52c8' },
+      { CONTENT_MAIN_CI: '' },
+      { SOURCE_CI: '52088683073' },
+      { CONFIRMATION: gamesPublish.CONFIRMATION },
+      { CONFIRMATION: profilePublish.CONFIRMATION.slice(0, -1) },
+      { OPERATION: 'source_check_only' },
+    ] as Record<string, string>[])
+      expect(fixedRequest({ ...profilePublish, ...patch })).not.toBe(0);
     for (const patch of [
       { EXPECTED_SOURCE_SHA: fixed },
       { CONTENT_MAIN_CI: '' },

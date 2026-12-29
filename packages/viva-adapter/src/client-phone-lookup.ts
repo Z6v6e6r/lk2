@@ -50,7 +50,9 @@ export interface VivaClientPhoneLookupOptions {
   /** Server-side Viva Admin API origin, for example https://api.vivacrm.ru. */
   readonly apiBaseUrl: string;
   /** Server-only Viva credential. It is never accepted from a client. */
-  readonly apiKey: string;
+  readonly apiKey?: string;
+  /** Renewing bearer-token source for the Viva service account; server-only. */
+  readonly apiKeyProvider?: () => Promise<string>;
   readonly timeoutMs: number;
   readonly maxAttempts?: number;
   readonly retryBaseDelayMs?: number;
@@ -126,7 +128,7 @@ export class VivaClientPhoneLookupAdapter {
   public constructor(private readonly options: VivaClientPhoneLookupOptions) {
     if (
       (options.mode === 'sandbox' || options.mode === 'production') &&
-      (!options.apiBaseUrl || !options.apiKey)
+      (!options.apiBaseUrl || (!options.apiKey && !options.apiKeyProvider))
     ) {
       throw new Error('VIVA_CLIENT_PHONE_LOOKUP_CREDENTIALS_REQUIRED');
     }
@@ -154,6 +156,7 @@ export class VivaClientPhoneLookupAdapter {
   }
 
   public async lookup(input: {
+    readonly requireActive?: boolean;
     readonly phoneE164: string;
     readonly correlationId: string;
   }): Promise<VivaClientPhoneLookupResult> {
@@ -228,6 +231,11 @@ export class VivaClientPhoneLookupAdapter {
         cards[0].id !== candidates.get(cards[0].id.toLowerCase()))
     )
       return { kind: 'AMBIGUOUS' };
+    if (
+      input.requireActive &&
+      cards.some((card) => card.deleted === undefined && normalizeVivaPhone(card.phone) === wanted)
+    )
+      return { kind: 'AMBIGUOUS' };
     const exact = cards
       .filter((card) => card.deleted !== true && normalizeVivaPhone(card.phone) === wanted)
       .map((card) => card.id);
@@ -275,13 +283,17 @@ export class VivaClientPhoneLookupAdapter {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
       try {
+        const apiKey = this.options.apiKeyProvider
+          ? await this.options.apiKeyProvider()
+          : this.options.apiKey;
+        if (!apiKey) throw new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_UNAVAILABLE');
         const response = await this.fetchImplementation(url, {
           method: 'GET',
           redirect: 'error',
           signal: controller.signal,
           headers: {
             Accept: 'application/json',
-            Authorization: `Bearer ${this.options.apiKey}`,
+            Authorization: `Bearer ${apiKey}`,
             'X-Correlation-ID': correlationId,
           },
         });
@@ -332,4 +344,30 @@ export class VivaClientPhoneLookupAdapter {
     }
     throw lastError ?? new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_UNAVAILABLE', true);
   }
+}
+
+/** The player challenge can only search active cards by the OTP-verified phone.
+ * No configurable origin, general Admin reader or request method is exposed. */
+export function createPlayerPhoneLookup(options: {
+  readonly apiKey: string | undefined;
+  readonly timeoutMs: number;
+  readonly onMetric: NonNullable<VivaClientPhoneLookupOptions['onMetric']>;
+}) {
+  if (!options.apiKey) throw new Error('PLAYER_LOOKUP_CREDENTIAL_REQUIRED');
+  const adapter = new VivaClientPhoneLookupAdapter({
+    mode: 'production',
+    apiBaseUrl: 'https://api.vivacrm.ru',
+    apiKey: options.apiKey,
+    timeoutMs: Math.min(options.timeoutMs, 2000),
+    maxAttempts: 1,
+    circuitFailureThreshold: 3,
+    circuitResetMs: 60000,
+    onMetric: options.onMetric,
+  });
+  return (input: { readonly phoneE164: string; readonly correlationId: string }) =>
+    adapter.lookup({
+      phoneE164: input.phoneE164,
+      correlationId: input.correlationId,
+      requireActive: true,
+    });
 }

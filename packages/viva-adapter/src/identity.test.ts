@@ -247,6 +247,26 @@ describe('VivaIdentityProvider', () => {
     expect(verification).not.toHaveProperty('accessToken');
   });
 
+  it.each([
+    [null, null, 'Игрок ПадлхАБ'],
+    ['Анна', 'Петрова', 'Анна Петрова'],
+  ])('never uses a phone-derived OTP login as public name', async (given, family, expected) => {
+    const { accessToken, jwk } = await signedAccessToken({
+      phone_number: '79991234567',
+      phone_number_verified: true,
+      given_name: given,
+      family_name: family,
+      name: '79990000001_realm',
+      preferred_username: '79990000001_realm',
+    });
+    const provider = new VivaIdentityProvider({
+      ...options(),
+      mode: 'sandbox',
+      fetchImplementation: tokenAndJwksFetch(accessToken, jwk),
+    });
+    const result = await provider.verifyPhoneCode({ ...input, code: '1234' });
+    expect(result).toMatchObject({ identity: { displayName: expected } });
+  });
   it('resolves OTP identity from verified token claims without an End User API request', async () => {
     const { accessToken, jwk } = await signedAccessToken({
       phone_number: '79991234567',
@@ -593,6 +613,61 @@ describe('VivaIdentityProvider', () => {
     );
   });
 
+  it.each([
+    [{ clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114' }, {}, true],
+    [{}, { clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114', aud: 'widget' }, true],
+    [{ identity_provider: undefined, clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114' }, {}, false],
+    [{ vivaClientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114' }, {}, false],
+    [{ client_id: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114' }, {}, false],
+    [{ clientId: 'bad' }, {}, false],
+    [
+      { clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114' },
+      { vivaClientId: 'a01a2e66-f36d-4118-a30a-d8ee5e2fb9ef', aud: 'widget' },
+      false,
+    ],
+    [{ clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114', tenantKey: 'other' }, {}, false],
+    [{}, { clientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114', aud: 'other' }, false],
+  ] as const)(
+    'checks explicit CRM claims for login and restoration %#',
+    async (access, id, valid) => {
+      const { accessToken, idToken, jwk } = await signedTokenPair(
+        { identity_provider: 'yandex', ...access },
+        id,
+      );
+      const provider = new VivaIdentityProvider({
+        ...options(),
+        mode: 'sandbox',
+        allowSubjectOAuthProvisioning: true,
+        playerClientIdClaim: 'clientId',
+        fetchImplementation: tokenPairAndJwksFetch(accessToken, idToken, jwk),
+      });
+      const login = await provider.exchangeAuthorizationCode({
+        provider: 'yandex',
+        code: 'code',
+        codeVerifier: 'pkce',
+        providerTenantKey: 'iSkq6G',
+        redirectUri: 'https://app.example.test/callback',
+        correlationId: 'test',
+        identityMode: 'STANDARD',
+      });
+      const restored = await provider.refreshUserDelegation({
+        refreshToken: 'fixture',
+        correlationId: 'test',
+        playerTenant: 'iSkq6G',
+      });
+      expect(login.identity).not.toHaveProperty('providerUserId');
+      for (const result of [login, restored]) {
+        if (valid)
+          expect(result.playerProof).toMatchObject({
+            providerClientId: 'ebc55a34-2d2e-4abd-92a0-ec67d4b3e114',
+            subject: 'viva-user-42',
+            providerTenantKey: 'iSkq6G',
+          });
+        else expect(result.playerProof).toBeUndefined();
+      }
+    },
+  );
+
   it('provisions a Yandex-only user from verified issuer and subject claims', async () => {
     const { accessToken, jwk } = await signedAccessToken({
       name: '  Анна\u0000   Падел  ',
@@ -629,6 +704,7 @@ describe('VivaIdentityProvider', () => {
   });
 
   it.each([
+    ['login', '79990000001_realm'],
     ['email', 'person@example.test'],
     ['phone', '+7 (999) 000-00-01'],
   ])(

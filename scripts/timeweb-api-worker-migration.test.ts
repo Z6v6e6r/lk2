@@ -244,7 +244,7 @@ describe('closed migration custody validators', () => {
         filename,
         checksum: hash(readFileSync(`packages/database/migrations/${filename}`)),
       }));
-    expect(currentPackage).toHaveLength(frozenLedger.length + 29);
+    expect(currentPackage).toHaveLength(frozenLedger.length + 47);
     expect(
       currentPackage
         .filter((row) => !frozenLedger.some((approved) => approved.filename === row.filename))
@@ -279,6 +279,24 @@ describe('closed migration custody validators', () => {
       '0125_legacy_game_quarters.sql',
       '0126_lk1_reservation_checkout.sql',
       '0127_player_identity_links.sql',
+      '0128_profile_onboarding.sql',
+      '0129_customer_identity.sql',
+      '0130_customer_link_decisions.sql',
+      '0131_customer_events.sql',
+      '0132_customer_card_facts.sql',
+      '0133_customer_diagnostics.sql',
+      '0134_customer_journey.sql',
+      '0135_customer_team.sql',
+      '0136_customer_note_erasure.sql',
+      '0137_customer_lunda.sql',
+      '0138_customer_owner_actions.sql',
+      '0139_customer_segments.sql',
+      '0140_customer_cohort_versions.sql',
+      '0141_customer_automations.sql',
+      '0142_yandex_direct_identity.sql',
+      '0143_bot_auth_identity.sql',
+      '0144_profile_editor.sql',
+      '0145_bot_notifications.sql',
     ]); // gitleaks:allow - public migration filenames, not credentials
     expect(() => validateApiWorkerLedger(currentPackage, currentPackage)).toThrow(
       'API_WORKER_LEDGER',

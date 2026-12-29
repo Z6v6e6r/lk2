@@ -5,6 +5,7 @@ import type {
   HomeDashboard,
   PlayerProfileView,
   ProfileActionCapability,
+  ProfileEditor,
   ProfileFriendPage,
   ProfileFriendRequestSummary,
   ProfileFriendship,
@@ -17,6 +18,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { MainBottomNavigation, NotificationBellLink } from './HomeDashboardPage.js';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
+import { ProfileEditorPanel } from './ProfileEditor.js';
+import type { AuthGateway } from './auth-gateway.js';
 import { ProfilePackIcon } from './ProfilePackIcon.js';
 import { ProfileSportIcon } from './ProfileSportIcon.js';
 import backIcon from './assets/game-schedule-back.svg';
@@ -50,6 +53,10 @@ interface HistoryCounts {
 }
 
 interface ProfilePageProps {
+  readonly editorApi?: AuthGateway['profileEditor'];
+  readonly onProfileEdited?: (
+    profile: Pick<ProfileEditor, 'userId' | 'firstName' | 'lastName' | 'avatarUrl'>,
+  ) => void;
   readonly historyCounts?: HistoryCounts;
   readonly levelPending?: boolean;
   readonly onReloadLevel?: () => void;
@@ -60,6 +67,8 @@ interface ProfilePageProps {
   readonly friendsAvailable?: boolean;
   readonly subscriptionRenewalAvailable?: boolean;
   readonly profile: PlayerProfileView;
+  readonly initialCity?: ProfileCity;
+  readonly preliminaryLevel?: number;
   readonly padelLevel?: PlayerProfileView['profile']['level'] | null;
   readonly logoutBusy: boolean;
   readonly notificationUnreadCount?: number;
@@ -831,12 +840,12 @@ type ProfileChoiceState = {
   readonly open: ProfileChoice;
 };
 
-function readProfileCity(userId: string): ProfileCity {
+function readProfileCity(userId: string, fallback: ProfileCity = 'Москва'): ProfileCity {
   try {
     const value = window.localStorage.getItem(`lk2:profile:city:${userId}`);
-    return profileCities.find((city) => city === value) ?? 'Москва';
+    return profileCities.find((city) => city === value) ?? fallback;
   } catch {
-    return 'Москва';
+    return fallback;
   }
 }
 
@@ -917,7 +926,7 @@ function ProfileDialog({
           }
           if (event.key !== 'Tab') return;
           const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:enabled, a[href], input:enabled:not([type="hidden"]), select:enabled, textarea:enabled',
+            'button:enabled, a[href], input:enabled:not([type="hidden"]):not([hidden]), select:enabled, textarea:enabled',
           );
           const first = controls[0],
             last = controls[controls.length - 1];
@@ -987,17 +996,17 @@ function ProfileOverview({
       : value.endsWith('+')
         ? `не менее ${value.slice(0, -1)}`
         : value;
-  // Neither contract contains a total. A plus only reports a known lower bound.
   const friendCount =
     loadedFriends === undefined || !friendsAvailable
       ? '—'
-      : loadedFriends === 0
-        ? '0'
-        : `${loadedFriends}+`;
+      : String(friends?.totalCount ?? (loadedFriends ? `${loadedFriends}+` : 0));
   const communityCount =
     loadedCommunities === undefined
       ? '—'
-      : `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`;
+      : String(
+          communities?.totalCount ?? `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`,
+        );
+  const leagues = String(communities?.leagueCount ?? '—');
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
       <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
@@ -1007,22 +1016,18 @@ function ProfileOverview({
       {/* Tournament history is not a league membership count. */}
       <button
         type="button"
-        aria-label="Лиги: число пока недоступно"
+        aria-label={`Лиги: ${describeCount(leagues)}`}
         aria-haspopup="dialog"
         onClick={onLeagues}
       >
-        <strong>{UNKNOWN_VALUE_PLACEHOLDER}</strong>
+        <strong>{leagues}</strong>
         <span>Лиги</span>
       </button>
       <button
         type="button"
         disabled={!friendsAvailable}
         onClick={onFriends}
-        aria-label={
-          loadedFriends === undefined || !friendsAvailable
-            ? 'Открыть друзей: число неизвестно'
-            : `Открыть друзей: загружено ${loadedFriends}, общее число неизвестно`
-        }
+        aria-label={`Открыть друзей: ${friendCount === '—' ? 'число неизвестно' : describeCount(friendCount)}`}
       >
         <strong>{friendCount}</strong>
         <span>Друзья</span>
@@ -1030,7 +1035,7 @@ function ProfileOverview({
       <button
         type="button"
         onClick={onCommunities}
-        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : communityCount}`}
+        aria-label={`Открыть мои сообщества: ${communityCount === '—' ? 'число неизвестно' : describeCount(communityCount)}`}
       >
         <strong>{communityCount}</strong>
         <span>Сообщества</span>
@@ -2002,13 +2007,27 @@ function PrivacySettingsForm({
   );
 }
 
-function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps['playerLink']> }) {
+export function PlayerLinkForm({
+  link,
+  onboarding = false,
+  disabled = false,
+  onBusy,
+}: {
+  readonly onboarding?: boolean;
+  readonly disabled?: boolean;
+  readonly onBusy?: (busy: boolean) => void;
+  readonly link: NonNullable<ProfilePageProps['playerLink']>;
+}) {
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const codeField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (challenge && !busy) codeField.current?.focus();
+  }, [challenge, busy]);
   const digits = phone.replace(/\D/g, '');
   const number = digits.length === 10 ? '+7' + digits : '+' + digits.replace(/^8/, '7');
   if (done)
@@ -2018,18 +2037,22 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
   return (
     <section className="profile-subject-link" aria-label="Подтверждение ID игрока">
       <p>
-        Если ты уже входил по СМС, подтверди тот же номер. Оба входа будут показывать один уровень
-        падела. Доступ к записям, платежам и сообщениям останется раздельным.
+        {onboarding
+          ? challenge
+            ? 'Введите код из СМС. Номер заканчивается на ' + digits.slice(-4) + '.'
+            : 'Укажите телефон из вашей карточки в клубе. После подтверждения по СМС мы найдём профиль игрока и подключим историю уровня.'
+          : 'Подтвердите телефон из вашей карточки в клубе, чтобы видеть свой уровень и историю изменений.'}
       </p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || disabled) return;
           if (!/^\+7\d{10}$/.test(number)) {
-            setError('Проверь номер телефона.');
+            setError('Проверьте номер телефона.');
             return;
           }
           setBusy(true);
+          onBusy?.(true);
           setError('');
           const request = challenge
             ? link
@@ -2041,11 +2064,14 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
               setCode('');
               setError(
                 challenge
-                  ? 'Не удалось связать ID. Проверь код и номер. Если срок кода истёк, запроси новый.'
-                  : 'Не удалось отправить код. Попробуй позже.',
+                  ? 'Не удалось подтвердить номер. Проверьте код и номер. Если данные верны, обратитесь в поддержку.'
+                  : 'Не удалось отправить код. Попробуйте позже.',
               );
             })
-            .finally(() => setBusy(false));
+            .finally(() => {
+              setBusy(false);
+              onBusy?.(false);
+            });
         }}
       >
         {challenge ? (
@@ -2053,11 +2079,12 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
             Код из СМС
             <input
               type="text"
+              ref={codeField}
               inputMode="numeric"
               autoComplete="one-time-code"
               value={code}
               required
-              disabled={busy}
+              disabled={busy || disabled}
               pattern="[0-9]{4}"
               maxLength={4}
               onChange={(e) => setCode(e.currentTarget.value.replace(/\D/g, ''))}
@@ -2073,7 +2100,7 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
               value={phone}
               maxLength={24}
               required
-              disabled={busy}
+              disabled={busy || disabled}
               onChange={(e) => setPhone(e.currentTarget.value)}
             />
           </label>
@@ -2083,7 +2110,7 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
           {challenge ? (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => {
                 setChallenge('');
                 setCode('');
@@ -2093,8 +2120,14 @@ function PlayerLinkForm({ link }: { readonly link: NonNullable<ProfilePageProps[
               Ввести номер заново
             </button>
           ) : null}
-          <button type="submit" disabled={busy}>
-            {busy ? 'Проверяем…' : challenge ? 'Подтвердить ID' : 'Получить код'}
+          <button type="submit" disabled={busy || disabled}>
+            {busy
+              ? 'Проверяем…'
+              : challenge
+                ? onboarding
+                  ? 'Подтвердить номер'
+                  : 'Подтвердить ID'
+                : 'Получить код'}
           </button>
         </div>
       </form>
@@ -2219,6 +2252,10 @@ export function ProfilePage({
   friendsAvailable = true,
   subscriptionRenewalAvailable = true,
   profile: view,
+  editorApi,
+  onProfileEdited,
+  initialCity,
+  preliminaryLevel,
   historyCounts,
   levelPending,
   onReloadLevel,
@@ -2259,19 +2296,34 @@ export function ProfilePage({
   onVerifySubjectLink,
   onLogout,
 }: ProfilePageProps): React.JSX.Element {
-  const { profile, privateAccount, access } = view;
+  const { profile: original, privateAccount, access } = view;
+  const [edited, setEdited] = useState<Pick<
+    ProfileEditor,
+    'userId' | 'firstName' | 'lastName' | 'avatarUrl'
+  > | null>(null);
+  const profile =
+    access.audience === 'SELF' && edited?.userId === original.userId
+      ? {
+          ...original,
+          displayName:
+            edited.firstName && edited.lastName
+              ? edited.firstName + ' ' + edited.lastName
+              : original.displayName,
+          avatarUrl: edited.avatarUrl ?? original.avatarUrl,
+        }
+      : original;
   const isSelf = access.audience === 'SELF';
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const [activeSettings, setActiveSettings] = useState<
-    'preferences' | 'visibility' | 'identity' | 'player' | null
+    'editor' | 'preferences' | 'visibility' | 'identity' | 'player' | null
   >(null);
   const [activeSport, setActiveSport] = useState<ProfileSport>('PADEL');
   const [choices, setChoices] = useState<ProfileChoiceState>(() => ({
     userId: profile.userId,
     isSelf,
-    city: isSelf ? readProfileCity(profile.userId) : 'Москва',
+    city: isSelf ? readProfileCity(profile.userId, initialCity) : 'Москва',
     open: null,
   }));
   const [activeDirectory, setActiveDirectory] = useState<
@@ -2280,10 +2332,12 @@ export function ProfilePage({
   // Reset before committing a different profile, as the formerly keyed facts did.
   if (choices.userId !== profile.userId || choices.isSelf !== isSelf) {
     setActiveDirectory(null);
+    setEdited(null);
+    setActiveSettings(null);
     setChoices({
       userId: profile.userId,
       isSelf,
-      city: isSelf ? readProfileCity(profile.userId) : 'Москва',
+      city: isSelf ? readProfileCity(profile.userId, initialCity) : 'Москва',
       open: null,
     });
   }
@@ -2293,7 +2347,7 @@ export function ProfilePage({
     ? 'Москва'
     : choices.userId === profile.userId && choices.isSelf
       ? choices.city
-      : readProfileCity(profile.userId);
+      : readProfileCity(profile.userId, initialCity);
   const profileLink = profileShareUrl(profile.userId, publicProfileOrigin);
   const independentSport: Exclude<ProfileSport, 'PADEL'> | null =
     activeSport === 'PADEL' ? null : activeSport;
@@ -2337,6 +2391,7 @@ export function ProfilePage({
   useEffect(() => {
     if (!isSelf || isIndependentSport) return;
     const openDeepLinkedSettings = (): void => {
+      if (editorApi && window.location.hash === '#profile-edit') setActiveSettings('editor');
       if (window.location.hash === '#booking-preferences-title') {
         setActiveDirectory(null);
         setActiveSettings('preferences');
@@ -2345,7 +2400,7 @@ export function ProfilePage({
     openDeepLinkedSettings();
     window.addEventListener('hashchange', openDeepLinkedSettings);
     return () => window.removeEventListener('hashchange', openDeepLinkedSettings);
-  }, [isIndependentSport, isSelf]);
+  }, [editorApi, isIndependentSport, isSelf]);
 
   useEffect(() => {
     if (!qrOpen) return;
@@ -2481,7 +2536,16 @@ export function ProfilePage({
             {isSelf && !isIndependentSport ? (
               <a
                 className="profile-edit-link"
-                href="#profile-settings"
+                href={editorApi ? '#profile-edit' : '#profile-settings'}
+                {...(editorApi
+                  ? {
+                      'aria-haspopup': 'dialog' as const,
+                      onClick: (e: React.MouseEvent) => {
+                        e.preventDefault();
+                        setActiveSettings('editor');
+                      },
+                    }
+                  : {})}
                 aria-label="редактировать профиль"
                 title="Редактировать профиль"
               >
@@ -2599,7 +2663,13 @@ export function ProfilePage({
               {!hasLevel && onReloadLevel ? (
                 <div className="profile-level-status">
                   <span role="status">
-                    {levelPending ? 'Уровень ещё не получен' : 'Не удалось загрузить уровень'}
+                    {preliminaryLevel != null
+                      ? 'Предварительный уровень ' +
+                        preliminaryLevel.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) +
+                        ' · ждём подтверждения клуба'
+                      : levelPending
+                        ? 'Уровень ещё не получен'
+                        : 'Не удалось загрузить уровень'}
                   </span>
                   <button type="button" onClick={onReloadLevel} aria-label="Обновить уровень">
                     Обновить
@@ -2686,7 +2756,13 @@ export function ProfilePage({
 
           {isSelf && !isIndependentSport && activeDirectory === 'leagues' ? (
             <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
-              <p>Данные об участии в лигах пока недоступны.</p>
+              <p>
+                {communities?.leagueCount === undefined
+                  ? 'Данные об участии в лигах пока недоступны.'
+                  : communities.leagueCount === 0
+                    ? 'Вы пока не вступили ни в одну лигу.'
+                    : `Лиг среди ваших сообществ: ${communities.leagueCount}`}
+              </p>
               <div className="profile-menu">
                 <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
                   <ProfileIcon name="trophy" />
@@ -2871,18 +2947,34 @@ export function ProfilePage({
         {isSelf && activeSettings ? (
           <ProfileDirectorySheet
             title={
-              activeSettings === 'preferences'
-                ? 'Предпочтения'
-                : activeSettings === 'visibility'
-                  ? 'Видимость профиля'
-                  : activeSettings === 'player'
-                    ? 'ID игрока'
-                    : 'Вход в ЦУП'
+              activeSettings === 'editor'
+                ? 'Редактирование профиля'
+                : activeSettings === 'preferences'
+                  ? 'Предпочтения'
+                  : activeSettings === 'visibility'
+                    ? 'Видимость профиля'
+                    : activeSettings === 'player'
+                      ? 'ID игрока'
+                      : 'Вход в ЦУП'
             }
             closeLabel="Закрыть настройки"
             onClose={() => setActiveSettings(null)}
           >
-            {activeSettings === 'preferences' ? (
+            {editorApi && (activeSettings === 'editor' || activeSettings === 'preferences') && (
+              <ProfileEditorPanel
+                key={profile.userId + activeSettings}
+                api={editorApi}
+                userId={profile.userId}
+                photo={profile.avatarUrl ?? null}
+                preferencesOnly={activeSettings === 'preferences'}
+                onSaved={({ userId, firstName, lastName, avatarUrl }) => {
+                  const identity = { userId, firstName, lastName, avatarUrl };
+                  setEdited(identity);
+                  onProfileEdited?.(identity);
+                }}
+              />
+            )}
+            {activeSettings === 'editor' ? null : activeSettings === 'preferences' ? (
               <BookingPreferencesSettings
                 key={bookingPreferences?.version ?? 'loading'}
                 {...(bookingPreferences !== undefined ? { settings: bookingPreferences } : {})}

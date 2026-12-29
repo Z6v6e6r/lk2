@@ -8,7 +8,8 @@ import type {
   ActivityHistoryQuery,
   ActivityHistoryStatus,
 } from './auth-gateway.js';
-import { GameCard } from './GameCard.js';
+import { GameCard, GameCardHeader } from './GameCard.js';
+import { GameScoreSummary } from './GameScoreSummary.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
 
 export type ActivityHistoryLoader = (input?: ActivityHistoryQuery) => Promise<ActivityHistoryPage>;
@@ -174,7 +175,26 @@ function TournamentHistoryCard({
 }
 
 function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): React.JSX.Element {
-  const title = item.route ? <a href={item.route}>{item.title}</a> : <strong>{item.title}</strong>;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const titleId = useId();
+  const localDetails = item.kind === 'GAME' && !item.route;
+  const title = localDetails ? (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      onClick={() => {
+        setExpanded(true);
+        dialog.current?.showModal();
+      }}
+    >
+      {item.title}
+    </button>
+  ) : item.route ? (
+    <a href={item.route}>{item.title}</a>
+  ) : (
+    <strong>{item.title}</strong>
+  );
   return (
     <article
       className={`activity-history-card activity-history-card--${item.kind.toLowerCase()}`}
@@ -203,13 +223,141 @@ function GenericHistoryCard({ item }: { readonly item: ActivityHistoryItem }): R
             <dd>{item.trainerName}</dd>
           </div>
         ) : null}
-        {(item.kind === 'TOURNAMENT' || item.kind === 'GAME') && item.result ? (
-          <div>
-            <dt>Результат</dt>
-            <dd>{item.result}</dd>
-          </div>
-        ) : null}
       </dl>
+      {localDetails ? (
+        <dialog
+          ref={dialog}
+          className="game-history-detail"
+          aria-labelledby={titleId}
+          onClose={(event) => {
+            if (!event.currentTarget.open) setExpanded(false);
+          }}
+        >
+          <form method="dialog">
+            <button type="submit" aria-label="Закрыть игру">
+              ×
+            </button>
+          </form>
+          {expanded ? (
+            <>
+              <h2 id={titleId}>{item.title}</h2>
+              <p>
+                {eventDate(item.startsAt)}, {eventTime(item.startsAt, item.endsAt)}
+              </p>
+              <p>{item.venue}</p>
+              {item.subtitle ? <p>{item.subtitle}</p> : null}
+              {item.status === 'CANCELLED' ? <p>Отменено</p> : <p>Счёт пока недоступен.</p>}
+            </>
+          ) : null}
+        </dialog>
+      ) : null}
+    </article>
+  );
+}
+
+function HistoryScorecard({
+  card,
+}: {
+  readonly card: NonNullable<ActivityHistoryItem['gameScorecard']>;
+}) {
+  // These keys identify positions on one score sheet. They are never used as profile IDs.
+  const participants = card.players.map((player, index) => ({ ...player, userId: String(index) }));
+  const sets = card.sets.map(({ teamA, teamB, slots }) => ({
+    teamA,
+    teamB,
+    teamAUserIds: slots.slice(0, 2).map(String),
+    teamBUserIds: slots.slice(2).map(String),
+  }));
+  return <GameScoreSummary participants={participants} sets={sets} />;
+}
+
+function ArchivedGameCard({ item }: { readonly item: ActivityHistoryItem }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const titleId = useId();
+  const pending = item.gameResultStatus === 'PENDING_REVIEW';
+  const status = pending
+    ? 'На подтверждении'
+    : item.gameResultStatus === 'CONFIRMED'
+      ? 'Результат внесён'
+      : null;
+  const state = pending ? 'RESULT_PENDING' : 'COMPLETED';
+  const result = item.gameScorecard ? (
+    <HistoryScorecard card={item.gameScorecard} />
+  ) : (
+    <div className="game-score" aria-label="Счёт по сетам">
+      {item.result?.split(', ').map((score, index) => (
+        <span key={index}>{score}</span>
+      ))}
+    </div>
+  );
+  return (
+    <article
+      className={`game-card game-card--${state.toLowerCase()} is-compact game-card--archive`}
+      data-display-state={state}
+      data-history-kind="GAME"
+    >
+      <GameCardHeader
+        game={{
+          startsAt: item.startsAt,
+          endsAt: item.endsAt ?? item.startsAt,
+          timezone: 'Europe/Moscow',
+          station: { name: item.venue },
+          kind: item.gameScorecard?.kind,
+        }}
+        compact
+        title={
+          <button
+            type="button"
+            className="activity-card-title"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setExpanded(true);
+              dialog.current?.showModal();
+            }}
+          >
+            {item.title}
+          </button>
+        }
+      />
+      {result}
+      {status ? (
+        <div className={`game-card__footer${item.gameScorecard ? ' has-structured-result' : ''}`}>
+          <div className="game-card__actions">
+            <span className={`game-state game-state--${state.toLowerCase()}`}>{status}</span>
+          </div>
+        </div>
+      ) : null}
+      <dialog
+        ref={dialog}
+        className="game-history-detail"
+        aria-labelledby={titleId}
+        onClose={(event) => {
+          if (!event.currentTarget.open) setExpanded(false);
+        }}
+      >
+        <form method="dialog">
+          <button type="submit" aria-label="Закрыть игру">
+            ×
+          </button>
+        </form>
+        {expanded ? (
+          <>
+            <h2 id={titleId}>{item.title}</h2>
+            <p>
+              {eventDate(item.startsAt)}, {eventTime(item.startsAt, item.endsAt)}
+            </p>
+            <p>{item.venue}</p>
+            {item.subtitle ? <p>{item.subtitle}</p> : null}
+            <section aria-label="Результат матча">
+              <strong>Счёт по сетам</strong>
+              {result}
+              {status ? <p>{status}</p> : null}
+            </section>
+            {item.route ? <a href={item.route}>Перейти к игре в ЛК2</a> : null}
+          </>
+        ) : null}
+      </dialog>
     </article>
   );
 }
@@ -218,6 +366,8 @@ function HistoryItem({ item }: { readonly item: ActivityHistoryItem }): React.JS
   if (item.kind === 'GAME' && item.game) {
     return <GameCard game={item.game} compact />;
   }
+  if (item.kind === 'GAME' && item.status === 'COMPLETED' && item.result)
+    return <ArchivedGameCard item={item} />;
   if (item.kind === 'TOURNAMENT') {
     return <TournamentHistoryCard item={item} />;
   }
@@ -425,6 +575,7 @@ export function ActivityHistoryModal({
     closeButtonRef.current?.focus();
 
     function handleKeyDown(event: KeyboardEvent): void {
+      if (dialogRef.current?.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
@@ -434,9 +585,12 @@ export function ActivityHistoryModal({
       const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
-      if (!focusable?.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
+      const visible = Array.from(focusable ?? []).filter(
+        (element) => !element.closest('dialog:not([open])'),
+      );
+      if (!visible.length) return;
+      const first = visible[0];
+      const last = visible[visible.length - 1];
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last?.focus();

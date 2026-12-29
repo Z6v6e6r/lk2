@@ -1,3 +1,4 @@
+import { customerDisplayRequest } from './native-customer-display.js';
 import { monthlyRequest } from './native-monthly-purchase-request.js';
 import { nativeProfileSettingsRequest } from './native-profile-settings-request.js';
 import { nativePublicGamesRequest } from './native-public-games-request.js';
@@ -241,6 +242,7 @@ export function createNativeApiFetch(
     if (url.origin !== config.apiBaseUrl || url.username || url.password || url.hash)
       throw rejected();
     const method = init?.method ?? 'GET';
+    const display = customerDisplayRequest(value, init, config, 'android');
     const monthly = monthlyRequest(value, init, config);
     const settings = nativeProfileSettingsRequest(value, init, config);
     const join = nativeJoinRequest(value, init, config);
@@ -268,7 +270,7 @@ export function createNativeApiFetch(
       generation += 1;
       displayedReads.clear();
     }
-    if ((selfLeave || join || cancel || settings || monthly || gameResult) && !active)
+    if ((selfLeave || join || cancel || settings || display || monthly || gameResult) && !active)
       throw new DOMException('Session changed', 'AbortError');
     const requestGeneration = generation;
     const section =
@@ -355,10 +357,11 @@ export function createNativeApiFetch(
       }
       if (init?.signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
       if (
-        (selfLeave || join || cancel || settings || monthly || gameResult) &&
+        (selfLeave || join || cancel || settings || display || monthly || gameResult) &&
         (!active || requestGeneration !== generation)
       )
         throw new DOMException('Session changed', 'AbortError');
+      if (display) customerDisplayRequest(value, init, config, 'android');
       if (result.status === 200 && (refresh || url.pathname.endsWith('/verify'))) active = true;
       if (result.status === 401 && refresh && active) {
         active = false;

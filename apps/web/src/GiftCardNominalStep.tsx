@@ -1,5 +1,9 @@
 import { useId, useState } from 'react';
 
+import {
+  parseGiftAmount,
+  storefrontCustomAmountMinimumMinor,
+} from '../../../packages/gift-certificates/src/storefront.js';
 import styles from './GiftCardNominalStep.module.css';
 
 export interface GiftCardNominalOption {
@@ -15,15 +19,20 @@ export interface GiftCardNominalStepProps {
 }
 
 export function GiftPopupNominalStep(
-  props: GiftCardNominalStepProps & { readonly disabled: boolean },
+  props: GiftCardNominalStepProps & {
+    readonly disabled: boolean;
+    readonly onCustom?: (amount: number | undefined) => void;
+    readonly customAmount?: number | undefined;
+  },
 ): React.JSX.Element {
   const selectorId = useId();
   const [custom, setCustom] = useState(false);
   const [enteredAmount, setEnteredAmount] = useState('');
-  const invalid = custom && enteredAmount !== '' && !props.value;
+  const invalid = custom && enteredAmount !== '' && !props.value && !props.customAmount;
 
   function applyEnteredAmount(value: string): void {
     setEnteredAmount(value);
+    if (props.onCustom) return props.onCustom(parseGiftAmount(value));
     const minor = /^\d+(?:[.,]\d{1,2})?$/.test(value)
       ? Math.round(Number(value.replace(',', '.')) * 100)
       : NaN;
@@ -79,9 +88,11 @@ export function GiftPopupNominalStep(
               onChange={(event) => applyEnteredAmount(event.currentTarget.value)}
             />
             <p id={`${selectorId}-amount-help`} aria-live="polite">
-              {invalid
-                ? 'Такой суммы нет в каталоге.'
-                : 'Можно ввести сумму из опубликованного каталога.'}
+              {props.onCustom
+                ? `Введите от ${storefrontCustomAmountMinimumMinor / 100} до 1 000 000 ₽, до двух знаков после запятой.`
+                : invalid
+                  ? 'Такой суммы нет в каталоге.'
+                  : 'Можно ввести сумму из опубликованного каталога.'}
             </p>
           </div>
         ) : null}
@@ -94,7 +105,8 @@ function formatRubles(amountMinor: number): string {
   return new Intl.NumberFormat('ru-RU', {
     style: 'currency',
     currency: 'RUB',
-    maximumFractionDigits: 0,
+    minimumFractionDigits: amountMinor % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
   }).format(amountMinor / 100);
 }
 

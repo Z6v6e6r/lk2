@@ -14,7 +14,6 @@ const AVATAR_URL_PATTERN =
  * replaces nothing: it only supplies the provider-owned values the local slice cannot observe.
  */
 export interface ProviderProfileObservation {
-  readonly level?: { readonly label: string; readonly value: number };
   readonly balanceMinor?: number;
   readonly currency: 'RUB';
   readonly observedAt: string;

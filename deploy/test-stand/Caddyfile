@@ -9,7 +9,7 @@
 		-Server
 	}
 
-	@api path /health/* /public/api/* /user/api/* /admin/api/*
+	@api path /health/* /public/api/* /user/api/* /admin/api/* /lk/integrations/v1/auth/bot-attempts/*
 	handle @api {
 		reverse_proxy api:3000
 	}

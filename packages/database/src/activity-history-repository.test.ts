@@ -124,6 +124,18 @@ describe('Activity history repository', () => {
     expect(String(mappingCall?.[0])).not.toContain('booking.activity_history_projection');
   });
 
+  it('counts completed games before the first page limit without widening viewer scope', async () => {
+    const { repository } = repositoryWithQueries((sql, values) => {
+      expect(values).toEqual([tenantId, userId, null, 'COMPLETED', null, null, 2]);
+      expect(sql).toContain("count(*) filter (where kind = 'GAME') over ()");
+      expect(sql).toContain('where tenant_id = $1');
+      expect(sql).toContain('and user_id = $2');
+      return { rows: [historyRow({ completed_game_count: 15 })] };
+    });
+    const page = await repository.list({ tenantId, userId, status: 'COMPLETED', limit: 1 });
+    expect(page.completedGameCount).toBe(15);
+  });
+
   it('lists one tenant-scoped filtered page with a stable descending cursor', async () => {
     const secondId = '66666666-6666-4666-8666-666666666666';
     const { repository, query } = repositoryWithQueries((text) => {

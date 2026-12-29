@@ -144,7 +144,9 @@ function publicationMatchesSource(source, tree, workflow) {
     ((source === 'cff1a3dfe5b02b933ab8e10b3ee8917711013f8e' &&
       tree === 'cc1f8b4fa3279f1b451bb2241f8770acb983f76d') ||
       (source === '922e2347ba76b4520fb1a9cf655cbd700ff356ba' &&
-        tree === '0827254e728e415a2c1549198d983d0447b4a006')) &&
+        tree === '0827254e728e415a2c1549198d983d0447b4a006') ||
+      (source === '96afbe8b4ddf14d88dc378a1e96080853c59fcfe' &&
+        tree === 'a2fe9ffcba5ef2190153ba958830d908e7c6f7d0')) &&
     workflow === runTimewebSourceGit(['rev-parse', '--verify', 'HEAD'])
   );
 }

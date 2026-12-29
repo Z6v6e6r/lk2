@@ -9,12 +9,19 @@ import {
 import type { AppConfig } from '@phub/config';
 import type { PhoneSubjectLinkRepository, SubjectLinkCommandIdentity } from '@phub/database';
 
-import { AuthServiceError, type AuthRepository, type TenantAuthBinding } from './auth-service.js';
+import {
+  AuthServiceError,
+  type AuthRepository,
+  type TenantAuthBinding,
+  type VivaProfilePhoneLinkLookup,
+} from './auth-service.js';
 import {
   SUBJECT_LINK_PURPOSE,
   type SubjectLinkChallenge,
   type SubjectLinkChallengeStore,
 } from './subject-link-challenge-store.js';
+
+import type { VerifiedPlayerLookup } from './cup-player-lookup.js';
 
 const OTP_PATTERN = /^\d{4}$/;
 const TENANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -22,6 +29,7 @@ const TENANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
 export interface PhoneSubjectLinkServiceOptions {
   readonly config: AppConfig;
   readonly purpose?: 'PLAYER_ID';
+  readonly lookupPlayer?: (input: VerifiedPlayerLookup) => Promise<VivaProfilePhoneLinkLookup>;
   readonly repository: PhoneSubjectLinkRepository;
   readonly authRepository: Pick<AuthRepository, 'resolveTenantAuthBinding'>;
   readonly challengeStore: SubjectLinkChallengeStore;
@@ -169,6 +177,11 @@ export class PhoneSubjectLinkService {
       !(await this.options.repository.canStartPlayerLink?.(
         input.actor.tenantId,
         input.actor.userId,
+        Boolean(
+          this.options.lookupPlayer &&
+          input.actor.tenantKey === this.options.config.VIVA_PLAYER_LINK_TENANT_KEY &&
+          binding.providerTenantKey === this.options.config.VIVA_AUTH_TENANT_KEY,
+        ),
       ))
     )
       throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
@@ -346,7 +359,38 @@ export class PhoneSubjectLinkService {
 
     if (this.options.purpose && Date.parse(challenge.expiresAt) <= this.now().getTime())
       throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    let providerClientId: string | undefined;
+    if (
+      this.options.purpose &&
+      this.options.lookupPlayer &&
+      input.actor.tenantKey === this.options.config.VIVA_PLAYER_LINK_TENANT_KEY
+    ) {
+      try {
+        if (binding.providerTenantKey !== this.options.config.VIVA_AUTH_TENANT_KEY)
+          throw new AuthServiceError('AUTH_SUBJECT_LINK_UNAVAILABLE');
+        const found = await this.options.lookupPlayer({
+          tenantId: challenge.tenantId,
+          actorId: challenge.actorUserId,
+          familyId: challenge.sessionFamilyId,
+          challengeId: challenge.id,
+          expiresAt: challenge.expiresAt,
+          requireActive: true,
+          phoneE164: phone,
+          correlationId: input.correlationId,
+        });
+        if (found.kind !== 'MATCHED' || !found.providerClientId)
+          throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+        if (Date.parse(challenge.expiresAt) <= this.now().getTime())
+          throw new AuthServiceError('AUTH_CODE_EXPIRED');
+        providerClientId = found.providerClientId;
+      } catch (error) {
+        await this.options.challengeStore.delete(challenge.id);
+        if (error instanceof AuthServiceError) throw error;
+        throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+      }
+    }
     const completed = await this.options.repository.completeCommand({
+      ...(providerClientId ? { providerClientId } : {}),
       ...(this.options.purpose
         ? { providerTenantKey: challenge.providerTenantKey, expiresAt: challenge.expiresAt }
         : {}),

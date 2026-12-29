@@ -38,6 +38,36 @@ function baseQuery(handler: (text: string) => { rows: unknown[]; rowCount: numbe
 }
 
 describe('profile friend request repository', () => {
+  it('counts the viewer’s accepted friendships before limiting the list', async () => {
+    const query = baseQuery((text) => {
+      expect(text).toContain('count(*) over ()::int as total_count');
+      expect(text).toContain('where tenant_id = $1');
+      expect(text).toContain('left_user_id = $2 or right_user_id = $2');
+      return {
+        rows: [
+          {
+            user_id: targetUserId,
+            display_name: 'Игрок',
+            created_at: '2026-01-01T00:00:00Z',
+            level_label: null,
+            delivery_id: null,
+            total_count: 12,
+          },
+        ],
+        rowCount: 1,
+      };
+    });
+    const repo = createProfileFriendshipRepository(poolWithQuery(query) as never);
+    const page = await repo.list(tenantId, actorUserId, 1);
+    expect(page.totalCount).toBe(12);
+    expect(page.items).toHaveLength(1);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('from profile.friendships'), [
+      tenantId,
+      actorUserId,
+      1,
+    ]);
+  });
+
   it('creates a pending request with audit and outbox rows in one transaction', async () => {
     const statements: string[] = [];
     const outboxPayloads: string[] = [];

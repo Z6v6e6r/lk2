@@ -203,6 +203,43 @@ describe('Timeweb canonical release manifest contract', () => {
     expect(sidecar).toMatch(/^[a-f0-9]{64} {2}release-manifest\.json\n$/u);
   });
 
+  it('binds the isolated #813 tree to the checked-out publisher and exact publication receipt', () => {
+    const source = '96afbe8b4ddf14d88dc378a1e96080853c59fcfe';
+    const tree = 'a2fe9ffcba5ef2190153ba958830d908e7c6f7d0';
+    const evidence = JSON.parse(
+      JSON.stringify(publicationEvidence())
+        .replaceAll(approvedSourceTree, tree)
+        .replaceAll(approvedSourceSha, source),
+    ) as JsonRecord;
+    evidence.workflowSha = workflowSha;
+    for (const image of evidence.images as JsonRecord[]) image.workflowSha = workflowSha;
+    const { manifest, result } = produce(evidence);
+    expect(result.status, result.stderr).toBe(0);
+    expect(manifest?.gitCommit).toBe(source);
+    expect(manifest?.gitTree).toBe(tree);
+    const options = [
+      '--expected-publication-workflow-sha',
+      workflowSha,
+      '--expected-publication-run-id',
+      runId,
+      '--expected-publication-run-attempt',
+      runAttempt,
+    ];
+    expect(verify(manifest, undefined, options).status).toBe(0);
+    expectRejected(manifest);
+    expectRejected(
+      manifest,
+      undefined,
+      options.map((v) => (v === runId ? '12345' : v)),
+    );
+    for (const patch of [
+      { sourceTree: approvedSourceTree },
+      { sourceSha: approvedSourceSha },
+      { workflowSha: '8'.repeat(40) },
+    ])
+      expect(produce({ ...evidence, ...patch }).result.status).not.toBe(0);
+  });
+
   it('keeps historical V1 files readable but does not accept publication expectations for them', () => {
     const directory = mkdtempSync(join(tmpdir(), 'phub-timeweb-v1-'));
     const manifestPath = join(directory, 'release-manifest.json');

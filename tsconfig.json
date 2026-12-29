@@ -23,6 +23,10 @@
       "@phub/auth/viva-delegation": ["packages/auth/src/viva-delegation.ts"],
       "@phub/communities": ["packages/communities/src/index.ts"],
       "@phub/config": ["packages/config/src/index.ts"],
+      "@phub/database/profile-editor": ["packages/database/src/profile-editor-repository.ts"],
+      "@phub/database/profile-onboarding": [
+        "packages/database/src/profile-onboarding-repository.ts"
+      ],
       "@phub/database": ["packages/database/src/index.ts"],
       "@phub/domain": ["packages/domain/src/index.ts"],
       "@phub/games": ["packages/games/src/index.ts"],
@@ -40,11 +44,13 @@
       "@phub/database/managed-self-leave": [
         "packages/database/src/managed-self-leave-repository.ts"
       ],
+      "@phub/database/customers": ["packages/database/src/customer-core.ts"],
       "@phub/database/contacts": ["packages/database/src/contact-reader.ts"],
       "@phub/database/password-login": ["packages/database/src/local-password-login-repository.ts"],
       "@phub/database/support-tickets": ["packages/database/src/support-ticket-repository.ts"],
       "@phub/database/password-reset": ["packages/database/src/local-password-reset-repository.ts"],
       "@phub/domain/notification-scenarios": ["packages/domain/src/notification-scenarios.ts"],
+      "@phub/database/bot-notifications": ["packages/database/src/bot-notifications.ts"],
       "@phub/database/notification-scenarios": [
         "packages/database/src/notification-scenario-repository.ts"
       ],

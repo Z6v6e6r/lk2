@@ -1,5 +1,8 @@
+import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
+import { ProfileOnboarding } from './ProfileOnboarding.js';
+import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
 import { LegacyGameDiscoveryDetail } from './LegacyGameDiscovery.js';
-import { confirmedPadelProfileLevel } from './profile-padel-level.js';
+import { watchOwnPadelLevel } from './profile-padel-level.js';
 import { HomePushPrompt } from './HomePushPrompt.js';
 import { MonthlyPurchasePanel } from './MonthlyPurchasePanel.js';
 import { cancelGameAndRead } from './game-cancel-readback.js';
@@ -65,7 +68,6 @@ import type {
   NotificationPreferencesView,
   PlayerProfileView,
   PhoneChallenge,
-  ProfileLevelHistory,
   ProfilePrivacySettings,
   ProfilePrivacyUpdateRequest,
   ProfileFriendPage,
@@ -285,6 +287,19 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   );
   if (section) return { kind: 'section', title: section[1] };
   return { kind: 'not-found' };
+}
+
+type BotAuthProviderName = 'MAX' | 'TELEGRAM';
+type BotAuthFlowStatus =
+  'CREATED' | 'PRESENCE_VERIFIED' | 'APPROVED' | 'CONSUMED' | 'CANCELLED' | 'FAILED' | 'EXPIRED';
+
+interface BotAuthFlow {
+  readonly provider: BotAuthProviderName;
+  readonly attemptId: string;
+  readonly botUrl: string;
+  readonly presenceCode: string;
+  readonly expiresAt: string;
+  readonly status: BotAuthFlowStatus;
 }
 
 interface AuthState {
@@ -607,7 +622,7 @@ async function waitForChatAttachmentReady(
 
 function userMessage(
   error: unknown,
-  operation: 'restore' | 'request' | 'verify' | 'oauth' | 'logout',
+  operation: 'restore' | 'request' | 'verify' | 'oauth' | 'logout' | 'bot',
 ): string {
   switch (errorCode(error)) {
     case 'PHONE_INVALID':
@@ -628,7 +643,9 @@ function userMessage(
     case 'AUTH_TOKEN_INVALID':
       return 'Сессия завершилась. Войдите ещё раз.';
     case 'AUTH_PROVIDER_UNAVAILABLE':
-      return 'Вход через Viva сейчас недоступен. Проверьте настройку OAuth или повторите позже.';
+      return operation === 'bot'
+        ? 'Вход через бота сейчас недоступен. Попробуйте позже.'
+        : 'Сервис входа сейчас недоступен. Попробуйте позже.';
     case 'LEGAL_ACCEPTANCE_REQUIRED':
       return 'Подтвердите публичную оферту и обработку персональных данных.';
   }
@@ -640,7 +657,10 @@ function userMessage(
     return 'Не удалось выйти: сессия осталась активной. Проверьте связь и повторите.';
   }
   if (operation === 'oauth') {
-    return 'Не удалось открыть вход через Viva. Попробуйте ещё раз.';
+    return 'Не удалось открыть страницу входа. Попробуйте ещё раз.';
+  }
+  if (operation === 'bot') {
+    return 'Не удалось начать вход через бота. Проверьте связь и попробуйте ещё раз.';
   }
   return operation === 'request'
     ? 'Не удалось отправить код. Проверьте связь и попробуйте снова.'
@@ -672,7 +692,7 @@ function CommunityRuntimeUnavailablePage(): React.JSX.Element {
 function BusyStatus({ action }: { readonly action: BusyAction }): React.JSX.Element {
   const message =
     action === 'start-viva'
-      ? 'Открываем вход через Viva…'
+      ? 'Открываем страницу входа…'
       : action === 'request-code'
         ? 'Отправляем код…'
         : action === 'verify-code'
@@ -704,8 +724,56 @@ function VivaProviderIcon({
   );
 }
 
+function botAuthProviderLabel(provider: BotAuthProviderName): string {
+  return provider === 'MAX' ? 'МАКС' : 'Telegram';
+}
+
+function botAuthStatusMessage(status: BotAuthFlowStatus): string {
+  switch (status) {
+    case 'CREATED':
+      return 'Поделитесь своим номером в боте.';
+    case 'PRESENCE_VERIFIED':
+      return 'Подтвердите свой номер телефона в боте.';
+    case 'APPROVED':
+      return 'Телефон подтверждён. Нажмите «Войти в ПадлХАБ» в сообщении бота.';
+    case 'CONSUMED':
+      return 'Вход уже завершён. Если страница не открылась, начните заново.';
+    case 'CANCELLED':
+      return 'Вход отменён. Можно начать заново.';
+    case 'FAILED':
+      return 'Не удалось подтвердить вход. Начните заново.';
+    case 'EXPIRED':
+      return 'Время входа истекло. Начните заново.';
+  }
+}
+
+function BotLoginQr({ url }: { readonly url: string }) {
+  const qr = useMemo(() => tryCreateQrCode(url), [url]);
+  if (!qr) return null;
+  const size = qr.size + 2 * QR_QUIET_ZONE_MODULES;
+  return (
+    <details className="bot-login-qr">
+      <summary>Открыть бота на телефоне по QR-коду</summary>
+      <svg
+        role="img"
+        aria-label="QR-код для перехода в бота"
+        width="196"
+        height="196"
+        viewBox={`0 0 ${size} ${size}`}
+        shapeRendering="crispEdges"
+      >
+        <rect width={size} height={size} fill="white" />
+        <path d={qrCodePath(qr)} fill="#1f1e20" />
+      </svg>
+      <p>Отсканируйте код камерой телефона. Не пересылайте его другим людям.</p>
+    </details>
+  );
+}
+
 export interface AppProps {
+  readonly botReturn?: { readonly attemptId: string; readonly returnToken: string } | null;
   readonly clientPlatform?: 'web' | 'android';
+  /** @deprecated Viva OAuth Android login is retired; Android always uses phone login. */
   readonly androidYandexLogin?: boolean;
   readonly gateway: AuthGateway;
   readonly tenantKey: string;
@@ -732,6 +800,11 @@ function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): s
       .map((item) => item.id),
   ).size;
   if (page.freshness !== 'FRESH') return '—';
+  if (kind === 'GAME' && page.completedGameCount !== undefined) {
+    const total = page.completedGameCount;
+    if (page.coverage === 'COMPLETE') return String(total);
+    return total ? `${total}+` : '—';
+  }
   if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
   return count ? `${count}+` : '—';
 }
@@ -948,14 +1021,42 @@ function NativeCreatedGame({
 
 export function App({
   clientPlatform = 'web',
-  androidYandexLogin = false,
+  botReturn,
   gateway,
   tenantKey,
   realtimeBaseUrl,
   realtimeUrl,
   devicePush,
 }: AppProps): React.JSX.Element {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [auth, dispatch] = useReducer(reducer, initialState);
+  const [completed, setCompleted] = useState<{
+    session: AuthenticatedSession;
+    status: OnboardingStatus & { editedAvatar?: string };
+    gateway: AuthGateway;
+  } | null>(null);
+  const completeOnboarding = useCallback(
+    (status: OnboardingStatus) => {
+      if (auth.session) setCompleted({ session: auth.session, status, gateway });
+    },
+    [auth.session, gateway],
+  );
+  const checked =
+    completed && completed.session === auth.session && completed.gateway === gateway
+      ? completed.status
+      : null;
+  const support =
+    typeof window !== 'undefined' &&
+    resolveProtectedRoute(window.location.pathname).kind === 'support';
+  const onboarding =
+    auth.session?.context.runtimeCapabilities?.profileOnboarding === true &&
+    !checked &&
+    !support &&
+    !(import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1')
+      ? gateway.onboarding
+      : undefined;
+  // Do not start destination effects (including chat creation) before the server admits this session.
+  const state: AuthState = onboarding ? { ...auth, session: null, view: 'restoring' } : auth;
+
   const communityRealtimeTransport = useMemo(() => {
     if (!realtimeUrl || typeof WebSocket === 'undefined') return undefined;
     return createCommunityRealtimeTransport({
@@ -1070,16 +1171,20 @@ export function App({
   const iosBrowser = isIOSBrowser(browserNavigator);
   const localPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_LOCAL_PREVIEW === '1';
   const realAccountPreview = import.meta.env.DEV && import.meta.env.VITE_LK2_REAL_ACCOUNT === '1';
-  const nativeYandexLogin = clientPlatform === 'android' && androidYandexLogin;
+  const iosWeb = clientPlatform === 'web' && iosBrowser;
   const entryView =
-    localPreview || realAccountPreview
+    // A community invitation is a transient bearer fragment. Keep it in this tab across SMS sign-in.
+    localPreview || realAccountPreview || communityInviteToken
       ? 'phone'
       : clientPlatform === 'android'
-        ? nativeYandexLogin
-          ? 'oauth'
-          : 'phone'
+        ? 'phone'
         : preferredAuthEntryView(browserNavigator);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const [botAuthFlow, setBotAuthFlow] = useState<BotAuthFlow | null>(null);
+  const [botAuthError, setBotAuthError] = useState<string | null>(null);
+  const [botAuthCompletionCode, setBotAuthCompletionCode] = useState('');
+  const [botAuthStarting, setBotAuthStarting] = useState<BotAuthProviderName | null>(null);
+  const botAuthCompletingRef = useRef(false);
   const [homeBase, setHomeBase] = useState<HomeBase | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [homeReloadToken, setHomeReloadToken] = useState(0);
@@ -1139,8 +1244,6 @@ export function App({
   const [profileFriendship, setProfileFriendship] = useState<ProfileFriendship | null>(null);
   const [profileFriendsBusy, setProfileFriendsBusy] = useState(false);
   const [profileFriendsError, setProfileFriendsError] = useState<string | null>(null);
-  const [profileLevelHistory, setProfileLevelHistory] = useState<ProfileLevelHistory | null>(null);
-  const [profileLevelHistoryError, setProfileLevelHistoryError] = useState<string | null>(null);
   const [upcomingBookings, setUpcomingBookings] = useState<UserUpcomingBookings | null>(null);
   const [bookingsFailed, setBookingsFailed] = useState(false);
   const [conversations, setConversations] = useState<ConversationPage | null>(null);
@@ -1277,8 +1380,9 @@ export function App({
     protectedRoute.kind === 'home-v3';
   const session = state.session;
   const viewerId = session?.context.user.id;
-  const webPadelLevelRoute =
-    clientPlatform === 'web' && state.view === 'home' && viewerId && gateway.getOwnPlayerLevel
+  const pushScope = JSON.stringify([tenantKey, viewerId]);
+  const ownPadelLevelRoute =
+    state.view === 'home' && viewerId && gateway.getOwnPlayerLevel
       ? isHomeRoute
         ? 'home'
         : protectedRoute.kind === 'profile' && (requestedProfileUserId ?? viewerId) === viewerId
@@ -1286,10 +1390,12 @@ export function App({
           : null
       : null;
   const [profileLevelReload, setProfileLevelReload] = useState(0);
-  const [confirmedPlayerViewer, setConfirmedPlayerViewer] = useState<string | null>(null);
-  const webPadelLevelReload =
-    webPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
-  const [webPadelLevelRead, setWebPadelLevelRead] = useState<{
+  const [confirmedPlayerSession, setConfirmedPlayerSession] = useState<AuthenticatedSession | null>(
+    null,
+  );
+  const ownPadelLevelReload =
+    ownPadelLevelRoute === 'home' ? homeViewerReloadToken : profileLevelReload;
+  const [ownPadelLevelRead, setOwnPadelLevelRead] = useState<{
     readonly gateway: AuthGateway;
     readonly session: AuthenticatedSession;
     readonly route: 'home' | 'profile';
@@ -1298,50 +1404,56 @@ export function App({
     readonly pending: boolean;
   } | null>(null);
   const currentLevelRead =
-    webPadelLevelRead?.gateway === gateway &&
-    webPadelLevelRead.session === session &&
-    webPadelLevelRead.route === webPadelLevelRoute &&
-    webPadelLevelRead.reload === webPadelLevelReload
-      ? webPadelLevelRead
+    ownPadelLevelRead?.gateway === gateway &&
+    ownPadelLevelRead.session === session &&
+    ownPadelLevelRead.route === ownPadelLevelRoute &&
+    ownPadelLevelRead.reload === ownPadelLevelReload
+      ? ownPadelLevelRead
       : null;
-  const webPadelLevel = currentLevelRead?.level ?? null;
+  const ownPadelLevel = currentLevelRead?.level ?? null;
   useEffect(() => {
-    if (!session || !viewerId || !webPadelLevelRoute || !gateway.getOwnPlayerLevel) return;
-    let active = true;
-    let retry: number | undefined;
+    if (!session || !viewerId || !ownPadelLevelRoute || !gateway.getOwnPlayerLevel) return;
     const readLevel = gateway.getOwnPlayerLevel.bind(gateway);
-    const publish = (level: UserProfile['level'] | null, pending: boolean) => {
-      if (active)
-        setWebPadelLevelRead({
+    return watchOwnPadelLevel(
+      () => readLevel('PADEL'),
+      viewerId,
+      (level, pending) =>
+        setOwnPadelLevelRead({
           gateway,
           session,
-          route: webPadelLevelRoute,
-          reload: webPadelLevelReload,
+          route: ownPadelLevelRoute,
+          reload: ownPadelLevelReload,
           level,
           pending,
-        });
-    };
-    const read = async (mayRetry: boolean): Promise<void> => {
-      try {
-        const result = await readLevel('PADEL');
-        if (!active) return;
-        const pending = result.projectionStatus === 'PENDING';
-        publish(confirmedPadelProfileLevel(result, viewerId), pending);
-        if (!pending) return;
-      } catch {
-        if (!active) return;
-        publish(null, false);
-        return;
-      }
-      // Allow one delivery interval for a CUP snapshot arriving after sign-in.
-      if (mayRetry) retry = window.setTimeout(() => void read(false), 5500);
-    };
-    void read(true);
+        }),
+    );
+  }, [gateway, session, viewerId, ownPadelLevelRoute, ownPadelLevelReload]);
+
+  // A stale proof may have been revoked while the session stayed open. Pending
+  // also means a delayed CUP snapshot, so ask the server before offering SMS.
+  useEffect(() => {
+    if (
+      !checked ||
+      !session ||
+      !gateway.onboarding ||
+      !currentLevelRead?.pending ||
+      session.context.runtimeCapabilities?.playerIdentityLink !== true ||
+      /\d{4}$/.test(session.context.user.phoneMasked ?? '')
+    )
+      return;
+    let live = true;
+    void gateway.onboarding
+      .getProfileOnboarding()
+      .then((next) => {
+        if (live && next.userId === session.context.user.id && next.missing.includes('phone')) {
+          setCompleted(null);
+        }
+      })
+      .catch(() => undefined);
     return () => {
-      active = false;
-      window.clearTimeout(retry);
+      live = false;
     };
-  }, [gateway, session, viewerId, webPadelLevelRoute, webPadelLevelReload]);
+  }, [checked, session, gateway, currentLevelRead?.pending]);
 
   const [profileHistory, setProfileHistory] = useState<{
     readonly session: AuthenticatedSession;
@@ -1360,26 +1472,64 @@ export function App({
     if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void gateway.getActivityHistory({ status: 'COMPLETED', limit: 50 }).then(
-        (page) => {
+      void (async () => {
+        const page = await gateway
+          .getActivityHistory({ status: 'COMPLETED', limit: 50 })
+          .catch(() => null);
+        if (!active) return;
+        let games = page ? historyCount(page, 'GAME') : '—';
+        if (games === '—') {
+          // A viewer card can prove participation even when the booking projection is unavailable.
+          // Never add the two counts or infer zero from an empty fallback.
+          const cards = await gateway
+            .listMyGames({ scope: 'HISTORY', limit: 50 })
+            .catch(() => null);
           if (!active) return;
-          setProfileHistory({
-            session,
-            gateway,
-            games: historyCount(page, 'GAME'),
-            tournaments: historyCount(page, 'TOURNAMENT'),
-          });
-        },
-        () => {
-          if (active) setProfileHistory(null);
-        },
-      );
+          const played = new Set(
+            cards?.items
+              .filter(
+                (card) =>
+                  card.displayState === 'COMPLETED' &&
+                  (card.viewerRelation === 'ORGANIZER' || card.viewerRelation === 'PARTICIPANT'),
+              )
+              .map((card) => card.id),
+          );
+          if (played.size) games = `${played.size}+`;
+        }
+        setProfileHistory({
+          session,
+          gateway,
+          games,
+          tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
+        });
+      })();
     }, 0);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
   }, [session, gateway, showingOwnProfile, clientPlatform]);
+
+  const [friendsRevision, setFriendsRevision] = useState(0);
+  useEffect(() => {
+    if (!session || !showingOwnProfile) return;
+    let active = true;
+    void gateway.listProfileFriends(8).then(
+      (page) => {
+        if (!active) return;
+        setProfileFriends(page);
+        setProfileFriendsError(null);
+      },
+      () => {
+        if (!active) return;
+        setProfileFriends(null);
+        setProfileFriendsError('Не удалось загрузить друзей.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session, showingOwnProfile, gateway, friendsRevision]);
 
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
@@ -1467,9 +1617,38 @@ export function App({
     };
   }, [gateway, state.session, state.view]);
 
+  // A return opened in a new tab must not race refresh or complete twice in StrictMode.
+  const returnRequest = useRef<Promise<AuthenticatedSession> | null>(null);
+  const [returnFailed, setReturnFailed] = useState<'invalid' | 'retry' | null>(null);
+  const [returnRetry, setReturnRetry] = useState(0);
+  const returnDone = useRef(false);
   useEffect(() => {
     if (publicGiftRoute) return;
     let active = true;
+    if (botReturn !== undefined) {
+      if (returnDone.current) return;
+      if (!botReturn || !gateway.completeBotAuth) {
+        setReturnFailed('invalid');
+        return;
+      }
+      returnRequest.current ??= gateway.completeBotAuth(botReturn);
+      void returnRequest.current.then(
+        (session) => {
+          if (active) {
+            returnDone.current = true;
+            returnRequest.current = null;
+            dispatch({ type: 'verify-completed', session });
+          }
+        },
+        (error: unknown) => {
+          const status = errorStatus(error);
+          if (active) setReturnFailed(status === undefined || status >= 500 ? 'retry' : 'invalid');
+        },
+      );
+      return () => {
+        active = false;
+      };
+    }
     void gateway.restoreSession().then(
       (session) => {
         if (active) dispatch({ type: 'restore-completed', session, entryView });
@@ -1487,20 +1666,19 @@ export function App({
     return () => {
       active = false;
     };
-  }, [entryView, gateway, publicGiftRoute]);
+  }, [botReturn, entryView, gateway, publicGiftRoute, returnRetry]);
 
-  // Viva OAuth returns to the app root. Restore a validated internal push or CUP Support
-  // continuation after login while its short TTL is active (see push-opt-in.ts).
+  // Restore before collecting missing fields so reloading a step keeps the destination.
   const [, forceRouteRender] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
-    if (state.view !== 'home' || !state.session) return;
+    if (auth.view !== 'home' || !auth.session) return;
     const target = takeAuthContinuation();
-    if (!target) return;
+    if (!target || window.location.pathname !== '/') return;
     const current = `${window.location.pathname}${window.location.search}`;
     if (current === target) return;
     window.history.replaceState(window.history.state, '', target);
     forceRouteRender();
-  }, [state.session, state.view]);
+  }, [auth.session, auth.view]);
 
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
@@ -1601,23 +1779,6 @@ export function App({
   useEffect(() => {
     if (state.view !== 'home' || !state.session) return;
     let active = true;
-    if (protectedRoute.kind === 'profile-level-history') {
-      void gateway.getProfileLevelHistory().then(
-        (history) => {
-          if (!active) return;
-          setProfileLevelHistory(history);
-          setProfileLevelHistoryError(null);
-        },
-        () => {
-          if (!active) return;
-          setProfileLevelHistory(null);
-          setProfileLevelHistoryError('Не удалось загрузить историю уровня.');
-        },
-      );
-      return () => {
-        active = false;
-      };
-    }
     if (protectedRoute.kind === 'profile') {
       const targetUserId = requestedProfileUserId ?? state.session.context.user.id;
       const isSelfProfile = targetUserId === state.session.context.user.id;
@@ -1675,7 +1836,7 @@ export function App({
           },
           () => {
             if (!active) return;
-            setProfileCommunities({ items: [] });
+            setProfileCommunities(null);
             setProfileCommunitiesError('Не удалось загрузить сообщества.');
           },
         );
@@ -1689,18 +1850,6 @@ export function App({
             if (!active) return;
             setProfileSubscriptions(null);
             setProfileSubscriptionsUnavailable(true);
-          },
-        );
-        void gateway.listProfileFriends(8).then(
-          (page) => {
-            if (!active) return;
-            setProfileFriends(page);
-            setProfileFriendsError(null);
-          },
-          () => {
-            if (!active) return;
-            setProfileFriends({ items: [] });
-            setProfileFriendsError('Не удалось загрузить друзей.');
           },
         );
         // Pending requests belong to the profile's friends block, not only to the notifications
@@ -2002,13 +2151,17 @@ export function App({
     if (protectedRoute.kind === 'push') {
       const serviceWorkerUrl =
         window.__PHUB_BOOTSTRAP__?.serviceWorkerUrl ?? '/phub-notification-sw.js';
-      void Promise.allSettled([
+      const pushConfig: Promise<WebPushConfiguration> =
         clientPlatform === 'android'
           ? Promise.resolve({ enabled: false })
-          : gateway.getWebPushConfiguration(),
+          : gateway.getWebPushConfiguration();
+      void Promise.allSettled([
+        pushConfig,
         clientPlatform === 'android'
           ? Promise.resolve('unsupported' as const)
-          : getWebPushBrowserState(serviceWorkerUrl),
+          : pushConfig.then((config) =>
+              getWebPushBrowserState(serviceWorkerUrl, pushScope, config.publicKey),
+            ),
       ]).then(([configurationResult, browserStateResult]) => {
         if (!active) return;
         if (configurationResult.status !== 'fulfilled') {
@@ -2087,14 +2240,18 @@ export function App({
         refreshNotifications();
       };
       loadConversations();
-      void Promise.allSettled([
-        gateway.listNotifications(),
+      const pushConfig: Promise<WebPushConfiguration> =
         clientPlatform === 'android'
           ? Promise.resolve({ enabled: false })
-          : gateway.getWebPushConfiguration(),
+          : gateway.getWebPushConfiguration();
+      void Promise.allSettled([
+        gateway.listNotifications(),
+        pushConfig,
         clientPlatform === 'android'
           ? Promise.resolve('unsupported' as const)
-          : getWebPushBrowserState(serviceWorkerUrl),
+          : pushConfig.then((config) =>
+              getWebPushBrowserState(serviceWorkerUrl, pushScope, config.publicKey),
+            ),
         gateway.listProfileFriendRequests(),
         gateway.listProfileFriendRequests(8, 'outgoing'),
         gateway.getNotificationPreferences(),
@@ -2270,6 +2427,7 @@ export function App({
     chatsReloadToken,
     clientPlatform,
     protectedRoute.kind,
+    pushScope,
     realtimeBaseUrl,
     requestedConversationId,
     requestedLocationId,
@@ -2319,10 +2477,65 @@ export function App({
   }, [state.busy, state.view]);
 
   useEffect(() => {
-    if (state.view !== 'otp' || !state.challenge) return;
+    if (!botAuthFlow) return;
+    const attemptId = botAuthFlow.attemptId;
+    const approved = botAuthFlow.status === 'APPROVED';
+    if (!approved && botAuthFlow.status !== 'CREATED' && botAuthFlow.status !== 'PRESENCE_VERIFIED')
+      return;
+    const getStatus = gateway.getBotAuthAttempt;
+    if (!getStatus) return;
+    let active = true;
+    const poll = (): void => {
+      void getStatus(attemptId).then(
+        (status) => {
+          if (!active) return;
+          setBotAuthFlow((current) => {
+            if (!current || current.attemptId !== attemptId) return current;
+            if (current.status === status.state && current.expiresAt === status.expiresAt) {
+              return current;
+            }
+            return { ...current, status: status.state, expiresAt: status.expiresAt };
+          });
+        },
+        (error: unknown) => {
+          if (!active) return;
+          if (errorCode(error) === 'AUTH_CODE_EXPIRED' || errorStatus(error) === 410) {
+            setBotAuthFlow((current) =>
+              current && current.attemptId === attemptId
+                ? { ...current, status: 'EXPIRED' }
+                : current,
+            );
+          }
+        },
+      );
+    };
+    if (!approved) poll();
+    const interval = approved ? undefined : window.setInterval(poll, 2_000);
+    const expiryDelay = Math.max(0, Date.parse(botAuthFlow.expiresAt) - Date.now());
+    const expiryTimer = window.setTimeout(() => {
+      if (!active) return;
+      setBotAuthFlow((current) =>
+        current &&
+        current.attemptId === attemptId &&
+        (current.status === 'CREATED' ||
+          current.status === 'PRESENCE_VERIFIED' ||
+          current.status === 'APPROVED')
+          ? { ...current, status: 'EXPIRED' }
+          : current,
+      );
+    }, expiryDelay);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.clearTimeout(expiryTimer);
+    };
+  }, [botAuthFlow, gateway]);
+
+  useEffect(() => {
+    if ((state.view !== 'otp' || !state.challenge) && !botAuthFlow) return;
     const interval = window.setInterval(() => setCurrentTime(Date.now()), 1000);
     return () => window.clearInterval(interval);
-  }, [state.challenge, state.view]);
+  }, [state.challenge, state.view, botAuthFlow]);
 
   function requestCode(phoneE164: string): void {
     dispatch({ type: 'request-started' });
@@ -2379,7 +2592,7 @@ export function App({
     dispatch({ type: 'phone-changed', value: event.currentTarget.value });
   }
 
-  function startVivaOAuth(provider: VivaOAuthProvider): void {
+  function startYandexOAuth(): void {
     if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
       dispatch({
         type: 'operation-failed',
@@ -2390,8 +2603,7 @@ export function App({
     rememberAuthContinuation(window.location.href);
     dispatch({ type: 'oauth-started' });
     void gateway
-      .startVivaOAuth({
-        provider,
+      .startYandexOAuth({
         acceptance: {
           publicOfferAccepted: state.publicOfferAccepted,
           personalDataPolicyAccepted: state.personalDataPolicyAccepted,
@@ -2410,7 +2622,94 @@ export function App({
     dispatch({ type: 'code-changed', value: code });
   }
 
+  function startBotAuth(provider: BotAuthProviderName): void {
+    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
+      dispatch({
+        type: 'operation-failed',
+        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
+      });
+      return;
+    }
+    const start = gateway.startBotAuth;
+    if (!start || botAuthStarting) return;
+    rememberAuthContinuation(window.location.href);
+    setBotAuthError(null);
+    setBotAuthStarting(provider);
+    void start({
+      provider,
+      acceptance: {
+        publicOfferAccepted: state.publicOfferAccepted,
+        personalDataPolicyAccepted: state.personalDataPolicyAccepted,
+      },
+    }).then(
+      (started) => {
+        setBotAuthStarting(null);
+        setCurrentTime(Date.now());
+        setBotAuthCompletionCode('');
+        setBotAuthFlow({
+          provider,
+          attemptId: started.attemptId,
+          botUrl: started.botUrl,
+          presenceCode: started.presenceCode,
+          expiresAt: started.expiresAt,
+          status: 'CREATED',
+        });
+      },
+      (error: unknown) => {
+        setBotAuthStarting(null);
+        dispatch({ type: 'operation-failed', message: userMessage(error, 'bot') });
+      },
+    );
+  }
+
+  function completeBotAuth(completionCode: string): void {
+    if (!botAuthFlow || botAuthCompletingRef.current) return;
+    const complete = gateway.completeBotAuth;
+    if (!complete) return;
+    botAuthCompletingRef.current = true;
+    setBotAuthError(null);
+    void complete({
+      attemptId: botAuthFlow.attemptId,
+      completionCode,
+    }).then(
+      (session) => {
+        botAuthCompletingRef.current = false;
+        setBotAuthFlow(null);
+        setBotAuthError(null);
+        setBotAuthCompletionCode('');
+        dispatch({ type: 'verify-completed', session });
+      },
+      (error: unknown) => {
+        botAuthCompletingRef.current = false;
+        setBotAuthError(userMessage(error, 'verify'));
+      },
+    );
+  }
+
+  function handleBotAuthCodeSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (botAuthCompletionCode.length !== 6) {
+      setBotAuthError('Введите шестизначный код из сообщения бота.');
+      return;
+    }
+    completeBotAuth(botAuthCompletionCode);
+  }
+
+  function cancelBotAuth(): void {
+    const flow = botAuthFlow;
+    setBotAuthFlow(null);
+    setBotAuthError(null);
+    setBotAuthCompletionCode('');
+    setBotAuthStarting(null);
+    if (flow && gateway.cancelBotAuth) {
+      void gateway.cancelBotAuth(flow.attemptId).catch(() => undefined);
+    }
+  }
+
   function handleLogout(): void {
+    signOut(entryView);
+  }
+  function signOut(nextEntry: AuthEntryView): void {
     chatNavigationEpoch.current += 1;
     gateway.closeQuarterCreate?.();
     if (clientPlatform === 'android') {
@@ -2445,6 +2744,8 @@ export function App({
           setHomeBase(null);
           setHomeError(null);
           setHomeViewer(null);
+          setProfileFriends(null);
+          setProfileFriendsError(null);
           setHomeUpcoming(null);
           setHomeUpcomingRequested(false);
           setLocations(null);
@@ -2481,7 +2782,8 @@ export function App({
           setNotificationConversations([]);
           setWebPushConfiguration(null);
           setNotificationsError(null);
-          dispatch({ type: 'logout-completed', entryView });
+          setCompleted(null);
+          dispatch({ type: 'logout-completed', entryView: nextEntry });
         },
         (error: unknown) => {
           dispatch({ type: 'logout-failed', message: userMessage(error, 'logout') });
@@ -2811,6 +3113,7 @@ export function App({
     setNotificationsBusy(true);
     setNotificationsError(null);
     void enableWebPush({
+      scope: pushScope,
       gateway,
       publicKey: webPushConfiguration.publicKey,
       serviceWorkerUrl: window.__PHUB_BOOTSTRAP__?.serviceWorkerUrl ?? '/phub-notification-sw.js',
@@ -3067,6 +3370,7 @@ export function App({
           current.filter((request) => request.requestId !== requestId),
         );
         setFriendRequestBusyId(null);
+        if (action === 'accept') setFriendsRevision((revision) => revision + 1);
         if (profileFriendship?.requestId === requestId) {
           void gateway.getProfileFriendship(profileFriendship.userId).then(
             (friendship) => setProfileFriendship(friendship),
@@ -3109,6 +3413,69 @@ export function App({
     );
   }
 
+  const checkingSession = auth.session;
+  if (returnFailed)
+    return (
+      <main className="auth-layout" aria-labelledby="bot-return-title">
+        <section className="auth-panel">
+          <div className="auth-card bot-login">
+            <Brand />
+            {returnFailed === 'retry' ? (
+              <>
+                <h1 id="bot-return-title">Не удалось проверить вход</h1>
+                <p role="alert">Проверьте соединение и повторите попытку в этом окне.</p>
+                <button
+                  className="primary-button"
+                  type="button"
+                  onClick={() => {
+                    returnRequest.current = null;
+                    setReturnFailed(null);
+                    setReturnRetry((value) => value + 1);
+                  }}
+                >
+                  Повторить вход
+                </button>
+              </>
+            ) : (
+              <>
+                <h1 id="bot-return-title">Вернитесь в окно, где начали вход</h1>
+                <p role="alert" className="form-lead">
+                  Ссылка открылась в другом браузере, уже использована или устарела.
+                </p>
+                <p>
+                  Если вы открыли ссылку внутри мессенджера или начали вход на компьютере, введите в
+                  исходном окне шестизначный код из сообщения бота.
+                </p>
+              </>
+            )}
+            <p>Никому не сообщайте код. Если вы не начинали вход, закройте эту страницу.</p>
+            <a className="primary-button bot-auth-open" href="/">
+              Открыть личный кабинет
+            </a>
+          </div>
+        </section>
+      </main>
+    );
+
+  if (onboarding && checkingSession) {
+    return (
+      <ProfileOnboarding
+        key={checkingSession.context.user.id}
+        api={onboarding}
+        userId={checkingSession.context.user.id}
+        canLink={
+          clientPlatform === 'web' &&
+          checkingSession.context.runtimeCapabilities?.playerIdentityLink === true
+        }
+        gateway={gateway}
+        onComplete={completeOnboarding}
+        signingOut={auth.busy === 'logout'}
+        onLogout={handleLogout}
+        onPhoneLogin={() => signOut('phone')}
+      />
+    );
+  }
+
   if (state.view === 'restoring') {
     return (
       <main className="app-shell app-shell-loading" aria-labelledby="restore-title">
@@ -3135,7 +3502,11 @@ export function App({
     }
     if (protectedRoute.kind === 'profile-level-history') {
       return (
-        <ProfileLevelHistoryPage history={profileLevelHistory} error={profileLevelHistoryError} />
+        <ProfileLevelHistoryPage
+          key={context.tenant.id + ':' + context.user.id}
+          userId={context.user.id}
+          load={gateway.getProfileLevelChanges}
+        />
       );
     }
     if (protectedRoute.kind === 'profile') {
@@ -3161,21 +3532,60 @@ export function App({
       }
       return (
         <ProfilePage
+          onProfileEdited={({ userId, firstName, lastName, avatarUrl }) => {
+            setCompleted((current) =>
+              current &&
+              current.session === session &&
+              current.gateway === gateway &&
+              current.status.userId === userId
+                ? {
+                    ...current,
+                    status: {
+                      ...current.status,
+                      ...(firstName && lastName ? { displayName: firstName + ' ' + lastName } : {}),
+                      ...(typeof avatarUrl === 'string' ? { editedAvatar: avatarUrl } : {}),
+                    },
+                  }
+                : current,
+            );
+          }}
+          editorApi={
+            showingOwnProfile &&
+            clientPlatform === 'web' &&
+            session?.context.runtimeCapabilities?.profileEditor
+              ? gateway.profileEditor
+              : undefined
+          }
           subscriptionRenewalAvailable={clientPlatform === 'web'}
-          profile={userProfile}
+          profile={
+            showingOwnProfile && checked && userProfile.profile.userId === checked.userId
+              ? {
+                  ...userProfile,
+                  profile: {
+                    ...userProfile.profile,
+                    displayName: checked.displayName,
+                    ...(checked.editedAvatar ? { avatarUrl: checked.editedAvatar } : {}),
+                  },
+                }
+              : userProfile
+          }
+          {...(showingOwnProfile && checked?.preliminaryLevel != null
+            ? { preliminaryLevel: checked.preliminaryLevel }
+            : {})}
+          {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
           {...(showingOwnProfile &&
           profileHistory?.session === session &&
           profileHistory?.gateway === gateway
             ? { historyCounts: profileHistory }
             : {})}
-          {...(showingOwnProfile && currentLevelRead && !webPadelLevel
+          {...(showingOwnProfile && currentLevelRead && !ownPadelLevel
             ? {
                 levelPending: currentLevelRead.pending,
                 onReloadLevel: () => setProfileLevelReload((value) => value + 1),
               }
             : {})}
-          {...(webPadelLevelRoute === 'profile'
-            ? { padelLevel: userProfile.profile.userId === viewerId ? webPadelLevel : null }
+          {...(ownPadelLevelRoute === 'profile'
+            ? { padelLevel: userProfile.profile.userId === viewerId ? ownPadelLevel : null }
             : {})}
           logoutBusy={state.busy === 'logout'}
           notificationUnreadCount={(notifications?.unreadCount ?? 0) + friendRequests.length}
@@ -3205,7 +3615,9 @@ export function App({
           clientPlatform === 'web' &&
           !realAccountPreview &&
           context.runtimeCapabilities?.playerIdentityLink === true &&
-          (currentLevelRead?.pending || (confirmedPlayerViewer === viewerId && !webPadelLevel)) &&
+          !checked &&
+          currentLevelRead?.pending &&
+          confirmedPlayerSession !== session &&
           !/\d{4}$/.test(context.user.phoneMasked ?? '')
             ? {
                 playerLink: {
@@ -3216,7 +3628,7 @@ export function App({
                     playerPhone: string;
                   }) => {
                     const result = await gateway.verifyIdentitySubjectLink(input);
-                    setConfirmedPlayerViewer(viewerId);
+                    setConfirmedPlayerSession(session);
                     setProfileLevelReload((v) => v + 1);
                     return result;
                   },
@@ -3362,6 +3774,8 @@ export function App({
       }
       return (
         <NotificationsPage
+          key={session?.context.user.id}
+          botGateway={gateway}
           page={notifications}
           webPush={devicePush ? { enabled: devicePush.enabled } : webPushConfiguration}
           browserState={devicePush?.state ?? webPushBrowserState}
@@ -3781,6 +4195,7 @@ export function App({
     return (
       <>
         <HomePushPrompt
+          scope={pushScope}
           key={`${context.tenant.id}:${context.user.id}`}
           gateway={gateway}
           clientPlatform={clientPlatform}
@@ -3790,7 +4205,7 @@ export function App({
           dashboard={homeBase}
           viewerFallback={context.user}
           viewer={homeViewer}
-          {...(webPadelLevelRoute === 'home' ? { viewerPadelLevel: webPadelLevel } : {})}
+          {...(ownPadelLevelRoute === 'home' ? { viewerPadelLevel: ownPadelLevel } : {})}
           upcoming={homeUpcoming}
           tenantName={context.tenant.name}
           layoutVariant={
@@ -3817,12 +4232,6 @@ export function App({
           recordPromotionEngagement={(promotionId, kind) =>
             gateway.recordPromotionEngagement(promotionId, kind)
           }
-          {...(!realAccountPreview && gateway.listLegacyGameDiscovery
-            ? {
-                loadLegacyGameDiscovery: gateway.listLegacyGameDiscovery,
-                legacyGameDiscoveryScope: `${context.tenant.id}:${context.user.id}`,
-              }
-            : {})}
           loadActivityHistory={gateway.getActivityHistory}
           logoutBusy={state.busy === 'logout'}
           error={state.error}
@@ -3844,6 +4253,24 @@ export function App({
   const isRequesting = state.busy === 'request-code';
   const isVerifying = state.busy === 'verify-code';
   const isStartingViva = state.busy === 'start-viva';
+  const isStartingAuth = isStartingViva || botAuthStarting !== null;
+  const botLoginAvailable =
+    clientPlatform === 'web' &&
+    Boolean(
+      gateway.startBotAuth &&
+      gateway.getBotAuthAttempt &&
+      gateway.completeBotAuth &&
+      gateway.cancelBotAuth,
+    );
+  const botAuthRemainingSeconds = botAuthFlow
+    ? Math.max(0, Math.ceil((Date.parse(botAuthFlow.expiresAt) - currentTime) / 1000))
+    : 0;
+  const botAuthTerminal =
+    botAuthFlow !== null &&
+    (botAuthFlow.status === 'EXPIRED' ||
+      botAuthFlow.status === 'CANCELLED' ||
+      botAuthFlow.status === 'FAILED' ||
+      botAuthFlow.status === 'CONSUMED');
   const resendSeconds = state.challenge
     ? Math.max(0, Math.ceil((Date.parse(state.challenge.resendAt) - currentTime) / 1000))
     : 0;
@@ -3852,37 +4279,143 @@ export function App({
   return (
     <main className="auth-layout" aria-labelledby="auth-title" data-tenant-key={tenantKey}>
       <section className="auth-panel">
-        <div className="auth-card">
+        <div className={botAuthFlow ? 'auth-card bot-login' : 'auth-card'}>
           <Brand />
-          {state.view === 'oauth' ? (
+          {botAuthFlow ? (
+            <>
+              <span className="step-label">Вход через бота</span>
+              <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
+
+              {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
+                <p className="field-help">
+                  Осталось {Math.floor(botAuthRemainingSeconds / 60)}:
+                  {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
+                </p>
+              ) : null}
+              {botAuthFlow.status === 'CREATED' ? (
+                <>
+                  <a
+                    className="primary-button bot-auth-open"
+                    href={botAuthFlow.botUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Открыть {botAuthProviderLabel(botAuthFlow.provider)}
+                  </a>
+                  <BotLoginQr url={botAuthFlow.botUrl} />
+                </>
+              ) : null}
+              <p className="notice-message" role="status" aria-live="polite">
+                {botAuthStatusMessage(botAuthFlow.status)}
+              </p>
+              {botAuthError ? (
+                <p id="auth-error" className="error-message" role="alert">
+                  {botAuthError}
+                </p>
+              ) : null}
+              {!botAuthTerminal ? (
+                <>
+                  <p className="field-help">
+                    Если бот открыт на другом устройстве или ссылка открылась внутри мессенджера,
+                    введите код из сообщения здесь.
+                  </p>
+                  <form onSubmit={handleBotAuthCodeSubmit} noValidate>
+                    <label htmlFor="bot-auth-code">Код авторизации из бота</label>
+                    <input
+                      id="bot-auth-code"
+                      name="bot-auth-code"
+                      className="text-input otp-input"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={botAuthCompletionCode}
+                      disabled={botAuthFlow.status === 'EXPIRED'}
+                      onChange={(event) => {
+                        setBotAuthCompletionCode(
+                          event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
+                        );
+                        setBotAuthError(null);
+                      }}
+                    />
+                    <button
+                      className="primary-button"
+                      type="submit"
+                      disabled={botAuthCompletionCode.length !== 6}
+                    >
+                      Войти по коду
+                    </button>
+                  </form>
+                </>
+              ) : null}
+              <button
+                className="text-button auth-alternative"
+                type="button"
+                onClick={cancelBotAuth}
+              >
+                {botAuthTerminal ? 'Вернуться ко входу' : 'Отмена'}
+              </button>
+            </>
+          ) : state.view === 'oauth' ? (
             <>
               <h1 id="auth-title" className="auth-badge">
                 Войти в личный кабинет
               </h1>
 
-              {clientPlatform === 'web' && iosBrowser ? (
+              {iosWeb ? (
                 <div id="ios-oauth-guidance" className="ios-auth-guidance" role="note">
-                  <strong>На iPhone откройте сайт в Safari</strong>
+                  <strong>Если вы открыли сайт в Telegram</strong>
                   <span>
-                    Во встроенном браузере Telegram вход через Yandex может потерять сессию. Нажмите
-                    ••• → «Открыть в Safari» и начните вход с исходной страницы.
+                    Войдите по СМС. Для входа через Яндекс нажмите ••• → «Открыть в Safari».
                   </span>
                 </div>
               ) : null}
 
-              <div className="viva-login-options" aria-label="Способ входа через Viva">
-                <button
-                  className="viva-login-button"
-                  type="button"
-                  aria-describedby={
-                    clientPlatform === 'web' && iosBrowser ? 'ios-oauth-guidance' : undefined
-                  }
-                  disabled={isStartingViva}
-                  onClick={() => startVivaOAuth('yandex')}
-                >
-                  <VivaProviderIcon provider="yandex" />
-                  <span>{nativeYandexLogin ? 'Войти с Яндекс ID' : 'Yandex'}</span>
-                </button>
+              <div className="viva-login-options" aria-label="Способ входа">
+                {clientPlatform === 'web' ? (
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    aria-describedby={iosWeb ? 'ios-oauth-guidance' : undefined}
+                    disabled={isStartingAuth}
+                    onClick={() => startYandexOAuth()}
+                  >
+                    <VivaProviderIcon provider="yandex" />
+                    <span>Yandex</span>
+                  </button>
+                ) : null}
+                {botLoginAvailable ? (
+                  <>
+                    <button
+                      className="viva-login-button"
+                      type="button"
+                      disabled={isStartingAuth || botAuthStarting !== null}
+                      onClick={() => startBotAuth('TELEGRAM')}
+                    >
+                      {botAuthStarting === 'TELEGRAM'
+                        ? 'Открываем Telegram…'
+                        : 'Войти через Telegram'}
+                    </button>
+                    <button
+                      className="viva-login-button"
+                      type="button"
+                      disabled={isStartingAuth || botAuthStarting !== null}
+                      onClick={() => startBotAuth('MAX')}
+                    >
+                      {botAuthStarting === 'MAX' ? 'Открываем МАКС…' : 'Войти через МАКС'}
+                    </button>
+                  </>
+                ) : null}
+                {iosWeb ? (
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    disabled={isStartingAuth}
+                    onClick={() => dispatch({ type: 'edit-phone' })}
+                  >
+                    Войти по СМС
+                  </button>
+                ) : null}
               </div>
 
               <div className="legal-acceptances">
@@ -3890,7 +4423,7 @@ export function App({
                   <input
                     type="checkbox"
                     checked={state.publicOfferAccepted}
-                    disabled={isStartingViva}
+                    disabled={isStartingAuth}
                     onChange={() =>
                       dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })
                     }
@@ -3906,7 +4439,7 @@ export function App({
                   <input
                     type="checkbox"
                     checked={state.personalDataPolicyAccepted}
-                    disabled={isStartingViva}
+                    disabled={isStartingAuth}
                     onChange={() =>
                       dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })
                     }
@@ -3925,14 +4458,14 @@ export function App({
                   {state.error}
                 </p>
               ) : null}
-              {!iosBrowser || nativeYandexLogin ? (
+              {!iosWeb ? (
                 <button
                   className="text-button auth-alternative"
                   type="button"
-                  disabled={isStartingViva}
+                  disabled={isStartingAuth}
                   onClick={() => dispatch({ type: 'edit-phone' })}
                 >
-                  {nativeYandexLogin ? 'Войти по СМС' : 'Войти по номеру телефона'}
+                  Войти по номеру телефона
                 </button>
               ) : null}
             </>
@@ -3945,16 +4478,6 @@ export function App({
                   ? 'Локальный тестовый вход. СМС не отправляется.'
                   : 'Мы отправим короткий код для подтверждения.'}
               </p>
-
-              {clientPlatform === 'web' && iosBrowser && !localPreview && !realAccountPreview ? (
-                <div className="ios-auth-guidance ios-auth-guidance--phone" role="note">
-                  <strong>Для iPhone выбран надёжный способ входа</strong>
-                  <span>
-                    Вход по номеру работает внутри Telegram. Для VK ID или Yandex откройте исходную
-                    страницу в Safari.
-                  </span>
-                </div>
-              ) : null}
 
               <form
                 onSubmit={handlePhoneSubmit}
@@ -4038,27 +4561,19 @@ export function App({
                 </PrimaryButton>
               </form>
 
-              {nativeYandexLogin && !localPreview && !realAccountPreview ? (
-                <button
-                  className="text-button auth-alternative"
-                  type="button"
-                  disabled={isRequesting || isStartingViva}
-                  onClick={() => dispatch({ type: 'oauth-view' })}
-                >
-                  ← Войти с Яндекс ID
-                </button>
-              ) : null}
-
               {import.meta.env.DEV && !realAccountPreview ? (
                 <p className="dev-hint">Тестовый вход: +79990000001 / 0000</p>
               ) : null}
-              {clientPlatform === 'web' && !localPreview && !realAccountPreview ? (
+              {clientPlatform === 'web' &&
+              !communityInviteToken &&
+              !localPreview &&
+              !realAccountPreview ? (
                 <button
                   className="text-button auth-alternative"
                   type="button"
                   onClick={() => dispatch({ type: 'oauth-view' })}
                 >
-                  ← Войти через Viva
+                  ← Другие способы входа
                 </button>
               ) : null}
             </>

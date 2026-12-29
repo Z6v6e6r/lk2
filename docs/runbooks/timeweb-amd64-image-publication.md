@@ -12,6 +12,22 @@ publication must run from the exact current `main` commit and use that same comm
 confirmation is `PUBLISH_TIMEWEB_AMD64_<FIRST_12_SHA_UPPERCASE>`. A Draft PR head, an earlier main
 commit, or a reverted publication source is not eligible under that profile.
 
+### Isolated profile metrics release #813
+
+For this release only, use the reviewed current main publisher W with
+`expected_workflow_sha=W` and the successful first-attempt full main push CI ID for W
+in `content_main_ci_run_id`. Leave `source_ci_run_id` empty. Set `expected_source_sha` to
+`96afbe8b4ddf14d88dc378a1e96080853c59fcfe`, the original PR head two commits above
+#812 (`85aa5d3f84505f102bb8d63be88a15b0d0a79a01`). The merge includes other changes.
+The five images must use tree `a2fe9ffcba5ef2190153ba958830d908e7c6f7d0`.
+After merge GitHub can return an empty PR list. Verify the pinned run 52088683073,
+suite 140828527309, workflow, branch, merge parents, dependencies and migration tree.
+For a separately authorized publication use `PUBLISH_TIMEWEB_PROFILE_813_96AFBE8B4DDF_<W>`
+with W replaced by the full publisher SHA. Stop on drift or partial publication.
+Verify the V2 pair against W, the run ID and attempt 1 in the frozen publisher checkout.
+This exception grants no installation or configuration authority. Remove it once the release
+and recovery window close.
+
 ### LK2 content recovery on ledger 125
 
 The release owner may select one reviewed source with `content_main_ci_run_id`. Remove this

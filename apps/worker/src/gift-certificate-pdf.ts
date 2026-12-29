@@ -78,6 +78,7 @@ function wrap(font: OutlineFont, value: string, size: number, maxWidth: number):
 
 function drawLine(input: {
   readonly document: PDFKit.PDFDocument;
+  readonly overlay?: string[] | undefined;
   readonly font: OutlineFont;
   readonly text: string;
   readonly x: number;
@@ -108,12 +109,19 @@ function drawLine(input: {
     const glyph = layout.glyphs[index];
     const position = layout.positions[index];
     if (!glyph || !position) continue;
+    const x = cursor + position.xOffset * scale;
+    const y = input.y - position.yOffset * scale;
+    const path = glyph.path.toSVG();
+    if (path)
+      input.overlay?.push(
+        `<path transform="translate(${x} ${y}) matrix(1 0 ${-(input.tilt ?? 0)} 1 0 0) scale(${scale} ${-scale})" d="${path}"/>`,
+      );
     input.document
       .save()
-      .translate(cursor + position.xOffset * scale, input.y - position.yOffset * scale)
+      .translate(x, y)
       .transform(1, 0, -(input.tilt ?? 0), 1, 0, 0)
       .scale(scale, -scale)
-      .path(glyph.path.toSVG())
+      .path(path)
       .fill(input.color)
       .restore();
     cursor += position.xAdvance * scale + spacing;
@@ -126,6 +134,7 @@ function drawAmount(
   input: GiftCertificatePdfInput,
   pageWidth: number,
   pageHeight: number,
+  overlay?: string[],
 ): void {
   const text = formatGiftCertificateArtworkAmount(input.amountMinor);
   const width = pageWidth * 0.155;
@@ -137,6 +146,9 @@ function drawAmount(
   const capHeight = (font.capHeight / font.unitsPerEm) * size;
   const tilt = 0.22;
 
+  overlay?.push(
+    `<rect x="${x + strokeWidth / 2}" y="${y + strokeWidth / 2}" width="${width - strokeWidth}" height="${height - strokeWidth}" stroke="white" fill="none" stroke-width="${strokeWidth}"/>`,
+  );
   document
     .save()
     .lineWidth(strokeWidth)
@@ -144,6 +156,7 @@ function drawAmount(
     .stroke('#ffffff')
     .restore();
   drawLine({
+    overlay,
     document,
     font,
     text,
@@ -161,6 +174,7 @@ function drawAmount(
 
 function drawText(input: {
   readonly document: PDFKit.PDFDocument;
+  readonly overlay?: string[] | undefined;
   readonly font: OutlineFont;
   readonly text: string;
   readonly x: number;
@@ -177,6 +191,7 @@ function drawText(input: {
   const lineHeight = input.lineHeight ?? input.size * 1.25;
   lines.slice(0, maxLines).forEach((line, index) => {
     drawLine({
+      overlay: input.overlay,
       document: input.document,
       font: input.font,
       text:
@@ -210,7 +225,10 @@ export interface GiftCertificatePdfInput {
   readonly designImagePng?: Buffer;
 }
 
-export async function renderGiftCertificatePdf(input: GiftCertificatePdfInput): Promise<Buffer> {
+export async function renderGiftCertificatePdf(
+  input: GiftCertificatePdfInput,
+  overlay?: string[],
+): Promise<Buffer> {
   const loadedFonts = await fonts();
   return new Promise<Buffer>((resolve, reject) => {
     const document = new PDFDocument({
@@ -246,6 +264,7 @@ export async function renderGiftCertificatePdf(input: GiftCertificatePdfInput): 
     // The uploaded artwork is the complete first page. Only the certificate code and
     // the server-priced denomination are overlaid in the reserved bottom zones.
     drawText({
+      overlay,
       document,
       font: loadedFonts.regular,
       text: input.activationCode,
@@ -256,7 +275,7 @@ export async function renderGiftCertificatePdf(input: GiftCertificatePdfInput): 
       width: 390,
       maxLines: 1,
     });
-    drawAmount(document, loadedFonts.amount, input, pageWidth, pageHeight);
+    drawAmount(document, loadedFonts.amount, input, pageWidth, pageHeight, overlay);
 
     document.end();
   });

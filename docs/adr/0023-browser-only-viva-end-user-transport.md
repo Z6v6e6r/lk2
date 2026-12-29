@@ -138,6 +138,13 @@ reconciliation. Browser CORS and client-assisted contracts become explicit rollo
 
 - Status: accepted; rollout pending
 
+**CUP cutover (ECP-173).** The following historical decision now applies only to the balance.
+Only a confirmed CUP projection supplies the current PADEL level. Missing levels never trigger a
+Viva refresh. Android sends the profile identifier and deposit with an empty `customFields` array
+for compatibility. The API accepts older clients but ignores provider levels. The observation
+repository skips existing level columns on read and clears them on the next accepted update.
+The original job, expiry, authorization and rollback rules below still apply.
+
 ### Context
 
 The installed Android client rendered the self-profile header from PadlHub

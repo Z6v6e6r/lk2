@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { normalizePhoneE164 } from '@phub/auth';
 import type { AppConfig } from '@phub/config';
@@ -13,6 +13,7 @@ import type { PhoneSubjectLinkService } from './phone-subject-link-service.js';
 
 export const REFRESH_COOKIE_NAME = 'phub_refresh';
 export const OAUTH_BROWSER_COOKIE_NAME = 'phub_oauth_browser';
+export const BOT_AUTH_COOKIE_NAME = 'phub_bot_auth';
 
 const challengeBodySchema = z.object({
   method: z.literal('phone_otp'),
@@ -35,6 +36,12 @@ const verifyBodySchema = z.object({
 });
 const vivaOAuthStartBodySchema = z.object({
   provider: z.enum(['vkid', 'yandex']),
+  acceptance: z.object({
+    publicOfferAccepted: z.literal(true),
+    personalDataPolicyAccepted: z.literal(true),
+  }),
+});
+const yandexOAuthStartBodySchema = z.object({
   acceptance: z.object({
     publicOfferAccepted: z.literal(true),
     personalDataPolicyAccepted: z.literal(true),
@@ -80,11 +87,45 @@ const subjectLinkVerifyBodySchema = z.union([
   subjectLinkCode,
   subjectLinkCode.extend(playerLinkFields),
 ]);
+const botAuthProviderSchema = z.enum(['MAX', 'TELEGRAM']);
+const botAuthStartBodySchema = z
+  .object({
+    provider: botAuthProviderSchema,
+    acceptance: z
+      .object({ publicOfferAccepted: z.literal(true), personalDataPolicyAccepted: z.literal(true) })
+      .strict(),
+  })
+  .strict();
+const botAuthAttemptParamsSchema = paramsSchema.extend({ attemptId: z.string().uuid() });
+const botAuthIntegrationParamsSchema = z.object({ attemptId: z.string().uuid() });
+const botAuthCompletionBodySchema = z.union([
+  z.object({ completionCode: z.string().regex(/^\d{6}$/) }).strict(),
+  z.object({ returnToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
+]);
+const botAuthIntegrationPresenceBodySchema = z
+  .object({
+    tenantKey: z.string().min(1).max(63),
+    provider: botAuthProviderSchema,
+    providerSubject: z.string().trim().min(1).max(500),
+    providerChatId: z.string().trim().min(1).max(500).optional(),
+    providerDisplayName: z.string().trim().max(200).optional(),
+    presenceCode: z.string().regex(/^\d{6}$/),
+  })
+  .strict();
+const botAuthIntegrationPhoneBodySchema = z
+  .object({
+    tenantKey: z.string().min(1).max(63),
+    provider: botAuthProviderSchema,
+    providerSubject: z.string().trim().min(1).max(500),
+    phoneE164: z.string().min(5).max(32),
+    providerDisplayName: z.string().trim().max(200).optional(),
+  })
+  .strict();
 
 function protectedRateKey(
   request: FastifyRequest,
   config: AppConfig,
-  operation: 'challenge' | 'verify' | 'viva-authorize' | 'password',
+  operation: 'challenge' | 'verify' | 'viva-authorize' | 'yandex-authorize' | 'password',
 ): string {
   const params = request.params as { tenantKey?: string; challengeId?: string };
   const body = request.body as { phone?: unknown; email?: unknown } | undefined;
@@ -189,6 +230,8 @@ export interface UserRuntimeCapabilities {
   readonly cupSupport?: boolean;
   readonly phoneSubjectLink: boolean;
   readonly playerIdentityLink?: boolean;
+  readonly profileEditor?: boolean;
+  readonly profileOnboarding?: boolean;
   readonly communityDirectory: boolean;
   readonly communityReadDetail: boolean;
   readonly communityReadFeed: boolean;
@@ -253,6 +296,43 @@ function setRefreshCookie(
   });
 }
 
+function botAuthCookiePath(tenantKey: string): string {
+  return `/user/api/v1/${tenantKey}/auth/bot`;
+}
+
+function setBotAuthCookie(
+  reply: FastifyReply,
+  config: AppConfig,
+  tenantKey: string,
+  browserSecret: string,
+): void {
+  reply.setCookie(BOT_AUTH_COOKIE_NAME, browserSecret, {
+    httpOnly: true,
+    secure: config.AUTH_COOKIE_SECURE,
+    sameSite: 'lax',
+    path: botAuthCookiePath(tenantKey),
+    maxAge: config.BOT_AUTH_ATTEMPT_TTL_SECONDS,
+  });
+}
+
+function clearBotAuthCookie(reply: FastifyReply, config: AppConfig, tenantKey: string): void {
+  reply.clearCookie(BOT_AUTH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: config.AUTH_COOKIE_SECURE,
+    sameSite: 'lax',
+    path: botAuthCookiePath(tenantKey),
+  });
+}
+
+function hasValidBotAuthIntegrationToken(request: FastifyRequest, config: AppConfig): boolean {
+  const expected = config.BOT_AUTH_CUP_INTEGRATION_TOKEN;
+  const provided = request.headers['x-cup-bot-auth-token'];
+  if (!expected || typeof provided !== 'string') return false;
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function clearRefreshCookie(reply: FastifyReply, config: AppConfig, tenantKey: string): void {
   reply.clearCookie(REFRESH_COOKIE_NAME, {
     httpOnly: true,
@@ -262,8 +342,10 @@ function clearRefreshCookie(reply: FastifyReply, config: AppConfig, tenantKey: s
   });
 }
 
-function oauthCallbackPath(tenantKey: string): string {
-  return `/user/api/v1/${tenantKey}/auth/viva/callback`;
+type OAuthCallbackKind = 'viva' | 'yandex';
+
+function oauthCallbackPath(tenantKey: string, kind: OAuthCallbackKind = 'viva'): string {
+  return `/user/api/v1/${tenantKey}/auth/${kind}/callback`;
 }
 
 function oauthBrowserCookieName(config: AppConfig, state: string): string {
@@ -280,12 +362,13 @@ function setOAuthBrowserCookie(
   tenantKey: string,
   state: string,
   nonce: string,
+  kind: OAuthCallbackKind = 'viva',
 ): void {
   reply.setCookie(oauthBrowserCookieName(config, state), nonce, {
     httpOnly: true,
     secure: config.AUTH_COOKIE_SECURE,
     sameSite: 'lax',
-    path: oauthCallbackPath(tenantKey),
+    path: oauthCallbackPath(tenantKey, kind),
     maxAge: config.AUTH_CHALLENGE_TTL_SECONDS,
   });
 }
@@ -295,12 +378,13 @@ function clearOAuthBrowserCookie(
   config: AppConfig,
   tenantKey: string,
   state: string,
+  kind: OAuthCallbackKind = 'viva',
 ): void {
   reply.clearCookie(oauthBrowserCookieName(config, state), {
     httpOnly: true,
     secure: config.AUTH_COOKIE_SECURE,
     sameSite: 'lax',
-    path: oauthCallbackPath(tenantKey),
+    path: oauthCallbackPath(tenantKey, kind),
   });
 }
 
@@ -476,6 +560,45 @@ export function registerAuthRoutes(
   );
 
   app.post(
+    '/user/api/v1/:tenantKey/auth/yandex/authorize',
+    {
+      config: {
+        rateLimit: {
+          max: 5,
+          timeWindow: '1 minute',
+          groupId: 'auth-yandex-direct-authorize',
+          keyGenerator: (request) => protectedRateKey(request, config, 'yandex-authorize'),
+        },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        const { tenantKey } = paramsSchema.parse(request.params);
+        const body = yandexOAuthStartBodySchema.parse(request.body);
+        const result = await authService.startYandexOAuth({
+          tenantKey,
+          publicOfferAccepted: body.acceptance.publicOfferAccepted,
+          personalDataPolicyAccepted: body.acceptance.personalDataPolicyAccepted,
+          correlationId: request.id,
+        });
+        setOAuthBrowserCookie(
+          reply,
+          config,
+          tenantKey,
+          result.state,
+          result.browserNonce,
+          'yandex',
+        );
+        preventCredentialCaching(reply);
+        return reply.status(200).send({ redirectUrl: result.redirectUrl });
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
     '/user/api/v1/:tenantKey/auth/viva/reauthorize',
     { preHandler: [...authenticatedPreHandlers, requireAuthIdempotency] },
     async (request, reply) => {
@@ -559,6 +682,43 @@ export function registerAuthRoutes(
     } catch (error) {
       if (callbackTenantKey && callbackState && shouldClearOAuthBrowserCookie) {
         clearOAuthBrowserCookie(reply, config, callbackTenantKey, callbackState);
+      }
+      return handleAuthError(error, request, reply);
+    }
+  });
+
+  app.get('/user/api/v1/:tenantKey/auth/yandex/callback', async (request, reply) => {
+    let callbackTenantKey: string | undefined;
+    let callbackState: string | undefined;
+    let shouldClearOAuthBrowserCookie = false;
+    try {
+      const { tenantKey } = paramsSchema.parse(request.params);
+      callbackTenantKey = tenantKey;
+      const query = vivaOAuthCallbackQuerySchema.parse(request.query);
+      callbackState = query.state;
+      const browserBinding = oauthBrowserBinding(request, config, query.state);
+      shouldClearOAuthBrowserCookie = browserBinding.matchesState;
+      const completion = await authService.completeYandexOAuth({
+        tenantKey,
+        state: query.state,
+        code: query.code,
+        correlationId: request.id,
+        idempotencyKey: query.state,
+        ...(browserBinding.nonce ? { oauthBrowserNonce: browserBinding.nonce } : {}),
+      });
+      if (shouldClearOAuthBrowserCookie) {
+        clearOAuthBrowserCookie(reply, config, tenantKey, query.state, 'yandex');
+        shouldClearOAuthBrowserCookie = false;
+      }
+      setRefreshCookie(reply, config, tenantKey, completion);
+      preventCredentialCaching(reply);
+      reply.header('Referrer-Policy', 'no-referrer');
+      const redirectUrl = config.VIVA_OAUTH_SUCCESS_REDIRECT_URL;
+      if (!redirectUrl) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+      return reply.redirect(new URL(redirectUrl).toString());
+    } catch (error) {
+      if (callbackTenantKey && callbackState && shouldClearOAuthBrowserCookie) {
+        clearOAuthBrowserCookie(reply, config, callbackTenantKey, callbackState, 'yandex');
       }
       return handleAuthError(error, request, reply);
     }
@@ -964,6 +1124,216 @@ export function registerAuthRoutes(
         }
         clearRefreshCookie(reply, config, tenantKey);
         return reply.status(204).send();
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 10, timeWindow: '1 minute', groupId: 'auth-bot-start' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey } = paramsSchema.parse(request.params);
+        const body = botAuthStartBodySchema.parse(request.body);
+        const started = await authService.startBotAuthAttempt({
+          tenantKey,
+          provider: body.provider,
+          publicOfferAccepted: body.acceptance.publicOfferAccepted,
+          personalDataPolicyAccepted: body.acceptance.personalDataPolicyAccepted,
+          idempotencyKey: idempotencyKey(request),
+          correlationId: request.id,
+        });
+        const { browserSecret, ...response } = started;
+        setBotAuthCookie(reply, config, tenantKey, browserSecret);
+        preventCredentialCaching(reply);
+        return reply.send(response);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId',
+    {
+      config: {
+        rateLimit: { max: 180, timeWindow: '1 minute', groupId: 'auth-bot-status' },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (!browserSecret) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+        const status = await authService.getBotAuthAttemptStatus({
+          tenantKey,
+          attemptId,
+          browserSecret,
+        });
+        preventCredentialCaching(reply);
+        if (status.state === 'EXPIRED') {
+          clearBotAuthCookie(reply, config, tenantKey);
+        }
+        return reply.send(status);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId/complete',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 30, timeWindow: '1 minute', groupId: 'auth-bot-complete' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (!browserSecret) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+        const body = botAuthCompletionBodySchema.parse(request.body ?? {});
+        const session = await authService.completeBotAuthAttempt({
+          tenantKey,
+          attemptId,
+          browserSecret,
+          idempotencyKey: idempotencyKey(request),
+          correlationId: request.id,
+          ...body,
+        });
+        clearBotAuthCookie(reply, config, tenantKey);
+        setRefreshCookie(reply, config, tenantKey, session);
+        preventCredentialCaching(reply);
+        return reply.send(
+          publicSession(session, await resolveRuntimeCapabilities(session, tenantKey)),
+        );
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/user/api/v1/:tenantKey/auth/bot/attempts/:attemptId/cancel',
+    {
+      config: {
+        rateLimit: { max: 30, timeWindow: '1 minute', groupId: 'auth-bot-cancel' },
+      },
+      preHandler: requireAuthIdempotency,
+    },
+    async (request, reply) => {
+      try {
+        if (!isAllowedBrowserOrigin(request, config)) {
+          return sendApiError(
+            request,
+            reply,
+            403,
+            'ORIGIN_NOT_ALLOWED',
+            'Источник запроса запрещён.',
+          );
+        }
+        const { tenantKey, attemptId } = botAuthAttemptParamsSchema.parse(request.params);
+        const browserSecret = request.cookies[BOT_AUTH_COOKIE_NAME];
+        if (browserSecret) {
+          await authService.cancelBotAuthAttempt({ tenantKey, attemptId, browserSecret });
+        }
+        clearBotAuthCookie(reply, config, tenantKey);
+        preventCredentialCaching(reply);
+        return reply.status(204).send();
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/lk/integrations/v1/auth/bot-attempts/:attemptId/presence',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 300, timeWindow: '1 minute', groupId: 'auth-bot-integration' },
+      },
+    },
+    async (request, reply) => {
+      if (!hasValidBotAuthIntegrationToken(request, config)) {
+        return sendApiError(request, reply, 403, 'BOT_AUTH_INTEGRATION_FORBIDDEN', 'Нет доступа.');
+      }
+      try {
+        const { attemptId } = botAuthIntegrationParamsSchema.parse(request.params);
+        const body = botAuthIntegrationPresenceBodySchema.parse(request.body);
+        const result = await authService.verifyBotAuthPresence({
+          tenantKey: body.tenantKey,
+          attemptId,
+          provider: body.provider,
+          providerSubject: body.providerSubject,
+          presenceCode: body.presenceCode,
+          correlationId: request.id,
+          ...(body.providerChatId ? { providerChatId: body.providerChatId } : {}),
+          ...(body.providerDisplayName ? { providerDisplayName: body.providerDisplayName } : {}),
+        });
+        preventCredentialCaching(reply);
+        return reply.send(result);
+      } catch (error) {
+        return handleAuthError(error, request, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/lk/integrations/v1/auth/bot-attempts/:attemptId/phone',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: { max: 300, timeWindow: '1 minute', groupId: 'auth-bot-integration' },
+      },
+    },
+    async (request, reply) => {
+      if (!hasValidBotAuthIntegrationToken(request, config)) {
+        return sendApiError(request, reply, 403, 'BOT_AUTH_INTEGRATION_FORBIDDEN', 'Нет доступа.');
+      }
+      try {
+        const { attemptId } = botAuthIntegrationParamsSchema.parse(request.params);
+        const body = botAuthIntegrationPhoneBodySchema.parse(request.body);
+        const result = await authService.confirmBotAuthPhone({
+          tenantKey: body.tenantKey,
+          attemptId,
+          provider: body.provider,
+          providerSubject: body.providerSubject,
+          phoneE164: body.phoneE164,
+          correlationId: request.id,
+          ...(body.providerDisplayName ? { providerDisplayName: body.providerDisplayName } : {}),
+        });
+        preventCredentialCaching(reply);
+        return reply.send(result);
       } catch (error) {
         return handleAuthError(error, request, reply);
       }

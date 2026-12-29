@@ -390,4 +390,45 @@ describe('server complete training day', () => {
     await expect(adapter.readDate(input())).resolves.toEqual([]);
     await expect(adapter.readCompleteTrainingDate(input())).rejects.toThrow();
   });
+  it('uses the server-side admin exercises endpoint and service token without a user delegation', async () => {
+    const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json([
+        {
+          id: 'admin-training-1',
+          type: { id: 605, name: 'Групповая тренировка' },
+          direction: { id: 100, name: 'Падел групповая тренировка D+' },
+          timeFrom: '2026-07-27T15:00:00.000+03:00',
+          timeTo: '2026-07-27T16:30:00.000+03:00',
+          studio: { id: 'station-1', name: 'Терехово' },
+          room: { id: 'court-1', name: 'Корт №2' },
+          maxClientsCount: 8,
+          clientsCount: 5,
+        },
+      ]),
+    );
+    const provider = vi.fn().mockResolvedValue('service-admin-token');
+    const source = new VivaExerciseRecommendationSourceAdapter({
+      mode: 'production',
+      apiBaseUrl: 'https://api.vivacrm.invalid',
+      providerTenantKey: 'iSkq6G',
+      timeoutMs: 1_000,
+      maxAttempts: 1,
+      adminAccessTokenProvider: provider,
+      fetchImplementation,
+    });
+
+    const items = await source.readDate({
+      date: '2026-07-27',
+      accessToken: '',
+      correlationId: 'correlation-test-0002',
+    });
+
+    expect(source.serverManaged).toBe(true);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: 'TRAINING', station: { name: 'Терехово' } });
+    const [url, init] = fetchImplementation.mock.calls[0] as [URL, RequestInit];
+    expect(String(url)).toBe('https://api.vivacrm.invalid/api/v1/exercises?date=2026-07-27');
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer service-admin-token' });
+  });
 });

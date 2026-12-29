@@ -16,6 +16,7 @@ export interface MonthlyPurchaseGateway extends Pick<
   | 'launchSubscriptionPayment'
 > {
   monthlyPurchasePrincipal: () => string | null;
+  reportPaidDisplay?: ReturnType<typeof monthlyDisplayReporter>;
   openSubscriptionPayment: (input: { operationId: string; launchCode: string }) => Promise<void>;
 }
 export interface MonthlyPrincipal {
@@ -185,4 +186,46 @@ export async function validateMonthlyLaunch(
   )
     return fail();
   return r as unknown as SubscriptionPaymentLaunch;
+}
+
+const paidDisplayRequests = new WeakMap<AbortSignal, () => boolean>();
+
+export function canDispatchPaidDisplay(signal?: AbortSignal | null): boolean {
+  return signal != null && paidDisplayRequests.get(signal)?.() === true;
+}
+
+// Keep display telemetry out of monthlyCall: it must never authorize a native payment dispatch.
+export function monthlyDisplayReporter(
+  api: Pick<PadlHubApiClient, 'getAccessToken' | 'issueCustomerDisplay' | 'confirmCustomerDisplay'>,
+  principal: () => string | null,
+) {
+  return async (
+    operationId: string,
+    original: string,
+    visible: () => boolean,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const token = api.getAccessToken();
+    const current = () =>
+      !signal.aborted && original === principal() && token === api.getAccessToken() && visible();
+    if (import.meta.env.VITE_CUSTOMER_DISPLAY !== '1' || !token || !uuid(operationId) || !current())
+      return;
+    paidDisplayRequests.set(signal, current);
+    try {
+      const grant = await api.issueCustomerDisplay(operationId, signal);
+      if (
+        !current() ||
+        grant.templateCode !== 'PAID' ||
+        grant.locale !== 'ru-RU' ||
+        !uuid(grant.receiptId) ||
+        !date(grant.expiresAt) ||
+        Date.parse(grant.expiresAt) <= Date.now()
+      )
+        return;
+      await api.confirmCustomerDisplay(grant.receiptId, signal);
+      if (!current()) return;
+    } finally {
+      paidDisplayRequests.delete(signal);
+    }
+  };
 }

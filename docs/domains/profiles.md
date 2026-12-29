@@ -102,12 +102,62 @@ phone already linked to another active account is refused by the link itself. A 
 association a recorded binding already owns is left to that stronger proof, and a request whose
 imported row resolves to its own requester settles as a self target instead of failing the sweep.
 
+## Player level history
+
+Web, Android and iOS open `/profile/level-history` only from the owner's profile. The page uses
+`GET /user/api/v1/{tenantKey}/profile/level-history/changes` with `profile.read` and an optional
+opaque `cursor`. Ten changes per page, newest first. The summary uses the latest event and the
+numeric differences of up to ten recent changes. Initial assignment has no delta. Loading older
+entries expands the chart and list while keeping this summary stable. Times are shown in Moscow.
+Games and tournaments are identified by category only. The ledger contains no reliable public
+club name or tournament format.
+
+The server first checks the JWT subject’s own active, synced, unique Viva profile in the
+authorized tenant. With PLAYER_IDENTITY_LINK_ENABLED, a viewer without a direct profile can
+read their own PADEL history through the verified player link used by the current level.
+An explicitly enabled Yandex CRM claim can reference a separate player for these two
+reads. The server checks the current issuer, subject, tenant binding, mapping, active users
+and proof freshness. If that proof is unavailable, Web offers a Viva OTP challenge.
+The verified phone challenge, provider subject and unique synchronized profile establish
+ownership even while the first PADEL snapshot is pending. Reject a snapshot tying either the
+owner or the mapping to a different counterpart. An absent snapshot supplies no current grade.
+Resolve the proof and unique owner mapping in one read-only snapshot before each page and
+recheck in a fresh snapshot after reading. Keep the signed-in user in the response and bind
+continuation to that user, the resolved player and the mapping. This does not grant access
+to linked game records. Missing proof or mapping returns UNLINKED without a manual ID prompt.
+Read the canonical player and its
+events in one MongoDB snapshot. Ignore unchanged numeric and letter rows. Sort by descending
+occurrence time and ascending event ID on ties. Read at most eleven events for lookahead.
+When the tenth and eleventh timestamps coincide, re-read only that timestamp in ID order
+within the snapshot to resolve the split. Cursor authentication binds the tenant, user, external
+mapping value and player key. Rejected cursors require a new first page. Return only normalized
+change fields and no staff comments, identifiers or contact information. Failures do not fall
+back to the local summary history. Existing clients retain the original endpoint.
+
+Historical CUP tournament-rating-v1 and legacy tournament bootstrap entries can record D in
+the numeric D+ range. For those rows only, render the current scale without changing the historical
+number. Reject unrelated invalid grades and malformed scores. The API rechecks the exact active
+local-padel mapping and provider tenant after the read. The short-lived page cursor is scoped to
+that mapping and is invalidated on a single-instance API restart. Clients then refresh page one.
+
+### Activation and recovery
+
+Use the existing [private archive channel](../../deploy/history-read/README.md) with
+`ACTIVITY_HISTORY_LK1_RESULTS_ENABLED`, its API-only socket and the approved locked reader.
+No Mongo credentials or new environment settings go to the LK2 API. Without the channel, the
+route is unavailable. Verify both host identities and hashes, reader access, Mongo snapshot
+support, indexed plans for long and tied histories, and compare the linked pilot to the journal.
+Deploy the compatible reader before API and Web. Preserve the existing game requests. Verify
+the scheduled current-level synchronization and API image pin after switching. Restore previous
+clients and API before reverting the reader. No database or rating rollback is required.
+
+### Legacy history
+
 Level history is an immutable PadlHub read-model exposed only to the authenticated owner through
 `GET /{tenantKey}/profile/level-history`. `profile.level_history` stores the normalized level label,
 optional numeric value and change time under tenant RLS. Migration backfill creates one baseline
 point from the existing profile summary; it does not invent earlier dates or levels. Future
-`profile.user_summaries` level changes append a point in the same database transaction. The web
-opens `/profile/level-history` as a separate protected page and plots date on X and level on Y.
+`profile.user_summaries` level changes append a point in the same database transaction. Legacy clients may plot these points by date.
 Historical game imports may initialize a snapshot-only player summary, but they never overwrite
 `level_label` or `level_value` on an existing summary. In particular, activity-history backfill
 must not overwrite the current profile level while replaying old Games snapshots. Legacy import
@@ -266,3 +316,64 @@ Removal does not revoke chat/contact permissions or delete conversations. The ex
 card is omitted from the profile; server filtering and privacy settings remain unchanged. Rollback
 is a source rollback: existing tables/receipts remain compatible and removed friendships require
 new user consent through the normal request flow, never automatic restoration.
+
+## Own profile metrics
+
+The web profile reads optional totals from the existing authenticated pages. Friends count accepted
+relationships before the list limit. The legacy membership directory counts all matched memberships
+before pagination and reports the league subset only when every membership has a known type.
+The local directory provides a total on its first page and has no league classification. Only an
+empty directory proves zero leagues in that mode. Tournament history does not establish league
+membership. Failed reads leave the corresponding
+metrics unknown. Older responses without totals retain the page-based lower bounds.
+
+The first completed activity page without a kind filter can include a game count over the same
+viewer projection. Fresh, complete coverage permits an exact total. Partial coverage only proves
+a positive lower bound. If that read provides no usable count, a single viewer history page can
+establish a lower bound from distinct completed games as organizer or participant. The client
+never adds the two sources or treats an empty fallback as proof of zero.
+
+## Web profile editor
+
+The pencil opens the authenticated owner's editor. GET and PUT on `/profile/editor` are
+private, bound to the tenant and subject and independent of the fill-only onboarding flow.
+The local profile owns presentation names, date of birth, gender, Telegram handle, playing
+preferences and profile email. A handle is self-reported. Neither contact grants sign-in,
+account recovery, identity linking or tournament admission. None of these fields are copied
+to another viewer's private account or sent to Viva. The booking schedule remains separate.
+A version mismatch requires a reload. Reuse the UUID command key for an uncertain result.
+Receipts last 24 hours. Audit and `profile.editor.processed.v1` contain no field values.
+
+A request retains the existing email until confirmation. A worker claims a request once,
+generates an eight-digit code, stores only a salted proof and uses the existing SMTP adapter.
+The 10-minute lifetime starts at request time. Five failed attempts invalidate a challenge.
+Requests are limited per account and destination to one per minute and five per hour.
+An uncertain delivery stays claimed or unknown. Use a new explicit request after cooldown
+instead of replaying the send. Worker maintenance clears expired addresses and proofs even
+when sending is disabled. Observe aggregate delivery counts, aged claims, pending queue age,
+worker readiness, SMTP outcomes and `PROFILE_EMAIL_FAILED`. Never log codes or addresses.
+
+A separate self-only POST to `/profile/editor/avatar/{userId}` accepts bounded image bytes.
+The authenticated target must match the path. Provider grants remain mandatory on the
+existing sync endpoint. The manual path shares normalization, object reservation, GC,
+the per-player advisory lock and replay checks. It pins the mapping against subsequent
+provider updates and removals, and emits `profile.avatar.changed.v1` on activation.
+
+### Rollout and recovery
+
+Before an authorized rollout verify the migration ledger, backup restore, table sizes,
+lock waiters, and the role grants for the summary, photo, command, worker, audit and
+outbox tables. Rehearse 0144 and migrator replay on a disposable DB, including tenant
+RLS denial. Apply 0144 before updating any binary. Validate the NOT VALID
+`profile_editor_values` constraint separately during a measured maintenance window.
+Deploy every API and worker with all three switches off. Check old and new clients, the
+disabled delivery cleanup cycle and the new photo fences on all nodes. Only then enable `PROFILE_EDITOR_ENABLED` to advertise Web editing and allow private reads and writes. Enable
+`PROFILE_AVATAR_UPLOAD_ENABLED` on the API after storage checks. Enable
+`PROFILE_EMAIL_VERIFICATION_ENABLED` on a worker with configured SMTP and scenarios,
+verify the heartbeat and controlled delivery, then enable it on the API. Review the
+switches after the pilot. Delivery credentials stay on the worker.
+
+Disable request admission first on rollback. Keep the compatible worker for expiry
+cleanup, verify no pending addresses or proofs remain after expiry and keep schema,
+receipts and confirmed data. After any manual upload, roll back only to a compatible
+API and worker that preserve owner-selected mappings. Legacy writers can replace them.

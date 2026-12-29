@@ -53,6 +53,27 @@ else
 fi
 export PHUB_TAG
 
+# A pre-Customers image cannot run its migrator on the extended ledger. Only the
+# reviewed predecessor may cross this boundary, on the running disposable stand.
+app_only=false
+if [[ $mode == rollback ]]; then
+  [[ -f .secrets/generated && $PHUB_TAG =~ ^[0-9a-f]{7,40}$|^test-stand$ ]] || die "rollback needs an existing stand and a valid tag"
+  if [[ $PHUB_TAG == cf42c4775c7bc9b48ceda6d26b60fc5f9e9dd349 ]]; then
+    ledger=$(compose exec -T postgres psql -XwAtq -U postgres -d phub -v ON_ERROR_STOP=1 <<'SQL'
+begin read only;
+set local statement_timeout='5s';
+select encode(sha256(convert_to(string_agg(filename||':'||checksum, E'\n'
+  order by filename collate "C"),'UTF8')),'hex') from public.schema_migrations;
+rollback;
+SQL
+    )
+    case "$ledger" in
+      5d52478e2b2e6251a1a89f947ea86ea5ce7f04583da4ce783725a0965b4a6f31|8038d783699356b56ddb9e7ae8919ec5daf572ca2889b3b4f2ea8176d86352fa) app_only=true ;;
+      *) die "unknown or incomplete Customers ledger" ;;
+    esac
+  fi
+fi
+
 # --- secrets: generated once per host, kept in .secrets/ (0700), never committed -------------
 secret() { openssl rand -hex 24; }
 if [[ ! -f .secrets/generated ]]; then
@@ -110,24 +131,39 @@ if [[ $mode == reset ]]; then
 fi
 
 log "deploying tag $PHUB_TAG to https://$TEST_STAND_DOMAIN"
-echo "$PHUB_TAG" > "$CURRENT"
+if [[ $app_only != true ]]; then echo "$PHUB_TAG" > "$CURRENT"; fi
 # Image tags are immutable commit SHAs: pull only what is missing, so --rollback to an image already
 # on the host works without registry credentials (the workflow's ghcr login expires with its job).
-compose --profile tools pull --quiet --policy missing
-compose up -d --wait postgres redis rabbitmq minio
+if [[ $app_only == true ]]; then
+  log "rolling back applications with the existing schema and grants"
+  compose up -d --wait --no-deps --pull never api worker realtime web
+else
+  compose --profile tools pull --quiet --policy missing
+  compose up -d --wait postgres redis rabbitmq minio
 
-log "migrating"
-compose --profile tools run --rm migrator
+  # Retire the old stand-wide integration defaults before creating customer tables.
+  compose exec -T postgres psql -Xwq -U postgres -d phub -v ON_ERROR_STOP=1 <<'SQL'
+do $stand$
+begin
+  if to_regnamespace('integration') is not null and to_regrole('phub_runtime') is not null then
+    alter default privileges in schema integration revoke select,insert,update,delete on tables from phub_runtime;
+  end if;
+end
+$stand$;
+SQL
+  log "migrating"
+  compose --profile tools run --rm migrator
 
-log "granting phub_runtime"
-compose exec -T postgres psql -U postgres -d phub -v ON_ERROR_STOP=1 -q \
-  -v runtime_password="'$RUNTIME_PASSWORD'" -f - < grant-runtime.sql >/dev/null
+  log "granting phub_runtime"
+  compose exec -T postgres psql -U postgres -d phub -v ON_ERROR_STOP=1 -q \
+    -v runtime_password="'$RUNTIME_PASSWORD'" -f - < grant-runtime.sql >/dev/null
 
-log "opening stand tenant gates (in-app notifications, chats)"
-compose exec -T postgres psql -U postgres -d phub -v ON_ERROR_STOP=1 -q -f - < stand-runtime.sql >/dev/null
+  log "opening stand tenant gates (in-app notifications, chats)"
+  compose exec -T postgres psql -U postgres -d phub -v ON_ERROR_STOP=1 -q -f - < stand-runtime.sql >/dev/null
 
-log "starting application"
-compose up -d --wait --remove-orphans api worker realtime web caddy
+  log "starting application"
+  compose up -d --wait --remove-orphans api worker realtime web caddy
+fi
 
 log "smoke"
 # Caddy may still be obtaining a certificate on a fresh host, so retry for up to about 90 s.
@@ -149,6 +185,7 @@ if [[ $ok != 1 ]]; then
   die "deploy of $PHUB_TAG failed smoke; run ./deploy.sh --rollback to return to the previous tag"
 fi
 
+if [[ $app_only == true ]]; then echo "$PHUB_TAG" > "$CURRENT"; fi
 # A rollback restores a tag that is already in the history; record only new successes.
 [[ $mode == rollback ]] || echo "$PHUB_TAG" >> "$HISTORY"
 log "OK: $PHUB_TAG is live at https://$TEST_STAND_DOMAIN"

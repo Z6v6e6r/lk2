@@ -8,6 +8,8 @@ export interface VivaOAuthState {
   readonly state: string;
   readonly tenantKey: string;
   readonly provider: VivaOAuthProvider;
+  /** Distinguishes a direct Yandex ID handshake from the Viva Keycloak broker flow. */
+  readonly flow?: 'VIVA' | 'DIRECT_YANDEX';
   readonly codeVerifier: string;
   readonly publicOfferAccepted: boolean;
   readonly personalDataPolicyAccepted: boolean;

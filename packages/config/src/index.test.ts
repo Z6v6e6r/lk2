@@ -24,6 +24,101 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('keeps editor, avatar and mail off until rollout and refuses a mail worker without SMTP', () => {
+    expect(loadConfig(validEnvironment)).toMatchObject({
+      PROFILE_EDITOR_ENABLED: false,
+      PROFILE_AVATAR_UPLOAD_ENABLED: false,
+      PROFILE_EMAIL_VERIFICATION_ENABLED: false,
+    });
+    expect(() =>
+      loadWorkerConfig({ ...validEnvironment, PROFILE_EMAIL_VERIFICATION_ENABLED: 'true' }),
+    ).toThrow('Profile verification requires SMTP on the worker');
+    expect(
+      loadConfig({ ...validEnvironment, PROFILE_EDITOR_ENABLED: 'true' }).PROFILE_EDITOR_ENABLED,
+    ).toBe(true);
+  });
+  it('isolates automatic player linking from generic OTP and requires scoped server access', () => {
+    expect(loadConfig(validEnvironment).VIVA_PLAYER_LINK_TENANT_KEY).toBeUndefined();
+    const options = {
+      ...validEnvironment,
+      PUBLIC_OFFER_VERSION: '2026-07-18',
+      PERSONAL_DATA_POLICY_VERSION: '2026-07-18',
+      VIVA_MODE: 'production',
+      TENANT_KEY: 'local-padel',
+      VIVA_PLAYER_LINK_TENANT_KEY: 'local-padel',
+      PLAYER_IDENTITY_LINK_ENABLED: 'true',
+      VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+      VIVA_OAUTH_ALLOWED_PROVIDERS: 'yandex',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://app.example.test/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    };
+    expect(() => loadConfig(options)).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    const key = 'synthetic-dedicated-player-lookup-fixture';
+    const good = { ...options, VIVA_PLAYER_LOOKUP_API_KEY: key };
+    const bridge = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString('base64url');
+    const viaCup = { ...options, CUP_PLAYER_LOOKUP_SECRET: bridge };
+    const direct = {
+      ...viaCup,
+      VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false',
+      VIVA_OAUTH_ALLOWED_PROVIDERS: 'vkid',
+      YANDEX_OAUTH_ENABLED: 'true',
+      YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'true',
+      YANDEX_OAUTH_CLIENT_ID: 'fixture',
+      YANDEX_OAUTH_CLIENT_SECRET: 'synthetic-only',
+      YANDEX_OAUTH_REDIRECT_URI: 'https://app.example.test/yandex',
+    };
+    expect(loadConfig(direct).VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED).toBe(false);
+    for (const delta of [
+      { VIVA_OAUTH_ALLOWED_PROVIDERS: 'vkid,yandex' },
+      { PUBLIC_OFFER_VERSION: 'pending' },
+      { PERSONAL_DATA_POLICY_VERSION: 'pending' },
+      { VIVA_OAUTH_EXISTING_SUBJECT_BOOTSTRAP_ENABLED: 'true' },
+      { YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false' },
+      { YANDEX_OAUTH_ENABLED: 'false', YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED: 'false' },
+      { CUP_PLAYER_LOOKUP_SECRET: undefined, VIVA_PLAYER_LOOKUP_API_KEY: key },
+      { TENANT_KEY: 'other' },
+      { PLAYER_IDENTITY_LINK_ENABLED: 'false' },
+    ])
+      expect(() => loadConfig({ ...direct, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    expect(JSON.stringify(loadConfig(viaCup))).not.toContain(bridge);
+    for (const delta of [
+      { VIVA_PLAYER_LOOKUP_API_KEY: key },
+      { VIVA_PLAYER_CLIENT_ID_CLAIM: 'clientId' },
+      { CUP_PLAYER_LOOKUP_SECRET: 'bad' },
+      { VIVA_PLAYER_LINK_TENANT_KEY: undefined },
+      { JWT_ACCESS_SECRET: bridge },
+      { TENANT_KEY: 'other' },
+    ])
+      expect(() => loadConfig({ ...viaCup, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    for (const load of [loadWorkerConfig, loadRealtimeConfig])
+      expect(() => load(viaCup)).toThrow('API-only');
+    const configured = loadConfig(good);
+    expect(JSON.stringify(configured)).not.toContain(key);
+    expect(configured.VIVA_API_KEY).toBeUndefined();
+    expect(configured.VIVA_API_URL).toBeUndefined();
+    for (const delta of [
+      {
+        VIVA_PLAYER_LOOKUP_API_KEY: undefined,
+        VIVA_API_KEY: key,
+        VIVA_API_URL: 'https://api.vivacrm.ru',
+      },
+      { VIVA_API_KEY: key },
+      { JWT_ACCESS_SECRET: key },
+      { VIVA_PLAYER_LOOKUP_API_KEY: 'invalid' },
+      { VIVA_PLAYER_LINK_TENANT_KEY: undefined },
+      { TENANT_KEY: 'other' },
+      { VIVA_AUTH_TENANT_KEY: 'other' },
+      { PLAYER_IDENTITY_LINK_ENABLED: 'false' },
+      { VIVA_MODE: 'sandbox' },
+    ])
+      expect(() => loadConfig({ ...good, ...delta })).toThrow(/VIVA_PLAYER_LINK_TENANT_KEY/);
+    for (const load of [loadWorkerConfig, loadRealtimeConfig])
+      expect(() => load(good)).toThrow('API-only');
+    expect(configured.VIVA_PROFILE_PHONE_LINK_ENABLED).toBe(false);
+    expect(configured.VIVA_PLAYER_LINK_TENANT_KEY).toBe('local-padel');
+  });
   it('requires explicit nonempty, unique Node-RED approvals for local-padel without Mongo', () => {
     const studioId = '00000000-0000-4000-8000-000000000002';
     const approval = {
@@ -944,6 +1039,39 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...validEnvironment, SUPPORT_STATIONS_ENABLED: 'true' })).toThrow(
       'SUPPORT_STATIONS_ENABLED requires SUPPORT_LEGACY_BASE_URL',
     );
+    expect(() =>
+      loadConfig({
+        ...validEnvironment,
+        SUPPORT_STATIONS_ENABLED: 'true',
+        SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/lk/support',
+      }),
+    ).toThrow('Station chats require');
+    for (const token of [validEnvironment.JWT_ACCESS_SECRET, validEnvironment.JWT_REFRESH_SECRET]) {
+      expect(() => loadConfig({ ...validEnvironment, SUPPORT_STATIONS_TOKEN: token })).toThrow(
+        'must be dedicated',
+      );
+    }
+    for (const name of [
+      'JWT_REALTIME_SECRET',
+      'S3_SECRET_KEY',
+      'LK1_RESULT_BRIDGE_TOKEN',
+      'PROMOTIONS_ENGAGEMENT_SECRET',
+    ]) {
+      const token = 'synthetic-station-credential-reuse-test';
+      expect(() =>
+        loadConfig({ ...validEnvironment, [name]: token, SUPPORT_STATIONS_TOKEN: token }),
+      ).toThrow('must be dedicated');
+    }
+    for (const host of [
+      '.example.test',
+      '*.example.test',
+      '127.0.0.1',
+      'https://media.example.test',
+    ]) {
+      expect(() =>
+        loadConfig({ ...validEnvironment, SUPPORT_STATIONS_MEDIA_HOST: host }),
+      ).toThrow();
+    }
     // An insecure contour is accepted only for a loopback host, so the documented staging value
     // cannot pass validation and then throw at client construction inside the API process.
     expect(
@@ -951,7 +1079,9 @@ describe('loadConfig', () => {
         ...validEnvironment,
         APP_ENV: 'staging',
         SUPPORT_STATIONS_ENABLED: 'true',
-        SUPPORT_LEGACY_BASE_URL: 'http://localhost:3000/lk/support',
+        SUPPORT_STATIONS_TOKEN: 'x'.repeat(32),
+        SUPPORT_STATIONS_TENANT_KEY: 'local-padel',
+        SUPPORT_LEGACY_BASE_URL: 'http://localhost:3000/support/lk2',
       }),
     ).toMatchObject({ SUPPORT_STATIONS_ENABLED: true });
     expect(() =>
@@ -967,7 +1097,10 @@ describe('loadConfig', () => {
         ...validEnvironment,
         APP_ENV: 'ci',
         SUPPORT_STATIONS_ENABLED: 'true',
-        SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/lk/support',
+        SUPPORT_STATIONS_TOKEN: 'x'.repeat(32),
+        SUPPORT_STATIONS_TENANT_KEY: 'local-padel',
+        SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/support/lk2',
+        SUPPORT_STATIONS_MEDIA_HOST: 'photos.example.test',
       }),
     ).toMatchObject({ SUPPORT_STATIONS_ENABLED: true });
   });
@@ -1200,6 +1333,31 @@ describe('loadConfig', () => {
         LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'staging-padel',
       }),
     ).toThrow('Staging public legacy roster sync requires GAMES_COMMANDS_ENABLED=false');
+  });
+
+  it('gates LK1 archive reads independently of legacy game writes', () => {
+    const env = {
+      ...validEnvironment,
+      APP_ENV: 'local',
+      VIVA_MODE: 'sandbox',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://lk.padlhub.test/oauth/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://lk.padlhub.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      ACTIVITY_HISTORY_ENABLED: 'true',
+      ACTIVITY_HISTORY_SYNC_ENABLED: 'true',
+    };
+    expect(loadConfig(env).ACTIVITY_HISTORY_LK1_RESULTS_ENABLED).toBe(false);
+    const active = { ...env, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: 'true' };
+    expect(loadConfig(active)).toMatchObject({
+      ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,
+      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
+    });
+    for (const delta of [{ ACTIVITY_HISTORY_SYNC_ENABLED: 'false' }]) {
+      expect(() => loadConfig({ ...active, ...delta })).toThrow(
+        'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED',
+      );
+    }
   });
 
   it('enables activity history game backfill independently from continuous roster sync', () => {

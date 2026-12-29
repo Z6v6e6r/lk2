@@ -7,9 +7,9 @@ import type {
   SubjectLinkCommandResult,
   SubjectLinkSessionContext,
 } from '@phub/database';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { AuthRepository, TenantAuthBinding } from './auth-service.js';
+import type { AuthRepository, TenantAuthBinding, VivaProfilePhoneLink } from './auth-service.js';
 import { PhoneSubjectLinkService } from './phone-subject-link-service.js';
 import {
   MemorySubjectLinkChallengeStore,
@@ -54,9 +54,8 @@ class FakeSubjectLinkRepository implements PhoneSubjectLinkRepository {
   public session: SubjectLinkSessionContext | undefined = { familyId, phoneE164: phone };
   public completeOverride: SubjectLinkCommandResult | undefined;
   public completeCalls = 0;
-  public canStartPlayerLink() {
-    return Promise.resolve(true);
-  }
+  public canStartPlayerLink: NonNullable<PhoneSubjectLinkRepository['canStartPlayerLink']> = () =>
+    Promise.resolve(true);
   private readonly byKey = new Map<
     string,
     { readonly identity: SubjectLinkCommandIdentity; readonly result: 'LINKED' | 'UNCHANGED' }
@@ -123,6 +122,7 @@ function createFixture(
   input: {
     readonly enabled?: boolean;
     readonly player?: boolean;
+    readonly lookup?: VivaProfilePhoneLink['lookup'];
     readonly store?: SubjectLinkChallengeStore;
   } = {},
 ) {
@@ -135,6 +135,7 @@ function createFixture(
   const service = new PhoneSubjectLinkService({
     config: {
       ...config(input.enabled ?? true),
+      ...(input.lookup ? { VIVA_PLAYER_LINK_TENANT_KEY: binding.tenantKey } : {}),
       PLAYER_IDENTITY_LINK_ENABLED: input.player === true && input.enabled !== false,
     },
     ...(input.player ? { purpose: 'PLAYER_ID' as const } : {}),
@@ -142,6 +143,7 @@ function createFixture(
     authRepository,
     challengeStore: store,
     vivaProvider: provider,
+    ...(input.lookup ? { lookupPlayer: input.lookup } : {}),
     now: () => new Date('2026-10-26T12:00:00.000Z'),
   });
   return { service, repository, provider, store };
@@ -152,6 +154,60 @@ async function start(service: PhoneSubjectLinkService, idempotencyKey = 'start-c
 }
 
 describe('Authenticated player identity', () => {
+  it.each(['MATCHED', 'NOT_FOUND', 'AMBIGUOUS', 'unavailable'] as const)(
+    'resolves a verified OTP once and refuses incomplete cards (%s)',
+    async (kind) => {
+      const providerClientId = '93eb38cb-903f-409a-9298-8888ac44c005';
+      const lookup = vi.fn(() =>
+        kind === 'unavailable'
+          ? Promise.reject(new Error())
+          : Promise.resolve({ kind, providerClientId }),
+      );
+      const { repository, service, provider, store } = createFixture({ player: true, lookup });
+      repository.session = { familyId };
+      const complete = vi.spyOn(repository, 'completeCommand');
+      const { challengeId, expiresAt } = await start(service);
+      const input = {
+        actor,
+        phone,
+        challengeId,
+        code: '1234',
+        idempotencyKey: 'verify-player-lookup',
+        correlationId: 'test-lookup',
+      };
+      provider.verifyError = new IdentityProviderError('AUTH_CODE_INVALID');
+      await expect(service.verify(input)).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+      expect(lookup).not.toHaveBeenCalled();
+      provider.verifyError = undefined;
+      if (kind === 'MATCHED') {
+        await expect(service.verify(input)).resolves.toEqual({ status: 'linked' });
+        await expect(service.verify(input)).resolves.toEqual({ status: 'linked' });
+        expect(complete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            providerClientId,
+            phoneE164: phone,
+            providerTenantKey: binding.providerTenantKey,
+          }),
+        );
+      } else {
+        await expect(service.verify(input)).rejects.toMatchObject({
+          code: kind === 'unavailable' ? 'AUTH_PROVIDER_UNAVAILABLE' : 'AUTH_IDENTITY_CONFLICT',
+        });
+        expect(complete).not.toHaveBeenCalled();
+        expect(await store.get(challengeId)).toBeUndefined();
+      }
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({
+        tenantId,
+        actorId: userId,
+        familyId,
+        challengeId,
+        expiresAt,
+        requireActive: true,
+        phoneE164: phone,
+        correlationId: 'test-lookup',
+      });
+    },
+  );
   it('binds replay to the actor and normalized phone', async () => {
     const { repository, service, provider, store } = createFixture({ player: true });
     await expect(start(service)).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_UNAVAILABLE' });
@@ -202,6 +258,22 @@ describe('Authenticated player identity', () => {
     await expect(service.start({ ...input, phone: '+79990000002' })).rejects.toMatchObject({
       code: 'AUTH_RATE_LIMITED',
     });
+  });
+  it('does not offer a scoped lookup to an unrelated tenant before SMS', async () => {
+    const { repository, service, provider } = createFixture({ player: true, lookup: vi.fn() });
+    repository.session = { familyId };
+    repository.canStartPlayerLink = (_tenant, _user, scoped) => Promise.resolve(scoped === true);
+    await expect(
+      service.start({
+        actor: { ...actor, tenantKey: 'different' },
+        phone,
+        idempotencyKey: 'test-other-scope',
+        correlationId: 'test-other-scope',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_SUBJECT_LINK_UNAVAILABLE' });
+    expect(provider.requests).toBe(0);
+    await start(service);
+    expect(provider.requests).toBe(1);
   });
   it('does not send for an ineligible account or when disabled', async () => {
     const { repository, service, provider } = createFixture({ player: true });

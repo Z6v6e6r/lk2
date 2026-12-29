@@ -14,6 +14,7 @@ import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { requireIdempotencyKey, sanitizeRequestLogUrl } from './app.js';
+import type { UserVivaAdminSource } from './admin/user-viva-admin-routes.js';
 import { buildAppWithActiveSession as buildApp } from './testing/build-test-app.js';
 import { AuthServiceError } from './auth/auth-service.js';
 import { buildMockHomeDashboard } from './home/home-dashboard.js';
@@ -813,6 +814,56 @@ describe('health endpoints', () => {
       items: [{ displayName: 'Мария Соколова', levelLabel: 'C' }],
     });
     expect(list).toHaveBeenCalledWith(tenantId, '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca', 4);
+  });
+
+  it('limits rating changes to the authenticated owner and keeps a failed read private', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [], nextCursor: null })
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('private-source'));
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      levelChanges: { list },
+    });
+    apps.push(app);
+    const url = '/user/api/v1/local-padel/profile/level-history/changes';
+    const headers = { authorization: 'Bearer ' + (await accessToken()) };
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          url,
+          headers: { authorization: 'Bearer ' + (await accessToken([tenantId], [])) },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ url, headers: { authorization: 'Bearer ' + (await accessToken([])) } }))
+        .statusCode,
+    ).not.toBe(200);
+    for (const suffix of [
+      '?limit=100',
+      '?userId=other',
+      '?cursor=abc',
+      '?cursor=' + 'a'.repeat(513),
+    ])
+      expect((await app.inject({ url: url + suffix, headers })).statusCode).toBe(400);
+    expect(list).not.toHaveBeenCalled();
+    const response = await app.inject({ url, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(list).toHaveBeenCalledWith(tenantId, '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca', undefined);
+    expect((await app.inject({ url, headers })).json()).toMatchObject({
+      status: 'UNLINKED',
+      items: [],
+      nextCursor: null,
+    });
+    const failed = await app.inject({ url, headers });
+    expect(failed.statusCode).toBe(503);
+    expect(failed.body).not.toContain('private-source');
   });
 
   it('returns chronological level history for the authenticated profile', async () => {
@@ -2142,6 +2193,272 @@ describe('health endpoints', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ state: 'UNAVAILABLE', items: [] });
     expect(response.headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('rebuilds a stale future-bookings projection from the server-side Viva admin read when direct Viva is off', async () => {
+    const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const stored = {
+      tenantId,
+      userId,
+      version: 'old',
+      generatedAt: '2026-12-21T15:09:59.165Z',
+      staleAt: '2026-12-21T15:10:59.164Z',
+      updatedAt: '2026-12-21T15:09:59.165Z',
+      items: [],
+    };
+    const replace = vi.fn<(input: typeof stored) => Promise<typeof stored>>((input) =>
+      Promise.resolve({ ...stored, ...input }),
+    );
+    const listBookings = vi.fn().mockResolvedValue({
+      items: [
+        {
+          startsAt: new Date(Date.now() + 86_400_000).toISOString(),
+          duration: 'PT1H',
+          studioName: 'Люберцы',
+          roomName: 'Корт №1',
+          directionName: 'Открытая игра на 4-ых человек.',
+          exerciseTypeName: 'Открытая игра',
+          format: 'GROUP',
+          paymentType: 'SUBSCRIPTION',
+          trial: false,
+          cancelled: false,
+          cancelledAt: null,
+          visitConfirmed: false,
+          settlementStatus: 'NOT_REQUIRED',
+          familyBooking: false,
+          createdAt: '2026-12-20T10:00:00+03:00',
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      upcomingBookingsRepository: { get: vi.fn().mockResolvedValue(stored), replace },
+      userVivaAdminSource: { listBookings } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/bookings/upcoming',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      state: 'READY',
+      items: [
+        {
+          kind: 'game',
+          title: 'Открытая игра',
+          venue: 'Люберцы · Корт №1',
+          status: 'confirmed',
+          route: '/games',
+        },
+      ],
+    });
+    const listBookingsArg = listBookings.mock.calls[0]?.[0] as
+      | {
+          providerClientId: string;
+          correlationId?: unknown;
+          page: number;
+          size: number;
+          period: string;
+          includeCancelled: boolean;
+        }
+      | undefined;
+    expect(listBookingsArg).toMatchObject({
+      providerClientId: 'viva-client-1',
+      page: 0,
+      size: 50,
+      period: 'FUTURE',
+      includeCancelled: false,
+    });
+    expect(typeof listBookingsArg?.correlationId).toBe('string');
+    expect(replace).toHaveBeenCalledTimes(1);
+    const replaceArg = replace.mock.calls[0]?.[0];
+    expect(replaceArg).toMatchObject({ tenantId, userId });
+    expect(replaceArg?.items).toHaveLength(1);
+  });
+
+  it('serves the /home subscriptions fallback from Admin when the Home snapshot is absent', async () => {
+    const listSubscriptions = vi.fn().mockResolvedValue({
+      items: [
+        {
+          productName: 'Падел.Дружба 2.0',
+          status: 'ACTIVE',
+          variant: 'BY_VISITS',
+          appliesTo: 'BOOKING',
+          paymentMethod: 'NO_PAYMENT',
+          costKopecks: 0,
+          purchasedAt: '2026-10-16T08:37:07.384369',
+          activatedAt: '2026-10-16T09:40:34.478895',
+          expiresOn: '2026-12-31',
+          holdUntil: null,
+          refundedAt: null,
+          visitsTotal: 22,
+          visitsLeft: 12,
+          freezeDaysTotal: 0,
+          freezeDaysAvailable: 0,
+          limitations: { studios: [], exerciseTypes: [], directions: [] },
+          bookingsCount: 4,
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+        PLAYER_IDENTITY_LINK_ENABLED: true,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      homeDashboardRepository: { get: vi.fn().mockResolvedValue(undefined) },
+      playerLevelRepository: {
+        getState: vi.fn().mockResolvedValue({
+          sportCode: 'PADEL',
+          projectionStatus: 'PROJECTED',
+          currentLevel: {
+            playerId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+            sportCode: 'PADEL',
+            source: 'MANUAL',
+            code: 'B+',
+            numericValue: 4.70001,
+          },
+        }),
+        setLevel: vi.fn(),
+      },
+      userVivaAdminSource: { listSubscriptions } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/home',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.json()).toMatchObject({
+      snapshot: { source: 'LOCAL_PROJECTION' },
+      profile: {
+        userId: '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca',
+        level: { label: 'B+', value: 4.70001 },
+      },
+      subscriptions: [
+        {
+          title: 'Падел.Дружба 2.0',
+          status: 'active',
+          remainingUnits: 12,
+          validUntil: '2026-12-31T23:59:59.000Z',
+        },
+      ],
+      upcoming: [],
+    });
+    expect(listSubscriptions).toHaveBeenCalledTimes(1);
+    const listSubscriptionsArg = listSubscriptions.mock.calls[0]?.[0] as
+      | {
+          providerClientId: string;
+          correlationId?: unknown;
+          page: number;
+          size: number;
+          group: string;
+        }
+      | undefined;
+    expect(listSubscriptionsArg).toMatchObject({
+      providerClientId: 'viva-client-1',
+      page: 0,
+      size: 50,
+      group: 'CURRENT',
+    });
+    expect(typeof listSubscriptionsArg?.correlationId).toBe('string');
+  });
+
+  it('serves the admin subscriptions fallback when the existing Home snapshot is stale', async () => {
+    const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const staleNow = new Date('2020-01-01T00:00:00.000Z');
+    const mock = buildMockHomeDashboard({
+      tenantId,
+      userId,
+      displayName: 'Анна',
+      phoneLast4: '0001',
+      roles: ['client'],
+      permissions: ['profile.read'],
+      now: staleNow,
+    });
+    const payload = {
+      ...mock,
+      snapshot: { ...mock.snapshot, source: 'LOCAL_PROJECTION' as const },
+    };
+    const listSubscriptions = vi.fn().mockResolvedValue({
+      items: [
+        {
+          productName: 'Падел.Дружба 2.0',
+          status: 'ACTIVE',
+          variant: 'BY_VISITS',
+          visitsLeft: 12,
+          activatedAt: '2026-10-16T09:40:34.478895',
+          expiresOn: '2026-12-31',
+          costKopecks: 0,
+          purchasedAt: '2026-10-16T08:37:07.384369',
+        },
+      ],
+    });
+    const app = await buildApp({
+      config: {
+        ...config,
+        HOME_READ_MODE: 'projection' as const,
+        VIVA_MODE: 'sandbox' as const,
+        VIVA_DIRECT_READ_ENABLED: false,
+      },
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      homeDashboardRepository: {
+        get: vi.fn().mockResolvedValue({
+          tenantId,
+          userId,
+          sourceRevision: '1',
+          sourceEventId: '55555555-5555-4555-8555-555555555555',
+          producer: 'HOME_IMPORT',
+          snapshotVersion: payload.snapshot.version,
+          payload,
+          payloadChecksum: 'a'.repeat(64),
+          generatedAt: payload.snapshot.generatedAt,
+          staleAt: payload.snapshot.staleAt,
+          updatedAt: payload.snapshot.generatedAt,
+        }),
+      },
+      userVivaAdminSource: { listSubscriptions } as unknown as UserVivaAdminSource,
+      resolveUserVivaClientId: vi.fn().mockResolvedValue('viva-client-1'),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/home',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      snapshot: { source: 'LOCAL_PROJECTION' },
+      subscriptions: [{ title: 'Падел.Дружба 2.0', remainingUnits: 12 }],
+    });
+    expect(response.json<{ snapshot: { version: string } }>().snapshot.version).toMatch(
+      /^admin-subscriptions-v1-/,
+    );
+    expect(listSubscriptions).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a token that does not contain the resolved tenant', async () => {

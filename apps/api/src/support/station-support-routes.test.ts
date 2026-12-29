@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LocationRepository } from '@phub/database';
 import { loadConfig } from '@phub/config';
 import { createLogger } from '@phub/observability';
@@ -25,6 +26,7 @@ import {
 
 const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const userId = '49d4e88c-9a6b-4f2d-8d3c-1f0f5c3b9a11';
+const viewer = createHash('sha256').update(`station-viewer-v1:${tenantId}:${userId}`).digest('hex');
 const stationId = '9b993668-ff54-4cce-8dfd-cad84c4a06fa';
 const legacyStationId = 'Yasenevo';
 const dialogId = 'dialog-1';
@@ -41,7 +43,9 @@ const baseConfig = loadConfig({
   JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-characters',
   JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-characters',
   SUPPORT_STATIONS_ENABLED: 'true',
-  SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/lk/support',
+  SUPPORT_STATIONS_TOKEN: 'x'.repeat(32),
+  SUPPORT_STATIONS_TENANT_KEY: 'local-padel',
+  SUPPORT_LEGACY_BASE_URL: 'https://support.padlhub.test/support/lk2',
 });
 
 function fakePool(): Pool {
@@ -251,6 +255,21 @@ describe('station support routes', () => {
     });
     expect(response.statusCode).toBe(401);
     expect(response.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(listDialogs).not.toHaveBeenCalled();
+  });
+
+  it('does not open the bridge for a different tenant', async () => {
+    const listDialogs = vi.fn();
+    const app = await build({
+      config: { ...baseConfig, SUPPORT_STATIONS_TENANT_KEY: 'another-tenant' },
+      provider: provider({ listDialogs }),
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/support/dialogs',
+      headers: { authorization: `Bearer ${await accessToken()}` },
+    });
+    expect(response.statusCode).toBe(404);
     expect(listDialogs).not.toHaveBeenCalled();
   });
 
@@ -580,7 +599,7 @@ describe('station support routes', () => {
         stationName: 'Ясенево',
         text: 'Здравствуйте',
         externalMessageId: providerMessageId,
-        externalUserId: userId,
+        viewer,
       }),
     );
   });
@@ -658,6 +677,36 @@ describe('station support routes', () => {
     expect(failed.json()).toMatchObject({ code: 'SUPPORT_PROVIDER_UNAVAILABLE' });
   });
 
+  it('checks recovered text when a concurrent send won the same key', async () => {
+    const sendEvent = vi
+      .fn()
+      .mockRejectedValue(new StationSupportProviderError('SUPPORT_PROVIDER_TIMEOUT'));
+    const listMessages = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        providerMessage({
+          direction: 'INBOUND',
+          authorType: 'CLIENT',
+          text: 'original',
+          externalMessageId: providerMessageId,
+        }),
+      ]);
+    const app = await build({ provider: provider({ sendEvent, listMessages }) });
+    const result = await app.inject({
+      method: 'POST',
+      url: '/user/api/v1/local-padel/support/messages',
+      headers: {
+        authorization: `Bearer ${await accessToken()}`,
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { stationId, text: 'different' },
+    });
+    expect(result.statusCode).toBe(409);
+    expect(result.json()).toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
+    expect(sendEvent).toHaveBeenCalledTimes(1);
+  });
+
   it('validates the message target and text', async () => {
     const sendEvent = vi.fn();
     const app = await build({ provider: provider({ sendEvent }) });
@@ -727,9 +776,7 @@ describe('station support routes', () => {
       url: '/user/api/v1/local-padel/support/dialogs',
       headers: { authorization },
     });
-    expect(listDialogs).toHaveBeenCalledWith(
-      expect.objectContaining({ phoneDigits: '79990000002' }),
-    );
+    expect(listDialogs).toHaveBeenCalledWith(expect.objectContaining({ viewer }));
     await app.inject({
       method: 'POST',
       url: '/user/api/v1/local-padel/support/messages',
@@ -1298,54 +1345,60 @@ describe('station support pictures', () => {
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
-  it('replays a delivered picture when the provider re-hosted it instead of echoing it', async () => {
-    const { store, stored } = mediaStore();
-    const sha256 = 'a'.repeat(63) + 'b';
-    stored.set(stationSupportMediaObjectKey(tenantId, userId, sha256), {
-      body: Buffer.from('stored-picture'),
-      fileName: 'корт.png',
-    });
-    const sendEvent = vi.fn();
-    const app = await build({
-      mediaStore: store,
-      provider: provider({
-        sendEvent,
-        listMessages: vi.fn().mockResolvedValue([
-          providerMessage({
-            direction: 'INBOUND',
-            authorType: 'CLIENT',
-            text: 'Фото: корт.png',
-            externalMessageId: providerMessageId,
-            attachments: [
-              {
-                type: 'IMAGE',
-                url: 'https://cdn.example/photo.webp',
-                name: 'корт.png',
-                mimeType: 'image/webp',
-                size: 14,
-              },
-            ],
-          }),
-        ]),
-      }),
-    });
-    const response = await app.inject({
-      method: 'POST',
-      url: '/user/api/v1/local-padel/support/messages',
-      headers: {
-        authorization: `Bearer ${await accessToken()}`,
-        'idempotency-key': idempotencyKey,
-      },
-      payload: {
-        stationId,
-        text: 'Фото: корт.png',
-        attachmentIds: [stationSupportAttachmentId(sha256)],
-      },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json<{ replayed: boolean }>().replayed).toBe(true);
-    expect(sendEvent).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'replays a re-hosted picture with provider re-encoding %s',
+    async (converted) => {
+      const { store, stored } = mediaStore();
+      const sha256 = 'a'.repeat(63) + 'b';
+      stored.set(stationSupportMediaObjectKey(tenantId, userId, sha256), {
+        body: Buffer.from('stored-picture'),
+        fileName: 'корт.png',
+      });
+      const sendEvent = vi.fn();
+      const app = await build({
+        mediaStore: store,
+        provider: provider({
+          sendEvent,
+          listMessages: vi.fn().mockResolvedValue([
+            providerMessage({
+              direction: 'INBOUND',
+              authorType: 'CLIENT',
+              text: 'Фото: корт.png',
+              externalMessageId: providerMessageId,
+              attachments: [
+                {
+                  type: 'IMAGE',
+                  url: 'https://cdn.example/photo.webp',
+                  name: 'корт.png',
+                  mimeType: 'image/webp',
+                  size: converted ? 111 : 14,
+                  ...(converted
+                    ? { sourceSha256: createHash('sha256').update('stored-picture').digest('hex') }
+                    : {}),
+                },
+              ],
+            }),
+          ]),
+        }),
+      });
+      const response = await app.inject({
+        method: 'POST',
+        url: '/user/api/v1/local-padel/support/messages',
+        headers: {
+          authorization: `Bearer ${await accessToken()}`,
+          'idempotency-key': idempotencyKey,
+        },
+        payload: {
+          stationId,
+          text: 'Фото: корт.png',
+          attachmentIds: [stationSupportAttachmentId(sha256)],
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json<{ replayed: boolean }>().replayed).toBe(true);
+      expect(sendEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps the surface text-only when the deployment has no media bucket', async () => {
     const app = await build({});

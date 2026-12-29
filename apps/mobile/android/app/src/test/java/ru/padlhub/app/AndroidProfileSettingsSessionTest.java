@@ -9,6 +9,15 @@ public class AndroidProfileSettingsSessionTest {
   static final String ROOT="/user/api/v1/local-padel";
   static final String BODY="{\"expectedVersion\":0,\"contactPolicy\":\"NOBODY\",\"chatPolicy\":\"AUTHORIZED\"}";
   static Map<String,String> headers(){Map<String,String> h=AndroidGameJoinSessionTest.headers();h.put("idempotency-key","profile-settings:privacy:"+String.join("",Collections.nCopies(64,"a")));h.put("content-type","application/json");return h;}
+  @Test public void levelHistoryAllowsOnlyOwnerReadsWithOptionalCursor() throws Exception {
+    AndroidSessionPolicy policy=AndroidGameJoinSessionTest.policy();
+    String path=ROOT+"/profile/level-history/changes";
+    for(String suffix:new String[]{"","?cursor="+String.join("",Collections.nCopies(40,"a"))})
+      assertEquals(path+suffix,policy.request(path+suffix,"GET",AndroidGameJoinSessionTest.headers(),null).path);
+    for(String suffix:new String[]{"?userId=other","?limit=10","?cursor=bad"})
+      AndroidGameJoinSessionTest.rejected(()->policy.request(path+suffix,"GET",AndroidGameJoinSessionTest.headers(),null));
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path,"POST",headers(),BODY));
+  }
   @Test public void exactOwnerPutNeverReplaysHttpFailure() throws Exception {
     for(int status:new int[]{200,401,409,503}) {
       List<Request> sent=new ArrayList<>();
@@ -29,5 +38,18 @@ public class AndroidProfileSettingsSessionTest {
     for(String value:new String[]{body.replace("false","0"),body.replace("09:00","13:00"),body.replace("\"ROWS\"","[\"ROWS\"]")})AndroidGameJoinSessionTest.rejected(()->AndroidProfileSettingsRequest.validateBody("preferences",value));
     List<Request> sent=new ArrayList<>();AndroidSessionEngine engine=new AndroidSessionEngine(AndroidGameJoinSessionTest.policy(),new AndroidGameJoinSessionTest.MemoryStore(),r->{sent.add(r);throw new Failure("NATIVE_NETWORK_UNAVAILABLE");});
     try{engine.request(ROOT+"/profile/privacy","PUT",headers(),BODY);fail();}catch(Failure e){assertEquals("NATIVE_NETWORK_UNAVAILABLE",e.code);}assertEquals(1,sent.size());
+  }
+  @Test public void restrictsOnboardingToOwnerFieldsAndAnExactPath() throws Exception {
+    AndroidSessionPolicy policy=AndroidGameJoinSessionTest.policy();
+    Map<String,String> h=headers();
+    h.put("idempotency-key",h.get("idempotency-key").replace("privacy","onboarding"));
+    String path=ROOT+"/profile/onboarding";
+    String body="{\"userId\":\"11111111-1111-4111-8111-111111111111\",\"level\":2.5}";
+    assertEquals(path,policy.request(path,"GET",AndroidGameJoinSessionTest.headers(),null).path);
+    assertEquals(path,policy.request(path,"PUT",h,body).path);
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path,"PUT",h,body.replace("level","phone")));
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path,"PUT",h,body.replace("2.5","9")));
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path+"?other=1","PUT",h,body));
+    AndroidGameJoinSessionTest.rejected(()->policy.request(path,"PUT",headers(),body));
   }
 }

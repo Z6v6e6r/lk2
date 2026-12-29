@@ -52,7 +52,9 @@ export interface VivaClientAdminReadSourceOptions {
   /** Server-side Viva Admin API origin, for example https://api.vivacrm.ru. */
   readonly apiBaseUrl: string;
   /** Server-only Viva credential. It is never accepted from a client. */
-  readonly apiKey: string;
+  readonly apiKey?: string;
+  /** Renewing server-only credential; preferred over a static apiKey when supplied. */
+  readonly apiKeyProvider?: () => Promise<string>;
   readonly timeoutMs: number;
   readonly maxAttempts?: number;
   readonly retryBaseDelayMs?: number;
@@ -164,6 +166,8 @@ export interface VivaClientAdminSubscription {
   readonly refundedAt: string | null;
   readonly visitsTotal: number | null;
   readonly visitsLeft: number | null;
+  readonly availableMinutes?: number | null;
+  readonly unitsLeft?: number | null;
   readonly freezeDaysTotal: number | null;
   readonly freezeDaysAvailable: number | null;
   readonly limitations: {
@@ -329,6 +333,8 @@ const subscriptionSchema = z
     refundedAt: timestamp,
     visitsTotal: z.number().int().nullish(),
     visitsLeft: z.number().int().nullish(),
+    availableMinutes: z.number().int().nullish(),
+    unitsLeft: z.number().int().nullish(),
     totalFreezeDays: z.number().int().nullish(),
     availableFreezeDays: z.number().int().nullish(),
     availableStudios: z.array(namedRef).max(500).nullish(),
@@ -439,7 +445,7 @@ export class VivaClientAdminReadSource {
   public constructor(private readonly options: VivaClientAdminReadSourceOptions) {
     if (
       (options.mode === 'sandbox' || options.mode === 'production') &&
-      (!options.apiBaseUrl || !options.apiKey)
+      (!options.apiBaseUrl || (!options.apiKey && !options.apiKeyProvider))
     ) {
       throw new Error('VIVA_CLIENT_ADMIN_READ_CREDENTIALS_REQUIRED');
     }
@@ -586,6 +592,8 @@ export class VivaClientAdminReadSource {
         refundedAt: row.refundedAt ?? null,
         visitsTotal: row.visitsTotal ?? null,
         visitsLeft: row.visitsLeft ?? null,
+        availableMinutes: row.availableMinutes ?? null,
+        unitsLeft: row.unitsLeft ?? null,
         freezeDaysTotal: row.totalFreezeDays ?? null,
         freezeDaysAvailable: row.availableFreezeDays ?? null,
         limitations: {
@@ -788,13 +796,17 @@ export class VivaClientAdminReadSource {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
       try {
+        const apiKey = this.options.apiKeyProvider
+          ? await this.options.apiKeyProvider()
+          : this.options.apiKey;
+        if (!apiKey) throw new VivaClientAdminReadError('CLIENT_ADMIN_READ_UNAVAILABLE', false);
         const response = await this.fetchImplementation(url, {
           method: 'GET',
           redirect: 'error',
           signal: controller.signal,
           headers: {
             Accept: 'application/json',
-            Authorization: `Bearer ${this.options.apiKey}`,
+            Authorization: `Bearer ${apiKey}`,
             'X-Correlation-ID': correlationId,
           },
         });

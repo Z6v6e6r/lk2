@@ -229,7 +229,7 @@ export function validateTargetContract(target) {
       'sha256:af555904a0961945f16bb323a501457b13a4f7e9bde969b145b97da80b38ecbe' ||
     target.ingress.caddy.version !== 'v2.11.4' ||
     target.ingress.caddy.adaptedJsonSha256 !==
-      'afdc50d2324f94760c2630f78e5da0ade3f72589efbdec7e175cf476d516f21b' ||
+      '03f17d67fbc3e4ca41b2e338815cb9909ee5085086505804d326f8b3f9178b05' ||
     !DIGEST.test(target.ingress.caddy.indexDigest) ||
     !DIGEST.test(target.ingress.caddy.linuxAmd64ManifestDigest) ||
     !DIGEST.test(target.ingress.caddy.linuxAmd64ConfigDigest)
@@ -535,7 +535,7 @@ export function validateCaddyfile(contents, target) {
     'X-Frame-Options "SAMEORIGIN"',
     'Referrer-Policy "same-origin"',
     '-Server',
-    '@api path /health/* /public/api/* /user/api/*',
+    '@api path /health/* /public/api/* /user/api/* /lk/integrations/v1/auth/bot-attempts/*',
     'reverse_proxy api:3000',
     'handle /realtime/health/live',
     'handle /realtime/health/ready',
@@ -554,7 +554,11 @@ export function validateCaddyfile(contents, target) {
   const namedMatchers = [...contents.matchAll(/^\s*(@\w+\s+.+)$/gmu)].map((match) =>
     match[1].trim(),
   );
-  exactArray(namedMatchers, ['@api path /health/* /public/api/* /user/api/*'], 'caddy_matchers');
+  exactArray(
+    namedMatchers,
+    ['@api path /health/* /public/api/* /user/api/* /lk/integrations/v1/auth/bot-attempts/*'],
+    'caddy_matchers',
+  );
   const selectors = [...contents.matchAll(/^\s*handle(?:\s+([^\s{]+))?\s*\{/gmu)].map(
     (match) => match[1] ?? '<default>',
   );
@@ -596,7 +600,7 @@ export function validateYandexPublicBetaCaddyfile(contents, target) {
       'Referrer-Policy "same-origin"',
       '-Server',
       '}',
-      '@api path /health/* /public/api/* /user/api/* /admin/api/*',
+      '@api path /health/* /public/api/* /user/api/* /admin/api/* /lk/integrations/v1/auth/bot-attempts/*',
       'handle @api {',
       'reverse_proxy api:3000',
       '}',
@@ -621,7 +625,7 @@ export function validateYandexPublicBetaCaddyfile(contents, target) {
 
   const exactLines = new Set(contents.split('\n').map((line) => line.trim()));
   for (const requiredLine of [
-    '@api path /health/* /public/api/* /user/api/* /admin/api/*',
+    '@api path /health/* /public/api/* /user/api/* /admin/api/* /lk/integrations/v1/auth/bot-attempts/*',
     'handle @api {',
     'reverse_proxy api:3000',
   ]) {
@@ -639,7 +643,9 @@ export function validateYandexPublicBetaCaddyfile(contents, target) {
     .map((line) => line.replace(/\s+\{$/u, ''));
   exactArray(
     namedMatchers,
-    ['@api path /health/* /public/api/* /user/api/* /admin/api/*'],
+    [
+      '@api path /health/* /public/api/* /user/api/* /admin/api/* /lk/integrations/v1/auth/bot-attempts/*',
+    ],
     'public_caddy_matchers',
   );
   const selectors = [...contents.matchAll(/^\s*handle(?:\s+([^\s{]+))?\s*\{/gmu)].map(
@@ -1050,6 +1056,47 @@ export function validateTimewebCupSupportHandoffEnvironment(api) {
   return true;
 }
 
+export function validateTimewebPlayerLookup(environments) {
+  const { api } = environments;
+  const cup = api.CUP_PLAYER_LOOKUP_SECRET;
+  if (
+    cup !== undefined &&
+    (typeof cup !== 'string' ||
+      !/^[\w-]{43}$/u.test(cup) ||
+      Buffer.from(cup, 'base64url').toString('base64url') !== cup ||
+      api.VIVA_PLAYER_LOOKUP_API_KEY !== undefined ||
+      api.VIVA_PLAYER_CLIENT_ID_CLAIM !== undefined)
+  )
+    reject('env_player_lookup_scope');
+  const keyName = cup === undefined ? 'VIVA_PLAYER_LOOKUP_API_KEY' : 'CUP_PLAYER_LOOKUP_SECRET';
+  const key = api[keyName];
+  const tenant = api.VIVA_PLAYER_LINK_TENANT_KEY;
+  if (!['true', 'false', undefined].includes(api.PLAYER_IDENTITY_LINK_ENABLED))
+    reject('env_player_link_flag');
+  if (key === undefined && tenant === undefined) return;
+  if (
+    typeof key !== 'string' ||
+    !/^[A-Za-z0-9._~+/-]{32,8192}={0,2}$/u.test(key) ||
+    new Set(key).size < 12 ||
+    tenant !== 'local-padel' ||
+    api.TENANT_KEY !== tenant ||
+    api.PLAYER_IDENTITY_LINK_ENABLED !== 'true' ||
+    api.VIVA_MODE !== 'production' ||
+    api.VIVA_OAUTH_ENABLED !== 'true' ||
+    api.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED !== 'true' ||
+    api.VIVA_OAUTH_ALLOWED_PROVIDERS !== 'yandex'
+  )
+    reject('env_player_lookup_scope');
+  for (const [service, values] of Object.entries(environments)) {
+    if (
+      Object.entries(values).some(
+        ([name, value]) => (service !== 'api' || name !== keyName) && value === key,
+      )
+    )
+      reject('env_player_lookup_reused');
+  }
+}
+
 export function validateRuntimeEnvironments(environments, contract, target) {
   for (const serviceName of ENV_SERVICES) {
     const values = object(environments[serviceName], 'env_service');
@@ -1079,6 +1126,7 @@ export function validateRuntimeEnvironments(environments, contract, target) {
   }
   validateTimewebFcmEnvironment(environments.api, environments.worker);
   validateTimewebCupSupportHandoffEnvironment(environments.api);
+  validateTimewebPlayerLookup(environments);
   validateTimewebCommercialRuntime(environments.api, (reason) => reject(`env_${reason}`));
   for (const name of ['api', 'worker', 'realtime']) {
     if (environments[name].APP_ENV !== 'staging') reject(`env_${name}_app_env`);

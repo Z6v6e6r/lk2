@@ -11,7 +11,7 @@ export function nativeProfileSettingsRequest(
   const root = `${config.apiBaseUrl}/user/api/v1/${config.tenantKey}/profile/`;
   if (
     !value.startsWith(root) ||
-    !/^.*\/(privacy|booking-preferences)/.test(value) ||
+    !/^.*\/(privacy|booking-preferences|onboarding)/.test(value) ||
     (init?.method ?? 'GET') === 'GET'
   )
     return null;
@@ -20,7 +20,13 @@ export function nativeProfileSettingsRequest(
   };
   const suffix = value.slice(root.length),
     resource =
-      suffix === 'privacy' ? 'privacy' : suffix === 'booking-preferences' ? 'preferences' : null;
+      suffix === 'onboarding'
+        ? 'onboarding'
+        : suffix === 'privacy'
+          ? 'privacy'
+          : suffix === 'booking-preferences'
+            ? 'preferences'
+            : null;
   if (!resource || init?.method !== 'PUT' || typeof init.body !== 'string') return fail();
   const headers = new Headers(init.headers),
     allowed = new Set([

@@ -82,6 +82,18 @@ describe('auth continuation', () => {
     expect(takeAuthContinuation(storage, 2_000)).toBeNull();
   });
 
+  it('returns to personal history once without persisting any player identifier or query', () => {
+    const storage = memoryStorage();
+    const url = 'https://lk2.padlhub.su/profile/level-history';
+    rememberAuthContinuation(url, storage, 1_000);
+    expect(takeAuthContinuation(storage, 2_000)).toBe('/profile/level-history');
+    expect(takeAuthContinuation(storage, 2_000)).toBeNull();
+    for (const suffix of ['?view=other', '?userId=other', '/other']) {
+      rememberAuthContinuation(url + suffix, storage, 1_000);
+      expect(takeAuthContinuation(storage, 2_000)).toBeNull();
+    }
+  });
+
   it('does not store other routes', () => {
     const storage = memoryStorage();
     rememberAuthContinuation('https://lk2.padlhub.su/notifications', storage, 1_000);
@@ -130,4 +142,29 @@ describe('auth continuation', () => {
     storage.setItem('phub.pushOptIn.authContinuation.v1', 'not-json');
     expect(takeAuthContinuation(storage, 2_000)).toBeNull();
   });
+});
+
+it('restores internal game, tournament and friend links once, never other origins or untrusted keys', () => {
+  const storage = memoryStorage();
+  const id = '6a81e965-c508-4321-812c-4be323606a70';
+  for (const path of [
+    '/profile/' + id,
+    '/games/' + id + '?invitationId=' + id,
+    '/tournaments?event=' + id,
+    '/trainings?event=' + id,
+    '/chats/new?recipientUserId=' + id,
+  ]) {
+    rememberAuthContinuation('https://lk2.padlhub.su' + path, storage);
+    expect(takeAuthContinuation(storage)).toBe(path);
+    expect(takeAuthContinuation(storage)).toBeNull();
+  }
+  for (const href of [
+    'https://outside.example/profile/' + id,
+    'https://lk2.padlhub.su/profile/' + id + '?redirect=outside',
+    'https://lk2.padlhub.su/profile/' + id + '?token=secret',
+    'https://lk2.padlhub.su/push-unsafe',
+  ]) {
+    rememberAuthContinuation(href, storage);
+    expect(takeAuthContinuation(storage)).toBeNull();
+  }
 });

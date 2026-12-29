@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import {
   FULL_CLIENT_PERMISSIONS,
@@ -12,6 +12,7 @@ import {
   type VerifiedExternalIdentity,
   type VivaOAuthProvider,
   type VivaOAuthProviderPort,
+  type VivaPlayerProof,
 } from '@phub/auth';
 import {
   VivaDelegationCryptoError,
@@ -19,10 +20,16 @@ import {
   encryptVivaDelegationToken,
 } from '@phub/auth/viva-delegation';
 import type { AppConfig } from '@phub/config';
+import type { SignedPlayerCommand, SubjectLinkCommandResult } from '@phub/database';
 import type { LocalPasswordLoginRepository } from '@phub/database/password-login';
 import { SignJWT } from 'jose';
 
 import type { AuthChallenge, AuthChallengeStore } from './challenge-store.js';
+import type {
+  BotAuthAttempt,
+  BotAuthAttemptStore,
+  BotAuthProvider,
+} from './bot-auth-attempt-store.js';
 import {
   normalizeLoginEmail,
   reservePasswordLoginSlot,
@@ -30,6 +37,7 @@ import {
 } from './local-password.js';
 import type { PasswordLoginLimiter } from './password-login-limiter.js';
 import type { VivaOAuthStart, VivaOAuthStateStore } from './oauth-state-store.js';
+import type { YandexOAuthProviderPort } from './yandex-oauth-provider.js';
 import {
   ANDROID_OAUTH_REDIRECT,
   type AndroidOAuthBinding,
@@ -38,6 +46,10 @@ import {
 
 const TENANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const OTP_PATTERN = /^\d{4}$/;
+const BOT_AUTH_ISSUER: Readonly<Record<BotAuthProvider, string>> = {
+  MAX: 'padlhub-bot:max',
+  TELEGRAM: 'padlhub-bot:telegram',
+};
 
 export interface TenantAuthBinding {
   readonly tenantId: string;
@@ -101,11 +113,29 @@ export interface AuthRepository {
     readonly binding: TenantAuthBinding;
     readonly identity: Pick<VerifiedExternalIdentity, 'issuer' | 'subject'>;
     readonly correlationId: string;
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
   }): Promise<AuthUser | undefined>;
   upsertExternalIdentity(input: {
     readonly binding: TenantAuthBinding;
     readonly identity: VerifiedExternalIdentity;
     readonly correlationId: string;
+    readonly provider?: 'YANDEX' | 'MAX' | 'TELEGRAM';
+    /** Set only after the independent Viva Admin + phone-owner checks succeeded. */
+    readonly linkToUserId?: string;
+  }): Promise<AuthUser>;
+  /** Transactional phone/Viva-aware identity linking or account creation for bot login. */
+  resolveBotAuthUser?(input: {
+    readonly tenantId: string;
+    readonly provider: 'MAX' | 'TELEGRAM';
+    readonly issuer: string;
+    readonly subject: string;
+    readonly phoneE164: string;
+    readonly displayName: string;
+    readonly correlationId: string;
+    readonly publicOfferVersion: string;
+    readonly personalDataPolicyVersion: string;
+    readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly vivaProfileClientId?: string;
   }): Promise<AuthUser>;
   createRefreshSession(input: {
     readonly sessionId: string;
@@ -175,7 +205,7 @@ export interface AuthRepository {
     readonly tenantId: string;
     readonly userId: string;
     readonly correlationId: string;
-    readonly source: 'VIVA_OAUTH';
+    readonly source: 'VIVA_OAUTH' | 'YANDEX_OAUTH';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
     readonly oauthStateHash: string;
@@ -281,10 +311,19 @@ export interface AuthServiceOptions {
   readonly localPasswordRepository?: LocalPasswordLoginRepository;
   readonly passwordLoginLimiter?: PasswordLoginLimiter;
   readonly challengeStore: AuthChallengeStore;
+  readonly botAuthAttemptStore?: BotAuthAttemptStore;
   readonly providers: ReadonlyMap<IdentityProviderKey, IdentityProviderPort>;
   readonly vivaOAuthProvider?: VivaOAuthProviderPort;
   readonly vivaOAuthStateStore?: VivaOAuthStateStore;
+  readonly yandexOAuthProvider?: YandexOAuthProviderPort;
   readonly androidOAuthStore?: AndroidOAuthStore;
+  readonly playerCards?: {
+    suspendSignedPlayer: (tenant: string, actor: string, correlationId: string) => Promise<void>;
+    claimRestore: (tenant: string, user: string) => Promise<boolean>;
+    canStartPlayerLink?: (tenant: string, user: string) => Promise<boolean>;
+    confirmSignedPlayer: (input: SignedPlayerCommand) => Promise<SubjectLinkCommandResult>;
+    report: (outcome: string) => void;
+  };
   /**
    * Server-side link between a PadlHub account and the legacy (CUP) viewer identity its provider phone
    * keys. Optional so environments without the provider profile read stay unchanged.
@@ -334,6 +373,7 @@ export interface VivaProfilePhoneLink {
     readonly userId: string;
   }) => Promise<boolean>;
   readonly lookup: (input: {
+    readonly requireActive?: boolean;
     readonly phoneE164: string;
     readonly correlationId: string;
   }) => Promise<VivaProfilePhoneLinkLookup>;
@@ -460,6 +500,45 @@ export class AuthService {
       throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
     }
     throw error;
+  }
+
+  /**
+   * A new Yandex subject collided with the unique verified-phone owner. Link only after the
+   * existing user's phone owner is unambiguous and the Viva Admin phone lookup confirms the
+   * profile mapping; never merge two accounts or move a provider mapping on uncertainty.
+   */
+  private async linkYandexToExistingPhoneAccount(input: {
+    readonly binding: TenantAuthBinding;
+    readonly identity: VerifiedExternalIdentity;
+    readonly correlationId: string;
+  }): Promise<AuthUser> {
+    const phoneE164 = input.identity.phoneE164;
+    if (!phoneE164) throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    const existing = await this.options.repository.getUserByPhone?.(
+      input.binding.tenantId,
+      phoneE164,
+    );
+    if (!existing) throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    const outcome = await this.linkVivaProfileByPhone({
+      tenantId: input.binding.tenantId,
+      userId: existing.id,
+      phoneE164,
+      correlationId: input.correlationId,
+    });
+    if (outcome !== 'linked' && outcome !== 'unchanged' && outcome !== 'already_mapped') {
+      throw new AuthServiceError('AUTH_PHONE_ALREADY_BOUND');
+    }
+    try {
+      return await this.options.repository.upsertExternalIdentity({
+        binding: input.binding,
+        identity: input.identity,
+        correlationId: input.correlationId,
+        provider: 'YANDEX',
+        linkToUserId: existing.id,
+      });
+    } catch (error) {
+      this.mapIdentityRepositoryError(error);
+    }
   }
 
   private refreshTokenHash(token: string): string {
@@ -698,6 +777,203 @@ export class AuthService {
       state,
       browserNonce,
     };
+  }
+
+  /**
+   * Starts a direct Yandex ID OAuth 2.0 handshake owned by PadlHub. This login path does not
+   * request or store a Viva delegation and must not be mixed with the Viva Keycloak broker state.
+   */
+  public async startYandexOAuth(input: {
+    readonly tenantKey: string;
+    readonly publicOfferAccepted: boolean;
+    readonly personalDataPolicyAccepted: boolean;
+    readonly correlationId: string;
+  }): Promise<{ redirectUrl: string; state: string; browserNonce: string }> {
+    if (
+      !this.options.config.YANDEX_OAUTH_ENABLED ||
+      !this.options.yandexOAuthProvider ||
+      !this.options.vivaOAuthStateStore
+    ) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    if (!input.publicOfferAccepted || !input.personalDataPolicyAccepted) {
+      throw new AuthServiceError('LEGAL_ACCEPTANCE_REQUIRED');
+    }
+    if (!this.options.config.YANDEX_OAUTH_REDIRECT_URI) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    const binding = await this.binding(input.tenantKey);
+    const state = randomBytes(24).toString('base64url');
+    const codeVerifier = randomBytes(48).toString('base64url');
+    const browserNonce = randomBytes(32).toString('base64url');
+    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    const stateHash = createHash('sha256').update(state).digest('hex');
+    await this.options.repository.recordLegalAcceptanceIntent({
+      tenantId: binding.tenantId,
+      provider: 'yandex',
+      stateHash,
+      correlationId: input.correlationId,
+      publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
+      personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
+    });
+    await this.options.vivaOAuthStateStore.put(
+      {
+        state,
+        tenantKey: binding.tenantKey,
+        provider: 'yandex',
+        flow: 'DIRECT_YANDEX',
+        codeVerifier,
+        publicOfferAccepted: true,
+        personalDataPolicyAccepted: true,
+        publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
+        personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
+        browserNonceHash: this.oauthBrowserNonceHash(browserNonce),
+      },
+      this.options.config.AUTH_CHALLENGE_TTL_SECONDS,
+    );
+    return {
+      redirectUrl: this.options.yandexOAuthProvider.createAuthorizationUrl({
+        state,
+        codeChallenge,
+      }),
+      state,
+      browserNonce,
+    };
+  }
+
+  public async completeYandexOAuth(input: {
+    readonly tenantKey: string;
+    readonly state: string;
+    readonly code: string;
+    readonly correlationId: string;
+    readonly idempotencyKey: string;
+    readonly oauthBrowserNonce?: string;
+  }): Promise<AuthSessionResult> {
+    if (
+      !this.options.config.YANDEX_OAUTH_ENABLED ||
+      !this.options.yandexOAuthProvider ||
+      !this.options.vivaOAuthStateStore
+    ) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    const redirectUri = this.options.config.YANDEX_OAUTH_REDIRECT_URI;
+    if (!redirectUri) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    if (!input.code) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    const callbackClaim = await this.options.vivaOAuthStateStore.claimCallback({
+      state: input.state,
+      tenantKey: input.tenantKey,
+      ...(input.oauthBrowserNonce
+        ? { browserNonceHash: this.oauthBrowserNonceHash(input.oauthBrowserNonce) }
+        : {}),
+    });
+    if (callbackClaim.outcome !== 'claimed') {
+      if (callbackClaim.outcome === 'mismatch') {
+        throw new AuthServiceError('AUTH_OAUTH_BROWSER_MISMATCH');
+      }
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    const pending = callbackClaim.state;
+    if (
+      pending.state !== input.state ||
+      pending.tenantKey !== input.tenantKey ||
+      pending.provider !== 'yandex' ||
+      pending.flow !== 'DIRECT_YANDEX'
+    ) {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    const binding = await this.binding(input.tenantKey);
+    let identity: VerifiedExternalIdentity;
+    try {
+      identity = await this.options.yandexOAuthProvider.exchangeAuthorizationCode({
+        code: input.code,
+        codeVerifier: pending.codeVerifier,
+        redirectUri,
+        correlationId: input.correlationId,
+      });
+    } catch (error) {
+      this.mapProviderError(error);
+    }
+    let user: AuthUser;
+    try {
+      const existing = await this.options.repository.resolveExistingExternalIdentity({
+        binding,
+        identity,
+        correlationId: input.correlationId,
+        provider: 'YANDEX',
+      });
+      if (existing) {
+        user = existing;
+      } else {
+        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED) {
+          throw new AuthServiceError('AUTH_IDENTITY_LINK_REQUIRED');
+        }
+        user = await this.options.repository.upsertExternalIdentity({
+          binding,
+          identity,
+          correlationId: input.correlationId,
+          provider: 'YANDEX',
+        });
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'AUTH_PHONE_ALREADY_BOUND') {
+        user = await this.linkYandexToExistingPhoneAccount({
+          binding,
+          identity,
+          correlationId: input.correlationId,
+        });
+      } else {
+        if (error instanceof AuthServiceError) throw error;
+        this.mapIdentityRepositoryError(error);
+      }
+    }
+    await this.options.repository.recordLegalAcceptances({
+      tenantId: binding.tenantId,
+      userId: user.id,
+      correlationId: input.correlationId,
+      source: 'YANDEX_OAUTH',
+      publicOfferVersion: pending.publicOfferVersion,
+      personalDataPolicyVersion: pending.personalDataPolicyVersion,
+      oauthStateHash: createHash('sha256').update(input.state).digest('hex'),
+    });
+    if (identity.phoneE164) {
+      const profileLink = await this.linkVivaProfileByPhone({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        phoneE164: identity.phoneE164,
+        correlationId: input.correlationId,
+      });
+      await this.syncVivaSubscriptionMappings({
+        tenantId: binding.tenantId,
+        userId: user.id,
+        correlationId: input.correlationId,
+        profileLink,
+      });
+    }
+    const sessionId = this.deriveUuid('yandex-oauth-session', [
+      input.tenantKey,
+      input.state,
+      input.idempotencyKey,
+    ]);
+    const refreshToken = this.deriveRefreshToken('yandex-oauth-refresh', [
+      input.tenantKey,
+      input.state,
+      input.idempotencyKey,
+    ]);
+    await this.options.repository.createRefreshSession({
+      sessionId,
+      tenantId: binding.tenantId,
+      userId: user.id,
+      tokenHash: this.refreshTokenHash(refreshToken),
+      expiresAt: new Date(
+        this.now().getTime() + this.options.config.AUTH_REFRESH_TTL_SECONDS * 1000,
+      ),
+      correlationId: input.correlationId,
+    });
+    return this.sessionResult(
+      { sessionId, tenantId: binding.tenantId, tenantKey: binding.tenantKey, user },
+      refreshToken,
+      input.correlationId,
+    );
   }
 
   /**
@@ -1015,6 +1291,9 @@ export class AuthService {
     if (pending.state !== input.state || pending.tenantKey !== input.tenantKey) {
       throw new AuthServiceError('AUTH_CODE_EXPIRED');
     }
+    if (pending.flow === 'DIRECT_YANDEX') {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
     if (!this.vivaOAuthProviderAllowed(pending.provider)) {
       throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
     }
@@ -1104,6 +1383,12 @@ export class AuthService {
       correlationId: input.correlationId,
       providerTenantKey: binding.providerTenantKey,
     });
+    const proof =
+      pending.provider === 'yandex' &&
+      result.playerProof?.subject === result.identity.subject &&
+      result.playerProof.issuer === result.identity.issuer
+        ? result.playerProof
+        : undefined;
     if (pending.android) {
       if (
         pending.android.client !== 'ANDROID_NATIVE' ||
@@ -1145,6 +1430,8 @@ export class AuthService {
         );
         throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
       }
+      if (pending.provider === 'yandex')
+        await this.confirmPlayer(binding, user, sessionId, input.correlationId, proof);
       return {
         androidRedirectUrl: `${ANDROID_OAUTH_REDIRECT}#code=${code}&state=${pending.android.clientState}`,
       };
@@ -1185,6 +1472,8 @@ export class AuthService {
       ),
       correlationId: input.correlationId,
     });
+    if (pending.provider === 'yandex')
+      await this.confirmPlayer(binding, user, sessionId, input.correlationId, proof);
     const session = await this.sessionResult(
       { sessionId, tenantId: binding.tenantId, tenantKey: binding.tenantKey, user },
       refreshToken,
@@ -1273,6 +1562,39 @@ export class AuthService {
       };
     }
 
+    const refreshed = await this.rotateDelegation(input, activeSession.familyId);
+    // The refreshed delegation token is the credential the end-user CRM API certifies, so this live
+    // path is also where an already signed-in viewer gets its legacy identity link, without waiting
+    // for a new full login.
+    await this.linkLegacyViewerIdentityFromDelegation({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      accessToken: refreshed.accessToken,
+      correlationId: input.correlationId,
+      tenantKey: input.tenantKey,
+    });
+    const expiresAt = new Date(
+      this.now().getTime() + (refreshed.accessExpiresIn ?? 300) * 1000,
+    ).toISOString();
+    return {
+      accessToken: refreshed.accessToken,
+      expiresAt,
+      profilePhotoGrant: await this.issueProfilePhotoGrant(
+        input.tenantId,
+        input.userId,
+        expiresAt,
+        input.sessionId,
+      ),
+    };
+  }
+
+  private async rotateDelegation(
+    input: { tenantId: string; userId: string; correlationId: string },
+    familyId: string,
+    playerTenant?: string,
+  ) {
+    if (!this.options.vivaOAuthStateStore || !this.options.vivaOAuthProvider)
+      throw new AuthServiceError('VIVA_REAUTH_REQUIRED');
     const claimId = randomUUID();
     const lockKey = `${input.tenantId}:${input.userId}`;
     const claimed = await this.options.vivaOAuthStateStore.claimRefresh(lockKey, claimId, 15);
@@ -1294,6 +1616,7 @@ export class AuthService {
       try {
         refreshed = await this.options.vivaOAuthProvider.refreshUserDelegation({
           refreshToken,
+          ...(playerTenant ? { playerTenant } : {}),
           correlationId: input.correlationId,
         });
       } catch (error) {
@@ -1306,7 +1629,7 @@ export class AuthService {
       const saved = await this.options.repository.saveVivaDelegationForActiveSession({
         tenantId: input.tenantId,
         userId: input.userId,
-        sessionFamilyId: activeSession.familyId,
+        sessionFamilyId: familyId,
         issuer: delegation.issuer,
         subject: delegation.subject,
         refreshTokenCiphertext: this.encryptVivaRefreshToken(nextRefreshToken),
@@ -1320,31 +1643,83 @@ export class AuthService {
         correlationId: input.correlationId,
       });
       if (!saved) throw new AuthServiceError('VIVA_REAUTH_REQUIRED');
-      // The refreshed delegation token is the credential the end-user CRM API certifies, so this live
-      // path is also where an already signed-in viewer gets its legacy identity link, without waiting
-      // for a new full login.
-      await this.linkLegacyViewerIdentityFromDelegation({
-        tenantId: input.tenantId,
-        userId: input.userId,
-        accessToken: refreshed.accessToken,
-        correlationId: input.correlationId,
-        tenantKey: input.tenantKey,
-      });
-      const expiresAt = new Date(
-        this.now().getTime() + (refreshed.accessExpiresIn ?? 300) * 1000,
-      ).toISOString();
       return {
         accessToken: refreshed.accessToken,
-        expiresAt,
-        profilePhotoGrant: await this.issueProfilePhotoGrant(
-          input.tenantId,
-          input.userId,
-          expiresAt,
-          input.sessionId,
-        ),
+        accessExpiresIn: refreshed.accessExpiresIn,
+        playerProof:
+          refreshed.playerProof?.issuer === delegation.issuer &&
+          refreshed.playerProof.subject === delegation.subject
+            ? refreshed.playerProof
+            : undefined,
       };
     } finally {
       await this.options.vivaOAuthStateStore.releaseRefresh(lockKey, claimId);
+    }
+  }
+
+  private async confirmPlayer(
+    binding: TenantAuthBinding,
+    user: AuthUser,
+    sessionId: string,
+    correlationId: string,
+    proof?: VivaPlayerProof,
+    familyId?: string,
+  ) {
+    const cards = this.options.playerCards;
+    if (
+      !cards ||
+      !this.options.config.PLAYER_IDENTITY_LINK_ENABLED ||
+      !this.options.config.VIVA_OAUTH_ENABLED ||
+      binding.provider !== 'VIVA' ||
+      binding.tenantId !== user.tenantId ||
+      binding.tenantKey !== this.options.config.VIVA_PLAYER_LINK_TENANT_KEY ||
+      user.phoneLast4 ||
+      binding.providerTenantKey !== this.options.config.VIVA_AUTH_TENANT_KEY
+    )
+      return;
+    const suspend = () => cards.suspendSignedPlayer(user.tenantId, user.id, correlationId);
+    try {
+      if (!proof && familyId) {
+        if (
+          !(await cards.canStartPlayerLink?.(user.tenantId, user.id)) ||
+          !(await cards.claimRestore(user.tenantId, user.id))
+        )
+          return;
+        // A restored session may predate player linking. Rotate under the usual
+        // delegation lock and persist the replacement before inspecting its proof.
+        proof = (
+          await this.rotateDelegation(
+            { tenantId: user.tenantId, userId: user.id, correlationId },
+            familyId,
+            binding.providerTenantKey,
+          )
+        ).playerProof;
+      }
+      if (
+        !proof ||
+        proof.providerTenantKey !== binding.providerTenantKey ||
+        proof.claim !== this.options.config.VIVA_PLAYER_CLIENT_ID_CLAIM ||
+        !(Date.parse(proof.expiresAt) > this.now().getTime())
+      ) {
+        await suspend();
+        return;
+      }
+      const decision = await cards.confirmSignedPlayer({
+        ...proof,
+        tenantId: user.tenantId,
+        actorUserId: user.id,
+        presentedSessionId: sessionId,
+        correlationId,
+      });
+      if (decision.outcome === 'foreign_subject') await suspend();
+      // The web callback is immediately followed by PadlHub cookie rotation.
+      // Do not replace a just-verified ID token with a second provider grant.
+      if (!familyId && decision.outcome === 'completed')
+        await cards.claimRestore(user.tenantId, user.id).catch(() => false);
+      cards.report(decision.outcome);
+    } catch {
+      await suspend().catch(() => undefined);
+      cards.report('unavailable');
     }
   }
 
@@ -1960,7 +2335,7 @@ export class AuthService {
     idempotencyKey: string,
     accessAudience: AccessTokenAudience = 'client',
   ): Promise<AuthSessionResult> {
-    await this.binding(tenantKey);
+    const binding = await this.binding(tenantKey);
     if (accessAudience === 'admin' && this.options.repository.getRefreshSessionPrincipal) {
       const principal = await this.options.repository.getRefreshSessionPrincipal(
         tenantKey,
@@ -1992,6 +2367,16 @@ export class AuthService {
     });
     if (rotation.outcome === 'race') throw new AuthServiceError('AUTH_REFRESH_RACE');
     if (rotation.outcome === 'invalid') throw new AuthServiceError('AUTH_SESSION_REVOKED');
+    if (accessAudience === 'client' && rotation.identity.tenantId === binding.tenantId) {
+      await this.confirmPlayer(
+        binding,
+        rotation.identity.user,
+        rotation.identity.sessionId,
+        correlationId,
+        undefined,
+        rotation.identity.familyId,
+      );
+    }
     return this.sessionResult(rotation.identity, nextRefreshToken, correlationId, accessAudience);
   }
 
@@ -2012,6 +2397,555 @@ export class AuthService {
       return;
     }
     await this.options.repository.revokeRefreshSession(tenantKey, tokenHash, correlationId);
+  }
+
+  private botAuthStore(): BotAuthAttemptStore {
+    if (!this.options.config.BOT_AUTH_ENABLED || !this.options.botAuthAttemptStore) {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    return this.options.botAuthAttemptStore;
+  }
+
+  private botAuthCode(label: string, tenantKey: string, attemptId: string): string {
+    const digest = createHmac('sha256', this.options.config.JWT_REFRESH_SECRET)
+      .update(label)
+      .update('\0')
+      .update(tenantKey)
+      .update('\0')
+      .update(attemptId)
+      .digest();
+    return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+  }
+
+  private botAuthBrowserSecret(tenantKey: string, attemptId: string): string {
+    return this.deriveRefreshToken('bot-auth-browser-v1', [tenantKey, attemptId]);
+  }
+
+  private botAuthPresenceCode(tenantKey: string, attemptId: string): string {
+    return this.botAuthCode('bot-auth-presence-v1', tenantKey, attemptId);
+  }
+
+  // The integration alone receives these independent proofs. A duplicate contact must
+  // reproduce the same secrets without extending their deadline or storing them in Redis.
+  private botAuthProofs(attempt: BotAuthAttempt) {
+    if (!attempt.proofNonce || !attempt.returnExpiresAt)
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    const values = [attempt.tenantKey, attempt.provider, attempt.id, attempt.proofNonce];
+    return {
+      completionCode: this.botAuthCode(
+        'bot-auth-completion-v2',
+        attempt.tenantKey,
+        attempt.proofNonce,
+      ),
+      returnToken: this.deriveRefreshToken('bot-auth-return-v1', values),
+    };
+  }
+
+  private botAuthDigest(value: string): string {
+    return createHash('sha256').update(value).digest('hex');
+  }
+
+  private botAuthDigestMatches(value: string, expected: string): boolean {
+    const actual = Buffer.from(this.botAuthDigest(value), 'hex');
+    const wanted = Buffer.from(expected, 'hex');
+    return actual.length === wanted.length && timingSafeEqual(actual, wanted);
+  }
+
+  private botAuthAttemptTtlSeconds(attempt: BotAuthAttempt): number {
+    const remainingMs = Date.parse(attempt.expiresAt) - this.now().getTime();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    return Math.max(1, Math.ceil(remainingMs / 1000));
+  }
+
+  private botAuthBotUrl(
+    provider: BotAuthProvider,
+    attemptId: string,
+    presenceCode: string,
+  ): string {
+    const raw =
+      provider === 'MAX'
+        ? this.options.config.BOT_AUTH_MAX_BOT_URL
+        : this.options.config.BOT_AUTH_TELEGRAM_BOT_URL;
+    if (!raw) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    }
+    // The bot receives the presence code together with the attempt id, so it
+    // can verify the browser's code immediately instead of asking the user to type it.
+    url.searchParams.set('start', `auth_${attemptId}_${presenceCode}`);
+    return url.toString();
+  }
+
+  private async botAuthVivaLookup(
+    phoneE164: string,
+    correlationId: string,
+  ): Promise<string | undefined> {
+    const link = this.options.vivaProfilePhoneLink;
+    if (!link?.enabled) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let result: Awaited<ReturnType<VivaProfilePhoneLink['lookup']>>;
+    try {
+      result = await Promise.race([
+        link.lookup({ phoneE164, correlationId, requireActive: true }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('BOT_AUTH_VIVA_LOOKUP_TIMEOUT')),
+            link.lookupDeadlineMs ?? 3_000,
+          );
+        }),
+      ]);
+    } catch {
+      throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (result.kind === 'AMBIGUOUS') throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+    return result.kind === 'MATCHED' ? result.providerClientId : undefined;
+  }
+
+  public async startBotAuthAttempt(input: {
+    readonly tenantKey: string;
+    readonly provider: BotAuthProvider;
+    readonly publicOfferAccepted: boolean;
+    readonly personalDataPolicyAccepted: boolean;
+    readonly idempotencyKey: string;
+    readonly correlationId: string;
+  }): Promise<{
+    readonly attemptId: string;
+    readonly botUrl: string;
+    readonly presenceCode: string;
+    readonly expiresAt: string;
+    readonly browserSecret: string;
+  }> {
+    const store = this.botAuthStore();
+    if (!input.publicOfferAccepted || !input.personalDataPolicyAccepted) {
+      throw new AuthServiceError('LEGAL_ACCEPTANCE_REQUIRED');
+    }
+    const binding = await this.binding(input.tenantKey);
+    const attemptId = this.deriveUuid('bot-auth-attempt-v1', [
+      binding.tenantKey,
+      input.idempotencyKey,
+    ]);
+    const requestHash = this.deriveRefreshToken('bot-auth-request-v1', [
+      binding.tenantKey,
+      input.provider,
+      this.options.config.PUBLIC_OFFER_VERSION,
+      this.options.config.PERSONAL_DATA_POLICY_VERSION,
+    ]);
+    const existing = await store.get(attemptId);
+    if (existing) {
+      if (existing.tenantId !== binding.tenantId || existing.requestHash !== requestHash) {
+        throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
+      }
+      if (Date.parse(existing.expiresAt) > this.now().getTime()) {
+        const presenceCode = this.botAuthPresenceCode(existing.tenantKey, existing.id);
+        return {
+          attemptId: existing.id,
+          botUrl: this.botAuthBotUrl(existing.provider, existing.id, presenceCode),
+          presenceCode,
+          expiresAt: existing.expiresAt,
+          browserSecret: this.botAuthBrowserSecret(existing.tenantKey, existing.id),
+        };
+      }
+      await store.remove(existing.id);
+    }
+    const now = this.now();
+    const expiresAt = new Date(
+      now.getTime() + this.options.config.BOT_AUTH_ATTEMPT_TTL_SECONDS * 1000,
+    ).toISOString();
+    const browserSecret = this.botAuthBrowserSecret(binding.tenantKey, attemptId);
+    const presenceCode = this.botAuthPresenceCode(binding.tenantKey, attemptId);
+    const attempt: BotAuthAttempt = {
+      id: attemptId,
+      tenantId: binding.tenantId,
+      tenantKey: binding.tenantKey,
+      provider: input.provider,
+      state: 'CREATED',
+      revision: 0,
+      browserSecretHash: this.botAuthDigest(browserSecret),
+      requestHash,
+      presenceCodeHash: this.botAuthDigest(presenceCode),
+      presenceAttempts: 0,
+      expiresAt,
+      publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
+      personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
+    };
+    if (!(await store.create(attempt, this.options.config.BOT_AUTH_ATTEMPT_TTL_SECONDS))) {
+      const raced = await store.get(attemptId);
+      if (!raced || raced.requestHash !== requestHash || raced.tenantId !== binding.tenantId) {
+        throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
+      }
+      const presenceCode = this.botAuthPresenceCode(raced.tenantKey, raced.id);
+      return {
+        attemptId: raced.id,
+        botUrl: this.botAuthBotUrl(raced.provider, raced.id, presenceCode),
+        presenceCode,
+        expiresAt: raced.expiresAt,
+        browserSecret: this.botAuthBrowserSecret(raced.tenantKey, raced.id),
+      };
+    }
+    return {
+      attemptId,
+      botUrl: this.botAuthBotUrl(input.provider, attemptId, presenceCode),
+      presenceCode,
+      expiresAt,
+      browserSecret,
+    };
+  }
+
+  public async getBotAuthAttemptStatus(input: {
+    readonly tenantKey: string;
+    readonly attemptId: string;
+    readonly browserSecret: string;
+  }): Promise<{ readonly state: BotAuthAttempt['state'] | 'EXPIRED'; readonly expiresAt: string }> {
+    const store = this.botAuthStore();
+    const attempt = await store.get(input.attemptId);
+    if (
+      !attempt ||
+      attempt.tenantKey !== input.tenantKey ||
+      !this.botAuthDigestMatches(input.browserSecret, attempt.browserSecretHash)
+    ) {
+      throw new AuthServiceError('AUTH_CODE_EXPIRED');
+    }
+    if (Date.parse(attempt.expiresAt) <= this.now().getTime()) {
+      return { state: 'EXPIRED', expiresAt: attempt.expiresAt };
+    }
+    return { state: attempt.state, expiresAt: attempt.expiresAt };
+  }
+
+  public async verifyBotAuthPresence(input: {
+    readonly tenantKey: string;
+    readonly attemptId: string;
+    readonly provider: BotAuthProvider;
+    readonly providerSubject: string;
+    readonly providerChatId?: string;
+    readonly providerDisplayName?: string;
+    readonly presenceCode: string;
+    readonly correlationId: string;
+  }): Promise<{ readonly state: BotAuthAttempt['state'] }> {
+    const store = this.botAuthStore();
+    for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) {
+      const current = await store.get(input.attemptId);
+      if (!current || current.tenantKey !== input.tenantKey) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (current.provider !== input.provider) throw new AuthServiceError('AUTH_CODE_INVALID');
+      if (Date.parse(current.expiresAt) <= this.now().getTime()) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (
+        current.state === 'PRESENCE_VERIFIED' &&
+        current.providerSubject === input.providerSubject
+      ) {
+        return { state: current.state };
+      }
+      if (current.state !== 'CREATED') throw new AuthServiceError('AUTH_CODE_INVALID');
+      const matches = this.botAuthDigestMatches(input.presenceCode, current.presenceCodeHash);
+      if (!matches) {
+        const attempts = current.presenceAttempts + 1;
+        const next: BotAuthAttempt = {
+          ...current,
+          revision: current.revision + 1,
+          presenceAttempts: attempts,
+          state:
+            attempts >= this.options.config.BOT_AUTH_PRESENCE_MAX_ATTEMPTS
+              ? 'FAILED'
+              : current.state,
+        };
+        if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
+          throw new AuthServiceError(
+            attempts >= this.options.config.BOT_AUTH_PRESENCE_MAX_ATTEMPTS
+              ? 'AUTH_RATE_LIMITED'
+              : 'AUTH_CODE_INVALID',
+          );
+        }
+        continue;
+      }
+      const next: BotAuthAttempt = {
+        ...current,
+        revision: current.revision + 1,
+        state: 'PRESENCE_VERIFIED',
+        providerSubject: input.providerSubject,
+        ...(input.providerChatId ? { providerChatId: input.providerChatId } : {}),
+        ...(input.providerDisplayName ? { providerDisplayName: input.providerDisplayName } : {}),
+      };
+      if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
+        return { state: next.state };
+      }
+    }
+    throw new AuthServiceError('AUTH_CHALLENGE_IN_PROGRESS');
+  }
+
+  public async confirmBotAuthPhone(input: {
+    readonly tenantKey: string;
+    readonly attemptId: string;
+    readonly provider: BotAuthProvider;
+    readonly providerSubject: string;
+    readonly phoneE164: string;
+    readonly correlationId: string;
+    readonly providerDisplayName?: string;
+  }): Promise<{
+    readonly state: BotAuthAttempt['state'];
+    readonly completionCode?: string;
+    readonly returnToken?: string;
+  }> {
+    const store = this.botAuthStore();
+    const phone = normalizePhoneE164(input.phoneE164);
+    if (!phone) throw new AuthServiceError('AUTH_PHONE_INVALID');
+    for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) {
+      const current = await store.get(input.attemptId);
+      if (!current || current.tenantKey !== input.tenantKey) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (
+        current.provider !== input.provider ||
+        current.providerSubject !== input.providerSubject
+      ) {
+        throw new AuthServiceError('AUTH_CODE_INVALID');
+      }
+      if (Date.parse(current.expiresAt) <= this.now().getTime()) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (current.state === 'APPROVED' || current.state === 'CONSUMED') {
+        if (current.phoneE164 !== phone) throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+        if (current.state === 'CONSUMED') return { state: current.state };
+        const proofs = this.botAuthProofs(current);
+        return {
+          state: current.state,
+          completionCode: proofs.completionCode,
+          ...(Date.parse(current.returnExpiresAt ?? '') > this.now().getTime()
+            ? { returnToken: proofs.returnToken }
+            : {}),
+        };
+      }
+      if (current.state !== 'PRESENCE_VERIFIED') throw new AuthServiceError('AUTH_CODE_INVALID');
+      const binding = await this.binding(input.tenantKey);
+      if (binding.tenantId !== current.tenantId) throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      const displayNameSource =
+        input.providerDisplayName ?? current.providerDisplayName ?? 'Игрок ПадлХАБ';
+      const displayName = Array.from(displayNameSource.trim() || 'Игрок ПадлХАБ')
+        .slice(0, 200)
+        .join('');
+      let user: AuthUser | undefined;
+      try {
+        const phoneOwner = await this.options.repository.getUserByPhone?.(binding.tenantId, phone);
+        const vivaProfileClientId = phoneOwner
+          ? undefined
+          : await this.botAuthVivaLookup(phone, input.correlationId);
+        if (!this.options.repository.resolveBotAuthUser) {
+          throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+        }
+        user = await this.options.repository.resolveBotAuthUser({
+          tenantId: binding.tenantId,
+          provider: input.provider,
+          issuer: BOT_AUTH_ISSUER[input.provider],
+          subject: input.providerSubject,
+          phoneE164: phone,
+          displayName,
+          correlationId: input.correlationId,
+          publicOfferVersion: current.publicOfferVersion,
+          personalDataPolicyVersion: current.personalDataPolicyVersion,
+          legalSource: input.provider === 'MAX' ? 'MAX_BOT' : 'TELEGRAM_BOT',
+          ...(vivaProfileClientId ? { vivaProfileClientId } : {}),
+        });
+        if (phoneOwner) {
+          // The phone owner is already canonical, so user selection does not carry a Viva
+          // client id. Link it through the Admin lookup now that the phone is proven, and
+          // never fail the login on lookup conflict/unavailability.
+          await this.linkVivaProfileByPhone({
+            tenantId: binding.tenantId,
+            userId: user.id,
+            phoneE164: phone,
+            correlationId: input.correlationId,
+          });
+        }
+      } catch (error) {
+        if (error instanceof AuthServiceError) throw error;
+        this.mapIdentityRepositoryError(error);
+      }
+      if (!user) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+      const next: BotAuthAttempt = {
+        ...current,
+        revision: current.revision + 1,
+        state: 'APPROVED',
+        proofNonce: randomBytes(32).toString('base64url'),
+        returnExpiresAt: new Date(
+          Math.min(Date.parse(current.expiresAt), this.now().getTime() + 120_000),
+        ).toISOString(),
+        phoneE164: phone,
+        userId: user.id,
+      };
+      if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
+        return {
+          state: next.state,
+          ...this.botAuthProofs(next),
+        };
+      }
+    }
+    throw new AuthServiceError('AUTH_CHALLENGE_IN_PROGRESS');
+  }
+
+  public async completeBotAuthAttempt(input: {
+    readonly tenantKey: string;
+    readonly attemptId: string;
+    readonly browserSecret: string;
+    readonly idempotencyKey: string;
+    readonly correlationId: string;
+    readonly completionCode?: string;
+    readonly returnToken?: string;
+  }): Promise<AuthSessionResult> {
+    const store = this.botAuthStore();
+    const requestKeyHash = this.deriveRefreshToken('bot-auth-receipt-v2', [
+      input.idempotencyKey,
+      input.returnToken ?? input.completionCode ?? '',
+    ]);
+    let attempt: BotAuthAttempt | undefined;
+    for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) {
+      const current = await store.get(input.attemptId);
+      if (
+        !current ||
+        current.tenantKey !== input.tenantKey ||
+        !this.botAuthDigestMatches(input.browserSecret, current.browserSecretHash)
+      ) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (Date.parse(current.expiresAt) <= this.now().getTime()) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (current.state !== 'APPROVED' && current.state !== 'CONSUMED') {
+        throw new AuthServiceError('AUTH_CODE_INVALID');
+      }
+      const manual = input.completionCode !== undefined;
+      if (manual === (input.returnToken !== undefined))
+        throw new AuthServiceError('AUTH_CODE_INVALID');
+      const proofs = this.botAuthProofs(current);
+      if (!manual && !(Date.parse(current.returnExpiresAt ?? '') > this.now().getTime())) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      const supplied = input.completionCode ?? input.returnToken ?? '';
+      const proofHash = this.botAuthDigest(manual ? proofs.completionCode : proofs.returnToken);
+      if (current.state === 'CONSUMED') {
+        if (
+          current.consumedByIdempotencyHash !== requestKeyHash ||
+          !this.botAuthDigestMatches(supplied, proofHash)
+        ) {
+          throw new AuthServiceError('AUTH_SESSION_REVOKED');
+        }
+        attempt = current;
+        break;
+      }
+      const limit = this.options.config.BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS;
+      const used = current.completionAttempts ?? 0;
+      if (manual && used >= limit) throw new AuthServiceError('AUTH_RATE_LIMITED');
+      if (!this.botAuthDigestMatches(supplied, proofHash)) {
+        if (!manual) throw new AuthServiceError('AUTH_CODE_INVALID');
+        const failed = { ...current, revision: current.revision + 1, completionAttempts: used + 1 };
+        if (!(await store.save(failed, current.revision, this.botAuthAttemptTtlSeconds(current))))
+          continue;
+        throw new AuthServiceError(used + 1 >= limit ? 'AUTH_RATE_LIMITED' : 'AUTH_CODE_INVALID');
+      }
+      const next: BotAuthAttempt = {
+        ...current,
+        revision: current.revision + 1,
+        state: 'CONSUMED',
+        consumedByIdempotencyHash: requestKeyHash,
+      };
+      if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
+        attempt = next;
+        break;
+      }
+    }
+    if (!attempt) throw new AuthServiceError('AUTH_CHALLENGE_IN_PROGRESS');
+    if (!attempt.userId) throw new AuthServiceError('AUTH_CODE_INVALID');
+    const user = await this.options.repository.getUserContext(attempt.tenantId, attempt.userId);
+    if (!user) throw new AuthServiceError('AUTH_SESSION_REVOKED');
+    const sessionId = this.deriveUuid('bot-auth-session-v2', [
+      attempt.proofNonce ?? '',
+      attempt.tenantKey,
+      attempt.id,
+      input.idempotencyKey,
+    ]);
+    const refreshToken = this.deriveRefreshToken('bot-auth-refresh-v2', [
+      attempt.proofNonce ?? '',
+      attempt.tenantKey,
+      attempt.id,
+      input.idempotencyKey,
+    ]);
+    const existingSession = await this.options.repository.findRefreshSessionById(
+      attempt.tenantKey,
+      sessionId,
+    );
+    if (existingSession) {
+      if (existingSession.user.id !== attempt.userId) {
+        throw new AuthServiceError('AUTH_SESSION_REVOKED');
+      }
+      return this.sessionResult(existingSession, refreshToken, input.correlationId);
+    }
+    const refreshExpiresAt = new Date(
+      this.now().getTime() + this.options.config.AUTH_REFRESH_TTL_SECONDS * 1000,
+    );
+    try {
+      await this.options.repository.createRefreshSession({
+        sessionId,
+        tenantId: attempt.tenantId,
+        userId: attempt.userId,
+        tokenHash: this.refreshTokenHash(refreshToken),
+        expiresAt: refreshExpiresAt,
+        correlationId: input.correlationId,
+      });
+    } catch (error) {
+      const replay = await this.options.repository.findRefreshSessionById(
+        attempt.tenantKey,
+        sessionId,
+      );
+      if (!replay || replay.user.id !== attempt.userId) throw error;
+      return this.sessionResult(replay, refreshToken, input.correlationId);
+    }
+    return this.sessionResult(
+      {
+        sessionId,
+        tenantId: attempt.tenantId,
+        tenantKey: attempt.tenantKey,
+        user,
+      },
+      refreshToken,
+      input.correlationId,
+    );
+  }
+
+  public async cancelBotAuthAttempt(input: {
+    readonly tenantKey: string;
+    readonly attemptId: string;
+    readonly browserSecret: string;
+  }): Promise<{ readonly state: BotAuthAttempt['state'] }> {
+    const store = this.botAuthStore();
+    for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) {
+      const current = await store.get(input.attemptId);
+      if (
+        !current ||
+        current.tenantKey !== input.tenantKey ||
+        !this.botAuthDigestMatches(input.browserSecret, current.browserSecretHash)
+      ) {
+        throw new AuthServiceError('AUTH_CODE_EXPIRED');
+      }
+      if (current.state === 'CONSUMED' || current.state === 'CANCELLED') {
+        return { state: current.state };
+      }
+      const next: BotAuthAttempt = {
+        ...current,
+        revision: current.revision + 1,
+        state: 'CANCELLED',
+      };
+      if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
+        return { state: next.state };
+      }
+    }
+    throw new AuthServiceError('AUTH_CHALLENGE_IN_PROGRESS');
   }
 
   public isAccessSessionActive(input: AccessSessionIdentity): Promise<boolean> {

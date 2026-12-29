@@ -10,13 +10,19 @@ import {
 import styles from './HomePushPrompt.module.css';
 
 interface HomePushPromptProps {
+  readonly scope: string;
   readonly gateway: AuthGateway;
   readonly clientPlatform: 'web' | 'android';
   readonly devicePush?: AppProps['devicePush'];
 }
 
 /** Home-only invitation. Reading state never requests permission or registers an endpoint. */
-export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePushPromptProps) {
+export function HomePushPrompt({
+  scope,
+  gateway,
+  clientPlatform,
+  devicePush,
+}: HomePushPromptProps) {
   const [configuration, setConfiguration] = useState<WebPushConfiguration | null>(null);
   const [browserState, setBrowserState] = useState<WebPushBrowserState>('unsupported');
   const [dismissed, setDismissed] = useState(false);
@@ -34,9 +40,12 @@ export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePush
     let active = true;
     const check = () => {
       if (enabling.current || document.visibilityState === 'hidden') return;
+      const configuration = gateway.getWebPushConfiguration();
       void Promise.all([
-        gateway.getWebPushConfiguration(),
-        getWebPushBrowserState(serviceWorkerUrl),
+        configuration,
+        configuration.then((config) =>
+          getWebPushBrowserState(serviceWorkerUrl, scope, config.publicKey),
+        ),
       ]).then(
         ([config, state]) => {
           if (!active || enabling.current) return;
@@ -56,7 +65,7 @@ export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePush
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [gateway, clientPlatform, serviceWorkerUrl]);
+  }, [gateway, clientPlatform, serviceWorkerUrl, scope]);
 
   const state = clientPlatform === 'android' ? devicePush?.state : browserState;
   const available =
@@ -96,7 +105,7 @@ export function HomePushPrompt({ gateway, clientPlatform, devicePush }: HomePush
     setBusy(true);
     setError(null);
     // Called directly from the click so the browser retains the user's activation.
-    void enableWebPush({ gateway, publicKey: configuration.publicKey, serviceWorkerUrl })
+    void enableWebPush({ scope, gateway, publicKey: configuration.publicKey, serviceWorkerUrl })
       .then(
         () => setBrowserState('subscribed'),
         () => {

@@ -609,7 +609,7 @@ describe('Timeweb deployment contract', () => {
 
   it('37. records and checks the exact adapted JSON hash', () => {
     expect(target.ingress.caddy.adaptedJsonSha256).toBe(
-      'afdc50d2324f94760c2630f78e5da0ade3f72589efbdec7e175cf476d516f21b',
+      '03f17d67fbc3e4ca41b2e338815cb9909ee5085086505804d326f8b3f9178b05',
     );
     expect(workflow).toContain('sha256sum --check --strict');
   });
@@ -812,6 +812,71 @@ describe('Timeweb deployment contract', () => {
     ).toThrow('ingress_yaml');
   });
 
+  it('isolates the local-padel lookup key from other services and the shared Viva Admin configuration', () => {
+    const values = syntheticEnvironments();
+    const api = values.api!;
+    const key = 'synthetic-dedicated-player-lookup-fixture';
+    const validate = () => validateRuntimeEnvironments(values, runtime, target);
+    api.PLAYER_IDENTITY_LINK_ENABLED = 'true';
+    expect(validate).not.toThrow();
+    api.VIVA_PLAYER_LOOKUP_API_KEY = key;
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.VIVA_PLAYER_LINK_TENANT_KEY = 'local-padel';
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.TENANT_KEY = 'local-padel';
+    values.worker!.TENANT_KEY = 'local-padel';
+    api.VIVA_OAUTH_REDIRECT_URI = `https://${target.hostname}/user/api/v1/local-padel/auth/viva/callback`;
+    expect(validate).not.toThrow();
+    for (const other of ['worker', 'realtime', 'migrator']) {
+      values[other]!.VIVA_PLAYER_LOOKUP_API_KEY = key;
+      expect(validate).toThrow('forbidden_key');
+      delete values[other]!.VIVA_PLAYER_LOOKUP_API_KEY;
+    }
+    const adminKey = 'synthetic-viva-admin-fixture-key';
+    api.VIVA_API_KEY = adminKey;
+    expect(validate).not.toThrow();
+    api.VIVA_API_URL = 'https://api.vivacrm.test';
+    expect(validate).not.toThrow();
+    api.VIVA_API_KEY = key;
+    expect(validate).toThrow('env_player_lookup_reused');
+    delete api.VIVA_API_KEY;
+    delete api.VIVA_API_URL;
+    api.VIVA_PROFILE_PHONE_LINK_ENABLED = 'true';
+    expect(validate).not.toThrow();
+    delete api.VIVA_PROFILE_PHONE_LINK_ENABLED;
+    const serviceTokenFixture = {
+      VIVA_SERVICE_TOKEN_URL: 'https://kc.vivacrm.test/token',
+      VIVA_SERVICE_CLIENT_ID: 'synthetic-viva-service-client',
+      VIVA_SERVICE_USERNAME: 'synthetic-viva-service-user',
+      VIVA_SERVICE_PASSWORD: 'synthetic-viva-service-password',
+    };
+    Object.assign(api, serviceTokenFixture);
+    expect(validate).not.toThrow();
+    for (const name of Object.keys(serviceTokenFixture)) delete api[name];
+    api.VIVA_PLAYER_CLIENT_ID_CLAIM = key;
+    expect(validate).toThrow('unknown_key');
+    delete api.VIVA_PLAYER_CLIENT_ID_CLAIM;
+    api.CUP_PLAYER_LOOKUP_SECRET = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
+      'base64url',
+    );
+    expect(validate).toThrow('env_player_lookup_scope');
+    delete api.VIVA_PLAYER_LOOKUP_API_KEY;
+    expect(validate).not.toThrow();
+    for (const other of ['worker', 'realtime', 'migrator']) {
+      values[other]!.CUP_PLAYER_LOOKUP_SECRET = api.CUP_PLAYER_LOOKUP_SECRET;
+      expect(validate).toThrow('forbidden_key');
+      delete values[other]!.CUP_PLAYER_LOOKUP_SECRET;
+    }
+    api.CUP_PLAYER_LOOKUP_SECRET = 'invalid';
+    expect(validate).toThrow('env_player_lookup_scope');
+    delete api.CUP_PLAYER_LOOKUP_SECRET;
+    api.VIVA_PLAYER_LOOKUP_API_KEY = 'a'.repeat(40);
+    expect(validate).toThrow('env_player_lookup_scope');
+    api.VIVA_PLAYER_LOOKUP_API_KEY = api.VIVA_DELEGATION_ENCRYPTION_KEY!;
+    expect(validate).toThrow('env_player_lookup_reused');
+    delete api.VIVA_PLAYER_LOOKUP_API_KEY;
+    expect(validate).toThrow('env_player_lookup_scope');
+  });
   it('keeps API/provider key sets out of worker and access/refresh keys out of realtime', () => {
     const workerInput = syntheticEnvironments();
     workerInput.worker!.VIVA_API_KEY = 'synthetic';
@@ -955,6 +1020,14 @@ describe('Timeweb deployment contract', () => {
     const input = syntheticEnvironments();
     if (value === undefined) delete input.api![key];
     else input.api![key] = value;
+    expect(() => validateRuntimeEnvironments(input, runtime, target)).toThrow();
+  });
+
+  it.each(['true', 'false'])('admits the private history flag only on API (%s)', (value) => {
+    const input = syntheticEnvironments();
+    input.api!.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED = value;
+    expect(() => validateRuntimeEnvironments(input, runtime, target)).not.toThrow();
+    input.worker!.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED = value;
     expect(() => validateRuntimeEnvironments(input, runtime, target)).toThrow();
   });
 

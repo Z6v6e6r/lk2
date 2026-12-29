@@ -1,8 +1,16 @@
 # Viva profile mapping from an Admin lookup by verified phone
 
-Status: implemented, default off (`VIVA_PROFILE_PHONE_LINK_ENABLED=false`). Decision: ADR 0029 D5
+Status: implemented, enabled in production (2026-12-24), default off (`VIVA_PROFILE_PHONE_LINK_ENABLED=false`). Decision: ADR 0029 D5
 (PR #626). Owner boundary: `@phub/viva-adapter` `VivaClientPhoneLookupAdapter` +
-`@phub/database` `linkVivaProfileByVerifiedPhone`, invoked by `AuthService.verifyPhoneChallenge`.
+`@phub/database` `linkVivaProfileByVerifiedPhone`, invoked by `AuthService` after phone-verified
+logins.
+
+After Viva OAuth was removed from login, the same Admin lookup by verified phone is the canonical
+way to link a Viva profile to the single LK2 user UID for all logins: Viva phone OTP, direct Yandex
+with a verified phone claim, and Telegram/MAX bot contact. The bot path now runs the lookup even
+when the phone already belongs to an existing LK2 user (previously skipped). With
+`VIVA_DIRECT_READ_ENABLED=false`, profile data is read through the PADLHUB API and no per-user Viva
+OAuth/delegation redirect is required.
 
 ## Why
 
@@ -67,8 +75,11 @@ written by this path for review or reversal.
 ## Configuration
 
 `VIVA_PROFILE_PHONE_LINK_ENABLED=true` requires `VIVA_MODE=sandbox|production`, `VIVA_API_URL`
-and `VIVA_API_KEY` (startup refuses otherwise). Rollback: set the flag to `false`; written
-mappings stay valid canonical rows and need no cleanup.
+and either `VIVA_API_KEY` or a complete `VIVA_SERVICE_TOKEN_URL`, `VIVA_SERVICE_CLIENT_ID`,
+`VIVA_SERVICE_USERNAME`, `VIVA_SERVICE_PASSWORD` set (startup refuses otherwise). The service
+credentials use the Viva service-account Keycloak password grant; the access token is cached only
+in process memory and renewed before its seven-day expiry. Rollback: set the flag to `false`;
+written mappings stay valid canonical rows and need no cleanup.
 
 ## Evidence and gaps
 

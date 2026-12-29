@@ -5,9 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.*;
 import org.json.*;
 
-/** Two owner-scoped versioned commands; no arbitrary profile mutation. */
+/** Owner-scoped settings and profile completion; no arbitrary profile mutation. */
 final class AndroidProfileSettingsRequest {
-  static boolean matches(String path) { return path.startsWith("/profile/privacy") || path.startsWith("/profile/booking-preferences"); }
+  static boolean matches(String path) { return path.startsWith("/profile/onboarding") || path.startsWith("/profile/privacy") || path.startsWith("/profile/booking-preferences"); }
   private static AndroidSessionPolicy.Failure rejected() { return new AndroidSessionPolicy.Failure("NATIVE_REQUEST_REJECTED"); }
   private static Set<String> keys(JSONObject v) { Set<String> out=new HashSet<>(); v.keys().forEachRemaining(out::add); return out; }
   private static Set<String> set(String... values) { return new HashSet<>(Arrays.asList(values)); }
@@ -18,6 +18,29 @@ final class AndroidProfileSettingsRequest {
       JSONTokener parser=new JSONTokener(body); Object parsed=parser.nextValue();
       if(!(parsed instanceof JSONObject)||parser.nextClean()!=0)throw rejected();
       JSONObject v=(JSONObject)parsed;
+      if (resource.equals("onboarding")) {
+        if (v.length()<2 || !(v.opt("userId") instanceof String) || !v.getString("userId").matches(AndroidGameJoinRequest.UUID_PATTERN)) throw rejected();
+        for (String key:keys(v)) {
+          if (!set("userId","firstName","lastName","gender","birthDate","city","email","level","assessment").contains(key) || count(body,key)!=1) throw rejected();
+          Object value=v.get(key);
+          if (key.equals("level")) {
+            if (!(value instanceof Number) || v.has("assessment") || v.getDouble(key)<1 || v.getDouble(key)>7) throw rejected();
+          } else if (key.equals("assessment")) {
+            JSONObject quiz=v.getJSONObject(key);
+            if (!keys(quiz).equals(set("version","answers")) || count(body,"version")!=1 || count(body,"answers")!=1
+              || !"padel-self-assessment-v1".equals(quiz.opt("version"))) throw rejected();
+            JSONObject answers=quiz.getJSONObject("answers");
+            if (answers.length()==0) throw rejected();
+            for(String id:keys(answers)) {
+              if(!id.matches("q[0-9]+_[0-9]+") || count(body,id)!=1) throw rejected();
+              JSONArray choices=answers.getJSONArray(id);
+              if(choices.length()<1 || choices.length()>8) throw rejected();
+              for(int i=0;i<choices.length();i++) if(!(choices.get(i) instanceof String) || !choices.getString(i).matches("[a-z0-9_]{1,40}")) throw rejected();
+            }
+          } else if (!(value instanceof String) || ((String)value).trim().isEmpty() || ((String)value).length()>254) throw rejected();
+        }
+        return;
+      }
       Set<String> expected=resource.equals("privacy")?set("expectedVersion","contactPolicy","chatPolicy"):set("expectedVersion","favoriteStationIds","preferredTimeWindows","useHistory","recommendFriends","recommendationDisplay");
       if(!keys(v).equals(expected)||!AndroidGameJoinRequest.integer(v.opt("expectedVersion")))throw rejected();
       for(String key:expected)if(count(body,key)!=1)throw rejected();
@@ -39,7 +62,7 @@ final class AndroidProfileSettingsRequest {
     } catch(AndroidSessionPolicy.Failure e){throw e;} catch(Exception e){throw rejected();}
   }
   static AndroidSessionPolicy.Request request(AndroidSessionPolicy policy,String path,String query,String method,Map<String,String> headers,String body,byte[] binary) throws AndroidSessionPolicy.Failure {
-    String resource=path.equals("/profile/privacy")?"privacy":path.equals("/profile/booking-preferences")?"preferences":null;
+    String resource=path.equals("/profile/onboarding")?"onboarding":path.equals("/profile/privacy")?"privacy":path.equals("/profile/booking-preferences")?"preferences":null;
     if(resource==null||!method.equals("PUT")||query!=null||binary!=null)throw rejected();
     validateBody(resource,body);
     Set<String> allowed=set("authorization","accept","content-type","idempotency-key","x-correlation-id","x-app-platform","x-app-version","x-app-build");

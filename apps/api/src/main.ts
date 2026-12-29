@@ -1,3 +1,9 @@
+import { createBotNotificationRepository } from '@phub/database/bot-notifications';
+import { customerObserver } from './admin/customer-display.js';
+import { startCustomerBridge } from './admin/customer-bridge.js';
+import { createLevelChanges } from './profile/profile-level-changes.js';
+import { createProfileEditorRepository } from '@phub/database/profile-editor';
+import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
   createNodeRedDiscoverySource,
@@ -118,6 +124,8 @@ import {
   VivaIdentityProvider,
   VivaExerciseRecommendationSourceAdapter,
   VivaClientPhoneLookupAdapter,
+  VivaServiceTokenClient,
+  createPlayerPhoneLookup,
   VivaClientSubscriptionMappingError,
   VivaClientSubscriptionMappingSource,
   VivaResidencySourceAdapter,
@@ -143,6 +151,7 @@ import { createWholeCourtCheckoutRepository, withTenantTransaction } from '@phub
 import { createGameJoinConditionsContextRepository } from '../../../packages/database/src/game-join-conditions-context-repository.js';
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
+import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';
 import { RedisBookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
@@ -150,7 +159,11 @@ import { RedisProfileProviderReadJobStore } from './profile/profile-read-job-sto
 import { RedisEventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import { RedisRealtimeTicketIssuer } from './messaging/realtime-ticket-issuer.js';
 import type { EventCatalogItem } from './bookings/booking-recommendation-routes.js';
-import { getViewerGameCardBatch, listViewerGameCards } from './games/game-card-queries.js';
+import {
+  getViewerGameCardBatch,
+  listViewerGameCards,
+  type ViewerGameCard,
+} from './games/game-card-queries.js';
 import { CupLegacyLkIdentityVerifier } from './games/legacy-lk-identity-verifier.js';
 import { S3GiftCertificateMediaStore } from './gift-certificates/gift-certificate-media-store.js';
 import { createLegacyGiftCertificateSource } from './admin/gift-certificate-legacy-source.js';
@@ -165,9 +178,12 @@ import {
 } from './support/station-support-media.js';
 import { AuthService } from './auth/auth-service.js';
 import { RedisAuthChallengeStore } from './auth/challenge-store.js';
+import { RedisBotAuthAttemptStore } from './auth/bot-auth-attempt-store.js';
 import { RedisSubjectLinkChallengeStore } from './auth/subject-link-challenge-store.js';
+import { createCupPlayerLookup } from './auth/cup-player-lookup.js';
 import { PhoneSubjectLinkService } from './auth/phone-subject-link-service.js';
 import { RedisVivaOAuthStateStore } from './auth/oauth-state-store.js';
+import { YandexOAuthProvider } from './auth/yandex-oauth-provider.js';
 import { RedisAndroidOAuthStore } from './auth/android-oauth-store.js';
 import {
   createCommunityContentModerationRuntime,
@@ -193,6 +209,10 @@ import { S3TrainerAvatarMediaStore } from './trainer-avatar-media-store.js';
 import { SubscriptionRuntimeActorDelegationIssuer } from './subscriptions/subscription-runtime-actor-delegation-issuer.js';
 
 const config = loadConfig();
+const playerLookupApiKey = process.env.VIVA_PLAYER_LOOKUP_API_KEY;
+delete process.env.VIVA_PLAYER_LOOKUP_API_KEY;
+const cupPlayerSecret = process.env.CUP_PLAYER_LOOKUP_SECRET;
+delete process.env.CUP_PLAYER_LOOKUP_SECRET;
 const cupSupportHandoffIssuer = loadCupSupportHandoffIssuer(process.env);
 const cupConversation = loadCupConversation(process.env);
 const runtimeContourAttestation = config.LOCAL_RUNTIME_CONTOUR_ATTESTATION
@@ -250,8 +270,25 @@ const vivaIdentityProvider = new VivaIdentityProvider({
   devOtpCode: config.AUTH_DEV_OTP_CODE,
   allowExistingSubjectOAuthBootstrap: config.VIVA_OAUTH_EXISTING_SUBJECT_BOOTSTRAP_ENABLED,
   allowSubjectOAuthProvisioning: config.VIVA_OAUTH_SUBJECT_PROVISIONING_ENABLED,
+  ...(config.VIVA_PLAYER_LINK_TENANT_KEY && config.VIVA_PLAYER_CLIENT_ID_CLAIM
+    ? { playerClientIdClaim: config.VIVA_PLAYER_CLIENT_ID_CLAIM }
+    : {}),
   onMetric: (metric) => logger.info({ metric }, 'identity provider operation'),
 });
+const yandexOAuthProvider =
+  config.YANDEX_OAUTH_ENABLED &&
+  config.YANDEX_OAUTH_CLIENT_ID &&
+  config.YANDEX_OAUTH_CLIENT_SECRET &&
+  config.YANDEX_OAUTH_REDIRECT_URI
+    ? new YandexOAuthProvider({
+        clientId: config.YANDEX_OAUTH_CLIENT_ID,
+        clientSecret: config.YANDEX_OAUTH_CLIENT_SECRET,
+        redirectUri: config.YANDEX_OAUTH_REDIRECT_URI,
+        scopes: config.YANDEX_OAUTH_SCOPES,
+        timeoutMs: config.YANDEX_OAUTH_TIMEOUT_MS,
+        onMetric: (metric) => logger.info({ metric }, 'direct Yandex OAuth operation'),
+      })
+    : undefined;
 const providers = new Map<IdentityProviderKey, IdentityProviderPort>([
   [vivaIdentityProvider.key, vivaIdentityProvider],
 ]);
@@ -308,13 +345,31 @@ const providerIdentityLink = config.CUP_IDENTITY_CLIENT_PHONE_SYNC_ENABLED
     }
   : undefined;
 
+// Both the phone-link lookup and the server-side booking fallback use the same renewed
+// service token; keep a single cache/circuit rather than fetching a token per request.
+const vivaServiceToken =
+  config.VIVA_SERVICE_TOKEN_URL &&
+  config.VIVA_SERVICE_CLIENT_ID &&
+  config.VIVA_SERVICE_USERNAME &&
+  config.VIVA_SERVICE_PASSWORD
+    ? new VivaServiceTokenClient({
+        tokenUrl: config.VIVA_SERVICE_TOKEN_URL,
+        clientId: config.VIVA_SERVICE_CLIENT_ID,
+        username: config.VIVA_SERVICE_USERNAME,
+        password: config.VIVA_SERVICE_PASSWORD,
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 5_000),
+        onMetric: (metric) => logger.info({ metric }, 'Viva service token'),
+      })
+    : undefined;
+
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
   ? (() => {
       const lookup = new VivaClientPhoneLookupAdapter({
         mode: config.VIVA_MODE,
         apiBaseUrl: config.VIVA_API_URL as string,
-        apiKey: config.VIVA_API_KEY as string,
+        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         // Runs inside the login request: keep each GET short and do not retry.
         timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
         maxAttempts: 1,
@@ -326,8 +381,11 @@ const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
         enabled: true,
         hasMapping: (input: { readonly tenantId: string; readonly userId: string }) =>
           hasVivaProfileMapping({ pool, ...input }),
-        lookup: (input: { readonly phoneE164: string; readonly correlationId: string }) =>
-          lookup.lookup(input),
+        lookup: (input: {
+          readonly phoneE164: string;
+          readonly correlationId: string;
+          readonly requireActive?: boolean;
+        }) => lookup.lookup(input),
         link: (input: {
           readonly tenantId: string;
           readonly userId: string;
@@ -368,6 +426,17 @@ const vivaSubscriptionMappingSync = config.VIVA_SUBSCRIPTION_MAPPING_SYNC_ENABLE
     })()
   : undefined;
 
+const playerLookup = config.VIVA_PLAYER_LINK_TENANT_KEY
+  ? cupPlayerSecret
+    ? createCupPlayerLookup(cupPlayerSecret, (outcome, ms, requestId) =>
+        logger.info({ outcome, ms, requestId }, 'CUP player card lookup'),
+      )
+    : createPlayerPhoneLookup({
+        apiKey: playerLookupApiKey,
+        timeoutMs: config.VIVA_TIMEOUT_MS,
+        onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
+      })
+  : undefined;
 const authRepository = new PostgresAuthRepository(pool);
 const authService = new AuthService({
   config,
@@ -375,8 +444,10 @@ const authService = new AuthService({
   localPasswordRepository: createLocalPasswordLoginRepository(pool),
   passwordLoginLimiter: new RedisPasswordLoginLimiter(redis, config.JWT_REFRESH_SECRET),
   challengeStore: new RedisAuthChallengeStore(redis),
+  botAuthAttemptStore: new RedisBotAuthAttemptStore(redis),
   vivaOAuthProvider: vivaIdentityProvider,
   vivaOAuthStateStore: new RedisVivaOAuthStateStore(redis),
+  ...(yandexOAuthProvider ? { yandexOAuthProvider } : {}),
   androidOAuthStore: new RedisAndroidOAuthStore(redis),
   providers,
   onClientAccessConvergenceFailure: ({ tenantId, userId, correlationId }) =>
@@ -385,16 +456,67 @@ const authService = new AuthService({
       'beta client access convergence could not be written; the token keeps the stored profile',
     ),
   ...(legacyViewerIdentityLink ? { legacyViewerIdentityLink } : {}),
+  ...(config.VIVA_PLAYER_LINK_TENANT_KEY && config.VIVA_PLAYER_CLIENT_ID_CLAIM
+    ? {
+        playerCards: {
+          ...createPlayerIdentityRepository(pool),
+          // No-claim sessions fall back to SMS. Bound optional provider refreshes
+          // across tabs, sessions and API replicas, even when the provider fails.
+          claimRestore: async (tenant, user) =>
+            (await redis.set(
+              ['auth', 'player-restore', tenant, user].join(':'),
+              '1',
+              'EX',
+              300,
+              'NX',
+            )) === 'OK',
+          report: (outcome: string) => logger.info({ outcome }, 'verified Viva player link'),
+        },
+      }
+    : {}),
   ...(vivaProfilePhoneLink ? { vivaProfilePhoneLink } : {}),
   ...(vivaSubscriptionMappingSync ? { vivaSubscriptionMappingSync } : {}),
 });
 // Trusted tenant bindings only; keep circuit state across requests and bound cache cardinality.
+// When direct Viva reads are disabled, the recommendation and training routes still
+// need a schedule. The same server-side Viva service token reads /api/v1/exercises;
+// local-padel is the only tenant explicitly allowed to use this shared account
+// schedule (enforced in readActivities and the training catalogue access gate).
+const vivaAdminExerciseScheduleSource =
+  !config.VIVA_DIRECT_READ_ENABLED &&
+  (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
+  Boolean(config.VIVA_API_URL) &&
+  vivaServiceToken
+    ? new VivaExerciseRecommendationSourceAdapter({
+        mode: config.VIVA_MODE,
+        apiBaseUrl: config.VIVA_API_URL as string,
+        providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
+        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_500),
+        maxAttempts: 1,
+        adminAccessTokenProvider: () => vivaServiceToken.getAccessToken(),
+        onMetric: (metric) => logger.info({ metric }, 'Viva admin exercise schedule'),
+      })
+    : undefined;
 const trainingCatalogueAdapters = new Map<string, VivaExerciseRecommendationSourceAdapter>();
 const trainingCatalogueSource =
   config.GAMES_READ_ENABLED && ['sandbox', 'production'].includes(config.VIVA_MODE)
     ? createTrainingCatalogueSource({
-        access: (actor) => authService.issueTrainingCatalogueAccess(actor),
+        access: async (actor) => {
+          if (!vivaAdminExerciseScheduleSource) {
+            return authService.issueTrainingCatalogueAccess(actor);
+          }
+          if (actor.tenantKey !== 'local-padel') throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+          return {
+            accessToken: 'server-admin-schedule',
+            providerTenantKey: config.VIVA_AUTH_TENANT_KEY,
+          };
+        },
         adapter: (providerTenantKey) => {
+          if (vivaAdminExerciseScheduleSource) {
+            if (providerTenantKey !== config.VIVA_AUTH_TENANT_KEY)
+              throw new Error('TRAINING_CATALOGUE_UNAVAILABLE');
+            return vivaAdminExerciseScheduleSource;
+          }
           const existing = trainingCatalogueAdapters.get(providerTenantKey);
           if (existing) return existing;
           if (trainingCatalogueAdapters.size >= 64)
@@ -464,11 +586,12 @@ const residencySource =
 const userVivaAdminSource =
   (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
   Boolean(config.VIVA_API_URL) &&
-  Boolean(config.VIVA_API_KEY)
+  Boolean(config.VIVA_API_KEY || vivaServiceToken)
     ? new VivaClientAdminReadSource({
         mode: config.VIVA_MODE,
         apiBaseUrl: config.VIVA_API_URL as string,
-        apiKey: config.VIVA_API_KEY as string,
+        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         timeoutMs: Math.max(config.VIVA_TIMEOUT_MS, 5_000),
         maxAttempts: 2,
         circuitFailureThreshold: 5,
@@ -557,9 +680,10 @@ const promotionEngagementSink = config.PROMOTIONS_ENGAGEMENT_SECRET
     })
   : undefined;
 const stationSupportProvider =
-  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL
+  config.SUPPORT_STATIONS_ENABLED && config.SUPPORT_LEGACY_BASE_URL && config.SUPPORT_STATIONS_TOKEN
     ? new LegacyStationSupportClient({
         baseUrl: config.SUPPORT_LEGACY_BASE_URL,
+        token: config.SUPPORT_STATIONS_TOKEN,
         timeoutMs: config.SUPPORT_LEGACY_TIMEOUT_MS,
         maxAttempts: config.SUPPORT_LEGACY_MAX_ATTEMPTS,
         circuitFailureThreshold: config.SUPPORT_LEGACY_CIRCUIT_FAILURE_THRESHOLD,
@@ -593,12 +717,12 @@ const stationSupportMediaStore =
         maxBytes: STATION_SUPPORT_MEDIA_MAX_BYTES,
       })
     : undefined;
-/**
- * A provider picture normally arrives inline, but the legacy contour may also link one from its own
- * origin, so that exact host is the only host the bridge is allowed to download from.
- */
+// Signed CUP photo links can point to its private bucket. Never infer a host from a message.
 const stationSupportMediaAllowedHosts = config.SUPPORT_LEGACY_BASE_URL
-  ? [new URL(config.SUPPORT_LEGACY_BASE_URL).hostname]
+  ? [
+      new URL(config.SUPPORT_LEGACY_BASE_URL).hostname,
+      ...(config.SUPPORT_STATIONS_MEDIA_HOST ? [config.SUPPORT_STATIONS_MEDIA_HOST] : []),
+    ]
   : [];
 const activityHistoryGameBackfillSource = !config.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED
   ? undefined
@@ -684,16 +808,21 @@ const activityHistoryGameCards = gameReadRepository
       readonly tenantId: string;
       readonly userId: string;
       readonly gameIds: readonly string[];
-    }): Promise<ReadonlyMap<string, unknown>> => {
-      const cards = await getViewerGameCardBatch({
-        repository: gameReadRepository,
-        photoRepository: profileSummaryRepository,
-        tenantId: input.tenantId,
-        viewerUserId: input.userId,
-        gameIds: input.gameIds,
-        now: new Date().toISOString(),
-      });
-      return new Map([...cards].map(([gameId, entry]) => [gameId, entry.card]));
+    }) => {
+      const result = new Map<string, ViewerGameCard>();
+      const now = new Date().toISOString();
+      for (let index = 0; index < input.gameIds.length; index += 50) {
+        const cards = await getViewerGameCardBatch({
+          repository: gameReadRepository,
+          photoRepository: profileSummaryRepository,
+          tenantId: input.tenantId,
+          viewerUserId: input.userId,
+          gameIds: input.gameIds.slice(index, index + 50),
+          now,
+        });
+        for (const [id, entry] of cards) result.set(id, entry.card);
+      }
+      return result;
     }
   : undefined;
 const activityHistoryProjector =
@@ -720,7 +849,26 @@ const activityHistoryProjector =
               },
             }
           : {}),
-        ...(readAllLocalGameHistory ? { readLocalGames: readAllLocalGameHistory } : {}),
+        ...(readAllLocalGameHistory && activityHistoryGameCards
+          ? {
+              readLocalGames: async (input) => {
+                if (!input.gameIds) return readAllLocalGameHistory(input);
+                const cards = await activityHistoryGameCards({ ...input, gameIds: input.gameIds });
+                return [...cards.values()].filter(
+                  (card) =>
+                    card.viewerRelation !== 'NONE' &&
+                    card.viewerRelation !== 'ANONYMOUS' &&
+                    [
+                      'COMPLETED',
+                      'CANCELLED',
+                      'RESULT_REQUIRED',
+                      'RESULT_PENDING',
+                      'RESULT_DISPUTED',
+                    ].includes(card.displayState),
+                );
+              },
+            }
+          : {}),
         ...(tournamentResultSource && bookingScreenMappingRepository?.resolveVivaProfileIds
           ? {
               tournamentResultSource,
@@ -1296,7 +1444,18 @@ const legacyDiscovery =
         },
       })
     : undefined;
+const levelChanges = createLevelChanges(config, pool);
+const failedObservation = () => logger.warn('Customer observer unavailable');
+const observation = await customerObserver(
+  process.env.CUSTOMER_OBSERVER_FILE,
+  failedObservation,
+).catch(() => {
+  failedObservation();
+  return undefined;
+});
 const app = await buildApp({
+  ...(observation ? { customerObserver: observation.observer } : {}),
+  ...(levelChanges ? { levelChanges } : {}),
   ...(legacyDiscovery ? { legacyDiscovery } : {}),
   monthlyPurchase,
   ...(gameWholeCourt ? { gameWholeCourt } : {}),
@@ -1320,7 +1479,15 @@ const app = await buildApp({
         playerIdentityService: new PhoneSubjectLinkService({
           config,
           purpose: 'PLAYER_ID',
-          repository: createPlayerIdentityRepository(pool),
+          ...(playerLookup ? { lookupPlayer: playerLookup } : {}),
+          repository: createPlayerIdentityRepository(pool, {
+            directYandexOtp: Boolean(
+              config.YANDEX_OAUTH_ENABLED &&
+              config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED &&
+              cupPlayerSecret &&
+              playerLookup,
+            ),
+          }),
           authRepository,
           challengeStore: new RedisSubjectLinkChallengeStore(redis),
           vivaProvider: vivaIdentityProvider,
@@ -1400,6 +1567,7 @@ const app = await buildApp({
     : {}),
   clientRoutingPlanRepository,
   notificationRepository: createNotificationInboxRepository(pool),
+  botNotificationRepository: createBotNotificationRepository(pool),
   notificationPreferenceRepository: createNotificationPreferenceRepository(pool, {
     scenariosEnabled: config.NOTIFICATION_SCENARIOS_ENABLED,
   }),
@@ -1466,6 +1634,11 @@ const app = await buildApp({
     : {}),
   ...(giftCertificateArtifactStore ? { giftCertificateArtifactStore } : {}),
   profileContactReader: createContactReader(pool),
+  profileEditorRepository: createProfileEditorRepository(pool),
+  profileOnboardingRepository: createProfileOnboardingRepository(
+    pool,
+    config.PLAYER_IDENTITY_LINK_ENABLED,
+  ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
   profileFriendshipRepository: createProfileFriendshipRepository(pool),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),
@@ -1487,6 +1660,9 @@ const app = await buildApp({
       }
     : {}),
   ...(trainingCatalogueSource ? { trainingCatalogueSource } : {}),
+  ...(vivaAdminExerciseScheduleSource
+    ? { exerciseRecommendationSource: vivaAdminExerciseScheduleSource }
+    : {}),
   bookingPreferencesRepository: createBookingPreferencesRepository(pool),
   upcomingBookingsRepository: createUpcomingBookingsRepository(pool),
   // Always mounted: the observation read path is independent of the rollout flag, and the flag
@@ -1500,6 +1676,13 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryRepository ? { activityHistoryRepository } : {}),
+  ...(config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
+    ? {
+        activityHistoryArchive: createLk1HistoryReader(pool, () =>
+          logger.warn({ event: 'lk1_history_read_failed' }, 'LK1 history unavailable'),
+        ),
+      }
+    : {}),
   ...(activityHistoryProjector ? { activityHistoryProjector } : {}),
   ...(activityHistoryGameCards ? { activityHistoryGameCards } : {}),
   ...(gameReadRepository ? { gameReadRepository } : {}),
@@ -1526,8 +1709,18 @@ const app = await buildApp({
   rateLimitRedis: redis,
 });
 
+const reportCustomerUnavailable = () => logger.warn('Customer receiver unavailable');
+const customerBridge = await startCustomerBridge(
+  process.env.CUSTOMER_RECEIVER_FILE,
+  reportCustomerUnavailable,
+).catch(() => {
+  reportCustomerUnavailable();
+  return undefined;
+});
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
+  await customerBridge?.close();
+  await observation?.close();
   await app.close();
   await redis.quit().catch(() => redis.disconnect());
   await pool.end();
