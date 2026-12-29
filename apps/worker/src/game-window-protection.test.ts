@@ -1,0 +1,213 @@
+import { randomUUID } from 'node:crypto';
+import { it, expect, vi, afterEach } from 'vitest';
+import type { Pool } from 'pg';
+import {
+  VivaProtectionReader,
+  historicalBlockMarker,
+  inspectHistoricalBreak,
+  verifyPreblockedWindow,
+} from '@phub/viva-adapter';
+import { inspectSaleWindow, reconcileSaleWindow } from './game-window-protection.js';
+const w = {
+  tenantId: randomUUID(),
+  stationId: randomUUID(),
+  courtId: randomUUID(),
+  intervalId: randomUUID(),
+  poolVersion: 1,
+  mappingVersion: 1,
+  startsAt: '2099-01-02T18:00:00+03:00',
+  endsAt: '2099-01-02T19:30:00+03:00',
+};
+const id = randomUUID(),
+  studioId = randomUUID(),
+  roomId = randomUUID();
+const binding = { ...w, studioId, roomId, proofIds: [id] };
+const single = { id, studioId, roomId, timeFrom: w.startsAt, timeTo: w.endsAt, canceled: false };
+const request = {
+  window: w,
+  expectedVersion: 0,
+  evidenceId: randomUUID(),
+  protectionMode: 'PREBLOCKED' as const,
+};
+const grant = {
+  tenantId: w.tenantId,
+  actorId: randomUUID(),
+  stationId: w.stationId,
+  grant: 'game_sales.protection.reconcile' as const,
+  expiresAt: w.startsAt,
+  correlationId: randomUUID(),
+};
+const proof = {
+  window: w,
+  evidenceId: request.evidenceId,
+  observedAt: '2099-01-01T10:00:00Z',
+  validUntil: '2099-01-01T11:00:00Z',
+  lk1: 'EXCLUDED',
+  lunda: 'EXCLUDED',
+  desk: 'EXCLUDED',
+  other: 'EXCLUDED',
+};
+const now = Date.parse(proof.observedAt);
+afterEach(() => vi.useRealTimers());
+it('requires full contiguous coverage including adjacent fragments', () => {
+  const cut = '2099-01-02T19:00:00+03:00',
+    id2 = randomUUID();
+  const b = { ...binding, proofIds: [id, id2] };
+  const one = { ...single, timeTo: cut },
+    two = { ...single, id: id2, timeFrom: cut };
+  expect(verifyPreblockedWindow(w, b, [two, one])).toBe('VERIFIED');
+  expect(
+    verifyPreblockedWindow(w, b, [{ ...two, timeFrom: '2099-01-02T19:01:00+03:00' }, one]),
+  ).toBe('LOST');
+  expect(verifyPreblockedWindow(w, b, [single, two])).toBe('CONFLICT');
+});
+it.each(
+  [
+    [],
+    [single, single],
+    [{ ...single, canceled: true }],
+    [{ ...single, isCancelled: true }],
+    [{ ...single, studioId: randomUUID() }],
+    [{ ...single, roomId: randomUUID() }],
+    [{ ...single, roomPartGroupId: id }],
+    [{ ...single, resources: [id] }],
+    [{ ...single, status: 'DELETED' }],
+    Array(1000).fill(single),
+    null,
+  ].map((payload) => ({ payload })),
+)('rejects lost, malformed, compound and duplicate blocks %#', ({ payload }) => {
+  expect(verifyPreblockedWindow(w, binding, payload)).not.toBe('VERIFIED');
+});
+it('does not trust an isolated Viva response or another tenant', async () => {
+  const observe = vi.fn(() => Promise.resolve('VERIFIED' as const));
+  for (const d of [
+    { lk1: 'OPEN' },
+    { lunda: 'UNKNOWN' },
+    { desk: null },
+    { other: undefined },
+    { window: { ...w, poolVersion: 2 } },
+    { evidenceId: id },
+    { validUntil: proof.observedAt },
+  ]) {
+    expect(
+      (await inspectSaleWindow(request, grant, binding, { ...proof, ...d }, { observe }, () => now))
+        .state,
+    ).toBe('UNKNOWN');
+  }
+  await expect(
+    inspectSaleWindow(request, { ...grant, tenantId: id }, binding, proof, { observe }, () => now),
+  ).rejects.toThrow('PROTECTION_FORBIDDEN');
+  expect(observe).not.toHaveBeenCalled();
+});
+it('bounds proof age, detects expiry while waiting and never writes to the provider', async () => {
+  const read = vi.fn(() => Promise.resolve([single]));
+  const source = new VivaProtectionReader(w.tenantId, read, vi.fn());
+  expect(
+    (
+      await inspectSaleWindow(request, grant, binding, proof, source, () => now)
+    ).validUntil.getTime(),
+  ).toBe(now + 300000);
+  const clock = vi
+    .fn()
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 300001);
+  expect((await inspectSaleWindow(request, grant, binding, proof, source, clock)).state).toBe(
+    'UNKNOWN',
+  );
+  expect(await source.observe(w, { ...binding, tenantId: id })).toBe('CONFLICT');
+  expect(read).toHaveBeenCalledTimes(2);
+});
+it('times out once, suppresses provider details, opens and recovers after cooldown', async () => {
+  vi.useFakeTimers();
+  const metric = vi.fn();
+  const read = vi
+    .fn<() => Promise<unknown>>()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockRejectedValueOnce(Error('private'))
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce([single]);
+  const reader = new VivaProtectionReader(w.tenantId, read, metric);
+  const pending = reader.observe(w, binding);
+  await vi.advanceTimersByTimeAsync(3001);
+  expect(await pending).toBe('UNKNOWN');
+  for (let i = 0; i < 3; i++) expect(await reader.observe(w, binding)).toBe('UNKNOWN');
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(metric).toHaveBeenLastCalledWith('OPEN');
+  await vi.advanceTimersByTimeAsync(30001);
+  expect(await reader.observe(w, binding)).toBe('VERIFIED');
+});
+it('requires the original owner, receipt, marker, exact times and explicit removal evidence', () => {
+  const a = {
+    ownerId: randomUUID(),
+    originId: randomUUID(),
+    studioId,
+    roomId,
+    revision: 1,
+    startsAt: w.startsAt,
+    endsAt: w.endsAt,
+  };
+  const r = { ...a, providerId: id, action: 'placed' as const };
+  const block = { ...single, title: '', comment: historicalBlockMarker(a.ownerId, a.originId) };
+  const check = (payload: unknown) => inspectHistoricalBreak(a, r, payload);
+  expect(check([block])).toBe('PRESENT');
+  expect(check([{ ...block, title: 'manually edited' }])).toBe('CONFLICT');
+  expect(check([{ ...block, comment: 'permanent' }])).toBe('CONFLICT');
+  expect(check([block, { ...block, id: randomUUID() }])).toBe('CONFLICT');
+  expect(check([])).toBe('LOST');
+  expect(inspectHistoricalBreak(a, { ...r, ownerId: id }, [block])).toBe('CONFLICT');
+  expect(inspectHistoricalBreak(a, { ...r, providerId: null }, [block])).toBe('ORPHAN');
+  expect(inspectHistoricalBreak(a, { ...r, providerId: null }, [])).toBe('UNKNOWN');
+  expect(inspectHistoricalBreak(a, { ...r, action: 'removed' }, [])).toBe('REMOVED');
+  expect(inspectHistoricalBreak(a, { ...r, action: 'removed' }, [block])).toBe('CONFLICT');
+});
+it('persists unknown on an outage, deduplicates replay and rolls back an audit failure', async () => {
+  const statements: string[] = [];
+  let replay: unknown,
+    fail = false;
+  const pool = {
+    connect: () =>
+      Promise.resolve({
+        release() {},
+        query(sql: string, params: unknown[]) {
+          statements.push(sql);
+          if (sql.startsWith('select revision')) return { rows: [], rowCount: 0 };
+          if (sql.startsWith('select c.aggregate_version'))
+            return { rowCount: replay ? 1 : 0, rows: replay ? [replay] : [] };
+          if (sql.startsWith('insert into games.sale_protection'))
+            expect(params[4]).toBe('UNKNOWN');
+          if (sql.startsWith('insert into games.sale_commands'))
+            replay = { payload_digest: params[4], revision: params[6] };
+          if (sql.startsWith('insert into audit.audit_log') && fail)
+            throw new Error('test failure');
+          return { rows: [{}], rowCount: 1 };
+        },
+      }),
+  } as unknown as Pool;
+  const observe = vi.fn<() => Promise<'UNKNOWN'>>().mockResolvedValue('UNKNOWN');
+  const fresh = { ...proof, observedAt: new Date(Date.now() - 1000).toISOString() };
+  const call = () => reconcileSaleWindow(pool, grant, request, binding, fresh, { observe });
+  const a = await call();
+  expect(await call()).toEqual(a);
+  await expect(
+    reconcileSaleWindow(pool, { ...grant, actorId: id }, request, binding, fresh, { observe }),
+  ).rejects.toThrow('PROTECTION_CONFLICT');
+  await expect(
+    reconcileSaleWindow(pool, grant, request, { ...binding, roomId: id }, fresh, { observe }),
+  ).rejects.toThrow('PROTECTION_CONFLICT');
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(statements.filter((s) => s.startsWith('insert into games.sale_protection'))).toHaveLength(
+    1,
+  );
+  expect(statements.some((s) => s.startsWith('insert into audit.outbox_events'))).toBe(true);
+  fail = true;
+  replay = undefined;
+  await expect(call()).rejects.toThrow('test failure');
+  expect(statements.at(-1)).toBe('rollback');
+});
+it.each([
+  { isDeleted: true },
+  { archivedAt: '2099-01-01' },
+  { room: { id: roomId, hidden: true } },
+])('refuses unknown flags before certifying %#', (extra) => {
+  expect(verifyPreblockedWindow(w, binding, [{ ...single, ...extra }])).toBe('UNKNOWN');
+});
