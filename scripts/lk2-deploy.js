@@ -14,6 +14,7 @@ import {
   chmodSync,
   rmSync,
 } from 'node:fs';
+import { readTimewebLevel6dfPlan } from './timeweb-level-6df-qualification.js';
 const requireStat = (path) => lstatSync(path);
 
 export const ROOT = '/opt/phub/timeweb-beta';
@@ -415,6 +416,12 @@ export async function commandPrepareFull({ sha, run, artifact, artifactId, sourc
 }
 
 function main(argv) {
+  if (argv[0] === 'plan-level-6df') {
+    const report = readTimewebLevel6dfPlan(argv.slice(1));
+    process.stdout.write(JSON.stringify(report) + '\n');
+    process.exitCode = 1;
+    return;
+  }
   const [mode, sha] = argv;
   const rest = argv.slice(2);
   const flag = (name) => {
@@ -438,7 +445,9 @@ function main(argv) {
       sourceCiRunId: flag('source-ci-run'),
     });
   if (mode === 'apply') return commandApply({ sha, confirmation: flag('confirmation') });
-  throw new Error('usage: lk2-deploy <plan|prepare|apply|enroll> <sha> [flags]');
+  throw new Error(
+    'usage: lk2-deploy <plan|prepare|apply|enroll> <sha> [flags] or lk2-deploy plan-level-6df <proof-directory> [ledger-file]',
+  );
 }
 
 export function commandApply({ sha, confirmation }, env = {}) {
