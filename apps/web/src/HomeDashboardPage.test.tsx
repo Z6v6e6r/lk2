@@ -219,7 +219,7 @@ describe('Home return to profile', () => {
 });
 
 describe('Home club and community switch', () => {
-  it('switches the first tile to published Home clubs in order and keeps the member directory', async () => {
+  it('keeps both selectors and the full directory outside the scrolling tiles', async () => {
     const club = {
       id: 'a8df730b-6a67-41a5-8772-48bca84f73bc',
       title: 'Парк',
@@ -267,13 +267,19 @@ describe('Home club and community switch', () => {
     );
 
     const track = screen.getByRole('region', { name: 'Мои сообщества' });
-    const clubs = within(track).getByRole('button', { name: 'Клубы', pressed: false });
-    const communities = within(track).getByRole('button', { name: 'Сообщества', pressed: true });
-    expect(track.firstElementChild).toContainElement(clubs);
-    expect(track.firstElementChild).toContainElement(communities);
+    const clubs = screen.getByRole('button', { name: 'Клубы', pressed: false });
+    const communities = screen.getByRole('button', { name: 'Сообщества', pressed: true });
+    expect(track).not.toContainElement(clubs);
+    expect(track).not.toContainElement(communities);
     expect(
       await within(track).findByRole('link', { name: 'Открыть сообщество «Лига»' }),
     ).toBeVisible();
+    expect(within(track).getByText('Лига')).toBeVisible();
+    const all = screen.getByRole('link', { name: 'Все сообщества' });
+    expect(all).toHaveAttribute('href', '/communities');
+    expect(all).toHaveTextContent('Все');
+    expect(all.querySelectorAll('rect')).toHaveLength(4);
+    expect(track).not.toContainElement(all);
     track.scrollLeft = 30;
     fireEvent.click(clubs);
     expect(track.scrollLeft).toBe(0);
@@ -282,7 +288,9 @@ describe('Home club and community switch', () => {
       within(track)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
-    ).toEqual([club.route, `/locations/${secondId}`, '/locations']);
+    ).toEqual([club.route, `/locations/${secondId}`]);
+    expect(screen.getByRole('link', { name: 'Все клубы' })).toHaveAttribute('href', '/locations');
+    expect(screen.queryByRole('link', { name: 'Все сообщества' })).toBeNull();
     expect(
       within(track).getByRole('link', { name: 'Открыть клуб «Парк»' }).querySelector('img'),
     ).toHaveAttribute('src', club.imageUrl);
@@ -314,6 +322,7 @@ describe('Home club and community switch', () => {
     );
     expect(screen.getByText('Загружаем сообщества…')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Клубы' }));
+    expect(screen.getByText('Откройте каталог клубов')).toBeVisible();
     expect(await screen.findByRole('link', { name: 'Все клубы' })).toHaveAttribute(
       'href',
       '/locations',
@@ -328,6 +337,7 @@ describe('Home club and community switch', () => {
     render(
       <HomeDashboardPage
         {...independentSectionProps}
+        layoutVariant="v2"
         dashboard={{
           ...homeBase,
           capabilities: { ...homeBase.capabilities, canViewCommunities: true },

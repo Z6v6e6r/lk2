@@ -15,6 +15,7 @@ import type {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 
+import { AppearanceSettings } from './AppearanceSettings.js';
 import { MainBottomNavigation, NotificationBellLink } from './HomeDashboardPage.js';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
@@ -926,7 +927,7 @@ function ProfileDialog({
           }
           if (event.key !== 'Tab') return;
           const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:enabled, a[href], input:enabled:not([type="hidden"]):not([hidden]), select:enabled, textarea:enabled',
+            'button:enabled, a[href], input:enabled:not([type="hidden"]):not([hidden]):not([type="radio"]:not(:checked)), select:enabled, textarea:enabled',
           );
           const first = controls[0],
             last = controls[controls.length - 1];
@@ -2853,6 +2854,7 @@ export function ProfilePage({
                   <ProfileChevron />
                 </button>
               </div>
+              <AppearanceSettings />
             </ProfileDirectorySheet>
           ) : null}
 

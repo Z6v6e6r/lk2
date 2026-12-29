@@ -1160,8 +1160,8 @@ describe('PadlHub web authentication', () => {
     const communityCard = screen.getByRole('group', {
       name: 'Padel Friends, непрочитанных сообщений: 2',
     });
-    expect(communityCard.querySelector('.fh-community-title')).not.toBeInTheDocument();
-    const communitySearchLink = screen.getByRole('link', { name: 'Найти сообщество' });
+    expect(within(communityCard).getByText('Padel Friends')).toBeVisible();
+    const communitySearchLink = screen.getByRole('link', { name: 'Все сообщества' });
     expect(communitySearchLink).toHaveAttribute('href', '/communities');
     expect(communitySearchLink.querySelector('small')).not.toBeInTheDocument();
     const levelAvatar = screen.getByRole('img', {
@@ -3178,15 +3178,15 @@ describe('PadlHub web authentication', () => {
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
     const track = await screen.findByRole('region', { name: 'Мои сообщества' });
-    const communities = within(track).getByRole('button', { name: 'Сообщества', pressed: true });
-    expect(within(track).getByRole('link', { name: 'Найти сообщество' })).toBeVisible();
-    fireEvent.click(within(track).getByRole('button', { name: 'Клубы', pressed: false }));
+    const communities = screen.getByRole('button', { name: 'Сообщества', pressed: true });
+    expect(screen.getByRole('link', { name: 'Все сообщества' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Клубы', pressed: false }));
     expect(within(track).getByRole('link', { name: 'Открыть клуб «Селигерская»' })).toHaveAttribute(
       'href',
       homeDashboard.locations[0]?.route,
     );
     fireEvent.click(communities);
-    expect(within(track).getByRole('link', { name: 'Найти сообщество' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Все сообщества' })).toBeVisible();
     expect(gateway.getHomeBase).toHaveBeenCalledOnce();
   });
 

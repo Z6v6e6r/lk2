@@ -1,0 +1,154 @@
+.appearance {
+  margin-top: 16px;
+  padding: 12px 14px 16px;
+  border-radius: 20px;
+  background: #fff;
+  color: #171721;
+}
+.appearance header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.appearance h3 {
+  margin: 0;
+  font:
+    700 17px 'Profile RF Dewi',
+    sans-serif;
+}
+.appearance header button {
+  min-height: 44px;
+  padding: 0 4px;
+  background: none;
+  border: none;
+  font: inherit;
+  color: var(--app-accent);
+  cursor: pointer;
+}
+.appearance fieldset {
+  margin: 8px 0 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.appearance legend {
+  margin: 0 0 8px;
+  padding: 0;
+  font:
+    600 14px 'Profile RF Dewi',
+    sans-serif;
+}
+.appearance-skins,
+.appearance-colors {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.appearance label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.appearance input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.appearance input:focus-visible + span,
+.appearance header button:focus-visible {
+  outline: 2px solid #171721;
+  outline-offset: 3px;
+}
+.appearance-skins label {
+  gap: 8px;
+  padding-bottom: 8px;
+  font-size: 13px;
+}
+.appearance-skins input:checked ~ span:last-child {
+  font-weight: 700;
+  color: var(--app-accent);
+}
+.appearance-preview {
+  box-sizing: border-box;
+  width: 100%;
+  height: 82px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-content: center;
+  gap: 6px 4px;
+  padding: 8px 10px;
+  border: 2px solid transparent;
+  border-radius: 14px;
+  background: #eceef5;
+  pointer-events: none;
+}
+.appearance-preview[data-preview='padlhub'] {
+  background: var(--app-accent);
+}
+.appearance-preview::before,
+.appearance-preview::after {
+  content: '';
+  grid-column: 1 / -1;
+  height: 18px;
+  border-radius: 6px;
+  background: #fff;
+}
+.appearance-preview::before {
+  background:
+    radial-gradient(circle at 11px 50%, var(--app-accent) 5px, transparent 5.5px),
+    linear-gradient(#393943 0 0) 23px center / 36% 4px no-repeat white;
+}
+.appearance-preview::after {
+  background: linear-gradient(90deg, white 48%, transparent 48% 52%, white 52%);
+}
+.appearance-preview > span {
+  border-radius: 5px;
+  height: 16px;
+  background: var(--app-accent);
+}
+.appearance-preview[data-preview='padlhub'] > span {
+  background: #ffffffc9;
+}
+.appearance-skins input:checked + span {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 4px var(--app-accent);
+}
+.appearance-colors {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0;
+}
+.appearance-colors label {
+  min-height: 44px;
+}
+.appearance-colors span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.appearance-colors input:checked + span {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 4px var(--app-accent);
+}
+.appearance-colors input:checked + span::before {
+  content: '';
+  width: 6px;
+  height: 12px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.appearance p {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #63636e;
+}
