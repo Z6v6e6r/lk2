@@ -101,6 +101,27 @@ it.each([
   ['foreign order', page(ready(previous))],
   ['ambiguous', page(ready(entry, entry))],
   ['invalid access', page({ ...ready(entry), accessUntil: 'invalid' })],
+  ['nonexistent access day', page({ ...ready(entry), accessUntil: '2030-02-31T12:00:00Z' })],
+  ['access without zone', page({ ...ready(entry), accessUntil: '2030-02-28T12:00:00' })],
+  ['invalid freshness day', page({ ...ready(entry), freshUntil: '2030-02-29T15:00:00+03:00' })],
+  ['freshness without zone', page({ ...ready(entry), freshUntil: '2030-02-28T15:00:00' })],
+  [
+    'impossible booking interval',
+    page(
+      ready({
+        ...entry,
+        order: { ...paid, startsAt: '2030-02-31T12:00:00Z', endsAt: '2030-03-04T12:00:00Z' },
+      }),
+    ),
+  ],
+  [
+    'start without zone',
+    page(ready({ ...entry, order: { ...paid, startsAt: '2030-01-16T08:00:00' } })),
+  ],
+  [
+    'end without zone',
+    page(ready({ ...entry, order: { ...paid, endsAt: '2030-01-17T19:30:00' } })),
+  ],
   ['invalid time', page(ready({ ...entry, timeZone: 'invalid' }))],
   [
     'unknown status',
@@ -221,9 +242,20 @@ const upcoming: UserUpcomingBookings = {
   items: [
     training,
     { ...training, kind: 'game', id: paid.bookingId, title: 'Дубликат старой записи' },
+    {
+      ...training,
+      kind: 'game',
+      id: '00000000-0000-4000-8000-000000000042',
+      title: 'Отдельная старая игра',
+    },
   ],
 };
-function home(gameOrders: GameOrders, available = true) {
+const independent = {
+  viewerUserId: active.userId,
+  upcomingVersion: upcoming.version,
+  bookingIds: ['00000000-0000-4000-8000-000000000042'],
+};
+function home(gameOrders: GameOrders, available = true, access = independent) {
   return (
     <HomeDashboardPage
       dashboard={dashboard}
@@ -241,6 +273,7 @@ function home(gameOrders: GameOrders, available = true) {
           : { state: 'UNAVAILABLE', message: 'Нет данных' }
       }
       gameOrders={gameOrders}
+      legacyGameAccess={access}
     />
   );
 }
@@ -256,6 +289,7 @@ it('keeps upcoming orders, next training and a previous game with no score in se
   expect(articles.indexOf(next)).toBeLessThan(articles.indexOf(past));
   expect(within(past).getByText(/Результат пока не указан/)).toBeVisible();
   expect(screen.queryByText('Дубликат старой записи')).toBeNull();
+  expect(screen.getByText('Отдельная старая игра')).toBeVisible();
   fireEvent.click(within(current).getByRole('button', { name: /Открыть заказ/ }));
   expect(source.onOpenOrder).toHaveBeenCalledWith(paid.orderId);
   fireEvent.click(screen.getByRole('button', { name: 'Тренировки' }));
@@ -278,7 +312,43 @@ it('does not disclose the previous account on a subsequent home render', () => {
   expect(screen.queryByText(/Учебная станция/)).toBeNull();
   expect(screen.queryByRole('button', { name: /Открыть заказ/ })).toBeNull();
   expect(screen.getByText('Следующая тренировка')).toBeVisible();
+  expect(screen.queryByText('Дубликат старой записи')).toBeNull();
+  expect(screen.queryByText('Отдельная старая игра')).toBeNull();
 });
+
+it('retains independently authorized legacy games on revocation only for the current viewer and snapshot', () => {
+  const view = render(home(ready(entry)));
+  fireEvent.click(screen.getByRole('tab', { name: 'Мои записи' }));
+  view.rerender(home({ state: 'revoked' }));
+  expect(screen.queryByText('Дубликат старой записи')).toBeNull();
+  expect(screen.getByText('Отдельная старая игра')).toBeVisible();
+  expect(screen.getByText('Следующая тренировка')).toBeVisible();
+  view.rerender(home({ state: 'revoked' }, true, { ...independent, upcomingVersion: 'other' }));
+  expect(screen.queryByText('Отдельная старая игра')).toBeNull();
+  view.rerender(home({ state: 'revoked' }, true, { ...independent, viewerUserId: 'other' }));
+  expect(screen.queryByText('Отдельная старая игра')).toBeNull();
+});
+
+it.each([
+  ['missing entries', undefined],
+  ['not an array', {}],
+  ['null item', [null]],
+  ['missing order', [{ ...entry, order: undefined }]],
+  ['invalid station', [{ ...entry, station: 17 }]],
+  ['invalid court', [{ ...entry, court: {} }]],
+  ['null refund', [{ ...entry, refunds: [null] }]],
+  ['not an array of refunds', [{ ...entry, refunds: 'missing' }]],
+] as const)(
+  'rejects a malformed source without taking down Home or the next training: %s',
+  (_, entries) => {
+    render(home({ ...ready(), entries: entries as unknown as Ready['entries'] }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Мои записи' }));
+    expect(screen.getByText('Запись недоступна')).toBeVisible();
+    expect(screen.queryByText(/Учебная станция/)).toBeNull();
+    expect(screen.queryByText('Дубликат старой записи')).toBeNull();
+    expect(screen.getByText('Следующая тренировка')).toBeVisible();
+  },
+);
 
 it('keeps each independent source visible if the other read fails', () => {
   const view = render(home(ready(entry), false));

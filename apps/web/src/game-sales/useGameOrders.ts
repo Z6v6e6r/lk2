@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { validOrder, type OrderSnapshot } from './order-status.js';
+import { validOrder, saleTime, type OrderSnapshot } from './order-status.js';
 
 // L12 supplies payer-authorized snapshots. The active session comes from the host,
 // never from a link, browser storage, the order itself or the legacy booking feed.
@@ -30,16 +30,17 @@ export type GameOrders =
 export function deadline(source: GameOrders | undefined) {
   if (source?.state !== 'ready') return 'hidden';
   const now = Date.now();
-  if (!(Date.parse(source.accessUntil) > now)) return 'expired';
-  return Date.parse(source.freshUntil) > now ? 'fresh' : 'stale';
+  const fresh = saleTime(source.freshUntil);
+  if (!(saleTime(source.accessUntil) > now) || !Number.isFinite(fresh)) return 'expired';
+  return fresh > now ? 'fresh' : 'stale';
 }
 
 function watch(source: GameOrders | undefined, notify: () => void) {
-  if (source?.state !== 'ready') return () => {};
+  if (source?.state !== 'ready' || deadline(source) === 'expired') return () => {};
   const next =
     deadline(source) === 'fresh'
-      ? Math.min(Date.parse(source.freshUntil), Date.parse(source.accessUntil))
-      : Date.parse(source.accessUntil);
+      ? Math.min(saleTime(source.freshUntil), saleTime(source.accessUntil))
+      : saleTime(source.accessUntil);
   let timer: number | undefined;
   function schedule() {
     const wait = next - Date.now();
@@ -87,27 +88,40 @@ export function useGameOrders(source: GameOrders | undefined, viewerId: string |
     return { state: 'unavailable', onRefresh: source.onRefresh } as const;
   if (source.state !== 'ready' || freshness === 'hidden' || freshness === 'expired')
     return { state: 'denied' } as const;
-  const { active } = source;
-  if (!active?.userId || !active.tenantId || !active.grantId || active.userId !== viewerId)
+  const { active, entries: rows } = source;
+  if (
+    !Array.isArray(rows) ||
+    !active?.userId ||
+    active.userId !== viewerId ||
+    typeof active.tenantId !== 'string' ||
+    !active.tenantId.trim() ||
+    typeof active.grantId !== 'string' ||
+    !active.grantId.trim()
+  )
     return { state: 'denied' } as const;
   const ids = new Set<string>();
   const entries: (Entry & { slotLabel: string; dayKey: string })[] = [];
   for (const entry of source.entries) {
+    if (!entry || typeof entry !== 'object') return { state: 'denied' } as const;
     const { access, order } = entry;
     if (
       access?.userId !== active.userId ||
       access.tenantId !== active.tenantId ||
       access.grantId !== active.grantId ||
       !validOrder(entry) ||
-      !entry.station?.trim() ||
-      !entry.court?.trim() ||
-      !entry.timeZone ||
-      ids.has(order.orderId)
+      typeof entry.station !== 'string' ||
+      !entry.station.trim() ||
+      typeof entry.court !== 'string' ||
+      !entry.court.trim() ||
+      typeof entry.timeZone !== 'string' ||
+      !entry.timeZone.trim() ||
+      !['missing', 'recorded', 'unknown'].includes(entry.result) ||
+      ids.has(order.orderId.toLowerCase())
     )
       return { state: 'denied' } as const;
     const formatted = slot(entry);
     if (!formatted) return { state: 'denied' } as const;
-    ids.add(order.orderId);
+    ids.add(order.orderId.toLowerCase());
     entries.push({ ...entry, ...formatted });
   }
   return { state: 'visible', entries, source, stale: freshness !== 'fresh' } as const;

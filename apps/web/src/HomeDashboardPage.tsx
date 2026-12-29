@@ -49,6 +49,12 @@ interface HomeDashboardPageProps {
   readonly viewerPadelLevel?: UserProfile['level'] | null;
   readonly upcoming: HomeSectionEnvelope<UserUpcomingBookings> | null;
   readonly gameOrders?: GameOrders;
+  /** L12 supplies only independently authorized legacy games, never a copy of a sale order. */
+  readonly legacyGameAccess?: {
+    readonly viewerUserId: string;
+    readonly upcomingVersion: string;
+    readonly bookingIds: readonly string[];
+  };
   readonly tenantName: string;
   readonly layoutVariant?: 'default' | 'v2' | 'v3';
   readonly recommendationDisplay?: 'CARDS' | 'ROWS';
@@ -1400,6 +1406,7 @@ export function HomeDashboardPage({
   viewerPadelLevel,
   upcoming,
   gameOrders,
+  legacyGameAccess,
   tenantName,
   layoutVariant = 'default',
   recommendationDisplay = 'CARDS',
@@ -1507,13 +1514,32 @@ export function HomeDashboardPage({
     (!viewer || viewer.state === 'UNAVAILABLE' || viewer.value.userId === dashboard.viewerUserId);
   const orders = useGameOrders(gameOrders, viewerMatches ? dashboard.viewerUserId : null);
   const owned = orders.state === 'visible' ? orders.entries : [];
-  // Keep the entire order snapshot together, replacing only an explicit game match.
+  // When local orders are enabled, absence from the payer feed does not grant
+  // access through an older game projection. Do not retain IDs after revocation.
+  const legacyGames =
+    gameOrders &&
+    gameOrders.state !== 'signed_out' &&
+    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
+    viewerMatches &&
+    upcoming?.state === 'READY' &&
+    upcoming.value.state === 'READY' &&
+    legacyGameAccess?.viewerUserId === dashboard.viewerUserId &&
+    legacyGameAccess.upcomingVersion === upcoming.value.version &&
+    Array.isArray(legacyGameAccess.bookingIds)
+      ? new Set(legacyGameAccess.bookingIds)
+      : null;
   const upcomingItems = (
     upcoming && upcoming.state !== 'UNAVAILABLE' ? upcoming.value.items : []
   ).filter(
     (item) =>
       item.kind !== 'game' ||
-      !owned.some(({ order }) => order.bookingId === item.id || order.gameId === item.gameId),
+      gameOrders === undefined ||
+      (legacyGames?.has(item.id) &&
+        !owned.some(
+          ({ order }) =>
+            order.bookingId.toLowerCase() === item.id.toLowerCase() ||
+            order.gameId.toLowerCase() === item.gameId?.toLowerCase(),
+        )),
   );
   const orderView =
     orders.state === 'visible'
