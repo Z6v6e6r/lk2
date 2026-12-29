@@ -34,6 +34,9 @@ type Key = z.infer<typeof keySchema>;
 const notice = keySchema.extend({ merchantId: id, eventId: id });
 type Decline = Key & { merchantId: string; bankId: string; amountMinor: number; currency: 'RUB' };
 export interface ReconciliationServices extends OrderServices {
+  // One scheduler binding per historic profile, including revoked profiles with
+  // outstanding obligations. Never derive this from the notification body.
+  pollScope: Readonly<{ stationId: string; sellerProfileId: string; sellerProfileVersion: number }>;
   // A verified notice requests a read only. The injected test verifier authenticates
   // the source and parses the envelope before returning these five internal IDs.
   authenticateNotice(input: unknown): unknown;
@@ -293,12 +296,40 @@ export async function pollGamePayments(
 ) {
   authorize(worker, 'internal');
   requireSale(Number.isSafeInteger(limit) && limit > 0 && limit <= 100);
-  const list = await services.store.run(worker, (tx) => tx.pending(limit));
+  const { stationId, sellerProfileId, sellerProfileVersion } = services.pollScope;
+  const {
+    merchantId,
+    sellerId,
+    tenantId,
+    routeId: acquiringRouteId,
+    environment,
+  } = services.port.route.acquiring;
+  requireSale(
+    tenantId === worker.tenantId &&
+      environment === 'test' &&
+      [stationId, sellerProfileId, merchantId, sellerId, acquiringRouteId].every(
+        (value) => id.safeParse(value).success,
+      ) &&
+      version.safeParse(sellerProfileVersion).success &&
+      services.allows(worker, 'reconcile', stationId) === true,
+    'FORBIDDEN',
+  );
+  const list = await services.store.run(worker, (tx) =>
+    tx.pending(limit, {
+      stationId,
+      sellerProfileId,
+      sellerProfileVersion,
+      merchantId,
+      sellerId,
+      acquiringRouteId,
+    }),
+  );
   let failed = 0;
   for (const item of list) {
     try {
       await reconcile(services, worker, { tenantId: worker.tenantId, ...item });
     } catch {
+      await services.store.run(worker, (tx) => tx.recordPollFailure(item.orderId, item.attemptId));
       failed++;
     }
   }

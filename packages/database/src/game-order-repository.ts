@@ -365,15 +365,55 @@ export class GameOrderTransaction {
     );
     return result.rowCount === 1;
   }
-  async pending(limit: number) {
+  async pending(
+    limit: number,
+    scope: {
+      stationId: string;
+      sellerProfileId: string;
+      sellerProfileVersion: number;
+      merchantId: string;
+      sellerId: string;
+      acquiringRouteId: string;
+    },
+  ) {
     return (
       await this.client.query<{ orderId: string; attemptId: string }>(
         `select t.id "attemptId",t.order_id "orderId"
-      from games.sale_attempts t where t.tenant_id=$1 and t.state not in ('captured','declined')
+      from games.sale_attempts t
+      join games.sale_orders o on o.tenant_id=t.tenant_id and o.id=t.order_id
+      join games.sale_quotes q on q.tenant_id=o.tenant_id and q.id=o.quote_id
+      join games.sale_profiles p on p.tenant_id=q.tenant_id and p.profile_id=q.profile_id and p.profile_version=q.profile_version
+      join games.sale_commands c on c.tenant_id=o.tenant_id and c.aggregate_id=o.id and c.operation='createGameOrder'
+      join audit.audit_log origin on origin.tenant_id=c.tenant_id and origin.id=c.id
+      where t.tenant_id=$1 and t.state not in ('captured','declined')
+        and q.station_id=$3 and q.profile_id=$4 and q.profile_version=$5
+        and origin.new_value #>> '{order,seller,merchantId}'=$6
+        and p.seller_id=$7 and p.acquiring_route_id=$8 and p.environment='test'
       order by (select max(a.occurred_at) from audit.audit_log a where a.tenant_id=t.tenant_id
         and a.resource_type='game_sale_attempt' and a.resource_id=t.id) nulls first,t.id limit $2`,
-        [this.tenant, limit],
+        [
+          this.tenant,
+          limit,
+          scope.stationId,
+          scope.sellerProfileId,
+          scope.sellerProfileVersion,
+          scope.merchantId,
+          scope.sellerId,
+          scope.acquiringRouteId,
+        ],
       )
     ).rows;
+  }
+  // A transient failure must advance the per-profile poll rotation too.
+  // Only command-linked observations can change the financial state.
+  async recordPollFailure(orderId: string, attemptId: string) {
+    await this.client.query(
+      `insert into audit.audit_log
+      (tenant_id,actor_id,action,resource_type,resource_id,result,reason,correlation_id,occurred_at)
+      select t.tenant_id,$4,'gameSalePollFailed','game_sale_attempt',t.id,'failed','RECONCILE_RETRY',$5,clock_timestamp()
+      from games.sale_attempts t where t.tenant_id=$1 and t.order_id=$2 and t.id=$3
+        and t.state not in ('declined','captured')`,
+      [this.tenant, orderId, attemptId, this.actor.actorId, this.actor.correlationId],
+    );
   }
 }

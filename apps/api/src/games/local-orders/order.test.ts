@@ -78,6 +78,8 @@ type State = {
   proof: ProtectionRow;
   order?: OrderRow;
   attempts: AttemptRow[];
+  ahead: { stationId: string; profileId: string; orderId: string; attemptId: string }[];
+  delayed: string[];
   receipts: Record<string, Receipt>;
   events: { type: string }[];
   inbox: string[];
@@ -91,6 +93,8 @@ function ledger() {
     booking: structuredClone(booking),
     proof: structuredClone(proof),
     attempts: [],
+    ahead: [],
+    delayed: [],
     receipts: {},
     events: [],
     inbox: [],
@@ -153,12 +157,38 @@ function ledger() {
           };
           return result(1);
         }
-        if (sql.startsWith('select t.id') && sql.includes('max(a.occurred_at)'))
-          return result(
+        if (sql.startsWith('select t.id') && sql.includes('max(a.occurred_at)')) {
+          expect(sql).toContain('q.station_id=$3 and q.profile_id=$4 and q.profile_version=$5');
+          expect(sql).toContain("origin.new_value #>> '{order,seller,merchantId}'=$6");
+          expect(p.slice(4)).toEqual([
+            profile.sellerProfileVersion,
+            merchantId,
+            profile.sellerId,
+            profile.acquiringRouteId,
+          ]);
+          const eligible = [
+            ...state.ahead,
             ...state.attempts
               .filter((t) => !['declined', 'captured'].includes(t.state))
-              .map((t) => ({ orderId: state.order?.orderId, attemptId: t.attemptId })),
+              .map((t) => ({
+                stationId,
+                profileId: profile.sellerProfileId,
+                orderId: state.order?.orderId,
+                attemptId: t.attemptId,
+              })),
+          ]
+            .filter((t) => t.stationId === p[2] && t.profileId === p[3])
+            .sort(
+              (a, b) =>
+                Number(state.delayed.includes(a.attemptId)) -
+                Number(state.delayed.includes(b.attemptId)),
+            );
+          return result(
+            ...eligible
+              .slice(0, Number(p[1]))
+              .map(({ orderId, attemptId }) => ({ orderId, attemptId })),
           );
+        }
         if (sql.startsWith('select t.id')) {
           const t = state.attempts.find((a) =>
             p[2] ? a.attemptId === p[2] : a.state !== 'declined',
@@ -218,6 +248,10 @@ function ledger() {
           return result(1);
         }
         if (sql.startsWith('insert into audit.audit_log')) {
+          if (sql.includes('gameSalePollFailed')) {
+            state.delayed.push(String(p[2]));
+            return result(1);
+          }
           const receipt = Object.values(state.receipts).find((c) => c.commandId === p[1]);
           if (!receipt) return result();
           receipt.outcome = p[7];
@@ -302,6 +336,11 @@ function setup() {
     });
   });
   const services: ReconciliationServices = {
+    pollScope: {
+      stationId,
+      sellerProfileId: profile.sellerProfileId,
+      sellerProfileVersion: profile.sellerProfileVersion,
+    },
     store: new GameOrderRepository(db.pool),
     port: {
       request,
@@ -354,6 +393,30 @@ function setup() {
 }
 
 describe('L08 transactional game payment journal', () => {
+  it('filters foreign station and seller before limit=1, rotates a broken row and reaches the next attempt after restart', async () => {
+    const { services, db, running, request } = setup();
+    await running();
+    const broken = {
+      stationId,
+      profileId: profile.sellerProfileId,
+      orderId: uuid(700),
+      attemptId: uuid(701),
+    };
+    db.data.ahead = [
+      { ...broken, stationId: uuid(702), attemptId: uuid(703) },
+      { ...broken, profileId: uuid(704), attemptId: uuid(705) },
+      broken,
+    ];
+    expect(await pollGamePayments(services, worker, 1)).toEqual({ processed: 0, failed: 1 });
+    expect(db.data.delayed).toEqual([broken.attemptId]);
+    expect(request).toHaveBeenCalledTimes(1);
+    services.store = new GameOrderRepository(db.pool);
+    expect(await pollGamePayments(services, worker, 1)).toEqual({ processed: 1, failed: 0 });
+    expect(db.data.prepayments).toBe(1);
+    expect(db.data.events.filter((e) => e.type === 'payment.captured')).toHaveLength(1);
+    services.pollScope = { ...services.pollScope, stationId: uuid(702) };
+    await expect(pollGamePayments(services, worker, 1)).rejects.toThrow('FORBIDDEN');
+  });
   it('requires the exact L07 attestation on the transaction client even when the contact belongs to the payer', async () => {
     const { services, make, db } = setup();
     let seen = false;
