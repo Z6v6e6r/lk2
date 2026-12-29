@@ -55,7 +55,6 @@ interface HomeDashboardPageProps {
     limit?: number,
   ) => Promise<CommunityMembershipPage>;
   readonly communityPageSize?: number;
-  readonly communitySwitcher?: boolean;
   readonly loadBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
@@ -1371,7 +1370,6 @@ export function HomeDashboardPage({
   notificationUnreadCount,
   loadCommunityPage,
   communityPageSize = 10,
-  communitySwitcher = false,
   loadBookingRecommendations = () =>
     Promise.resolve({
       version: '0'.repeat(64),
@@ -1501,7 +1499,7 @@ export function HomeDashboardPage({
     dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
   const heroCommunities = dashboard.capabilities.canViewCommunities ? (
     <HomeCommunityCarousel
-      locations={communitySwitcher ? dashboard.locations : undefined}
+      locations={layoutVariant === 'default' ? dashboard.locations : undefined}
       initialItems={communities ?? []}
       snapshotAvailable={communities !== null}
       loadPage={loadCommunityPage}
