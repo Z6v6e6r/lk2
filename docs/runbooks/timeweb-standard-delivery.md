@@ -2697,3 +2697,40 @@ accept this publication.
    use only `770-recover` or `770-reconcile` for the applicable phase under the original lock,
    even after authorization expires. Never retry deployment, reuse a decision or release a
    lock manually. Keep all receipts and verify the terminal status before reporting success.
+
+## Web #831 over installed #770 on lk2.padlhub.su
+
+This profile is limited to the home and appearance release on project 262717, server 8886471. Keep the #816 API, worker and the other non-Web services unchanged. Apply the
+same protected paths, mode checks, lock, offline runtime, independent amd64 rehearsal,
+backup and direct observation requirements as #770 above. No automatic activation.
+
+1. Match `WEB831` and `publication831` against main `2a4c2834ac4bc0e893598230e25c37187226e42b`,
+   source CI `52525249115` and publication `52527393560` attempt 1. Verify both archives, all
+   five pairs of digests, the exact source tree and raw delta. Keep the unmodified canonical
+   ZIP at `releases/2a4c2834ac4bc0e893598230e25c37187226e42b-52527393560-1/artifact/canonical-artifact.zip`.
+   Only the six modified controller files allowed by `validateWebControllerDelta` may follow
+   this source. Require explicit approval and successful first-attempt CI for the new controller.
+2. Check #830 SUCCESS for #770 and its sealed operation, plan, observation and restore.
+   Recheck the live Web ID, image, revision, start time, API, secrets, Compose and sorted
+   seven-service snapshot with `WEB831_SCHEMA`. Preserve all existing receipts, backups,
+   checkouts and stopped containers. Abort on any drift. Rehearse activation, 61 rounds with
+   synthetic API and a failed final asset check with recovery to #770 by ID before installation.
+3. With the verified management path and fresh preparation approval, install the new checkout
+   under the host lock. Use `831-install`, `standard/web-831-over-770-incoming` and
+   `operator/web-831-over-770-runtime.json` with schema `PHUB_WEB_831_RUNTIME_V1`.
+   Stage only `WEB831.nextImage` as never-started `phub-web-831`. Confirm the rollback name
+   `phub-web-770-retained` is free. Require a new D1, 20-file seal and isolated D2 restore
+   under `backups/2a4c2834ac4bc0e893598230e25c37187226e42b-52527393560-1-web`.
+4. Bind a new owner decision and exact operation bytes using the preceding direct profile's
+   fields, lifetime and custody. Use component `web`, schema
+   `PHUB_TIMEWEB_CRITICAL_WEB_831_OVER_770_DIRECT_V1`, operation ID `web-831-over-770`,
+   confirmation `UPGRADE_WEB_831_OVER_770_2A4C2834AC4B_FROM_FB04E602F82B_KEEP_API_FCAB7C1346E0`,
+   and protected files `operator/web-831-over-770.json`, `operator/web-831-over-770-owner.txt`
+   and `operator/web-831-over-770-direct.json` (schema `PHUB_WEB_831_DIRECT_DECISION_V1`).
+   Explicitly authorize the direct 900-second API/Web window without provider report or induced alert.
+5. Run `831-deploy` once. Require the home switch, action buttons, profile appearance code,
+   skin and accent styles, entry integrity and history assets on both origins, then the same
+   61 rounds and final checks as above. On failure restore the original #770 by ID and verify
+   readiness and assets. For an interrupted journal use only `831-recover` or `831-reconcile`
+   as appropriate under the original lock. Never replay deploy or manually clear a lock.
+   Verify the terminal receipt and unchanged backend before reporting the outcome.

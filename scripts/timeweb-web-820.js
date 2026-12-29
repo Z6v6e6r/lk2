@@ -16,6 +16,7 @@ import { parseStrictJson } from './strict-json.js';
 import {
   WEB820_DIRECT_SCHEMA,
   WEB770_SCHEMA,
+  WEB831_SCHEMA,
   upgradeDocker as docker,
   secureUpgradePath,
   readUpgradeFile,
@@ -80,8 +81,39 @@ export const publication770 = Object.freeze({
   artifactDigest: 'sha256:d9d8e8efd36cb571b732334c520f632ca0c5134ab9039c8d2448ed2ccfc37266',
   manifestSha256: 'c6d3bb743ee84037d2d324560ff098b8268fded0db462ff14264faa0b5b75f41',
 });
-const portable = (schema) => schema === WEB820_DIRECT_SCHEMA || schema === WEB770_SCHEMA;
-const profile = (schema) => (schema === WEB770_SCHEMA ? WEB770 : WEB820);
+export const WEB831 = Object.freeze({
+  apiSource: previous,
+  apiReleaseId: release,
+  apiImage,
+  baselineSource: WEB770.runtimeSource,
+  baselineTree: WEB770.runtimeTree,
+  webReleaseId: WEB770.runtimeSource + '-52474494360-1',
+  webImage: WEB770.nextImage,
+  runtimeSource: '2a4c2834ac4bc0e893598230e25c37187226e42b',
+  runtimeTree: '44c4842653f75eff83bdb7eb8c9ae5bd6fe11714',
+  runtimeDeltaSha256: 'dcb143d1159f1d39f6df29a91eccd150e038d4356524b2b6939325889424c061',
+  nextImage:
+    'ghcr.io/z6v6e6r/phub-web@sha256:f34d3266fb18e374fdf0f9bca2518e9a2fc901953a6ec469b3dd942eac2970bd',
+  platformDigest: 'sha256:1c64662b5a6912bf770a1c1195b10635118689e3913c4a1aebddafd457176f47',
+});
+export const publication831 = Object.freeze({
+  candidateSha: WEB831.runtimeSource,
+  candidateTree: WEB831.runtimeTree,
+  sourceCiRunId: '52525249115',
+  publicationRunId: '52527393560',
+  artifactId: '18148668875',
+  artifactDigest: 'sha256:dda0bcdd4c248c09a67a55c442c99aebf06df474ffadc3cc0dfc03aab2c52a95',
+  manifestSha256: '70eb61d7e6e840d76cf41af722d468957d1e3c45b5056826d140a48661a0ce94',
+});
+const portable = (schema) => [WEB820_DIRECT_SCHEMA, WEB770_SCHEMA, WEB831_SCHEMA].includes(schema);
+const profile = (schema) =>
+  schema === WEB831_SCHEMA ? WEB831 : schema === WEB770_SCHEMA ? WEB770 : WEB820;
+const publication = (schema) =>
+  schema === WEB831_SCHEMA
+    ? publication831
+    : schema === WEB770_SCHEMA
+      ? publication770
+      : publication820;
 const hash = (x) => createHash('sha256').update(x).digest('hex');
 const hex = (x) => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 function check(ok, code) {
@@ -89,9 +121,7 @@ function check(ok, code) {
 }
 export function verify820Request(op) {
   check(
-    Object.entries(op.schema === WEB770_SCHEMA ? publication770 : publication820).every(
-      ([k, v]) => op[k] === v,
-    ) &&
+    Object.entries(publication(op.schema)).every(([k, v]) => op[k] === v) &&
       op.controllerSha !== op.candidateSha &&
       /^[1-9][0-9]*$/.test(op.controllerSourceCiRunId) &&
       typeof op.controllerSourceCiRunId === 'string' &&
@@ -218,13 +248,19 @@ export function backup820(dir, op) {
 const net = 'phub-timeweb-beta';
 const live = '/phub-web',
   retained = (schema) =>
-    schema === WEB770_SCHEMA ? '/phub-web-820-retained' : '/phub-web-816-retained',
+    schema === WEB831_SCHEMA
+      ? '/phub-web-770-retained'
+      : schema === WEB770_SCHEMA
+        ? '/phub-web-820-retained'
+        : '/phub-web-816-retained',
   staged = (schema) =>
-    schema === WEB770_SCHEMA
-      ? '/phub-web-770'
-      : schema === WEB820_DIRECT_SCHEMA
-        ? '/phub-web-820-after-828'
-        : '/phub-web-820';
+    schema === WEB831_SCHEMA
+      ? '/phub-web-831'
+      : schema === WEB770_SCHEMA
+        ? '/phub-web-770'
+        : schema === WEB820_DIRECT_SCHEMA
+          ? '/phub-web-820-after-828'
+          : '/phub-web-820';
 const revision = (row) => row.Config.Labels['org.opencontainers.image.revision'];
 const stable = (row) =>
   row.State.Status === 'running' &&
@@ -278,9 +314,11 @@ export function verify820Pair(
       op.expectedWeb.id,
       target.webImage,
       target.baselineSource,
-      target === WEB770
-        ? levelPlatform
-        : 'sha256:f1e99230289f3421cf6870b4dcbe47932b4d34bba59fc7aef959a3c6b9531f24',
+      target === WEB831
+        ? WEB770.platformDigest
+        : target === WEB770
+          ? levelPlatform
+          : 'sha256:f1e99230289f3421cf6870b4dcbe47932b4d34bba59fc7aef959a3c6b9531f24',
       [live, retained(op.schema)],
     ],
     [
@@ -288,7 +326,7 @@ export function verify820Pair(
       op.stagedWebId,
       target.nextImage,
       target.runtimeSource,
-      target === WEB770 ? WEB770.platformDigest : levelPlatform,
+      target.platformDigest ?? levelPlatform,
       [staged(op.schema), live],
     ],
   ]) {
@@ -404,14 +442,13 @@ export function verify820Backend(rows, op) {
   check(digest === op.backendSha256, 'BACKEND_DRIFT');
   return digest;
 }
-export function assert770RollbackSlot(run = docker) {
+export function assert770RollbackSlot(run = docker, schema = WEB770_SCHEMA) {
   const names = run(['ps', '-a', '--format', '{{.Names}}']).trim().split('\n');
-  check(!names.includes(retained(WEB770_SCHEMA).slice(1)), 'RETENTION');
+  check(!names.includes(retained(schema).slice(1)), 'RETENTION');
 }
 export function web820Host(op, run = docker) {
   const target = profile(op.schema);
-  const nextRun =
-    target === WEB770 ? publication770.publicationRunId : publication820.publicationRunId;
+  const nextRun = publication(op.schema).publicationRunId;
   const read = (...ids) => JSON.parse(run(['inspect', '--type', 'container', ...ids]));
   const pair = (recovery = false) => {
     const rows = read(op.expectedWeb.id, op.stagedWebId);
@@ -490,7 +527,7 @@ export function web820Host(op, run = docker) {
   }
   function preflight() {
     backend();
-    if (target === WEB770) assert770RollbackSlot(run);
+    if (target === WEB770 || target === WEB831) assert770RollbackSlot(run, op.schema);
     const [old, next] = pair();
     check(
       stable(old) &&
@@ -533,7 +570,10 @@ export async function wait820Ready(
   fetcher = fetch,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ) {
-  check([previous, candidate, WEB770.runtimeSource].includes(expected), 'RELEASE');
+  check(
+    [previous, candidate, WEB770.runtimeSource, WEB831.runtimeSource].includes(expected),
+    'RELEASE',
+  );
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const response = await fetcher('http://172.30.26.11:8080/manifest.json', {
@@ -631,7 +671,7 @@ export async function smoke820(expected, fetcher = fetch) {
       'RELEASE',
     );
     const vite = parseStrictJson(await get('/vite-manifest.json'));
-    if (expected === WEB770.runtimeSource) {
+    if (expected === WEB770.runtimeSource || expected === WEB831.runtimeSource) {
       const index = vite['index.html'];
       const shell = await get('/');
       entry ??= manifest.entry;
@@ -669,9 +709,33 @@ export async function smoke820(expected, fetcher = fetch) {
           css.includes('.fh-club-card'),
         'ASSET',
       );
+      if (expected === WEB831.runtimeSource) {
+        const profiles = index.imports
+          .map((key) => vite[key])
+          .filter((item) =>
+            item?.css?.some((file) => /^assets\/ProfilePage-[\w-]+\.css$/.test(file)),
+          );
+        check(profiles.length === 1 && /^assets\/[\w-]+\.js$/.test(profiles[0].file), 'ASSET');
+        const settings = await get('/' + profiles[0].file);
+        const styles = await get(
+          '/' + profiles[0].css.find((file) => /^assets\/ProfilePage-[\w-]+\.css$/.test(file)),
+        );
+        check(
+          settings.includes('lk2:appearance:v1') &&
+            settings.includes('appearance-skins') &&
+            styles.includes('.appearance-colors') &&
+            script.includes('fh-primary') &&
+            css.includes('[data-skin=padlhub]') &&
+            css.includes('--app-accent'),
+          'ASSET',
+        );
+      }
     }
     const page = vite['src/ProfileLevelHistoryPage.tsx'];
-    const historyRequired = expected === candidate || expected === WEB770.runtimeSource;
+    const historyRequired =
+      expected === candidate ||
+      expected === WEB770.runtimeSource ||
+      expected === WEB831.runtimeSource;
     const files = [manifest.entry.slice(1), page.file, ...page.css, ...(page.assets ?? [])];
     check(
       page.css.length &&
@@ -714,9 +778,11 @@ export function verify820Decision(decision, operationBytes, op) {
         'schema',
       ]) &&
       decision.schema ===
-        (op.schema === WEB770_SCHEMA
-          ? 'PHUB_WEB_770_DIRECT_DECISION_V1'
-          : 'PHUB_WEB_820_DIRECT_DECISION_V2') &&
+        (op.schema === WEB831_SCHEMA
+          ? 'PHUB_WEB_831_DIRECT_DECISION_V1'
+          : op.schema === WEB770_SCHEMA
+            ? 'PHUB_WEB_770_DIRECT_DECISION_V1'
+            : 'PHUB_WEB_820_DIRECT_DECISION_V2') &&
       typeof decision.owner === 'string' &&
       /^[a-zA-Z0-9._-]{1,64}$/.test(decision.owner) &&
       typeof decision.messageRef === 'string' &&

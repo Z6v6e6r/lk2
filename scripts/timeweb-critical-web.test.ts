@@ -1131,9 +1131,14 @@ with tempfile.TemporaryDirectory() as d:
     encode=lambda v:json.dumps(v,sort_keys=True,separators=(',',':')).encode()+bytes([10])
     m['enrollment'](encode(record))
     new=encode({**record,'schema':'PHUB_WEB_770_RUNTIME_V1'})
-    m['enrollment'](new,True)
+    m['enrollment'](new,'770')
     rejects(lambda:m['enrollment'](new))
-    rejects(lambda:m['enrollment'](encode(record),True))
+    rejects(lambda:m['enrollment'](encode(record),'770'))
+    appearance=encode({**record,'schema':'PHUB_WEB_831_RUNTIME_V1'})
+    m['enrollment'](appearance,'831')
+    rejects(lambda:m['enrollment'](appearance,'770'))
+    rejects(lambda:m['enrollment'](new,'831'))
+    rejects(lambda:m['launch']('831-auto'))
     rejects(lambda:m['launch']('770-auto'))
     for k in record:
         rejects(lambda:m['enrollment'](encode({**record,k:'bad'})))
@@ -1199,6 +1204,82 @@ const clubs770 =
   rows[1].ImageManifestDescriptor.digest=WEB770.platformDigest;
 `;
 
+const appearance831 =
+  clubs770 +
+  `
+  const { WEB831_SCHEMA } = await import('./scripts/timeweb-api-web-upgrade.js');
+  const { WEB831,publication831,assert770RollbackSlot } = await import('./scripts/timeweb-web-820.js');
+  const previous = {...op,controllerSha:'799f9cd16a01a2465157214ac3d77d8c44f4fc49'};
+  const current = {id:previous.stagedWebId, image:WEB831.webImage,releaseId:WEB831.webReleaseId,
+    revision:WEB831.baselineSource,restarts:0};
+  Object.assign(op,publication831,{schema:WEB831_SCHEMA,operationId:'web-831-over-770',
+    expectedWeb:{id:current.id,image:current.image,releaseId:current.releaseId},
+    stagedWebId:'6'.repeat(64),restoreSha256:'7'.repeat(64),
+    confirmation:'UPGRADE_WEB_831_OVER_770_2A4C2834AC4B_FROM_FB04E602F82B_KEEP_API_FCAB7C1346E0'});
+  const appearanceBytes=Buffer.from(JSON.stringify(op));
+  const consent={...approval,schema:'PHUB_WEB_831_DIRECT_DECISION_V1',operationSha256:digest(appearanceBytes)};
+  rows[0].Id=current.id;
+  rows[0].Config=structuredClone(rows[1].Config);
+  rows[0].ImageManifestDescriptor.digest=WEB770.platformDigest;
+  rows[1].Name='/phub-web-831';
+  rows[1].Id=op.stagedWebId;
+  rows[1].Config.Image=WEB831.nextImage;
+  rows[1].Config.Labels['org.opencontainers.image.revision']=op.candidateSha;
+  rows[1].ImageManifestDescriptor.digest=WEB831.platformDigest;
+`;
+
+describe('Web #831 over #770', () => {
+  it('binds publication, approval, installed #770 and its controller, rejects reused evidence', () =>
+    scenario(
+      appearance831 +
+        `
+      validateCriticalWebOperation(op,now);
+      attest820Approval(consent,appearanceBytes,op,message,now);
+      assert.throws(()=>verify820Decision({...consent,schema:approval.schema},appearanceBytes,op));
+      for(const field of [...Object.keys(publication831),'schema','operationId','expectedWeb','confirmation'])
+        assert.throws(()=>validateCriticalWebOperation({...op,[field]:previous[field]},now));
+      assert.throws(()=>verify820Predecessor(op,consent,path=>{
+        assert(path.endsWith('/'+WEB831.webReleaseId+'-web/rollout-receipt.json'));
+        return Buffer.from('{}');
+      }),/PREDECESSOR_RECEIPT/);
+      const oldPlan={directDecision:{ownerMessageSha256:'0'.repeat(64)}};
+      const observed={installedWeb:current,completedAt:new Date(now-1).toISOString()};
+      validate770Attempt(op,consent,previous,oldPlan,observed);
+      for(const field of ['schema','controllerSha','operationId','stagedWebId'])
+        assert.throws(()=>validate770Attempt(op,consent,{...previous,[field]:prior[field]},oldPlan,observed));
+      for(const field of ['restoreSha256','expectedWeb'])
+        assert.throws(()=>validate770Attempt({...op,[field]:previous[field]},consent,previous,oldPlan,observed));
+      assert.throws(()=>validate770Attempt(op,{...consent,...oldPlan.directDecision},previous,oldPlan,observed));
+    `,
+    ));
+
+  it('retains #770 by ID, checks both platform digests and recovers after a partial rename', () =>
+    scenario(
+      appearance831 +
+        `
+      assert770RollbackSlot(()=> 'phub-web-820-retained',op.schema);
+      assert.throws(()=>assert770RollbackSlot(()=> 'phub-web-770-retained',op.schema),/RETENTION/);
+      pair();
+      for(const row of rows.slice(0,2)){
+        const before=row.ImageManifestDescriptor.digest;
+        row.ImageManifestDescriptor.digest='changed';
+        assert.throws(pair,/PAIR/);
+        row.ImageManifestDescriptor.digest=before;
+      }
+      switch820(pair,command,false,op.schema);
+      assert.equal(rows[0].Name,'/phub-web-770-retained');
+      switch820(pair,command,true,op.schema);
+      assert.throws(()=>switch820(pair,args=>{
+        command(args);if(args[0]==='rename')throw Error('interrupted');
+      },false,op.schema),/interrupted/);
+      switch820(pair,command,true,op.schema);
+      assert.equal(rows[1].Name,'/phub-web-831');
+      assert.equal(rows[0].Id,current.id);
+      assert.equal(rows[0].Name,'/phub-web');
+      assert(rows[0].State.Running && !rows[1].State.Running);
+    `,
+    ));
+});
 describe('Web #770 over the installed #820 with unchanged #816 backend', () => {
   it('pins the exact artifact, source, controller tail, decision, directory and fallback', () =>
     scenario(
@@ -1298,10 +1379,14 @@ describe('Web #770 over the installed #820 with unchanged #816 backend', () => {
       assert.equal(rows[1].State.Running,false);
     `,
     ));
-
-  it('requires the live Home entry, switch code and styles in addition to the history page', () =>
+});
+describe.each([
+  ['770', clubs770],
+  ['831', appearance831],
+])('Web #%s assets', (_, fixture) => {
+  it('requires the correct Home, history and release-specific appearance assets', () =>
     scenario(
-      clubs770 +
+      fixture +
         `
       const sri=body=>'sha384-'+createHash('sha384').update(body).digest('base64');
       const files={
@@ -1316,6 +1401,21 @@ describe('Web #770 over the installed #820 with unchanged #816 backend', () => {
         '/assets/chunk-a.js':'fh-directory-switch fh-all-clubs','/assets/index-a.css':'.fh-directory-switch .fh-club-card',
         '/assets/history.js':'PadlHub-Level.png','/assets/history.css':'style','/assets/level-court-a.webp':'image','/assets/app-a.js':'app'
       };
+      const additional=[];
+      if(op.operationId==='web-831-over-770'){
+        const vite=JSON.parse(files['/vite-manifest.json']);
+        vite['index.html'].imports.push('settings');
+        vite.settings={file:'assets/settings.js',css:['assets/ProfilePage-a.css']};
+        files['/vite-manifest.json']=JSON.stringify(vite);
+        additional.push('/assets/settings.js','/assets/ProfilePage-a.css');
+        files[additional[0]]='appearance-skins lk2:appearance:v1';
+        files[additional[1]]='.appearance-colors{}';
+        files['/assets/chunk-a.js']+=' fh-primary';
+        files['/assets/index-a.css']+=' [data-skin=padlhub] --app-accent';
+        const manifest=JSON.parse(files['/manifest.json']);
+        manifest.integrity['/assets/index-a.css']=sri(files['/assets/index-a.css']);
+        files['/manifest.json']=JSON.stringify(manifest);
+      }
       const read=async url=>new Response(files[new URL(url).pathname]??'',{status:200});
       await wait820Ready(op.candidateSha,read);
       const entry=await smoke820(op.candidateSha,read);
@@ -1325,7 +1425,7 @@ describe('Web #770 over the installed #820 with unchanged #816 backend', () => {
       for(const path of ['/assets/app-a.js','/assets/index-a.css']){
         files[path]+='changed';await assert.rejects(smoke820(op.candidateSha,read));files[path]=files[path].slice(0,-7);
       }
-      for(const path of ['/','/assets/chunk-a.js','/assets/index-a.css','/assets/history.js','/assets/HomeDashboardPage-a.css']){
+      for(const path of ['/','/assets/chunk-a.js','/assets/index-a.css','/assets/history.js','/assets/HomeDashboardPage-a.css',...additional]){
         const original=files[path];files[path]='<!doctype html>';await assert.rejects(smoke820(op.candidateSha,read));files[path]=original;
       }
     `,

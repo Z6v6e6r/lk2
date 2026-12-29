@@ -1621,6 +1621,7 @@ function secretHashes() {
 // a host unzip installation, filesystem extraction, module search paths or user Python hooks.
 export const WEB820_DIRECT_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V2';
 export const WEB770_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_770_OVER_820_DIRECT_V1';
+export const WEB831_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_831_OVER_770_DIRECT_V1';
 export function read820Archive(input) {
   const script = `import io, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
@@ -1682,7 +1683,9 @@ async function candidateAuthority(op, directory) {
   const archive = `${directory}/artifact/canonical-artifact.zip`;
   const input = read(archive);
   if (`sha256:${hash(input)}` !== op.artifactDigest) fail('archive_digest');
-  const { bytes, checksum } = [WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(op.schema)
+  const { bytes, checksum } = [WEB820_DIRECT_SCHEMA, WEB770_SCHEMA, WEB831_SCHEMA].includes(
+    op.schema,
+  )
     ? read820Archive(input)
     : readStandardArchive(archive);
   if (hash(bytes) !== op.manifestSha256 || checksum !== `${hash(bytes)}  release-manifest.json\n`)
