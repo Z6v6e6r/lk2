@@ -104,6 +104,21 @@ function verified(doc: FiscalDocument | null) {
     uuid.safeParse(doc.journal.proofId).success
   );
 }
+// An obligation blocked before its first intent is not a settlement. Treat
+// inconsistent or ambiguous journal entries conservatively as a possible issue.
+function settlementStarted(doc: FiscalDocument | null) {
+  if (!doc) return false;
+  const entry = doc.journal;
+  return !(
+    doc.state === 'failed' &&
+    entry?.state === 'failed' &&
+    entry.reason === 'template_blocked' &&
+    entry.intentDigest === null &&
+    entry.proofId === null &&
+    doc.jobId === null &&
+    doc.originalId === null
+  );
+}
 // A correction can block first issue, but it cannot erase a previous submission.
 // The immutable intent digest still has to match on every status read.
 export function sourceChanged(ctx: FiscalContext, contactVersion: number) {
@@ -148,6 +163,7 @@ export function prepareReceipt(scope: FiscalScope, ctx: FiscalContext, registry:
   let amountMinor = order.amountMinor;
   let template = policy.prepayment;
   let originalId: string | null = null;
+  const refundOfSettlement = d.kind === 'refund' && settlementStarted(ctx.settlement);
   if (d.kind !== 'prepayment') {
     if (!verified(ctx.prepayment)) throw new Error('FISCAL_SOURCE_CHANGED');
     originalId = ctx.prepayment?.originalId ?? null;
@@ -168,10 +184,9 @@ export function prepareReceipt(scope: FiscalScope, ctx: FiscalContext, registry:
       )
         throw new Error('FISCAL_SOURCE_CHANGED');
       amountMinor = f.amountMinor;
-      const settled = ctx.settlement !== null;
-      if (settled && !verified(ctx.settlement)) throw new Error('FISCAL_SOURCE_CHANGED');
-      if (settled) originalId = ctx.settlement?.originalId ?? null;
-      const refundTemplate = settled ? policy.refundSettled : policy.refundAdvance;
+      if (refundOfSettlement && !verified(ctx.settlement)) throw new Error('FISCAL_SOURCE_CHANGED');
+      if (refundOfSettlement) originalId = ctx.settlement?.originalId ?? null;
+      const refundTemplate = refundOfSettlement ? policy.refundSettled : policy.refundAdvance;
       if (!refundTemplate) throw new Error('FISCAL_TEMPLATE_BLOCKED');
       template = refundTemplate;
     }
@@ -213,8 +228,7 @@ export function prepareReceipt(scope: FiscalScope, ctx: FiscalContext, registry:
       unitMinor: amountMinor,
       totalMinor: amountMinor,
       vatCode: policy.vatCode,
-      method:
-        settled || (d.kind === 'refund' && ctx.settlement) ? 'full_settlement' : 'full_prepayment',
+      method: settled || refundOfSettlement ? 'full_settlement' : 'full_prepayment',
     },
     amountMinor,
     currency: order.currency,

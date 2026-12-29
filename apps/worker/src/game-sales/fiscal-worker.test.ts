@@ -479,6 +479,45 @@ describe('L13 independent money and service facts', () => {
       amountMinor,
     });
   });
+  it.each(['settlement-first', 'refund-first'])(
+    'a blocked settlement with no intent cannot orphan an advance refund (%s)',
+    async (order) => {
+      const s = setup();
+      await s.issue();
+      s.source.serviceStatus = 'provided';
+      s.source.attendanceRevision = 1;
+      s.confirmRefund(amountMinor);
+      if (order === 'refund-first') expect((await s.process(refund)).state).toBe('pending');
+      expect(await s.process(settlement)).toEqual({ state: 'failed', review: true });
+      expect(s.docs.get('settlement')?.journal).toMatchObject({
+        reason: 'template_blocked',
+        intentDigest: null,
+      });
+      if (order === 'settlement-first') expect((await s.process(refund)).state).toBe('pending');
+      s.advance();
+      expect(await s.process(refund)).toEqual({ state: 'issued', review: false });
+      expect((await s.process(refund)).state).toBe('issued');
+      expect(s.submit.mock.calls.filter(([r]) => r.kind === 'refund')).toHaveLength(1);
+      expect(s.submit.mock.calls.filter(([r]) => r.kind === 'settlement')).toHaveLength(0);
+      expect(s.references.get(id(303))).toMatchObject({
+        originalId: id(301),
+        template: s.policy.refundAdvance,
+        line: { method: 'full_prepayment', totalMinor: amountMinor },
+      });
+      expect(s.original).toHaveBeenLastCalledWith(id(303), expect.any(AbortSignal));
+    },
+  );
+  it('does not downgrade an actually submitted settlement to an advance refund after timeout', async () => {
+    const s = setup();
+    await s.issue();
+    s.source.serviceStatus = 'provided';
+    s.source.attendanceRevision = 1;
+    s.submit.mockRejectedValueOnce(new Error('timeout'));
+    expect((await s.process(settlement)).state).toBe('unknown');
+    s.confirmRefund(amountMinor);
+    expect(await s.process(refund)).toEqual({ state: 'failed', review: true });
+    expect(s.submit.mock.calls.filter(([r]) => r.kind === 'refund')).toHaveLength(0);
+  });
   it('does not settle merely because the order has been paid', async () => {
     const s = setup();
     await s.issue();
