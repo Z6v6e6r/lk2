@@ -27,6 +27,14 @@ function inventory(inn = '0'.repeat(10)): TestSettlementRoute {
     environment: 'test',
   } as const;
   return {
+    // Independent closed registry. Changing all three account records must not
+    // also change the saved tax identity of the approved version.
+    matchesPublishedInn: (snapshot, value) =>
+      snapshot.tenantId === profile.tenantId &&
+      snapshot.sellerProfileId === profile.sellerProfileId &&
+      [3, 4].includes(snapshot.sellerProfileVersion) &&
+      snapshot.sellerId === profile.sellerId &&
+      value === '0'.repeat(snapshot.sellerKind === 'legal_entity' ? 10 : 12),
     seller: account,
     acquiring: {
       ...account,
@@ -199,6 +207,79 @@ function setup() {
 }
 
 describe('L04 one registration per game payment attempt', () => {
+  it.each(['2030-02-31T12:00:00Z', '2030-02-01T12:00:00', '2030-01-16', '2030-01-15T24:00:00Z'])(
+    'does not normalize invalid or unzoned expiry %s',
+    async (value) => {
+      const invalidProof = setup();
+      invalidProof.gate.protection.validUntil = value;
+      await expect(invalidProof.start()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+      expect(invalidProof.request).not.toHaveBeenCalled();
+      const invalidHold = setup();
+      invalidHold.gate.holdExpiresAt = value;
+      await expect(invalidHold.start()).rejects.toThrow('SALE_HOLD_EXPIRED');
+      expect(invalidHold.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { courtId: '' },
+    { courtId: '00000000-0000-0000-0000-000000000000' },
+    { mappingVersion: undefined },
+    { poolVersion: 0 },
+    { poolVersion: 1.5 },
+    { mappingVersion: 2147483648 },
+    { serviceVersion: 0 },
+    { startsAt: '2030-01-16T15:00:00' },
+    { endsAt: '2030-01-16T16:30:00' },
+  ])('rejects invalid scope even on matching snapshots %j', async (patch) => {
+    const { gate, order, start, request } = setup();
+    Object.assign(gate.protection, patch);
+    Object.assign(gate.order, patch);
+    await expect(start({ ...order, ...patch } as PaymentOrder)).rejects.toThrow(
+      'SALE_VERSION_CONFLICT',
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { evidenceId: '' },
+    { expectedVersion: -1 },
+    { mappingVersion: 0 },
+    { verifiedAt: '2030-01-14' },
+    { startsAt: '2030-01-15' },
+    { endsAt: '2030-02-31T12:00:00Z' },
+  ])('rejects malformed protection evidence %j', async (patch) => {
+    const { gate, start, request } = setup();
+    Object.assign(gate.protection, patch);
+    await expect(start()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('requires the private tax identity of the pinned version despite matching account records', async () => {
+    const first = setup();
+    const second = setup();
+    await second.start();
+    for (const { route } of [first, second]) {
+      for (const account of [route.seller, route.acquiring, route.fiscal])
+        account.inn = '1'.repeat(10);
+    }
+    await expect(first.start()).rejects.toThrow('SALE_PROFILE_INACTIVE');
+    await expect(second.recover()).rejects.toThrow('SALE_PROFILE_INACTIVE');
+    expect(first.request).not.toHaveBeenCalled();
+    expect(second.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed without disclosing registry errors or issuing an attempt', async () => {
+    const { route, start, request } = setup();
+    route.matchesPublishedInn = () => {
+      throw new Error('test registry offline');
+    };
+    await expect(start()).rejects.toThrow(/^SALE_PROFILE_INACTIVE$/);
+    Reflect.deleteProperty(route, 'matchesPublishedInn');
+    await expect(start()).rejects.toThrow(/^SALE_PROFILE_INACTIVE$/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('refuses a different price before claiming even the first registration', async () => {
     const { order, start, request } = setup();
     await expect(start({ ...order, amountMinor: 1 })).rejects.toThrow('SALE_VERSION_CONFLICT');

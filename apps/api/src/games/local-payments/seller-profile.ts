@@ -5,10 +5,15 @@ import { z } from 'zod';
 
 type Schemas = InternalApiComponents['schemas'];
 export type SellerProfile = Readonly<Schemas['GameSaleSellerProfile']>;
-const id = z.uuid().toLowerCase();
-const version = z.int().positive().max(2147483647);
-const timestamp = z.iso.datetime({ offset: true });
-const profileSchema = z
+export const gameSaleId = z.uuid().refine((value) => /^[1-8]$/.test(value[14] ?? ''));
+export const gameSaleVersion = z.int().positive().max(2147483647);
+export const gameSaleTimestamp = z.iso
+  .datetime({ offset: true })
+  .refine((value) => Number.isFinite(Date.parse(value)) && !/\.\d{4,}/.test(value));
+const id = gameSaleId.toLowerCase();
+const version = gameSaleVersion;
+const timestamp = gameSaleTimestamp;
+export const profileSchema = z
   .strictObject({
     tenantId: id,
     sellerProfileId: id,
@@ -38,6 +43,12 @@ const account = z.strictObject({
   environment: z.literal('test'),
 });
 const routeSchema = z.strictObject({
+  // L08 must supply a server-side check against the immutable private registry,
+  // independently of the three mutable account records. Lookup by tenant, profile
+  // ID, version and seller ID. Never store INN or its digest in the sales journal.
+  matchesPublishedInn: z.custom<(profile: SellerProfile, inn: string) => boolean>(
+    (value) => typeof value === 'function',
+  ),
   seller: account,
   acquiring: account.extend({
     bank: z.literal('alfa'),
@@ -73,7 +84,14 @@ function bind(profile: SellerProfile, route: TestSettlementRoute): PinnedSeller 
   if (!result.success || profile.environment !== 'test')
     throw new GameSalePaymentError('SALE_PROFILE_INACTIVE');
   const { seller, acquiring, fiscal } = result.data;
+  let matches: boolean;
+  try {
+    matches = result.data.matchesPublishedInn(profile, seller.inn);
+  } catch {
+    throw new GameSalePaymentError('SALE_PROFILE_INACTIVE');
+  }
   if (
+    matches !== true ||
     seller.inn.length !== (profile.sellerKind === 'legal_entity' ? 10 : 12) ||
     ![seller, acquiring, fiscal].every(
       (r) =>

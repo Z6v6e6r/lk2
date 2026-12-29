@@ -8,6 +8,10 @@ import {
   assertPinnedRoute,
   assertSaleProfile,
   GameSalePaymentError,
+  gameSaleId as id,
+  gameSaleTimestamp as timestamp,
+  gameSaleVersion as version,
+  profileSchema,
   type PinnedSeller,
 } from './seller-profile.js';
 
@@ -61,26 +65,52 @@ function lockKey({ tenantId, orderId }: Key) {
   return { tenantId, orderId };
 }
 
+// Equality between two malformed snapshots is not proof of capacity.
+const interval = {
+  tenantId: id,
+  stationId: id,
+  courtId: id,
+  startsAt: timestamp,
+  endsAt: timestamp,
+  poolVersion: version,
+  mappingVersion: version,
+};
+const paymentOrder = z.strictObject({
+  ...interval,
+  attemptId: id,
+  orderId: id,
+  serviceId: id,
+  serviceVersion: version,
+  saleScope: z.literal('NEW_SALE_PREBLOCKED'),
+  currency: z.literal('RUB'),
+  amountMinor: z.int().positive().max(10_000_000),
+  seller: z.strictObject({ profile: profileSchema, merchantId: id, cashboxId: id }),
+});
+const protection = z.strictObject({
+  ...interval,
+  protectionMode: z.literal('PREBLOCKED'),
+  protectionState: z.literal('VERIFIED'),
+  verifiedAt: timestamp,
+  validUntil: timestamp,
+  evidenceId: id,
+  expectedVersion: z.int().nonnegative(),
+});
+
 function validateClaim(order: PaymentOrder, gate: SaleGate, port: AlfaTestPort) {
   const { protection: proof, now } = gate;
-  if (
-    order.saleScope !== 'NEW_SALE_PREBLOCKED' ||
-    !z.uuid().safeParse(order.attemptId).success ||
-    !z.uuid().safeParse(order.orderId).success ||
-    order.currency !== 'RUB' ||
-    !Number.isSafeInteger(order.amountMinor) ||
-    order.amountMinor < 1 ||
-    order.amountMinor > 10_000_000
-  )
+  if (!paymentOrder.safeParse(order).success)
     throw new GameSalePaymentError('SALE_VERSION_CONFLICT');
-  if (gate.payable !== true || !(now < Date.parse(gate.holdExpiresAt)))
+  if (
+    gate.payable !== true ||
+    !Number.isSafeInteger(now) ||
+    !timestamp.safeParse(gate.holdExpiresAt).success ||
+    !(now < Date.parse(gate.holdExpiresAt))
+  )
     throw new GameSalePaymentError('SALE_HOLD_EXPIRED');
   const start = Date.parse(order.startsAt),
     end = Date.parse(order.endsAt);
   if (
-    proof.protectionMode !== 'PREBLOCKED' ||
-    proof.protectionState !== 'VERIFIED' ||
-    !z.uuid().safeParse(proof.evidenceId).success ||
+    !protection.safeParse(proof).success ||
     proof.tenantId !== order.tenantId ||
     proof.stationId !== order.stationId ||
     proof.courtId !== order.courtId ||
