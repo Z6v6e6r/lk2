@@ -29,12 +29,18 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandl
 import type { EventAvatarMedia } from '../event-avatar-media.js';
 import { listPublicGameCards } from '../games/game-card-queries.js';
 import { sendApiError } from '../http-errors.js';
-import type { TournamentSummarySource } from '../tournaments/tournament-summary-routes.js';
+import {
+  organizerDisplays,
+  type TournamentSummarySource,
+} from '../tournaments/tournament-summary-routes.js';
 import type {
   BookingScreenReadJob,
   BookingScreenReadJobStore,
 } from './booking-screen-read-job-store.js';
-import { listBookingRecommendations } from './booking-recommendations.js';
+import {
+  listBookingRecommendations,
+  type BookingRecommendationPage,
+} from './booking-recommendations.js';
 import type { EventCatalogSnapshotStore } from './event-catalog-snapshot-store.js';
 import {
   buildGamesEventCatalog,
@@ -493,6 +499,44 @@ function withTournamentOrganizerAvatarUrls(
         }
       : tournament,
   );
+}
+
+async function visibleCatalogItems(
+  items: readonly EventCatalogItem[],
+  source: TournamentSummarySource | undefined,
+) {
+  const displays = await organizerDisplays(
+    source,
+    items.flatMap((item) => (item.kind === 'TOURNAMENT' ? [item.tournament] : [])),
+  );
+  return items.map((item) => {
+    if (item.kind !== 'TOURNAMENT') return item;
+    const organizer = displays.get(item.tournament.id);
+    return organizer ? { ...item, tournament: { ...item.tournament, organizer } } : item;
+  });
+}
+
+async function visibleRecommendations(
+  page: BookingRecommendationPage,
+  source: TournamentSummarySource | undefined,
+): Promise<BookingRecommendationPage> {
+  const displays = await organizerDisplays(
+    source,
+    page.items.flatMap((item) => (item.kind === 'TOURNAMENT' ? [item.activity] : [])),
+  );
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      if (item.kind !== 'TOURNAMENT') return item;
+      const organizer = displays.get(item.activity.id);
+      return organizer
+        ? {
+            ...item,
+            activity: { ...item.activity, host: { ...organizer, role: 'ORGANIZER' as const } },
+          }
+        : item;
+    }),
+  };
 }
 
 export function registerBookingRecommendationRoutes(
@@ -1241,7 +1285,7 @@ export function registerBookingRecommendationRoutes(
             snapshotVersion: firstPage.page.snapshotVersion,
             generatedAt: firstPage.page.generatedAt,
             staleAt: firstPage.page.staleAt,
-            items: firstPage.page.items,
+            items: await visibleCatalogItems(firstPage.page.items, options.tournamentSource),
             nextCursor: firstPage.page.nextCursor,
             totalMatched: metadata.totalMatched,
             facets: metadata.facets,
@@ -1415,7 +1459,7 @@ export function registerBookingRecommendationRoutes(
               : 'PARTIAL',
           completedCommands: results.length,
           totalCommands: job.commands.length,
-          page,
+          page: await visibleRecommendations(page, options.tournamentSource),
         };
       } catch {
         return unavailable(request, reply);
@@ -1505,7 +1549,7 @@ export function registerBookingRecommendationRoutes(
         snapshotVersion: result.page.snapshotVersion,
         generatedAt: result.page.generatedAt,
         staleAt: result.page.staleAt,
-        items: result.page.items,
+        items: await visibleCatalogItems(result.page.items, options.tournamentSource),
         nextCursor: result.page.nextCursor,
         totalMatched: metadata.totalMatched,
         facets: metadata.facets,
@@ -1623,7 +1667,7 @@ export function registerBookingRecommendationRoutes(
             ? { mappingRepository: options.bookingScreenMappingRepository }
             : {}),
         });
-        return await listBookingRecommendations({
+        const page = await listBookingRecommendations({
           repository: options.gameRepository,
           tenantKey,
           canonicalStationIds,
@@ -1650,6 +1694,7 @@ export function registerBookingRecommendationRoutes(
           ...(cursor ? { cursor } : {}),
           ...(localDate ? { localDate } : {}),
         });
+        return await visibleRecommendations(page, options.tournamentSource);
       } catch (error) {
         if (error instanceof Error && error.message === 'BOOKING_RECOMMENDATION_CURSOR_INVALID') {
           return sendApiError(

@@ -1,10 +1,76 @@
-import type { PublicTournamentSummary } from '@phub/legacy-games-adapter';
+import {
+  LegacyTournamentSummaryAdapter,
+  type PublicTournamentSummary,
+} from '@phub/legacy-games-adapter';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 
 import { registerTournamentSummaryRoutes } from './tournament-summary-routes.js';
 
 describe('public tournament summary routes', () => {
+  it('shows only a current assignment after avatar resolution on list and detail, with a reversible fallback', async () => {
+    const app = Fastify({ logger: false });
+    const day = '2027-01-03';
+    const projection = {
+      schema: 'viva-organizer-display-v1',
+      date: day,
+      items: [
+        {
+          id: 'b1f3aaed-1caf-46db-8978-a35454f38c5a',
+          startsAt: '2027-01-02T21:15:00.000Z',
+          displayName: 'Анна-Мария Тестовая',
+        },
+      ],
+    };
+    const source = new LegacyTournamentSummaryAdapter({
+      fetchImplementation: vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json([
+            {
+              id: 'viva-tournament-display-fixture-188',
+              name: 'Synthetic tournament',
+              rawStatus: 'REGISTRATION',
+              startsAt: '2027-01-03T00:15:00+03:00',
+              endsAt: '2027-01-03T01:15:00+03:00',
+              trainerName: 'Тренер',
+              trainerId: 'synthetic-trainer',
+              trainerAvatarUrl: 'https://example.test/coach.webp',
+              maxPlayers: 8,
+              participantsCount: 1,
+            },
+          ]),
+        )
+        .mockResolvedValueOnce(Response.json(projection))
+        .mockResolvedValueOnce(Response.json(projection))
+        .mockResolvedValueOnce(Response.json({ ...projection, items: [] }))
+        .mockRejectedValueOnce(new Error('offline')),
+    });
+    registerTournamentSummaryRoutes(app, { source, publicTenantHandlers: [] });
+    const root = '/public/api/v1/local-padel/tournaments';
+    const range = '?dateFrom=2027-01-03&dateTo=2027-01-04';
+    const detail = root + '/' + projection.items[0]!.id;
+    const [original] = await source.readDate(day);
+    const assigned = {
+      ...original,
+      organizer: { displayName: 'Анна-Мария Тестовая', avatarUrl: null },
+    };
+    const fallback = {
+      ...original,
+      organizer: { displayName: 'Тренер', avatarUrl: detail + '/organizer-avatar' },
+    };
+    const list = await app.inject({ url: root + range });
+    expect(list.json()).toEqual({ items: [assigned] });
+    expect(list.headers['cache-control']).toContain('no-store');
+    const card = await app.inject({ url: detail + range });
+    expect(card.json()).toEqual(assigned);
+    expect(card.headers['cache-control']).toContain('no-store');
+    expect((await app.inject({ url: root + range })).json()).toEqual({ items: [fallback] });
+    expect((await app.inject({ url: detail + range })).json()).toEqual(fallback);
+    expect(original?.organizer).toEqual({ displayName: 'Тренер', avatarUrl: null });
+    await app.close();
+  });
+
   it('returns only bounded summary DTOs for a date range', async () => {
     const app = Fastify({ logger: false });
     const sourceUrl = 'https://media.example/private-organizer-photo';

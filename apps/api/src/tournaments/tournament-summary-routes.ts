@@ -13,6 +13,9 @@ const DETAIL_QUERY_KEYS = new Set(['dateFrom', 'dateTo']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface TournamentSummarySource {
+  readonly readOrganizerDisplays?: (
+    items: readonly Pick<PublicTournamentSummary, 'id' | 'startsAt'>[],
+  ) => Promise<ReadonlyMap<string, string>>;
   readonly readDate: (date: string) => Promise<readonly PublicTournamentSummary[]>;
   /** One-way integration association key resolved to a PadlHub location before any client DTO. */
   readonly readStationExternalId?: (summaryId: string, expectedName?: string) => string | undefined;
@@ -65,6 +68,41 @@ function withOrganizerAvatar(
       avatarUrl: `/public/api/v1/${encodeURIComponent(tenantKey)}/tournaments/${encodeURIComponent(item.id)}/organizer-avatar`,
     },
   };
+}
+
+// Read only the visible page. The schedule, recommendation cache and catalog snapshots
+// retain their original coach so replacing or revoking a display name needs no invalidation.
+export async function organizerDisplays(
+  source: TournamentSummarySource | undefined,
+  items: readonly Pick<PublicTournamentSummary, 'id' | 'startsAt'>[],
+): Promise<ReadonlyMap<string, NonNullable<PublicTournamentSummary['organizer']>>> {
+  if (!items.length || !source?.readOrganizerDisplays) return new Map();
+  try {
+    const names = await source.readOrganizerDisplays(
+      items.map(({ id, startsAt }) => ({ id, startsAt })),
+    );
+    return new Map([...names].map(([id, displayName]) => [id, { displayName, avatarUrl: null }]));
+  } catch {
+    return new Map();
+  }
+}
+
+async function visibleSummaries(
+  items: readonly PublicTournamentSummary[],
+  tenantKey: string,
+  source: TournamentSummarySource,
+  reply: FastifyReply,
+) {
+  const summaries = items.map((item) => withOrganizerAvatar(item, tenantKey, source));
+  reply.header(
+    'Cache-Control',
+    source.readOrganizerDisplays ? 'no-store' : 'public, max-age=30, stale-while-revalidate=90',
+  );
+  const displays = await organizerDisplays(source, summaries);
+  return summaries.map((item) => {
+    const organizer = displays.get(item.id);
+    return organizer ? { ...item, organizer } : item;
+  });
 }
 
 export function registerTournamentSummaryRoutes(
@@ -166,12 +204,12 @@ export function registerTournamentSummaryRoutes(
             'Расписание изменилось. Обновите список.',
           );
         }
-        const items = ordered
-          .slice(offset, offset + limit)
-          .map((item) =>
-            withOrganizerAvatar(item, (request.params as { tenantKey: string }).tenantKey, source),
-          );
-        reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
+        const items = await visibleSummaries(
+          ordered.slice(offset, offset + limit),
+          (request.params as { tenantKey: string }).tenantKey,
+          source,
+          reply,
+        );
         return {
           items,
           ...(offset + limit < ordered.length
@@ -230,8 +268,8 @@ export function registerTournamentSummaryRoutes(
           const pages = await Promise.all(batch.map((date) => source.readDate(date)));
           const item = pages.flat().find((candidate) => candidate.id === summaryId);
           if (item) {
-            reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
-            return withOrganizerAvatar(item, tenantKey, source);
+            const [summary] = await visibleSummaries([item], tenantKey, source, reply);
+            return summary;
           }
         }
         return sendApiError(request, reply, 404, 'TOURNAMENT_NOT_FOUND', 'Турнир не найден.');
