@@ -2608,7 +2608,7 @@ class CutoverProcessTests(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as directory:
             pidfile=Path(directory)/'child.pid'
-            program="import importlib.util,os,subprocess,sys,time;spec=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);parent=os.getpid();child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],preexec_fn=lambda:m.namespace_client_death(parent));open(sys.argv[2],'w').write(str(child.pid));time.sleep(60)"
+            program="import importlib.util,os,subprocess,sys,time;spec=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);parent=os.getpid();child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],preexec_fn=lambda:m.namespace_client_death(parent));from pathlib import Path;ready=Path(sys.argv[2]+'.tmp');ready.write_text(str(child.pid));ready.replace(sys.argv[2]);time.sleep(60)"
             parent=subprocess.Popen([sys.executable,'-I','-S','-B','-c',program,str(Path(m.__file__).resolve()),str(pidfile)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             child=None
             try:
@@ -2621,7 +2621,8 @@ class CutoverProcessTests(unittest.TestCase):
                     status=Path('/proc')/str(child)/'stat'
                     try:
                         state=status.read_text().split()[2]
-                    except FileNotFoundError:
+                    except (FileNotFoundError, ProcessLookupError):
+                        # Linux can reap the child after procfs open and before read (ESRCH).
                         break
                     if state=='Z':break
                     time.sleep(.02)
