@@ -34,7 +34,9 @@ export function UpcomingGameDetailView({
       ? 'Вы в листе ожидания'
       : item.status === 'payment_required'
         ? 'Требуется оплата'
-        : 'Запись подтверждена';
+        : item.status === 'confirmed'
+          ? 'Запись подтверждена'
+          : 'Уточняем статус записи';
 
   return (
     <section className="game-detail" aria-label="Карточка игры">
