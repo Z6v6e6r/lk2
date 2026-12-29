@@ -1,3 +1,4 @@
+import { createHmac, randomUUID } from 'node:crypto';
 import type { GameRosterRepository, LegacyGameRosterBridgeRepository } from '@phub/database';
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
@@ -388,4 +389,111 @@ describe('legacy game roster bridge routes', () => {
     expect(response.json()).toMatchObject({ code: 'GAME_PAYMENT_ACTOR_MISMATCH' });
     expect(roster.confirmPayment).not.toHaveBeenCalled();
   });
+});
+
+it('binds the private LEVEL receipt to an authenticated game, actor, command and revision', async () => {
+  const clientId = 'actor',
+    legacyId = 'fixture',
+    tenantKey = 'local-padel',
+    handoffId = randomUUID();
+  const context = contextRepository({
+    outcome: 'resolved',
+    context: {
+      tenantId,
+      userId,
+      clientId,
+      gameId,
+      gameRevision: 4,
+      player: { userId, displayName: 'Test', phoneE164: null, levelLabel: null, levelValue: null },
+    },
+  });
+  const roster = rosterRepository();
+  const owner = {
+    tenantId,
+    tenantKey,
+    handoffId,
+    policyRevision: 2,
+    legacyId,
+    canonicalId: gameId,
+    minLevel: 3,
+    maxLevel: 4,
+  };
+  const app = await appWith({
+    context: {
+      ...context,
+      assignment: () => owner,
+      readOwnAdmission: () => Promise.resolve({ clientId, revision: 4, phone: null }),
+    },
+    roster,
+  });
+  const key = randomUUID(),
+    request = randomUUID(),
+    issuedAt = Date.now();
+  const fields = [
+    'LK1-D04',
+    tenantKey,
+    legacyId,
+    gameId,
+    handoffId,
+    userId,
+    clientId,
+    'JOIN_GAME',
+    null,
+    key,
+    4,
+    '5',
+    2,
+    3,
+    4,
+    request,
+    issuedAt,
+  ];
+  const mac = createHmac('sha256', bridgeToken).update(JSON.stringify(fields)).digest('hex');
+  const call = (command: string, headers: Record<string, string>) => {
+    verifyIdentity.mockResolvedValueOnce({
+      tenantKey,
+      clientId,
+      phoneNorm: 'fixture',
+      issuer: 'test',
+      subject: 'test',
+    });
+    return app.inject({
+      method: 'POST',
+      url: '/internal/api/v1/local-padel/legacy-games/fixture/roster-commands',
+      headers: {
+        authorization: 'Bearer fixture',
+        'idempotency-key': key,
+        'x-phub-legacy-roster-token': bridgeToken,
+        ...headers,
+      },
+      payload: { command },
+    });
+  };
+  const proof = {
+    'x-phub-legacy-roster-handoff': handoffId,
+    'x-phub-game-revision': '5',
+    'x-phub-game-actor': clientId,
+    'x-phub-game-policy-revision': '2',
+    'x-phub-game-request': request,
+    'x-phub-game-time': String(issuedAt),
+    'x-phub-game-ticket': mac,
+  };
+  expect((await call('READ_OWN_GAME_ADMISSION', {})).json()).toMatchObject({
+    canonicalRevision: 4,
+    clientId,
+    valid: true,
+  });
+  for (const headers of [
+    {},
+    { ...proof, 'x-phub-game-ticket': 'invalid' },
+    { ...proof, 'x-phub-game-revision': '6' },
+    { ...proof, 'idempotency-key': randomUUID() },
+  ]) {
+    expect((await call('JOIN_GAME', headers)).statusCode).toBe(409);
+  }
+  expect((await call('JOIN_WAITLIST', proof)).statusCode).toBe(409);
+  expect(roster.join).not.toHaveBeenCalled();
+  expect(roster.joinWaitlist).not.toHaveBeenCalled();
+  expect((await call('JOIN_GAME', proof)).statusCode).toBe(200);
+  expect(roster.join).toHaveBeenCalledOnce();
 });

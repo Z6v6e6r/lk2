@@ -1,6 +1,7 @@
-import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
+import { createHmac, createHash, timingSafeEqual, randomUUID } from 'node:crypto';
 
 import type {
+  LevelReceipt,
   GameRosterCommandErrorCode,
   GameRosterRepository,
   LegacyGameRosterBridgeRepository,
@@ -21,6 +22,15 @@ const visitSchema = z
   .object({ clientSubscriptionId: locator, count: z.number().int().positive().safe() })
   .strict();
 const commandSchema = z.discriminatedUnion('command', [
+  z
+    .object({
+      command: z.literal('READ_OWN_GAME_ADMISSION'),
+      clientId: locator.optional(),
+      invitationId: z.uuid().optional(),
+      reservationId: z.uuid().optional(),
+    })
+    .strict(),
+  z.object({ command: z.literal('READ_OWN_PROMOTION') }).strict(),
   z
     .object({ command: z.literal('MY_ROSTER'), proofReservationId: z.string().uuid().optional() })
     .strict(),
@@ -290,6 +300,143 @@ export function registerLegacyGameRosterBridgeRoutes(
           'Профиль игрока изменился.',
         );
       }
+
+      const owner = options.contextRepository.assignment?.(tenantId, ctx.gameId);
+      const invalid = () =>
+        sendApiError(
+          request,
+          reply,
+          409,
+          'GAME_ADMISSION_INVALID',
+          'Допуск не подтверждён. Обновите карточку игры.',
+        );
+      const own =
+        owner &&
+        owner.tenantKey === tenantKey &&
+        owner.legacyId === externalGameId &&
+        clientId &&
+        actor.clientId === clientId;
+      if (parsed.data.command === 'READ_OWN_GAME_ADMISSION') {
+        const { invitationId, reservationId } = parsed.data;
+        if (
+          !own ||
+          !owner ||
+          !clientId ||
+          (invitationId && reservationId) ||
+          (parsed.data.clientId && parsed.data.clientId !== clientId)
+        )
+          return invalid();
+        const original = await options.contextRepository.readOwnAdmission?.(
+          ctx,
+          invitationId,
+          reservationId,
+        );
+        if (
+          !original ||
+          original.clientId !== clientId ||
+          original.revision !== ctx.gameRevision ||
+          (original.phone && original.phone.replace(/^\+/, '') !== actor.phoneNorm)
+        )
+          return invalid();
+        return reply.send({
+          valid: true,
+          legacyGameId: externalGameId,
+          tenantKey,
+          clientId,
+          phone: actor.phoneNorm,
+          actorUserId: ctx.userId,
+          canonicalId: ctx.gameId,
+          canonicalRevision: ctx.gameRevision,
+          handoffId: owner.handoffId,
+          policyRevision: owner.policyRevision,
+          minLevel: owner.minLevel,
+          maxLevel: owner.maxLevel,
+          invitationId: invitationId ?? null,
+          reservationId: reservationId ?? null,
+        });
+      }
+      if (parsed.data.command === 'READ_OWN_PROMOTION') {
+        if (!own) return invalid();
+        const event = await options.contextRepository.readOwnPromotion?.(ctx);
+        if (!event) return reply.status(204).send();
+        return reply.send({
+          commandId: event.id,
+          replayed: true,
+          projection: {
+            legacyGameId: externalGameId,
+            canonicalGameId: ctx.gameId,
+            aggregateRevision: Number(event.revision),
+            relation: 'PARTICIPANT',
+            waitlistEntryId: event.waitlist_entry_id,
+            player: { ...ctx.player, legacyClientId: clientId },
+          },
+        });
+      }
+      let levelReceipt: LevelReceipt | undefined;
+      if (parsed.data.command === 'JOIN_GAME' || parsed.data.command === 'JOIN_WAITLIST') {
+        const headers = request.headers;
+        if (owner || headers['x-phub-legacy-roster-handoff'] || headers['x-phub-game-ticket']) {
+          if (
+            !owner ||
+            !own ||
+            !clientId ||
+            headers['x-phub-legacy-roster-handoff'] !== owner.handoffId ||
+            headers['x-phub-game-actor'] !== clientId ||
+            headers['x-phub-game-policy-revision'] !== String(owner.policyRevision) ||
+            (parsed.data.command === 'JOIN_WAITLIST' && parsed.data.invitationId)
+          )
+            return invalid();
+          const sourceRevision = headers['x-phub-game-revision'],
+            requestId = headers['x-phub-game-request'],
+            issuedAt = Number(headers['x-phub-game-time']),
+            signature = headers['x-phub-game-ticket'];
+          if (
+            typeof signature !== 'string' ||
+            typeof sourceRevision !== 'string' ||
+            !sourceRevision ||
+            typeof requestId !== 'string' ||
+            !UUID_PATTERN.test(requestId) ||
+            !Number.isSafeInteger(issuedAt)
+          )
+            return invalid();
+          const fields = [
+            'LK1-D04',
+            tenantKey,
+            externalGameId,
+            ctx.gameId,
+            owner.handoffId,
+            ctx.userId,
+            clientId,
+            parsed.data.command,
+            parsed.data.invitationId ?? null,
+            commandIdempotencyKey,
+            ctx.gameRevision,
+            sourceRevision,
+            owner.policyRevision,
+            owner.minLevel,
+            owner.maxLevel,
+            requestId,
+            issuedAt,
+          ];
+          const mac = createHmac('sha256', options.integrationToken)
+            .update(JSON.stringify(fields))
+            .digest('hex');
+          if (!constantTimeEqual(mac, signature)) return invalid();
+          levelReceipt = {
+            sourceRevision,
+            revision: ctx.gameRevision,
+            requestId,
+            issuedAt,
+            legacyId: externalGameId,
+            handoffId: owner.handoffId,
+            policyRevision: owner.policyRevision,
+            actorUserId: ctx.userId,
+            clientId,
+          };
+        }
+      }
+      if (owner && parsed.data.command === 'SPLIT_CHECKOUT' && !parsed.data.result && !own)
+        return invalid();
       if (parsed.data.command === 'DECLINE_OFFER') {
         if (!ctx.split || !clientId || !options.rosterRepository.expireReservation)
           return sendApiError(
@@ -551,6 +698,7 @@ export function registerLegacyGameRosterBridgeRoutes(
               }),
               correlationId: request.id,
               expectedRevision: resolved.context.gameRevision,
+              ...(levelReceipt ? { levelReceipt } : {}),
               ...(parsed.data.invitationId ? { invitationId: parsed.data.invitationId } : {}),
             });
       if (result.outcome === 'idempotency_conflict') {
@@ -586,7 +734,11 @@ export function registerLegacyGameRosterBridgeRoutes(
           relation: result.viewerRelation,
           ...(result.reservationId ? { reservationId: result.reservationId } : {}),
           ...(result.expiresAt ? { expiresAt: result.expiresAt } : {}),
-          player: resolved.context.player,
+          ...(result.waitlistEntryId ? { waitlistEntryId: result.waitlistEntryId } : {}),
+          player: {
+            ...resolved.context.player,
+            ...(owner && clientId ? { legacyClientId: clientId } : {}),
+          },
         },
       });
     },
