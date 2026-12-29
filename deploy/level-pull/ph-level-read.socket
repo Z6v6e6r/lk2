@@ -1,0 +1,14 @@
+[Unit]
+Description=Local CUP level reader socket
+
+[Socket]
+ListenStream=/run/ph-level-read.sock
+SocketUser=root
+SocketGroup=ph-level
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
