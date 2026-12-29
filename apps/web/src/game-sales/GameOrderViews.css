@@ -1,0 +1,23 @@
+.game-orders {
+  width: min(calc(100% - 30px), 480px);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 12px auto;
+  color: var(--schedule-ink, #1f1e20);
+}
+.game-orders h2,
+.game-order h3 {
+  margin: 0;
+  font: 800 17px/1.3 var(--schedule-display, 'RF Dewi', Arial, sans-serif);
+}
+.game-order header {
+  display: grid;
+  gap: 6px;
+}
+.game-order time {
+  color: #625f66;
+}
+.fh-bookings .game-order button {
+  scroll-margin-block: 96px;
+}
