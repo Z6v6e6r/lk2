@@ -2708,8 +2708,10 @@ backup and direct observation requirements as #770 above. No automatic activatio
    source CI `52525249115` and publication `52527393560` attempt 1. Verify both archives, all
    five pairs of digests, the exact source tree and raw delta. Keep the unmodified canonical
    ZIP at `releases/2a4c2834ac4bc0e893598230e25c37187226e42b-52527393560-1/artifact/canonical-artifact.zip`.
-   Only the six modified controller files allowed by `validateWebControllerDelta` may follow
-   this source. Require explicit approval and successful first-attempt CI for the new controller.
+   Require the six modified controller files and the exact pinned Linux test correction
+   in `scripts/test-timeweb-database-backup.py`. The backup implementation must be unchanged.
+   The first main CI for #832 failed during a procfs read. Require explicit approval and
+   successful first-attempt push CI for the corrected controller on current main.
 2. Check #830 SUCCESS for #770 and its sealed operation, plan, observation and restore.
    Recheck the live Web ID, image, revision, start time, API, secrets, Compose and sorted
    seven-service snapshot with `WEB831_SCHEMA`. Preserve all existing receipts, backups,

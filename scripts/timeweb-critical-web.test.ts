@@ -1253,6 +1253,28 @@ describe('Web #831 over #770', () => {
     `,
     ));
 
+  it('admits only the pinned procfs test change and keeps the backup implementation frozen', () =>
+    scenario(
+      appearance831 +
+        `
+      const path='scripts/test-timeweb-database-backup.py';
+      const entries=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts',
+        'docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-api-web-upgrade.js',
+        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map(path=>({path,status:'M'}));
+      assert.throws(()=>validateWebControllerDelta(entries,op),/SOURCE_DELTA/);
+      const full=[...entries,{path,status:'M'}];
+      validateWebControllerDelta(full,op);
+      assert.throws(()=>validateWebControllerDelta(full,previous),/SOURCE_DELTA/);
+      assert.throws(()=>validateWebControllerDelta([...entries,{path:'scripts/control-timeweb-database-backup.py',status:'M'}],op),/SOURCE_DELTA/);
+      const { validate831TestBlob }=await import('./scripts/timeweb-critical-web.js');
+      const {readFileSync}=await import('node:fs');
+      const file=readFileSync(path);
+      const blob=createHash('sha1').update('blob '+file.length+'\\0').update(file).digest('hex');
+      validate831TestBlob(path,'100644 blob '+blob);
+      assert.throws(()=>validate831TestBlob(path,'100644 blob '+'0'.repeat(40)),/BACKUP_TEST_BLOB/);
+    `,
+    ));
+
   it('retains #770 by ID, checks both platform digests and recovers after a partial rename', () =>
     scenario(
       appearance831 +

@@ -528,6 +528,16 @@ export function validateCriticalWebOperation(op, now) {
     fail('CONFIRMATION');
   return op;
 }
+// #832 main CI exposed a procfs race in a Linux-only test. Bind the exact
+// corrected test blob without allowing changes to the backup implementation.
+const backupTest831 = 'scripts/test-timeweb-database-backup.py';
+const backupTestBlob831 = 'fbbf18ec7a55d3c5ff19c4ee7ffdda54dabd648c';
+
+export function validate831TestBlob(path, metadata) {
+  if (path === backupTest831 && metadata !== '100644 blob ' + backupTestBlob831)
+    fail('BACKUP_TEST_BLOB');
+}
+
 export function validateWebControllerDelta(
   entries,
   op = { schema: 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1' },
@@ -540,6 +550,7 @@ export function validateWebControllerDelta(
       ['scripts/timeweb-web-820.js', 'A'],
       ['docs/runbooks/timeweb-standard-delivery.md', 'M'],
     ]);
+    if (op.schema === WEB831_SCHEMA) paths.set(backupTest831, 'M');
     if (isPortable(op)) {
       paths.set('scripts/timeweb-api-web-upgrade.js', 'M');
       paths.set('scripts/timeweb-web-820.js', 'M');
@@ -656,6 +667,7 @@ export function validateCriticalWebSource(op, runGit = git) {
     const entry = runGit(['ls-tree', controller, '--', parts[i]]).split('\t');
     if (entry.length !== 2 || !/^100644 blob [a-f0-9]{40}$/.test(entry[0]) || entry[1] !== parts[i])
       fail('CONTROLLER_FILE_MODE');
+    if (op.schema === WEB831_SCHEMA) validate831TestBlob(entry[1], entry[0]);
   }
 }
 export function validateCriticalWebRequestStat(info, owner = 0) {
