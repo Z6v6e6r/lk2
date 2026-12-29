@@ -230,6 +230,15 @@ async function requested(
   // One outstanding manual instruction per original payment. Even a fresh
   // idempotency key cannot create another while the bank outcome is ambiguous.
   requireSale(!c.refunds.some(open), 'SALE_PAYMENT_UNRESOLVED');
+  const obligation = await tx.cancellation(orderId, c.row.version);
+  if (body.reason !== 'cancellation' && obligation !== undefined) {
+    // Preserve the exact revision until the original cancellation is claimed.
+    requireSale(
+      z.object({ outcome: z.enum(['review', 'cancelled']), refund: z.null() }).safeParse(obligation)
+        .success,
+      'SALE_PAYMENT_UNRESOLVED',
+    );
+  }
   if (body.reason === 'cancellation') {
     requireSale(id.safeParse(key).success && key === key.toLowerCase());
     const { tenantId, stationId, serviceId, serviceVersion } = c.order;
@@ -257,7 +266,7 @@ async function requested(
         }),
         refund: request,
       })
-      .safeParse(await tx.cancellation(orderId, c.row.version, key));
+      .safeParse(obligation);
     requireSale(
       decision.success &&
         decision.data.decisionId === key &&

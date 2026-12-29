@@ -189,7 +189,7 @@ function setup() {
           if (sql.startsWith('select f.id')) return rows(...db.refunds);
           if (sql.startsWith('select d.id')) return rows(...db.docs);
           if (sql.startsWith('select a.new_value decision'))
-            return rows({ decision: db.cancellation });
+            return db.cancellation === null ? rows() : rows({ decision: db.cancellation });
           if (sql.startsWith('select id from games.sale_refunds'))
             return rows(
               ...db.refunds.filter(
@@ -408,7 +408,8 @@ describe('L15 manual refunds', () => {
     const receipt = document(first.refundId);
     h.state().docs.push(receipt);
     await h.run(verifier, step('close', first.refundId, 5));
-    const second = await h.prepare(request(600000, 10));
+    expect((await h.inspect()).orderVersion).toBe(9);
+    const second = await h.prepare(request(600000, 9));
     expect(second.source.refundedBeforeMinor).toBe(200000);
     expect(second.statement.totalRefundedMinor).toBe(800000);
     await h.run(verifier, second.verify);
@@ -540,6 +541,16 @@ describe('L15 manual refunds', () => {
       await expect(h.run(requester, req)).rejects.toThrow('SALE_VERSION_CONFLICT');
     }
     h.state().cancellation = decision;
+    for (const reason of ['service_adjustment', 'overpayment']) {
+      const competing = request(1);
+      competing.body.reason = reason;
+      await expect(h.run(decider, competing)).rejects.toThrow('SALE_PAYMENT_UNRESOLVED');
+    }
+    expect(h.state().refunds).toEqual([]);
+    expect((await h.inspect()).orderVersion).toBe(4);
+    await expect(h.run(requester, { ...req, key: randomUUID() })).rejects.toThrow(
+      'SALE_VERSION_CONFLICT',
+    );
     const p = await h.prepare(req);
     await h.run(verifier, p.verify);
     h.state().docs.push(document(p.refundId));

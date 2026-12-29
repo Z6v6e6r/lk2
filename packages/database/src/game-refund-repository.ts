@@ -136,17 +136,20 @@ export class GameRefundTransaction {
     ).rows;
     return { balance, refunds, receipts };
   }
-  async cancellation(orderId: string, version: number, decisionId: string) {
-    return (
-      await queryOne<{ decision: unknown }>(
-        this.db,
-        `select a.new_value decision from games.sale_commands c join audit.audit_log a on a.tenant_id=c.tenant_id and a.id=c.id
-      where c.tenant_id=$1 and c.aggregate_id=$2 and c.aggregate_version=$3 and c.id=$4 and c.operation='cancelGameSale'
+  async cancellation(orderId: string, version: number) {
+    // The order is already locked. Never look up the obligation by a caller's
+    // key alone: a competing adjustment could otherwise consume its revision.
+    const result = await this.db.query<{ decision: unknown }>(
+      `select a.new_value decision from games.sale_commands c left join audit.audit_log a on a.tenant_id=c.tenant_id and a.id=c.id
       and a.actor_id=c.actor_id and a.action=c.operation and a.result='success'
-      and a.resource_type='game_sale_cancellation' and a.resource_id=c.aggregate_id`,
-        [this.tenant, orderId, version, decisionId],
-      )
-    )?.decision;
+      and a.resource_type='game_sale_cancellation' and a.resource_id=c.aggregate_id
+      and (a.new_value->>'decisionId')=c.id::text
+      where c.tenant_id=$1 and c.aggregate_id=$2 and c.aggregate_version=$3 and c.operation='cancelGameSale'`,
+      [this.tenant, orderId, version],
+    );
+    if (result.rowCount === 0) return;
+    ensure(result.rowCount === 1 && result.rows[0]?.decision);
+    return result.rows[0].decision;
   }
   async uniqueEvidence(evidenceId: string) {
     await this.db.query('select pg_advisory_xact_lock(hashtextextended($1, 2))', [
@@ -198,6 +201,12 @@ export class GameRefundTransaction {
     }
     const bankConfirmed = row.state === 'confirmed' && previous?.state !== 'confirmed';
     ensure(bankConfirmed === (bankRefundId !== null));
+    // Closing a receipt is a refund-only transition. The financial order
+    // revision is also the key to L14's outstanding cancellation obligation.
+    if (row.closed) {
+      ensure(previous?.state === 'confirmed' && !previous.closed && row.state === 'confirmed');
+      return;
+    }
     if (bankRefundId) {
       await this.write(
         `insert into integration.external_entity_map
