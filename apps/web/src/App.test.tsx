@@ -3144,6 +3144,10 @@ describe('PadlHub web authentication', () => {
 
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
     expect(container.querySelector('.fh-hero--v2')).toBeInTheDocument();
+    const track = screen.getByRole('region', { name: 'Мои сообщества' });
+    expect(track.firstElementChild).toBe(
+      within(track).getByRole('link', { name: 'Найти сообщество' }),
+    );
     expect(gateway.getHomeBase).toHaveBeenCalledOnce();
   });
 
@@ -3168,6 +3172,24 @@ describe('PadlHub web authentication', () => {
     expect(gateway.listLegacyGameDiscovery).not.toHaveBeenCalled();
   });
 
+  it('opens communities first and switches to Home clubs on the primary route', async () => {
+    window.history.replaceState({}, '', '/');
+    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+
+    const track = await screen.findByRole('region', { name: 'Мои сообщества' });
+    const communities = within(track).getByRole('button', { name: 'Сообщества', pressed: true });
+    expect(within(track).getByRole('link', { name: 'Найти сообщество' })).toBeVisible();
+    fireEvent.click(within(track).getByRole('button', { name: 'Клубы', pressed: false }));
+    expect(within(track).getByRole('link', { name: 'Открыть клуб «Селигерская»' })).toHaveAttribute(
+      'href',
+      homeDashboard.locations[0]?.route,
+    );
+    fireEvent.click(communities);
+    expect(within(track).getByRole('link', { name: 'Найти сообщество' })).toBeVisible();
+    expect(gateway.getHomeBase).toHaveBeenCalledOnce();
+  });
+
   it('keeps the new photo-grid Home V3 available on its own route', async () => {
     window.history.replaceState({}, '', '/home-v3');
     const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
@@ -3176,6 +3198,10 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
     expect(container.querySelector('.figma-home-shell')).toHaveClass('is-home-v3');
     expect(container.querySelector('.fh-hero--v3')).toHaveClass('fh-hero--v2');
+    const track = screen.getByRole('region', { name: 'Мои сообщества' });
+    expect(track.firstElementChild).toBe(
+      within(track).getByRole('link', { name: 'Найти сообщество' }),
+    );
     await waitFor(() =>
       expect(gateway.listBookingRecommendations).toHaveBeenCalledWith({ limit: 14 }),
     );
