@@ -2,6 +2,7 @@
 // execution, API activation, migration, secret provisioning or installed-backend descriptor write.
 import {
   WEB820,
+  WEB770,
   verify820Decision,
   attest820Approval,
   restored820Files,
@@ -35,6 +36,7 @@ import { standardWebComposeArgs } from './timeweb-standard-policy.js';
 import { GAME_INVITATIONS_0120 } from './timeweb-game-invitations-migration.js';
 import {
   WEB820_DIRECT_SCHEMA,
+  WEB770_SCHEMA,
   secureUpgradePath,
   readUpgradeFile,
   upgradeGit as git,
@@ -58,6 +60,7 @@ const SOURCE = `${ROOT}/standard/source`;
 const REQUEST = `${ROOT}/operator/web-upgrade.json`;
 const LOCK = `${ROOT}/standard/active`;
 const REQUEST820 = `${ROOT}/operator/web-820-after-828.json`;
+const REQUEST770 = `${ROOT}/operator/web-770-over-820.json`;
 const DECISION820 = `${ROOT}/operator/web-820-after-828-direct.json`;
 const CONFIG = '/etc/phub/timeweb-beta-standard-delivery.json';
 const COMPOSE = `${SOURCE}/deploy/timeweb/compose.beta.yaml`;
@@ -141,11 +144,15 @@ export const WEB712_CONTROLLER_FILES = new Set([
   'scripts/control-timeweb-database-backup.py',
   'scripts/test-timeweb-database-backup.py',
 ]);
-function is820(op) {
-  return op?.schema === WEB820_SCHEMA || op?.schema === WEB820_DIRECT_SCHEMA;
+function isPortable(op) {
+  return op?.schema === WEB820_DIRECT_SCHEMA || op?.schema === WEB770_SCHEMA;
+}
+function usesRetainedWeb(op) {
+  return op?.schema === WEB820_SCHEMA || isPortable(op);
 }
 function compatibilityFor(op) {
-  if (is820(op)) return WEB820;
+  if (op?.schema === WEB770_SCHEMA) return WEB770;
+  if (usesRetainedWeb(op)) return WEB820;
   if (op?.schema === 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1') return WEB_COMPATIBILITY;
   if (op?.schema === API8158_WEB_SCHEMA) return API8158_WEB_COMPATIBILITY;
   if (op?.schema === WEB712_SCHEMA) return WEB712_COMPATIBILITY;
@@ -158,7 +165,7 @@ export function criticalWebDirectories(op) {
   return {
     transaction,
     backupDirectory:
-      compatibility === WEB_COMPATIBILITY || compatibility === WEB820
+      compatibility === WEB_COMPATIBILITY || usesRetainedWeb(op)
         ? transaction
         : compatibility === WEB712_COMPATIBILITY
           ? `${ROOT}/backups/${op.candidateSha}-${op.publicationRunId}-1-api-web`
@@ -171,12 +178,12 @@ export function validateCriticalWebPlanBinding(plan, op, operationSha256) {
     plan?.operationSha256 !== operationSha256 ||
     !equal(plan?.compatibility, compatibilityFor(op)) ||
     plan?.backup?.path !==
-      `${criticalWebDirectories(op).backupDirectory}/${is820(op) ? 'D2-verified.json' : 'database-backup-receipt.json'}`
+      `${criticalWebDirectories(op).backupDirectory}/${usesRetainedWeb(op) ? 'D2-verified.json' : 'database-backup-receipt.json'}`
   )
     fail('PLAN_BINDING');
   if (
-    is820(op) &&
-    (plan.candidate?.image !== WEB820.nextImage ||
+    usesRetainedWeb(op) &&
+    (plan.candidate?.image !== compatibilityFor(op).nextImage ||
       plan.backup.sha256 !== op.restoreSha256 ||
       plan.excluded !== op.backendSha256)
   )
@@ -340,7 +347,7 @@ sys.stdout.write('WEB712_FRESH_DUMP_VERIFIED')`;
 
 // Keep the closed Web route strict even when shared helpers default to the beta profile.
 export function criticalWebBackup(directory, api, op) {
-  if (is820(op)) return backup820(directory, op);
+  if (usesRetainedWeb(op)) return backup820(directory, op);
   if (op.schema === WEB712_SCHEMA) return web712Backup(directory, api, op);
   const proof = backupProof(directory, api, 'production');
   if (compatibilityFor(op) === API8158_WEB_COMPATIBILITY) {
@@ -440,8 +447,8 @@ export function validateCriticalWebOperation(op, now) {
     'expectedWeb',
     'expiresAt',
     'confirmation',
-    ...(op.schema === WEB820_DIRECT_SCHEMA ? ['operationId'] : []),
-    ...(is820(op) ? ['stagedWebId', 'restoreSha256', 'backendSha256'] : []),
+    ...(isPortable(op) ? ['operationId'] : []),
+    ...(usesRetainedWeb(op) ? ['stagedWebId', 'restoreSha256', 'backendSha256'] : []),
     ...(op?.schema === WEB712_SCHEMA ? ['backupOperationSha256'] : []),
   ]);
   const compatibility = compatibilityFor(op);
@@ -452,7 +459,7 @@ export function validateCriticalWebOperation(op, now) {
     ![op.controllerSha, op.candidateSha, op.candidateTree].every(
       (v) => typeof v === 'string' && SHA.test(v),
     ) ||
-    (compatibility !== WEB820 &&
+    (!usesRetainedWeb(op) &&
       (op.candidateSha !== op.controllerSha || op.sourceCiRunId !== op.controllerSourceCiRunId)) ||
     ![op.sourceCiRunId, op.publicationRunId, op.artifactId].every(
       (v) => typeof v === 'string' && NUMBER.test(v),
@@ -462,7 +469,7 @@ export function validateCriticalWebOperation(op, now) {
     (op.schema === WEB712_SCHEMA && !HASH.test(op.backupOperationSha256 ?? ''))
   )
     fail('IDENTITY');
-  if (compatibility === WEB820) verify820Request(op);
+  if (usesRetainedWeb(op)) verify820Request(op);
   for (const service of ['api', 'web']) {
     const previous = service === 'api' ? op.expectedApi : op.expectedWeb;
     exact(previous, ['id', 'image', 'releaseId']);
@@ -494,16 +501,19 @@ export function validateCriticalWebOperation(op, now) {
     fail('EXPIRY');
   if (op.schema === WEB820_DIRECT_SCHEMA && op.operationId !== 'web-820-after-828')
     fail('OPERATION_ID');
+  if (op.schema === WEB770_SCHEMA && op.operationId !== 'web-770-over-820') fail('OPERATION_ID');
   const confirmationPrefix =
-    op.schema === WEB820_DIRECT_SCHEMA
-      ? 'UPGRADE_WEB_820_AFTER_828_OVER_816'
-      : compatibility === WEB820
-        ? 'UPGRADE_WEB_820_OVER_816'
-        : op.schema === WEB712_SCHEMA
-          ? 'UPGRADE_WEB_712_DIRECT'
-          : compatibility === WEB_COMPATIBILITY
-            ? 'UPGRADE_WEB'
-            : 'UPGRADE_API8158_WEB';
+    op.schema === WEB770_SCHEMA
+      ? 'UPGRADE_WEB_770_OVER_820'
+      : op.schema === WEB820_DIRECT_SCHEMA
+        ? 'UPGRADE_WEB_820_AFTER_828_OVER_816'
+        : compatibility === WEB820
+          ? 'UPGRADE_WEB_820_OVER_816'
+          : op.schema === WEB712_SCHEMA
+            ? 'UPGRADE_WEB_712_DIRECT'
+            : compatibility === WEB_COMPATIBILITY
+              ? 'UPGRADE_WEB'
+              : 'UPGRADE_API8158_WEB';
   if (
     op.confirmation !==
     `${confirmationPrefix}_${op.candidateSha.slice(0, 12).toUpperCase()}_FROM_${op.expectedWeb.image.split('@')[1].slice(-12).toUpperCase()}_KEEP_API_${(compatibility.apiSource ?? compatibility.baselineSource).slice(0, 12).toUpperCase()}`
@@ -516,14 +526,14 @@ export function validateWebControllerDelta(
   op = { schema: 'PHUB_TIMEWEB_CRITICAL_WEB_OPERATION_V1' },
 ) {
   const compatibility = compatibilityFor(op);
-  if (compatibility === WEB820) {
+  if (usesRetainedWeb(op)) {
     const paths = new Map([
       ['scripts/timeweb-critical-web.js', 'M'],
       ['scripts/timeweb-critical-web.test.ts', 'M'],
       ['scripts/timeweb-web-820.js', 'A'],
       ['docs/runbooks/timeweb-standard-delivery.md', 'M'],
     ]);
-    if (op.schema === WEB820_DIRECT_SCHEMA) {
+    if (isPortable(op)) {
       paths.set('scripts/timeweb-api-web-upgrade.js', 'M');
       paths.set('scripts/timeweb-web-820.js', 'M');
       paths.set('scripts/timeweb-web-820-runtime.py', 'M');
@@ -593,8 +603,8 @@ export function web820ControllerBase(controller, runGit) {
 
 export function validateCriticalWebSource(op, runGit = git) {
   const compatibility = compatibilityFor(op);
-  const controller = compatibility === WEB820 ? op.controllerSha : op.candidateSha;
-  if (compatibility === WEB820) verify820Request(op);
+  const controller = usesRetainedWeb(op) ? op.controllerSha : op.candidateSha;
+  if (usesRetainedWeb(op)) verify820Request(op);
   if (
     runGit(['rev-parse', `${op.candidateSha}^{tree}`]) !== op.candidateTree ||
     runGit(['rev-parse', `${compatibility.baselineSource}^{tree}`]) !==
@@ -686,13 +696,15 @@ async function ci(id, sha) {
 export function assertCriticalWebMain(op, runGit = git) {
   const mainRef = 'refs/heads/main';
   const remote = 'https://github.com/Z6v6e6r/lk2.git';
-  const args = [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA].includes(op.schema)
+  const args = [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(
+    op.schema,
+  )
     ? ['-C', '/', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false']
     : [];
   const response = runGit([...args, 'ls-remote', remote, mainRef]);
   if (
-    [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA].includes(op.schema)
-      ? response !== `${is820(op) ? op.controllerSha : op.candidateSha}\t${mainRef}`
+    [WEB712_SCHEMA, WEB820_SCHEMA, WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(op.schema)
+      ? response !== `${usesRetainedWeb(op) ? op.controllerSha : op.candidateSha}\t${mainRef}`
       : response.split(/\s/)[0] !== op.candidateSha
   )
     fail('MAIN_DRIFT');
@@ -932,9 +944,69 @@ function removeLock(pointer) {
     closeSync(fd);
   }
 }
-// The first attempt is terminal. Pin its read-only receipt and the operation
-// it sealed. Recovery of this second attempt never depends on old live inputs.
+// The pinned #829 SUCCESS seals the plan, operation and observation. Never treat the
+// earlier #828 rollback, a new approval for #820 or a merely matching image as its receipt.
+export function validate770Attempt(op, decision, previous, plan, observation) {
+  const installed = observation.installedWeb;
+  if (
+    previous.schema !== WEB820_DIRECT_SCHEMA ||
+    previous.operationId !== 'web-820-after-828' ||
+    previous.controllerSha !== 'ab7a3b1b4973e626f3e86e9fa8059b6b8ba2284e' ||
+    previous.stagedWebId !== op.expectedWeb.id ||
+    previous.expectedApi.id !== op.expectedApi.id ||
+    previous.backendSha256 !== op.backendSha256 ||
+    previous.expectedWeb.id === op.stagedWebId ||
+    installed.id !== op.expectedWeb.id ||
+    installed.image !== WEB770.webImage ||
+    installed.releaseId !== WEB770.webReleaseId ||
+    installed.revision !== WEB770.baselineSource ||
+    installed.restarts !== 0 ||
+    previous.restoreSha256 === op.restoreSha256 ||
+    decision.ownerMessageSha256 === plan.directDecision.ownerMessageSha256 ||
+    !(Date.parse(decision.receivedAt) > Date.parse(observation.completedAt))
+  )
+    fail('PREDECESSOR_INPUT');
+}
+export function validate770Baseline(prior, current) {
+  if (
+    !equal(prior.installedWeb, current.web) ||
+    !equal(prior.plan.previous.api, current.api) ||
+    !equal(prior.plan.secrets, current.secrets) ||
+    prior.plan.composeSha256 !== current.composeSha256
+  )
+    fail('PREDECESSOR_DRIFT');
+}
+function verify770Predecessor(op, decision, read) {
+  const priorPath = `${ROOT}/backups/${WEB770.webReleaseId}-after-828-web`;
+  const prior = (name) => read(priorPath + '/' + name, 0o600, 4 * 1024 * 1024, false);
+  const bytes = prior('rollout-receipt.json');
+  if (hash(bytes) !== '71ed00e4e4afad32dab5c557a5a479a3cc486d3c99536db20744353b2b5fdd2d')
+    fail('PREDECESSOR_RECEIPT');
+  const receipt = parseStrictJson(bytes);
+  const operation = prior('operation.json');
+  const plan = prior('plan.json');
+  const observation = prior('observation.json');
+  validateCriticalWebReceipt(receipt, hash(plan), hash(operation), () => observation, true);
+  if (receipt.status !== 'SUCCESS') fail('PREDECESSOR');
+  const previous = validateCriticalWebOperation(parseStrictJson(operation));
+  const evidence = parseStrictJson(observation);
+  const previousPlan = parseStrictJson(plan);
+  validate770Attempt(op, decision, previous, previousPlan, evidence);
+  const dir = criticalWebDirectories(op).transaction;
+  const current = (name) => read(dir + '/' + name, 0o600, 4 * 1024 * 1024, false);
+  validate820Capture(
+    op,
+    receipt.observedAt,
+    previous.restoreSha256,
+    prior('D2-verified.json'),
+    current('D1.json'),
+    current('D2-verified.json'),
+    Number(current('started')),
+  );
+  return { installedWeb: evidence.installedWeb, plan: previousPlan };
+}
 export function verify820Predecessor(op, decision, read = readUpgradeFile) {
+  if (op.schema === WEB770_SCHEMA) return verify770Predecessor(op, decision, read);
   const path = criticalWebDirectories({ ...op, schema: WEB820_SCHEMA }).transaction;
   const priorFile = (name) => read(path + '/' + name, 0o600, 4 * 1024 * 1024, false);
   const bytes = priorFile('rollout-receipt.json');
@@ -1051,7 +1123,7 @@ export function record820Failure(transaction, planSha256, status, step, error, w
 export async function runCriticalWeb(mode, requestPath) {
   if (
     !['deploy', 'recover', 'reconcile'].includes(mode) ||
-    ![REQUEST, REQUEST820].includes(requestPath) ||
+    ![REQUEST, REQUEST820, REQUEST770].includes(requestPath) ||
     process.getuid?.() !== 0 ||
     resolve(dirname(fileURLToPath(import.meta.url)), '..') !== SOURCE
   )
@@ -1089,8 +1161,9 @@ export async function runCriticalWeb(mode, requestPath) {
     mode === 'deploy' ? Date.now() : undefined,
   );
   const compatibility = compatibilityFor(op);
-  const portable = op.schema === WEB820_DIRECT_SCHEMA;
-  if (requestPath !== (portable ? REQUEST820 : REQUEST)) fail('ENTRY');
+  const clubs = op.schema === WEB770_SCHEMA;
+  const portable = isPortable(op);
+  if (requestPath !== (clubs ? REQUEST770 : portable ? REQUEST820 : REQUEST)) fail('ENTRY');
   const legacyDirect = op.schema === WEB712_SCHEMA;
   const direct = legacyDirect || portable;
   if (
@@ -1101,10 +1174,16 @@ export async function runCriticalWeb(mode, requestPath) {
     fail('RUNTIME');
   const readDecision = () =>
     attest820Approval(
-      parseStrictJson(requestBytes(DECISION820)),
+      parseStrictJson(
+        requestBytes(clubs ? `${ROOT}/operator/web-770-over-820-direct.json` : DECISION820),
+      ),
       opBytes,
       op,
-      requestBytes(`${ROOT}/operator/web-820-after-828-owner.txt`),
+      requestBytes(
+        clubs
+          ? `${ROOT}/operator/web-770-over-820-owner.txt`
+          : `${ROOT}/operator/web-820-after-828-owner.txt`,
+      ),
       Date.now(),
     );
   // Recovery is authorized by the immutable plan under the existing lock, never by
@@ -1145,8 +1224,19 @@ export async function runCriticalWeb(mode, requestPath) {
   )
     fail('CONTROLLER');
   validateCriticalWebSource(op);
-  const retained = is820(op) ? web820Host(op) : null;
+  const retained = usesRetainedWeb(op) ? web820Host(op) : null;
   const serviceState = retained?.inspect ?? inspect;
+  const attestPredecessor = () => {
+    if (!portable) return;
+    const prior = verify820Predecessor(op, config);
+    if (clubs)
+      validate770Baseline(prior, {
+        web: serviceState('web'),
+        api: serviceState('api'),
+        secrets: snapshotSecrets(),
+        composeSha256: composeDigest(),
+      });
+  };
   const otherServices = retained?.backend ?? excluded;
   const id = `${op.candidateSha}-${op.publicationRunId}-1`;
   const directory = `${ROOT}/releases/${id}`;
@@ -1161,7 +1251,7 @@ export async function runCriticalWeb(mode, requestPath) {
   let plan, phase;
   if (mode === 'deploy') {
     if (existsSync(LOCK) || existsSync(planPath) || existsSync(receiptPath)) fail('UNRECONCILED');
-    if (portable) verify820Predecessor(op, config);
+    attestPredecessor();
     if (retained) await ci(op.controllerSourceCiRunId, op.controllerSha);
     await ci(op.sourceCiRunId, op.candidateSha);
     assertCriticalWebMain(op);
@@ -1314,7 +1404,7 @@ export async function runCriticalWeb(mode, requestPath) {
     }
     fail('READINESS');
   };
-  let observationSha256, activatedWeb;
+  let observationSha256, activatedWeb, activeEntry;
   let step = 'PREPARE';
   const journal = async (status, reconciledStatus, error) => {
     if (portable && error) record820Failure(transaction, planSha256, status, step, error);
@@ -1362,7 +1452,7 @@ export async function runCriticalWeb(mode, requestPath) {
     if (!equal(proof, plan.backup)) fail('BACKUP_DRIFT');
   };
   const activationAuthority = async () => {
-    if (portable) verify820Predecessor(op, config);
+    attestPredecessor();
     validateCriticalWebOperation(op, Date.now());
     assertBackend();
     verifyBackup();
@@ -1381,7 +1471,7 @@ export async function runCriticalWeb(mode, requestPath) {
         assertCriticalWebMain(op);
         if (retained) {
           retained.preflight();
-          await smoke820(WEB820.baselineSource);
+          await smoke820(compatibility.baselineSource);
           if (portable) for (const external of [false, true]) await probe820('api', external);
           return;
         }
@@ -1407,7 +1497,7 @@ export async function runCriticalWeb(mode, requestPath) {
         if (portable) await wait820Ready(op.candidateSha);
         activatedWeb = attestWeb(plan.candidate);
         step = 'SMOKE';
-        if (retained) await smoke820(op.candidateSha);
+        if (retained) activeEntry = await smoke820(op.candidateSha);
       },
       observe: async () => {
         step = 'OBSERVE';
@@ -1415,7 +1505,11 @@ export async function runCriticalWeb(mode, requestPath) {
           {
             now: () => Date.now(),
             sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-            probe: portable ? probe820 : probe,
+            probe: clubs
+              ? (service, external) => probe820(service, external, fetch, activeEntry)
+              : portable
+                ? probe820
+                : probe,
             attest: async () => {
               if (
                 (retained || op.schema === WEB712_SCHEMA) &&
@@ -1471,7 +1565,7 @@ export async function runCriticalWeb(mode, requestPath) {
         await waitWeb(plan.previous.web);
         if (portable) await wait820Ready(compatibility.baselineSource);
         step = 'RESTORE_SMOKE';
-        if (retained) await smoke820(WEB820.baselineSource);
+        if (retained) await smoke820(compatibility.baselineSource);
       },
       journal,
       unlock: async () => {

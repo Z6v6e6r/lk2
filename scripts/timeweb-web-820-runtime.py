@@ -1,4 +1,4 @@
-"""Offline materialization and pre-exec verification for Web #820 over #816 only."""
+"""Offline materialization and pre-exec verification for the two retained Web profiles."""
 import base64
 import hashlib
 import io
@@ -110,11 +110,11 @@ def assemble(inputs, out):
     require(inventory(modules) == MODULE_HASH, "module tree")
 
 
-def enrollment(raw):
+def enrollment(raw, clubs=False):
     record = json.loads(raw)
     require(isinstance(record, dict) and set(record) == {
         "schema", "controllerSha", "controllerTree", "nodeSha256", "modulesSha256"
-    } and record["schema"] == "PHUB_WEB_820_RUNTIME_V1"
+    } and record["schema"] == ("PHUB_WEB_770_RUNTIME_V1" if clubs else "PHUB_WEB_820_RUNTIME_V1")
         and record["nodeSha256"] == NODE_HASH and record["modulesSha256"] == MODULE_HASH
         and all(re.fullmatch("[0-9a-f]{40}", record[k]) for k in ("controllerSha", "controllerTree")),
         "runtime receipt")
@@ -208,6 +208,12 @@ def install():
 
 
 def launch(mode):
+    global ENROLLMENT, INCOMING
+    clubs = mode.startswith("770-")
+    if clubs:
+        mode = mode[4:]
+        ENROLLMENT = ROOT / "operator/web-770-over-820-runtime.json"
+        INCOMING = ROOT / "standard/web-770-over-820-incoming"
     require(mode in ("install", "deploy", "recover", "reconcile"), "invocation")
     require(os.geteuid() == 0 and sys.flags.isolated and sys.flags.no_site and
             sys.dont_write_bytecode and Path(__file__) == SOURCE / "scripts/timeweb-web-820-runtime.py"
@@ -231,7 +237,7 @@ def launch(mode):
         directory(path, True)
     regular(ENROLLMENT, True)
     require(stat.S_IMODE(ENROLLMENT.lstat().st_mode) == 0o600, "receipt mode")
-    verify_checkout(enrollment(ENROLLMENT.read_bytes()), env)
+    verify_checkout(enrollment(ENROLLMENT.read_bytes(), clubs), env)
     if mode == "install":
         install()
         return
@@ -241,7 +247,7 @@ def launch(mode):
     os.chdir(SOURCE)
     os.execve(NODE, [str(NODE), "--no-global-search-paths",
         str(SOURCE / "scripts/run-timeweb-standard-delivery.js"), option,
-        str(ROOT / "operator/web-820-after-828.json")], env)
+        str(ROOT / "operator" / ("web-770-over-820.json" if clubs else "web-820-after-828.json"))], env)
 
 
 if __name__ == "__main__":

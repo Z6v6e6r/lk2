@@ -1,4 +1,4 @@
-// Fixed runtime adapter for the retained, non-Compose Web container from #816.
+// Fixed runtime adapter for the retained non-Compose Web containers from #816 and #820.
 // The enrolled critical Web controller still owns custody, the lock, journal and recovery.
 import { createHash } from 'node:crypto';
 import {
@@ -15,6 +15,7 @@ import { hostname } from 'node:os';
 import { parseStrictJson } from './strict-json.js';
 import {
   WEB820_DIRECT_SCHEMA,
+  WEB770_SCHEMA,
   upgradeDocker as docker,
   secureUpgradePath,
   readUpgradeFile,
@@ -54,6 +55,33 @@ export const publication820 = Object.freeze({
   artifactDigest: 'sha256:d740d92a24bccee94689c9d06d03c2f7a12dec8b1191eabbd0c30d2c7c8ff9d3',
   manifestSha256: 'fb2098f2089356ae2ac500c314666d7758693768846a274431ed7c94aeb3c2c1',
 });
+// #770 changes only the Web image. Its predecessor and the API have distinct releases.
+export const WEB770 = Object.freeze({
+  apiSource: previous,
+  apiReleaseId: release,
+  apiImage,
+  baselineSource: WEB820.runtimeSource,
+  baselineTree: WEB820.runtimeTree,
+  webReleaseId: candidate + '-52163065600-1',
+  webImage: WEB820.nextImage,
+  runtimeSource: '40af2a65b85c02816875a9b150935897d653d992',
+  runtimeTree: 'c667b620b23d2a4049ad2fffee84f391175bfacc',
+  runtimeDeltaSha256: '89c3217d5b369103d88c7faf1db61c1b1f7e416f1e3bedea07b01fefcee003bb',
+  nextImage:
+    'ghcr.io/z6v6e6r/phub-web@sha256:6f81408b398335d693bac81566a0c9835d0ba34a928bbc95eeccfb04e602f82b',
+  platformDigest: 'sha256:d8e5cd33366cfb53a72219aa8cf66f4180aaac7e428c8f6ed757df6972f93d33',
+});
+export const publication770 = Object.freeze({
+  candidateSha: WEB770.runtimeSource,
+  candidateTree: WEB770.runtimeTree,
+  sourceCiRunId: '52472070921',
+  publicationRunId: '52474494360',
+  artifactId: '18125518268',
+  artifactDigest: 'sha256:d9d8e8efd36cb571b732334c520f632ca0c5134ab9039c8d2448ed2ccfc37266',
+  manifestSha256: 'c6d3bb743ee84037d2d324560ff098b8268fded0db462ff14264faa0b5b75f41',
+});
+const portable = (schema) => schema === WEB820_DIRECT_SCHEMA || schema === WEB770_SCHEMA;
+const profile = (schema) => (schema === WEB770_SCHEMA ? WEB770 : WEB820);
 const hash = (x) => createHash('sha256').update(x).digest('hex');
 const hex = (x) => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 function check(ok, code) {
@@ -61,8 +89,10 @@ function check(ok, code) {
 }
 export function verify820Request(op) {
   check(
-    Object.entries(publication820).every(([k, v]) => op[k] === v) &&
-      op.controllerSha !== candidate &&
+    Object.entries(op.schema === WEB770_SCHEMA ? publication770 : publication820).every(
+      ([k, v]) => op[k] === v,
+    ) &&
+      op.controllerSha !== op.candidateSha &&
       /^[1-9][0-9]*$/.test(op.controllerSourceCiRunId) &&
       typeof op.controllerSourceCiRunId === 'string' &&
       op.controllerSourceCiRunId !== op.sourceCiRunId &&
@@ -187,9 +217,14 @@ export function backup820(dir, op) {
 }
 const net = 'phub-timeweb-beta';
 const live = '/phub-web',
-  retained = '/phub-web-816-retained',
+  retained = (schema) =>
+    schema === WEB770_SCHEMA ? '/phub-web-820-retained' : '/phub-web-816-retained',
   staged = (schema) =>
-    schema === WEB820_DIRECT_SCHEMA ? '/phub-web-820-after-828' : '/phub-web-820';
+    schema === WEB770_SCHEMA
+      ? '/phub-web-770'
+      : schema === WEB820_DIRECT_SCHEMA
+        ? '/phub-web-820-after-828'
+        : '/phub-web-820';
 const revision = (row) => row.Config.Labels['org.opencontainers.image.revision'];
 const stable = (row) =>
   row.State.Status === 'running' &&
@@ -234,22 +269,26 @@ export function verify820Pair(
   recovery = false,
   unified = existsSync('/sys/fs/cgroup/cgroup.controllers'),
 ) {
-  const direct = op.schema === WEB820_DIRECT_SCHEMA;
+  const direct = portable(op.schema);
+  const target = profile(op.schema);
+  const levelPlatform = 'sha256:12c0724f2aef81abb9169ca64661767989e5a1bea36f7bd2aac868f6a85fa24b';
   for (const [row, id, image, rev, runtime, allowed] of [
     [
       old,
       op.expectedWeb.id,
-      webImage,
-      previous,
-      'sha256:f1e99230289f3421cf6870b4dcbe47932b4d34bba59fc7aef959a3c6b9531f24',
-      [live, retained],
+      target.webImage,
+      target.baselineSource,
+      target === WEB770
+        ? levelPlatform
+        : 'sha256:f1e99230289f3421cf6870b4dcbe47932b4d34bba59fc7aef959a3c6b9531f24',
+      [live, retained(op.schema)],
     ],
     [
       next,
       op.stagedWebId,
-      nextImage,
-      candidate,
-      'sha256:12c0724f2aef81abb9169ca64661767989e5a1bea36f7bd2aac868f6a85fa24b',
+      target.nextImage,
+      target.runtimeSource,
+      target === WEB770 ? WEB770.platformDigest : levelPlatform,
       [staged(op.schema), live],
     ],
   ]) {
@@ -291,7 +330,7 @@ export function verify820Pair(
 export function switch820(pair, command, rollback, schema = WEB820_SCHEMA) {
   const from = rollback ? 1 : 0,
     to = 1 - from;
-  const park = rollback ? staged(schema) : retained;
+  const park = rollback ? staged(schema) : retained(schema);
   const act = (verb, row, ...args) => command([verb, row.Id, ...args]);
   const current = pair()[from];
   if (current.State.Running || current.State.Restarting) act('stop', current);
@@ -320,7 +359,7 @@ function orderedMounts(mounts) {
 }
 
 export function snapshot820Backend(rows, schema) {
-  const direct = schema === WEB820_DIRECT_SCHEMA;
+  const direct = portable(schema);
   if (direct)
     check(
       rows.every((v, i) => hex(v.Id) && (!i || rows[i - 1].Id < v.Id)),
@@ -365,7 +404,14 @@ export function verify820Backend(rows, op) {
   check(digest === op.backendSha256, 'BACKEND_DRIFT');
   return digest;
 }
+export function assert770RollbackSlot(run = docker) {
+  const names = run(['ps', '-a', '--format', '{{.Names}}']).trim().split('\n');
+  check(!names.includes(retained(WEB770_SCHEMA).slice(1)), 'RETENTION');
+}
 export function web820Host(op, run = docker) {
+  const target = profile(op.schema);
+  const nextRun =
+    target === WEB770 ? publication770.publicationRunId : publication820.publicationRunId;
   const read = (...ids) => JSON.parse(run(['inspect', '--type', 'container', ...ids]));
   const pair = (recovery = false) => {
     const rows = read(op.expectedWeb.id, op.stagedWebId);
@@ -407,7 +453,7 @@ export function web820Host(op, run = docker) {
     if (isNext) {
       const [old, active] = pair();
       check(
-        old.Name === retained &&
+        old.Name === retained(op.schema) &&
           old.State.Status === 'exited' &&
           stable(active) &&
           active.Id === row.Id,
@@ -417,20 +463,26 @@ export function web820Host(op, run = docker) {
     check(
       stable(row) &&
         row.Name === '/phub-' + service &&
-        revision(row) === (isNext ? candidate : previous) &&
+        revision(row) ===
+          (isNext ? target.runtimeSource : service === 'api' ? previous : target.baselineSource) &&
         (service === 'api' ? row.Id === op.expectedApi.id : isNext || row.Id === op.expectedWeb.id),
       'SERVICE',
     );
     // No synthetic Docker labels. The release identity is derived from the exact digest + revision.
     check(
-      row.Config.Image === (isNext ? nextImage : service === 'api' ? apiImage : webImage),
+      row.Config.Image ===
+        (isNext ? target.nextImage : service === 'api' ? apiImage : target.webImage),
       'DIGEST',
     );
     return {
       id: row.Id,
       image: row.Config.Image,
       imageId: row.Image,
-      releaseId: isNext ? candidate + '-52163065600-1' : release,
+      releaseId: isNext
+        ? target.runtimeSource + '-' + nextRun + '-1'
+        : service === 'api'
+          ? release
+          : target.webReleaseId,
       revision: revision(row),
       restarts: row.RestartCount,
       startedAt: row.State.StartedAt,
@@ -438,6 +490,7 @@ export function web820Host(op, run = docker) {
   }
   function preflight() {
     backend();
+    if (target === WEB770) assert770RollbackSlot(run);
     const [old, next] = pair();
     check(
       stable(old) &&
@@ -447,8 +500,8 @@ export function web820Host(op, run = docker) {
       'STAGE',
     );
     assertUpgradeImagePresent(apiImage, previous);
-    assertUpgradeImagePresent(webImage, previous);
-    assertUpgradeImagePresent(nextImage, candidate);
+    assertUpgradeImagePresent(target.webImage, target.baselineSource);
+    assertUpgradeImagePresent(target.nextImage, target.runtimeSource);
   }
   return {
     inspect,
@@ -480,7 +533,7 @@ export async function wait820Ready(
   fetcher = fetch,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ) {
-  check([previous, candidate].includes(expected), 'RELEASE');
+  check([previous, candidate, WEB770.runtimeSource].includes(expected), 'RELEASE');
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const response = await fetcher('http://172.30.26.11:8080/manifest.json', {
@@ -556,7 +609,9 @@ export function diagnostic820(step, error) {
   };
 }
 
+const sri = (body) => 'sha384-' + createHash('sha384').update(body).digest('base64');
 export async function smoke820(expected, fetcher = fetch) {
+  let entry;
   for (const origin of ['http://172.30.26.11:8080', 'https://lk2.padlhub.su']) {
     const get = async (path) => {
       const response = await fetcher(origin + path, {
@@ -576,25 +631,67 @@ export async function smoke820(expected, fetcher = fetch) {
       'RELEASE',
     );
     const vite = parseStrictJson(await get('/vite-manifest.json'));
+    if (expected === WEB770.runtimeSource) {
+      const index = vite['index.html'];
+      const shell = await get('/');
+      entry ??= manifest.entry;
+      const home = index.imports
+        .map((key) => vite[key])
+        .filter((item) =>
+          item?.css?.some((file) => /^assets\/HomeDashboardPage-[\w-]+\.css$/.test(file)),
+        );
+      const style = index.css.filter((file) => /^assets\/index-[\w-]+\.css$/.test(file));
+      check(
+        '/' + index.file === manifest.entry &&
+          entry === manifest.entry &&
+          shell.includes(manifest.entry) &&
+          home.length === 1 &&
+          /^assets\/[\w-]+\.js$/.test(home[0].file) &&
+          style.length === 1 &&
+          shell.includes('/' + style[0]) &&
+          manifest.styles.includes('/' + style[0]),
+        'RELEASE',
+      );
+      const homeStyle = home[0].css.find((file) =>
+        /^assets\/HomeDashboardPage-[\w-]+\.css$/.test(file),
+      );
+      const layout = await get('/' + homeStyle);
+      const script = await get('/' + home[0].file);
+      const css = await get('/' + style[0]);
+      check(
+        layout.length > 0 &&
+          !/^\s*</.test(layout.toString()) &&
+          layout.includes('.booking-recommendation-ad') &&
+          sri(css) === manifest.integrity?.['/' + style[0]] &&
+          script.includes('fh-directory-switch') &&
+          script.includes('fh-all-clubs') &&
+          css.includes('.fh-directory-switch') &&
+          css.includes('.fh-club-card'),
+        'ASSET',
+      );
+    }
     const page = vite['src/ProfileLevelHistoryPage.tsx'];
+    const historyRequired = expected === candidate || expected === WEB770.runtimeSource;
     const files = [manifest.entry.slice(1), page.file, ...page.css, ...(page.assets ?? [])];
     check(
       page.css.length &&
-        (expected !== candidate ||
+        (!historyRequired ||
           page.assets?.some((v) => /^assets\/level-court-[\w-]+\.webp$/.test(v))),
       'HISTORY',
     );
     for (const file of files) {
       check(/^assets\/[\w-]+\.(js|css|webp)$/.test(file), 'PATH');
       const body = await get('/' + file);
+      if (entry === '/' + file) check(sri(body) === manifest.integrity?.[entry], 'ASSET');
       check(
         body.length > 0 &&
           !body.subarray(0, 100).toString().toLowerCase().includes('<!doctype') &&
-          (file !== page.file || expected !== candidate || body.includes('PadlHub-Level.png')),
+          (file !== page.file || !historyRequired || body.includes('PadlHub-Level.png')),
         'ASSET',
       );
     }
   }
+  return entry;
 }
 
 // The root-only decision covers the exact request bytes, including both live IDs, staged
@@ -616,7 +713,10 @@ export function verify820Decision(decision, operationBytes, op) {
         'receivedAt',
         'schema',
       ]) &&
-      decision.schema === 'PHUB_WEB_820_DIRECT_DECISION_V2' &&
+      decision.schema ===
+        (op.schema === WEB770_SCHEMA
+          ? 'PHUB_WEB_770_DIRECT_DECISION_V1'
+          : 'PHUB_WEB_820_DIRECT_DECISION_V2') &&
       typeof decision.owner === 'string' &&
       /^[a-zA-Z0-9._-]{1,64}$/.test(decision.owner) &&
       typeof decision.messageRef === 'string' &&
@@ -673,7 +773,7 @@ export function restored820Files(stat = lstatSync, read = readUpgradeFile) {
 
 // Both readiness responses must describe an actual ready API. A proxy error page
 // with HTTP 200 must not satisfy the direct observation window.
-export async function probe820(service, external, fetcher = fetch) {
+export async function probe820(service, external, fetcher = fetch, expectedEntry) {
   check(['api', 'web'].includes(service), 'PROBE_SERVICE');
   const api = service === 'api';
   const base = external
@@ -691,7 +791,10 @@ export async function probe820(service, external, fetcher = fetch) {
   const body = await response.text();
   check(
     response.status === 200 &&
-      (api ? JSON.parse(body)?.status === 'ready' : body.includes('<div id="phub-app"></div>')),
+      (api
+        ? JSON.parse(body)?.status === 'ready'
+        : body.includes('<div id="phub-app"></div>') &&
+          (expectedEntry === undefined || body.includes(expectedEntry))),
     'PROBE_RESPONSE',
   );
   return performance.now() - started;
