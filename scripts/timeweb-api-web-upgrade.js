@@ -1617,9 +1617,10 @@ function secretHashes() {
     SECRET_NAMES.map((name) => [name, hash(read(`${RUNTIME}/${name}`, 0o600, 131072))]),
   );
 }
-// Restricted to the manual #820 profile. Consume the same digest-verified bytes, without
+// Restricted to the two pinned manual Web profiles. Consume the same digest-verified bytes, without
 // a host unzip installation, filesystem extraction, module search paths or user Python hooks.
 export const WEB820_DIRECT_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_820_OVER_816_DIRECT_V2';
+export const WEB770_SCHEMA = 'PHUB_TIMEWEB_CRITICAL_WEB_770_OVER_820_DIRECT_V1';
 export function read820Archive(input) {
   const script = `import io, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
@@ -1681,8 +1682,9 @@ async function candidateAuthority(op, directory) {
   const archive = `${directory}/artifact/canonical-artifact.zip`;
   const input = read(archive);
   if (`sha256:${hash(input)}` !== op.artifactDigest) fail('archive_digest');
-  const { bytes, checksum } =
-    op.schema === WEB820_DIRECT_SCHEMA ? read820Archive(input) : readStandardArchive(archive);
+  const { bytes, checksum } = [WEB820_DIRECT_SCHEMA, WEB770_SCHEMA].includes(op.schema)
+    ? read820Archive(input)
+    : readStandardArchive(archive);
   if (hash(bytes) !== op.manifestSha256 || checksum !== `${hash(bytes)}  release-manifest.json\n`)
     fail('manifest_checksum');
   const manifest = JSON.parse(bytes);

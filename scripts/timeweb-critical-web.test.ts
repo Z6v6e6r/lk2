@@ -1130,6 +1130,11 @@ with tempfile.TemporaryDirectory() as d:
                 nodeSha256=m['NODE_HASH'],modulesSha256=m['MODULE_HASH'])
     encode=lambda v:json.dumps(v,sort_keys=True,separators=(',',':')).encode()+bytes([10])
     m['enrollment'](encode(record))
+    new=encode({**record,'schema':'PHUB_WEB_770_RUNTIME_V1'})
+    m['enrollment'](new,True)
+    rejects(lambda:m['enrollment'](new))
+    rejects(lambda:m['enrollment'](encode(record),True))
+    rejects(lambda:m['launch']('770-auto'))
     for k in record:
         rejects(lambda:m['enrollment'](encode({**record,k:'bad'})))
     # Exercise interruption across the actual directory rename in an isolated tree.
@@ -1166,4 +1171,163 @@ with tempfile.TemporaryDirectory() as d:
     );
     expect(result.status, result.stderr).toBe(0);
   });
+});
+
+const clubs770 =
+  direct820 +
+  `
+  const { WEB770_SCHEMA } = await import('./scripts/timeweb-api-web-upgrade.js');
+  const { WEB770,publication770,wait820Ready,web820Host } = await import('./scripts/timeweb-web-820.js');
+  const { validate770Attempt,verify820Predecessor } = await import('./scripts/timeweb-critical-web.js');
+  const prior = structuredClone(op);
+  prior.controllerSha='ab7a3b1b4973e626f3e86e9fa8059b6b8ba2284e';
+  const installedWeb = {id:prior.stagedWebId, image:WEB770.webImage,releaseId:WEB770.webReleaseId,
+    revision:WEB770.baselineSource,restarts:0};
+  Object.assign(op,publication770,{schema:WEB770_SCHEMA,operationId:'web-770-over-820',
+    expectedWeb:{id:installedWeb.id,image:installedWeb.image,releaseId:installedWeb.releaseId},
+    stagedWebId:'4'.repeat(64),restoreSha256:'5'.repeat(64),
+    confirmation:'UPGRADE_WEB_770_OVER_820_40AF2A65B85C_FROM_2FB81DB7615E_KEEP_API_FCAB7C1346E0'});
+  const request = Buffer.from(JSON.stringify(op));
+  const approval = {...decision,schema:'PHUB_WEB_770_DIRECT_DECISION_V1',operationSha256:digest(request)};
+  rows[0].Id=op.expectedWeb.id;
+  rows[0].Config=structuredClone(rows[1].Config);
+  rows[0].ImageManifestDescriptor.digest=rows[1].ImageManifestDescriptor.digest;
+  rows[1].Name='/phub-web-770';
+  rows[1].Id=op.stagedWebId;
+  rows[1].Config.Image=WEB770.nextImage;
+  rows[1].Config.Labels['org.opencontainers.image.revision']=op.candidateSha;
+  rows[1].ImageManifestDescriptor.digest=WEB770.platformDigest;
+`;
+
+describe('Web #770 over the installed #820 with unchanged #816 backend', () => {
+  it('pins the exact artifact, source, controller tail, decision, directory and fallback', () =>
+    scenario(
+      clubs770 +
+        `
+      validateCriticalWebOperation(op,now);
+      attest820Approval(approval,request,op,message,now);
+      const dir=criticalWebDirectories(op);
+      assert.equal(dir.transaction,dir.backupDirectory);
+      assert(dir.transaction.endsWith('/'+op.candidateSha+'-'+op.publicationRunId+'-1-web'));
+      assert.notEqual(dir.transaction,criticalWebDirectories(prior).transaction);
+      assert.throws(()=>verify820Decision({...approval,schema:decision.schema},request,op));
+      assert.throws(()=>verify820Predecessor(op,approval,()=>Buffer.from('{}')),/PREDECESSOR_RECEIPT/);
+      for(const field of Object.keys(publication770)) {
+        assert.throws(()=>validateCriticalWebOperation({...op,[field]:prior[field]},now));
+      }
+      for(const edit of [{schema:prior.schema},{operationId:prior.operationId},{expectedWeb:prior.expectedWeb},
+        {confirmation:prior.confirmation},{component:'api'},{stagedWebId:installedWeb.id},
+        {expectedApi:{...op.expectedApi,releaseId:WEB770.webReleaseId}}]){
+        assert.throws(()=>validateCriticalWebOperation({...op,...edit},now));
+      }
+      assertCriticalWebMain(op,()=>sha+'\\trefs/heads/main');
+      assert.throws(()=>assertCriticalWebMain(op,()=>op.candidateSha+'\\trefs/heads/main'));
+      const entries=['scripts/timeweb-critical-web.js','scripts/timeweb-critical-web.test.ts',
+        'docs/runbooks/timeweb-standard-delivery.md','scripts/timeweb-api-web-upgrade.js',
+        'scripts/timeweb-web-820.js','scripts/timeweb-web-820-runtime.py'].map(path=>({path,status:'M'}));
+      validateWebControllerDelta(entries,op);
+      assert.throws(()=>validateWebControllerDelta(entries.slice(1),op));
+      assert.throws(()=>validateWebControllerDelta([...entries,{path:'apps/web/src/styles.css',status:'M'}],op));
+      const plan={compatibility:WEB770,operationSha256:digest(request),candidate:{image:WEB770.nextImage},
+        backup:{path:dir.transaction+'/D2-verified.json',sha256:op.restoreSha256},excluded:op.backendSha256};
+      validateCriticalWebPlanBinding(plan,op,digest(request));
+      assert.throws(()=>validateCriticalWebPlanBinding({...plan,candidate:{image:WEB820.nextImage}},op,digest(request)));
+    `,
+    ));
+
+  it('requires the prior successful Web, backend, a new restore and a new authorization', () =>
+    scenario(
+      clubs770 +
+        `
+      const plan={directDecision:{ownerMessageSha256:'0'.repeat(64)}};
+      const observed={installedWeb,completedAt:new Date(now-1).toISOString()};
+      validate770Attempt(op,approval,prior,plan,observed);
+      for (const edit of [{expectedWeb:prior.expectedWeb},{expectedApi:{id:'another'}},{backendSha256:'changed'},
+        {stagedWebId:prior.expectedWeb.id},{restoreSha256:prior.restoreSha256}])
+        assert.throws(()=>validate770Attempt({...op,...edit},approval,prior,plan,observed));
+      for(const edit of [{id:'different'},{restarts:1},{releaseId:WEB820.webReleaseId},{image:WEB770.nextImage}])
+        assert.throws(()=>validate770Attempt(op,approval,prior,plan,{...observed,installedWeb:{...installedWeb,...edit}}));
+      for (const edit of [{receivedAt:observed.completedAt},plan.directDecision])
+        assert.throws(()=>validate770Attempt(op,{...approval,...edit},prior,plan,observed));
+    `,
+    ));
+
+  it('rejects configuration drift since #829 and occupied rollback names before stopping Web', () =>
+    scenario(
+      clubs770 +
+        `
+      const { validate770Baseline } = await import('./scripts/timeweb-critical-web.js');
+      const { assert770RollbackSlot } = await import('./scripts/timeweb-web-820.js');
+      const plan={previous:{api:op.expectedApi},secrets:{api:null},composeSha256:'c'.repeat(64)};
+      const live={api:op.expectedApi,web:installedWeb,secrets:plan.secrets,composeSha256:plan.composeSha256};
+      validate770Baseline({installedWeb,plan},live);
+      for(const edit of [{web:{...installedWeb,startedAt:'later'}},{api:{...live.api,id:'wrong'}},
+        {secrets:{api:'added'}},{composeSha256:'changed'}]) {
+        assert.throws(()=>validate770Baseline({installedWeb,plan},{...live,...edit}),/PREDECESSOR_DRIFT/);
+      }
+      assert770RollbackSlot(()=> 'phub-web-816-retained');
+      assert.throws(()=>assert770RollbackSlot(()=> 'phub-web\\nphub-web-820-retained\\n'),/RETENTION/);
+    `,
+    ));
+
+  it('switches by ID, preserves the previous backend and restores #820 even after an interrupted rename', () =>
+    scenario(
+      clubs770 +
+        `
+      const host=web820Host(op,([verb,type,kind,...ids])=>{
+        assert.equal(verb,'inspect');
+        return JSON.stringify(ids.map(id=>rows.find(v=>v.Id===id||v.Name==='/'+id)));
+      });
+      assert.equal(host.inspect('web').releaseId,WEB770.webReleaseId);
+      pair();
+      const saved=rows[1].ImageManifestDescriptor.digest;
+      rows[1].ImageManifestDescriptor.digest=rows[0].ImageManifestDescriptor.digest;
+      assert.throws(pair,/PAIR/);
+      rows[1].ImageManifestDescriptor.digest=saved;
+      switch820(pair,command,false,op.schema);
+      assert.equal(rows[0].Name,'/phub-web-820-retained');
+      assert.equal(host.inspect('web').releaseId,op.candidateSha+'-'+op.publicationRunId+'-1');
+      switch820(pair,command,true,op.schema);
+      assert.equal(rows[1].Name,'/phub-web-770');
+      assert.equal(host.inspect('web').id,installedWeb.id);
+      assert.throws(()=>switch820(pair,args=>{
+        command(args);if(args[0]==='rename')throw Error('interrupted');
+      },false,op.schema),/interrupted/);
+      switch820(pair,command,true,op.schema);
+      assert.equal(host.inspect('web').id,installedWeb.id);
+      assert.equal(rows[1].State.Running,false);
+    `,
+    ));
+
+  it('requires the live Home entry, switch code and styles in addition to the history page', () =>
+    scenario(
+      clubs770 +
+        `
+      const sri=body=>'sha384-'+createHash('sha384').update(body).digest('base64');
+      const files={
+        '/manifest.json':JSON.stringify({release:op.candidateSha,entry:'/assets/app-a.js',styles:['/assets/index-a.css'],
+          integrity:{'/assets/app-a.js':sri('app'),'/assets/index-a.css':sri('.fh-directory-switch .fh-club-card')}}),
+        '/':'<div id="phub-app"></div> /assets/app-a.js /assets/index-a.css','/profile/level-history':'/assets/app-a.js',
+        '/assets/HomeDashboardPage-a.css':'.booking-recommendation-ad{}',
+        '/vite-manifest.json':JSON.stringify({
+          'index.html':{file:'assets/app-a.js',imports:['home'],css:['assets/index-a.css']},
+          home:{file:'assets/chunk-a.js',css:['assets/HomeDashboardPage-a.css']},
+          'src/ProfileLevelHistoryPage.tsx':{file:'assets/history.js',css:['assets/history.css'],assets:['assets/level-court-a.webp']}}),
+        '/assets/chunk-a.js':'fh-directory-switch fh-all-clubs','/assets/index-a.css':'.fh-directory-switch .fh-club-card',
+        '/assets/history.js':'PadlHub-Level.png','/assets/history.css':'style','/assets/level-court-a.webp':'image','/assets/app-a.js':'app'
+      };
+      const read=async url=>new Response(files[new URL(url).pathname]??'',{status:200});
+      await wait820Ready(op.candidateSha,read);
+      const entry=await smoke820(op.candidateSha,read);
+      assert.equal(entry,'/assets/app-a.js');
+      await probe820('web',true,read,entry);
+      await assert.rejects(probe820('web',true,read,'/assets/stale.js'),/PROBE_RESPONSE/);
+      for(const path of ['/assets/app-a.js','/assets/index-a.css']){
+        files[path]+='changed';await assert.rejects(smoke820(op.candidateSha,read));files[path]=files[path].slice(0,-7);
+      }
+      for(const path of ['/','/assets/chunk-a.js','/assets/index-a.css','/assets/history.js','/assets/HomeDashboardPage-a.css']){
+        const original=files[path];files[path]='<!doctype html>';await assert.rejects(smoke820(op.candidateSha,read));files[path]=original;
+      }
+    `,
+    ));
 });

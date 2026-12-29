@@ -2638,3 +2638,62 @@ unfinished phases, then `reconcile` for verified terminal state as above. Recove
 operation and decision in the plan even after expiry. Retain the exact source, runtime receipt,
 payload, archive, backup, lock records and retained container through reconciliation and the full
 rollback window. Escalate unresolved drift with the lock intact. No automatic cleanup or reuse.
+
+## Clubs and communities #770 over the installed #820
+
+This single-use profile extends the retained Web transaction. The new operator must have
+separate approval for the controller, package, target, management path and direct observation.
+Never reuse the #829 decision or launch files. The automatic route and old profiles do not
+accept this publication.
+
+### Immutable inputs
+
+- Use the exact main merge `40af2a65b85c02816875a9b150935897d653d992`, tree
+  `c667b620b23d2a4049ad2fffee84f391175bfacc`, source CI `52472070921`, publication
+  `52474494360` attempt 1 and both verified artifacts. Verify every field of
+  `publication770` and both Web digests in `WEB770`. Keep the canonical two-member ZIP
+  at `releases/40af2a65b85c02816875a9b150935897d653d992-52474494360-1/artifact/canonical-artifact.zip`
+  under the same root and custody as #829. Install only Web. The station-support API changes
+  since #820 remain outside this operation.
+- Use the approved controller merge at current main after successful first-attempt CI.
+  Only the six modified files in `validateWebControllerDelta` may follow the candidate.
+  Verify their blobs, the entire runtime delta, the controller tree and the launcher independently.
+  Require the pinned #829 SUCCESS, its exact installed Web ID, revision, start time, image
+  and zero restarts. Preserve the running API and other services. Recompute the sorted
+  non-Web snapshot with `snapshot820Backend(rows, WEB770_SCHEMA)` and compare against #829.
+  Stop on drift. Preserve both older stopped Web containers and all previous evidence.
+- Follow the same offline assembly, isolated amd64 rehearsal, root custody and management
+  checks above. Rehearse a switch, the full direct window with synthetic API, failed asset
+  and return to #820 by ID. Keep the prior checkout intact under a distinct path when
+  installing the clean controller under the host lock. Do not edit the existing enrollment,
+  networking, credentials, monitors, APT, system packages or database.
+
+### Fresh operation and recovery
+
+1. Use the same verified launcher and lock invocation as above with phase `770-install`,
+   incoming directory `standard/web-770-over-820-incoming`, and protected receipt
+   `operator/web-770-over-820-runtime.json` with schema `PHUB_WEB_770_RUNTIME_V1`.
+   Confirm the same measured Node and modules before any other phase.
+2. Stage only `WEB770.nextImage` as a new never-started `phub-web-770`, matching the live
+   #820 configuration, static IP, aliases and Docker checks above. Check both Web images,
+   API readiness, free disk, file limits and absence of locks or competing rollouts.
+   Under `backups/40af2a65b85c02816875a9b150935897d653d992-52474494360-1-web`
+   require a fresh D1, complete 20-file seal, independent offline D2 restore, 149 migrations,
+   reviewed access checks and D1/D2 bindings as above. The previous #829 transaction is
+   read-only. Neither the prior dump nor seal is valid for this release.
+3. Use the direct request fields above with schema `PHUB_TIMEWEB_CRITICAL_WEB_770_OVER_820_DIRECT_V1`,
+   operationId `web-770-over-820`, component `web`, target `lk2.padlhub.su`,
+   project 262717, server 8886471 and exact confirmation
+   `UPGRADE_WEB_770_OVER_820_40AF2A65B85C_FROM_2FB81DB7615E_KEEP_API_FCAB7C1346E0`.
+   Use new root-owned 0600 files `operator/web-770-over-820.json`,
+   `operator/web-770-over-820-direct.json` (schema `PHUB_WEB_770_DIRECT_DECISION_V1`)
+   and `operator/web-770-over-820-owner.txt`. Bind the exact new owner message and operation
+   bytes with the same validity bounds. Require explicit acceptance of direct API/Web checks
+   for at least 900 seconds and no induced alert test. No fallback on missing authority.
+4. Use `770-deploy` once. Park #820 as `phub-web-820-retained`. Require the private and public
+   Home entry, switch code and styles, level history assets, API readiness, stable backend,
+   61 rounds and the same latency limits and evidence requirements as above. On failure
+   restore the original #820 by ID and check its readiness and assets. With a held journal
+   use only `770-recover` or `770-reconcile` for the applicable phase under the original lock,
+   even after authorization expires. Never retry deployment, reuse a decision or release a
+   lock manually. Keep all receipts and verify the terminal status before reporting success.
