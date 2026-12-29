@@ -83,7 +83,8 @@ function setup() {
     ack,
     statements,
     readOriginal,
-    run: () => runPostgresGameSalePilotCycle(options, { connect } as unknown as Pool, owners),
+    run: (config = options.config) =>
+      runPostgresGameSalePilotCycle({ ...options, config }, { connect } as unknown as Pool, owners),
     revokeAt(fragment: string) {
       hook = (sql) => {
         statements.push(sql);
@@ -95,10 +96,8 @@ function setup() {
 describe('postgres pilot owner fences', () => {
   it('does not open a connection outside the isolated mock cycle', async () => {
     const h = setup();
-    h.options.config = { APP_ENV: 'production', VIVA_MODE: 'mock' };
-    expect(await h.run()).toEqual({ state: 'denied' });
-    h.options.config = { APP_ENV: 'ci', VIVA_MODE: 'sandbox' };
-    expect(await h.run()).toEqual({ state: 'denied' });
+    expect(await h.run({ APP_ENV: 'production', VIVA_MODE: 'mock' })).toEqual({ state: 'denied' });
+    expect(await h.run({ APP_ENV: 'ci', VIVA_MODE: 'sandbox' })).toEqual({ state: 'denied' });
     expect(h.connect).not.toHaveBeenCalled();
   });
   it('guards the original read and both commits with admissions stopped', async () => {
