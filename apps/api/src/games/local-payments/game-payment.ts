@@ -42,7 +42,7 @@ export type AlfaAttempt = BankObservation &
     requiresReconciliation: boolean;
   }>;
 
-type SaleGate = Readonly<{
+export type SaleGate = Readonly<{
   order: PaymentOrder;
   heads: readonly PinnedSeller[];
   protection: Protection;
@@ -57,7 +57,10 @@ type SaleGate = Readonly<{
 export interface AttemptJournal {
   transact<T>(
     key: Pick<Key, 'tenantId' | 'orderId'>,
-    decide: (existing: AlfaAttempt | null, gate: SaleGate) => { save?: AlfaAttempt; result: T },
+    decide: (
+      existing: AlfaAttempt | null,
+      gate: SaleGate | null,
+    ) => { save?: AlfaAttempt; result: T },
   ): Promise<T>;
 }
 
@@ -75,7 +78,7 @@ const interval = {
   poolVersion: version,
   mappingVersion: version,
 };
-const paymentOrder = z.strictObject({
+export const paymentOrder = z.strictObject({
   ...interval,
   attemptId: id,
   orderId: id,
@@ -96,7 +99,7 @@ const protection = z.strictObject({
   expectedVersion: z.int().nonnegative(),
 });
 
-function validateClaim(order: PaymentOrder, gate: SaleGate, port: AlfaTestPort) {
+export function validateClaim(order: PaymentOrder, gate: SaleGate, port: AlfaTestPort) {
   const { protection: proof, now } = gate;
   if (!paymentOrder.safeParse(order).success)
     throw new GameSalePaymentError('SALE_VERSION_CONFLICT');
@@ -176,20 +179,35 @@ function expected({ order }: AlfaAttempt) {
   };
 }
 
-export async function registerGamePayment(
+export function registerGamePayment(
   journal: AttemptJournal,
   port: AlfaTestPort,
   order: PaymentOrder,
 ) {
+  return registerJournalPayment(journal, port, lockKey(order), order);
+}
+
+// L08 assigns the attempt ID and reads the pinned order under the same lock as
+// the journal claim. No second registration if a command is replayed after restart.
+export async function registerJournalPayment(
+  journal: AttemptJournal,
+  port: AlfaTestPort,
+  key: Pick<Key, 'tenantId' | 'orderId'>,
+  expectedOrder?: PaymentOrder,
+) {
   const claim = await journal.transact<{ attempt: AlfaAttempt; dispatch: boolean }>(
-    lockKey(order),
+    key,
     (existing, gate) => {
+      const order = expectedOrder ?? existing?.order ?? gate?.order;
+      if (!order || order.tenantId !== key.tenantId || order.orderId !== key.orderId)
+        throw new GameSalePaymentError('SALE_VERSION_CONFLICT');
       if (existing) {
         ensureIdentity(existing, order);
         if (!isDeepStrictEqual(existing.order, order))
           throw new GameSalePaymentError('SALE_VERSION_CONFLICT');
         return { result: { attempt: existing, dispatch: false } };
       }
+      if (!gate) throw new GameSalePaymentError('SALE_VERSION_CONFLICT');
       validateClaim(order, gate, port);
       // Crash between claim and dispatch is ambiguous too. Recovery is lookup only.
       const save: AlfaAttempt = {
