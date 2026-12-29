@@ -18,6 +18,16 @@ const booking: HomeUpcomingItem = {
 };
 afterEach(cleanup);
 
+it('does not confirm an unrecognized status from an older booking snapshot', () => {
+  render(
+    <UpcomingGameDetailView
+      item={{ ...booking, status: 'pending' as HomeUpcomingItem['status'] }}
+    />,
+  );
+  expect(screen.getByText('Уточняем статус записи')).toBeVisible();
+  expect(screen.queryByText('Запись подтверждена')).toBeNull();
+});
+
 it('uses the detail layout and only the roster, capacity and profile links supplied by the snapshot', async () => {
   render(
     <UpcomingGameDetailView
