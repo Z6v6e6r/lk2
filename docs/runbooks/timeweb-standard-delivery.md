@@ -2743,8 +2743,11 @@ It replaces the retained #816 API only. Web must already serve #831 under the su
 The source includes #822 login behavior. Keep the existing identity settings and verify
 the sign-in path during acceptance.
 
-1. Require the exact #832 first parent (4c72c4ffc), reviewed eight-file controller delta,
-   successful first-attempt main CI and current main at the approved controller merge.
+1. The #832 main check failed in the Linux backup test. Require the reviewed correction
+   directly over #832 (4c72c4ffc), tree `66436c33d7545810daeb53350b9e8247cc002998`.
+   Its successful Web rollout must name that same corrected controller as the first parent
+   of this API release. Verify both controllers' successful first-attempt main CI, the
+   reviewed eight-file API controller delta and current main at the approved API merge.
    Use the pinned #821 publication 52272219721, canonical archive 18042070131 and the original
    five-image manifest. Stage only its API image by index digest. The archive path ends in
    `ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d-52272219721-1/artifact/canonical-artifact.zip`.
@@ -2772,7 +2775,7 @@ the sign-in path during acceptance.
    contains exactly the exported station821 fields plus controllerSha, controllerSourceCiRunId,
    expiresAt, apiId, stagedApiId, webId, excludedSha256 (snapshot820Backend with WEB831_SCHEMA
    over the sorted seven running non-API services), restoreSha256, priorReceiptSha256 (the
-   successful #832 rollout receipt) and cupReceiptSha256. Bind the independent CUP acceptance
+   successful corrected Web #831 rollout receipt) and cupReceiptSha256. Bind the independent CUP acceptance
    record in -cup.json to the approved #370 chat manifest and the checks in verifyCupReceipt.
    Use the current systemd InvocationID, two complete
    results from that generation, zero remaining and unverified payments, a verified

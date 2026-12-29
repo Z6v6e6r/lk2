@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const harness = `
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {station821,validateStationRequest,stationSource,verifyStationPair,switchStationApi,checkStationDirectory,checkExcluded,verifyCupReceipt,checkStationGeneration,stationLock,readStationLock,checkStationRunway,runStationApi} from './scripts/timeweb-station-api-821.js';
+import {station821,validateStationRequest,stationSource,webController831,verifyStationPair,switchStationApi,checkStationDirectory,checkExcluded,verifyCupReceipt,checkStationGeneration,stationLock,readStationLock,checkStationRunway,runStationApi} from './scripts/timeweb-station-api-821.js';
 import {WEB831,snapshot820Backend,verify820Decision} from './scripts/timeweb-web-820.js';
 import {WEB831_SCHEMA} from './scripts/timeweb-api-web-upgrade.js';
 import {runCriticalWebTransition,observeCriticalWeb} from './scripts/timeweb-critical-web.js';
@@ -66,6 +66,13 @@ describe('API #821 after Web #832', () => {
    assert.throws(()=>readStationLock(Buffer.from(JSON.stringify({...JSON.parse(pointer),...change})+String.fromCharCode(10))));
  for(const change of [{component:'web'},{apiId:op.webId},{serverId:1},{candidateSha:WEB831.runtimeSource},{manifestSha256:op.restoreSha256},{worker:true},{controllerSourceCiRunId:0},{stagedApiId:op.apiId}])
   assert.throws(()=>validateStationRequest({...op,...change}));
+ const base='4c72c4ffc92a7a739c53448797376794b3b7d553', predecessor='d'.repeat(40);
+ const tree='66436c33d7545810daeb53350b9e8247cc002998';
+ const fixture={'HEAD^1':predecessor,[predecessor+'^1']:base,[predecessor+'^{tree}']:tree};
+ const git=(change={})=>([command,ref])=>{assert.equal(command,'rev-parse');return {...fixture,...change}[ref]};
+ assert.equal(webController831(git()),predecessor);
+ for(const change of [{'HEAD^1':base},{'HEAD^1':'main'},{[predecessor+'^1']:op.controllerSha},{[predecessor+'^{tree}']:op.candidateTree}])
+  assert.throws(()=>webController831(git(change)),/WEB_CONTROLLER/);
  assert.throws(()=>stationSource(op,()=>op.controllerSha));
  const bytes=Buffer.from(JSON.stringify(op));
  const approval={schema:'PHUB_STATION_API_821_DECISION_V1',receivedAt:new Date(now).toISOString(),expiresAt:op.expiresAt,owner:'owner',messageRef:'test',operationSha256:hash(bytes),ownerMessageSha256:'a'.repeat(64),controllerSha:op.controllerSha,providerMonitoring:'DIRECT_API_WEB_900_SECONDS',alertTest:'NO_INDUCED_INCIDENT'};

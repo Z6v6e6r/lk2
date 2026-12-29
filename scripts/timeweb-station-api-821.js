@@ -26,6 +26,7 @@ import {
   observeCriticalWeb,
   validate820Capture,
   validateCriticalWebOperation,
+  validateCriticalWebSource,
   validateCriticalWebPlanBinding,
   validateCriticalWebReceipt,
 } from './timeweb-critical-web.js';
@@ -265,7 +266,22 @@ ROLLBACK;
   );
 }
 
+// The first main CI for #832 failed in the backup custody test. The next
+// checkout must have the reviewed correction, and no unrelated main changes.
+export function webController831(run = git) {
+  const parent = run(['rev-parse', 'HEAD^1']);
+  requireOk(
+    /^[0-9a-f]{40}$/.test(parent) &&
+      parent !== controllerBase &&
+      run(['rev-parse', parent + '^1']) === controllerBase &&
+      run(['rev-parse', parent + '^{tree}']) === '66436c33d7545810daeb53350b9e8247cc002998',
+    'WEB_CONTROLLER',
+  );
+  return parent;
+}
+
 export function stationSource(op, run = git) {
+  const predecessor = webController831(run);
   const paths = [
     'M\tdocs/runbooks/timeweb-standard-delivery.md',
     'M\tscripts/run-timeweb-standard-delivery.js',
@@ -278,15 +294,14 @@ export function stationSource(op, run = git) {
   ];
   requireOk(
     run(['rev-parse', 'HEAD']) === op.controllerSha &&
-      run(['rev-parse', 'HEAD^1']) === controllerBase &&
       run(['rev-parse', op.candidateSha + '^{tree}']) === op.candidateTree &&
-      run(['diff', '--no-renames', '--name-status', controllerBase, 'HEAD', '--']) ===
+      run(['diff', '--no-renames', '--name-status', predecessor, 'HEAD', '--']) ===
         paths.join('\n') &&
       run([
         'diff',
         '--name-only',
         op.candidateSha,
-        controllerBase,
+        predecessor,
         '--',
         'packages',
         'apps/api',
@@ -295,6 +310,7 @@ export function stationSource(op, run = git) {
       ]) === '',
     'SOURCE',
   );
+  return predecessor;
 }
 function currentMain(op) {
   requireOk(
@@ -350,7 +366,7 @@ export function checkExcluded(rows, op) {
   return excluded.find((v) => v.Name === '/phub-pg').Id;
 }
 
-function previous(op, decision) {
+function previous(op, decision, predecessor) {
   const get = (name) => read(prior + '/' + name, 0o600, 4194304, false);
   const bytes = get('rollout-receipt.json'),
     req = get('operation.json'),
@@ -369,7 +385,7 @@ function previous(op, decision) {
     receipt.status === 'SUCCESS' &&
       hash(bytes) === op.priorReceiptSha256 &&
       old.schema === WEB831_SCHEMA &&
-      old.controllerSha === controllerBase &&
+      old.controllerSha === predecessor &&
       old.stagedWebId === op.webId &&
       old.expectedApi.id === op.apiId &&
       installed.id === op.webId &&
@@ -382,6 +398,7 @@ function previous(op, decision) {
       Date.parse(decision.receivedAt) > Date.parse(receipt.observedAt),
     'PREDECESSOR',
   );
+  validateCriticalWebSource(old);
   verify820Backend(
     rows.filter((v) => v.Id !== op.webId),
     old,
@@ -400,6 +417,7 @@ function previous(op, decision) {
     Number(read(dir + '/started')),
   );
   backup820(dir, op);
+  return old;
 }
 
 export function verifyCupReceipt(bytes, op, now) {
@@ -509,7 +527,7 @@ export async function runStationApi(mode, path) {
   const sealed = deploy ? null : readStationLock(read(lock));
   const bytes = deploy ? requestBytes(path) : sealed.bytes;
   const op = validateStationRequest(parseStrictJson(bytes));
-  stationSource(op);
+  const predecessor = stationSource(op);
   const approval = () =>
     attest820Approval(
       parseStrictJson(requestBytes(prefix + '-direct.json')),
@@ -564,7 +582,8 @@ export async function runStationApi(mode, path) {
     assertUpgradeImagePresent(WEB831.apiImage, WEB831.apiSource);
     assertUpgradeImagePresent(image, op.candidateSha);
     before();
-    previous(op, decision);
+    const webOperation = previous(op, decision, predecessor);
+    await ci(webOperation.controllerSourceCiRunId, predecessor);
     plan = {
       schema: 'PHUB_STATION_API_821_PLAN_V1',
       operationSha256: hash(bytes),
@@ -691,7 +710,7 @@ export async function runStationApi(mode, path) {
       artifactSmoke: () => docker(apiWebArtifactSmokeArgs('api', image)),
       authorizeActivation: async () => {
         currentMain(op);
-        previous(op, decision);
+        previous(op, decision, predecessor);
         const [, candidate] = before();
         await bridge(candidate);
         checkStationDirectory(env(candidate).get('TENANT_KEY'), excluded());
