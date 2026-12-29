@@ -1,0 +1,354 @@
+paths:
+  /{tenantKey}/game-sales/seller-profiles:
+    post:
+      tags:
+        - game-sales
+      operationId: publishGameSaleSellerProfile
+      summary: Publish or revoke a seller profile version
+      description:
+        Requires a scoped seller publisher. Verify tenant and station. References are opaque.
+        Preserve immutable historical snapshots. Revocation prevents new attempts.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: publishGameSaleSellerProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleSellerProfile'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleObservation'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/protection:
+    post:
+      tags:
+        - game-sales
+      operationId: observeGameSaleProtection
+      summary: Record preblocked inventory evidence
+      description:
+        Requires scoped inventory observer. Validate the tenant, resource, window, mapping and
+        all channels independently. Never issue a provider write. Stale evidence closes new
+        payments.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: observeGameSaleProtection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleProtection'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleObservation'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/events/{eventId}:
+    get:
+      tags:
+        - game-sales
+      operationId: getGameSaleEvent
+      summary: Read one sale outbox envelope
+      description:
+        Requires a scoped event reader. Tenant-bound immutable envelope. Only the aggregate
+        owner emits the event inside its state transaction.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleEvent'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+components:
+  schemas:
+    GameSaleSellerProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - tenantId
+        - sellerProfileId
+        - sellerProfileVersion
+        - sellerId
+        - sellerKind
+        - stationId
+        - serviceId
+        - serviceVersion
+        - channel
+        - validFrom
+        - validUntil
+        - environment
+        - acquiringRouteId
+        - fiscalRouteId
+        - fiscalIssuer
+        - fiscalPolicyVersion
+        - state
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        sellerProfileId:
+          type: string
+          format: uuid
+        sellerProfileVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        sellerId:
+          type: string
+          format: uuid
+        sellerKind:
+          type: string
+          enum:
+            - legal_entity
+            - individual_entrepreneur
+        stationId:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        serviceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        channel:
+          type: string
+          const: lk2_web
+        validFrom:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        environment:
+          type: string
+          enum:
+            - test
+            - production
+        acquiringRouteId:
+          type: string
+          format: uuid
+        fiscalRouteId:
+          type: string
+          format: uuid
+        fiscalIssuer:
+          type: string
+          enum:
+            - bank
+            - direct
+        fiscalPolicyVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        state:
+          type: string
+          enum:
+            - published
+            - revoked
+    GameSaleProtection:
+      type: object
+      additionalProperties: false
+      required:
+        - tenantId
+        - stationId
+        - courtId
+        - startsAt
+        - endsAt
+        - protectionMode
+        - poolVersion
+        - mappingVersion
+        - protectionState
+        - verifiedAt
+        - validUntil
+        - evidenceId
+        - expectedVersion
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        protectionMode:
+          type: string
+          const: PREBLOCKED
+        poolVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        mappingVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        protectionState:
+          type: string
+          enum:
+            - PENDING
+            - VERIFIED
+            - UNKNOWN
+            - CONFLICT
+            - LOST
+        verifiedAt:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        evidenceId:
+          type: string
+          format: uuid
+        expectedVersion:
+          type: integer
+          minimum: 0
+    GameSaleObservation:
+      type: object
+      additionalProperties: false
+      required:
+        - commandId
+        - version
+        - observedAt
+      properties:
+        commandId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        observedAt:
+          type: string
+          format: date-time
+    GameSaleEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - tenantId
+        - aggregateId
+        - aggregateVersion
+        - commandId
+        - occurredAt
+        - type
+        - schemaVersion
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        aggregateId:
+          type: string
+          format: uuid
+        aggregateVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        commandId:
+          type: string
+          format: uuid
+        occurredAt:
+          type: string
+          format: date-time
+        type:
+          type: string
+          enum:
+            - hold.created
+            - hold.expired
+            - order.created
+            - attempt.unknown
+            - payment.captured
+            - booking.confirmed
+            - protection.lost
+            - booking.cancelled
+            - attendance.recorded
+            - receipt.updated
+            - refund.requested
+            - refund.updated
+            - reconciliation.required
+        schemaVersion:
+          type: integer
+          const: 1

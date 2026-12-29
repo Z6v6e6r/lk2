@@ -44,7 +44,7 @@
     "source:quality": "npm run source:static && npm run test:source",
     "check": "npm run source:quality",
     "contracts:lint": "node --import tsx scripts/verify-imported-contract.ts && redocly lint openapi.yaml contracts/openapi/public/v1/openapi.yaml contracts/openapi/user/v1/openapi.yaml contracts/openapi/user/v2/openapi.yaml contracts/openapi/admin/v1/openapi.yaml contracts/openapi/internal/v1/openapi.yaml",
-    "contracts:generate": "openapi-typescript contracts/openapi/public/v1/openapi.yaml -o packages/api-contracts/src/generated-public.ts && openapi-typescript contracts/openapi/user/v1/openapi.yaml -o packages/api-contracts/src/generated-user.ts && openapi-typescript contracts/openapi/user/v2/openapi.yaml -o packages/api-contracts/src/generated-user-v2.ts && openapi-typescript contracts/openapi/internal/v1/openapi.yaml -o packages/api-contracts/src/generated-internal.ts",
+    "contracts:generate": "openapi-typescript contracts/openapi/public/v1/openapi.yaml -o packages/api-contracts/src/generated-public.ts && openapi-typescript contracts/openapi/user/v1/openapi.yaml -o packages/api-contracts/src/generated-user.ts && openapi-typescript contracts/openapi/user/v2/openapi.yaml -o packages/api-contracts/src/generated-user-v2.ts && openapi-typescript contracts/openapi/internal/v1/openapi.yaml -o packages/api-contracts/src/generated-internal.ts && openapi-typescript contracts/openapi/admin/v1/openapi.yaml -o packages/api-contracts/src/generated-admin.ts",
     "db:migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
     "db:migrate:check": "node --import tsx scripts/check-migrations.ts",
     "identity:phone-anomalies:report": "node --env-file-if-exists=.env --import tsx scripts/report-phone-identity-anomalies.ts",

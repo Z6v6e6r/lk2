@@ -1,0 +1,486 @@
+paths:
+  /{tenantKey}/game-sales/offers:
+    get:
+      tags:
+        - game-sales
+      operationId: listGameSaleOffers
+      summary: List eligible whole-court offers for one station day
+      description:
+        Only fresh, uniquely routed, preblocked inventory. Resolve rights before quoting. Never
+        silently reprice an unsupported entitlement.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: stationId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: serviceId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: day
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Authorized snapshot.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleOffers'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/holds:
+    post:
+      tags:
+        - game-sales
+      operationId: holdQuotedSlot
+      summary: Reserve one quoted interval
+      description:
+        Bind the quote to the verified subject. Exclude overlapping court intervals atomically
+        across operator and customer commands.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: holdQuotedSlot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleHoldRequest
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleHold
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/orders:
+    post:
+      tags:
+        - game-sales
+      operationId: createGameOrder
+      summary: Create one private game with a whole-court order
+      description:
+        Validate hold ownership, quote, versioned terms, exact consent and verified receipt
+        contact. The server alone sets the seller and amount.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: createGameOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleCreate'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleCheckout'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/orders/{orderId}:
+    get:
+      tags:
+        - game-sales
+      operationId: resumeGameOrder
+      summary: Read the original order and recovery action
+      description:
+        Payer only. Return an audited projection, not a payment provider redirect. Unknown
+        payment status forbids a new attempt.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleCheckout'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/orders/{orderId}/attempts:
+    post:
+      tags:
+        - game-sales
+      operationId: startGameSaleAttempt
+      summary: Start or recover the original payment attempt
+      description:
+        Payer only. Revalidate exclusive coverage and hold. An unresolved registration returns
+        wait. Handoff is an opaque single-use reference bound to this actor and attempt.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: startGameSaleAttempt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSalePaymentRequest'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSalePayment'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/orders/{orderId}/cancellations:
+    post:
+      tags:
+        - game-sales
+      operationId: cancelGameSale
+      summary: Cancel the original game under the stored policy
+      description: Organizer only. A cancellation is not a refund receipt and must never remove a
+        pre-existing window closure.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: cancelGameSale
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleCancellation
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleCheckout'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+components:
+  schemas:
+    GameSaleOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - quoteId
+        - stationId
+        - courtId
+        - startsAt
+        - endsAt
+        - timeZone
+        - serviceId
+        - serviceVersion
+        - priceVersion
+        - sellerDisplayName
+        - termsVersion
+        - amountMinor
+        - currency
+        - expiresAt
+        - saleScope
+      properties:
+        quoteId:
+          type: string
+          format: uuid
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        timeZone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        serviceId:
+          type: string
+          format: uuid
+        serviceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        priceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        sellerDisplayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          const: RUB
+        expiresAt:
+          type: string
+          format: date-time
+        saleScope:
+          type: string
+          const: NEW_SALE_PREBLOCKED
+    GameSaleOffers:
+      type: object
+      additionalProperties: false
+      required:
+        - offers
+      properties:
+        offers:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSaleOffer'
+          maxItems: 250
+    GameSaleCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - quoteId
+        - termsVersion
+        - acceptedAmountMinor
+        - receiptContactId
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        quoteId:
+          type: string
+          format: uuid
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        acceptedAmountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        receiptContactId:
+          type: string
+          format: uuid
+    GameSalePaymentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    GameSaleCheckout:
+      type: object
+      additionalProperties: false
+      required:
+        - order
+        - nextAction
+        - receipts
+        - refunds
+      properties:
+        order:
+          $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleOrder
+        nextAction:
+          type: string
+          enum:
+            - wait
+            - request_payment
+            - view_booking
+            - contact_support
+            - view_refund
+            - view_documents
+        receipts:
+          type: array
+          items:
+            $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleReceipt
+          maxItems: 64
+        refunds:
+          type: array
+          items:
+            $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+          maxItems: 64
+    GameSalePayment:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - attemptId
+            - nextAction
+            - handoffId
+            - expiresAt
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            attemptId:
+              type: string
+              format: uuid
+            nextAction:
+              type: string
+              const: open_payment
+            handoffId:
+              type: string
+              format: uuid
+            expiresAt:
+              type: string
+              format: date-time
+        - type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - attemptId
+            - nextAction
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            attemptId:
+              type: string
+              format: uuid
+            nextAction:
+              type: string
+              enum:
+                - wait
+                - refresh_order
+                - contact_support
