@@ -1,4 +1,5 @@
 :root {
+  --app-accent: #7035ee;
   color: #172019;
   background: #f4f7f2;
   font-family:
@@ -15,7 +16,7 @@
 
 /* Tournament detail follows the 375 px mobile design and grows only as a centered canvas. */
 .tournament-detail {
-  --tournament-purple: #8766eb;
+  --tournament-purple: var(--app-accent);
   box-sizing: border-box;
   width: min(100%, 435px);
   min-height: 100dvh;
@@ -1689,7 +1690,7 @@
   --games-muted: #888889;
   --games-faint: #b4b4b4;
   --games-line: #ededed;
-  --games-accent: #8766eb;
+  --games-accent: var(--app-accent);
 }
 
 .activity-history-backdrop {
@@ -1713,7 +1714,7 @@
   --games-muted: #888889;
   --games-faint: #b4b4b4;
   --games-line: #ededed;
-  --games-accent: #8766eb;
+  --games-accent: var(--app-accent);
   width: min(100%, 500px);
   max-height: calc(100dvh - max(24px, env(safe-area-inset-top)));
   padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
@@ -2260,7 +2261,7 @@
   --games-muted: #888889;
   --games-faint: #b4b4b4;
   --games-line: #ededed;
-  --games-accent: #8766eb;
+  --games-accent: var(--app-accent);
 }
 
 @media (min-width: 640px) {
@@ -2338,7 +2339,7 @@
   --games-muted: #888889;
   --games-faint: #b4b4b4;
   --games-line: #ededed;
-  --games-accent: #8766eb;
+  --games-accent: var(--app-accent);
   margin-top: 14px;
 }
 
@@ -3004,7 +3005,7 @@
 }
 
 .profile-station-options input:checked + span {
-  border-color: #8766eb;
+  border-color: var(--app-accent);
   background: #eee9ff;
   color: #6745d4;
 }
@@ -3078,7 +3079,7 @@
   --games-muted: #777579;
   --games-faint: #aaa7ad;
   --games-line: #e2e0e5;
-  --games-accent: #7253d8;
+  --games-accent: var(--app-accent);
   /* The shared bottom navigation is fixed and sized from this page width. Without it the nav falls
      back to its own content width, so its five buttons collapse onto each other. */
   --fh-page-width: min(100vw, 375px);
@@ -3700,8 +3701,8 @@
   flex: 0 0 auto;
   border: 0;
   border-radius: 999px;
-  background: #f0ebff;
-  color: #7253d8;
+  background: color-mix(in srgb, var(--app-accent) 9%, white);
+  color: var(--app-accent);
   font-size: 9px;
   white-space: nowrap;
 }
@@ -3709,7 +3710,7 @@
 .games-filter-chips button span {
   display: inline;
   margin-left: 5px;
-  color: #7253d8;
+  color: var(--app-accent);
   font-size: 13px;
   line-height: 1;
 }
@@ -4745,7 +4746,7 @@
   margin: 0 auto;
   gap: 4px;
   border-radius: 24px;
-  background: #8766eb;
+  background: var(--app-accent);
   font-family: 'Inter Display', Inter, sans-serif;
   font-size: 12px;
   font-style: normal;
@@ -5282,7 +5283,7 @@
   flex: 0 0 32px;
   place-items: center;
   border-radius: 50%;
-  background: #8766eb;
+  background: var(--app-accent);
   color: #fff;
 }
 
@@ -5409,7 +5410,7 @@
 .game-detail-player__profile:focus-visible,
 .game-detail-player__leave:focus-visible {
   border-radius: 8px;
-  outline: 2px solid #8766eb;
+  outline: 2px solid var(--app-accent);
   outline-offset: 2px;
 }
 
@@ -5584,8 +5585,8 @@
   place-items: center;
   border: 0;
   border-radius: 8px;
-  background: #f0ebff;
-  color: #7253d8;
+  background: color-mix(in srgb, var(--app-accent) 9%, white);
+  color: var(--app-accent);
   cursor: pointer;
   font-size: 18px;
   line-height: 1;
@@ -5689,7 +5690,7 @@
 
 .game-detail-primary {
   border: 0;
-  background: #7253d8;
+  background: var(--app-accent);
   color: #fff;
 }
 
@@ -9910,104 +9911,361 @@ label {
   display: none;
 }
 
+/* The primary Home keeps the section selectors outside the scrollable directory. */
+.figma-home.fh-primary {
+  --home-surface: #edeef5;
+  --home-ink: #101016;
+  --home-muted: #636479;
+  --home-marker: var(--app-accent);
+  --home-line: #cfd1df;
+  --home-tint: color-mix(in srgb, var(--app-accent) 14%, white);
+  --home-grid: var(--home-tint);
+  --home-grid-ink: var(--app-accent);
+  --home-inset: clamp(10px, 3.4vw, 16px);
+  background: var(--home-surface);
+}
+
+:root[data-skin='padlhub'] .fh-primary {
+  --home-surface: var(--app-accent);
+  --home-ink: white;
+  --home-muted: rgb(255 255 255 / 88%);
+  --home-marker: white;
+  --home-line: transparent;
+  --home-grid: color-mix(in srgb, var(--app-accent) 65%, #141322);
+  --home-grid-ink: white;
+}
+
+.fh-primary::before,
+.fh-primary::after,
+.fh-primary .fh-hero-x {
+  display: none;
+}
+
+.fh-primary .fh-hero {
+  padding: 0;
+  gap: 0;
+}
+
+.fh-primary .fh-profile-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(64px + env(safe-area-inset-top, 0px));
+  height: auto;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) clamp(14px, 6vw, 28px) 6px;
+  gap: 8px;
+  border: 1px solid var(--home-line);
+  border-top: 0;
+  border-radius: 0 0 22px 22px;
+  background: white;
+}
+
+.fh-primary .fh-profile {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  color: #101016;
+}
+
+.fh-primary .fh-profile > [role='img'] {
+  --player-level-avatar-segment: var(--home-tint);
+  --player-level-avatar-segment-active: var(--app-accent);
+}
+
+.fh-primary .fh-profile-copy {
+  height: auto;
+  flex: 1;
+  gap: 5px;
+}
+.fh-primary .fh-profile h1 {
+  max-width: 100%;
+  overflow: hidden;
+  color: inherit;
+  font-size: clamp(15px, 4.7vw, 18px);
+  text-overflow: ellipsis;
+}
+.fh-primary .fh-profile small {
+  max-width: 100%;
+  height: auto;
+  min-height: 22px;
+  border: none;
+  background: var(--home-tint);
+  color: color-mix(in srgb, var(--app-accent) 84%, black);
+  line-height: 1.2;
+}
+.fh-primary .fh-profile-row .fh-bell {
+  width: 44px;
+  height: 44px;
+  flex-basis: 44px;
+  margin-inline: -4px;
+  background-clip: content-box;
+  padding: 4px;
+}
+.fh-primary .fh-profile-row :is(.fh-bell, .fh-profile-retry),
+.fh-primary .fh-tabs-bar .fh-scroll-top {
+  color: #16161a;
+  background-color: #f0f0f2;
+}
+.fh-primary .fh-bell svg > g {
+  display: none;
+}
+.fh-primary .fh-bell svg > path {
+  fill: currentColor;
+}
+.fh-primary .fh-scroll-top svg > path {
+  fill: none;
+  stroke: currentColor;
+}
+.fh-primary .fh-bell-dot {
+  border-color: white;
+}
+.fh-primary .fh-hero-communities {
+  width: 100%;
+  height: auto;
+  flex: none;
+  color: var(--home-ink);
+}
 .fh-directory-switch {
-  position: relative;
   display: grid;
-  flex: 0 0 116px;
-  grid-template-rows: 1fr 1fr;
-  height: 68px;
-  padding: 3px;
-  border-radius: 17px;
-  background: #ede7ff;
-  scroll-snap-align: start;
+  margin: 0 9%;
+  grid-template-columns: repeat(2, 1fr);
 }
-
-.fh-directory-switch::before {
-  content: '';
-  position: absolute;
-  inset: 3px 3px 50%;
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 2px 6px rgb(46 20 100 / 20%);
-  pointer-events: none;
-}
-
-.fh-directory-switch[data-clubs='false']::before {
-  transform: translateY(100%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .fh-directory-switch::before {
-    transition: transform 160ms ease;
-  }
-}
-
 .fh-directory-switch button {
-  position: relative;
-  padding: 0 6px;
+  height: 44px;
+  padding: 0;
   border: 0;
-  border-radius: 14px;
   background: transparent;
-  color: #494459;
+  color: var(--home-muted);
   font:
-    600 13px/1.2 'RF Dewi',
+    800 15px/1.2 'RF Dewi',
     sans-serif;
   cursor: pointer;
 }
-
+.fh-directory-switch button span {
+  display: inline-block;
+  position: relative;
+  min-width: 70px;
+  padding-bottom: 10px;
+}
 .fh-directory-switch button[aria-pressed='true'] {
-  color: #6030c4;
-  font-weight: 800;
+  color: var(--home-ink);
 }
-
-.fh-directory-switch button:focus-visible {
-  outline: 2px solid #351678;
-  outline-offset: -2px;
+.fh-directory-switch button[aria-pressed='true'] span::after {
+  content: '';
+  position: absolute;
+  inset: auto -2px 0;
+  height: 3px;
+  border-radius: 4px;
+  background: var(--home-marker);
 }
-
-.fh-club-card,
-.fh-all-clubs {
-  display: flex;
-  flex: 0 0 64px;
+.fh-directory-row {
+  display: grid;
+  width: 91%;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 1fr);
+  margin: 0 auto 10px;
+  align-items: start;
+}
+.fh-directory-row .fh-community-track {
+  width: 100%;
+  height: auto;
+  min-height: 70px;
+  gap: 0;
+  padding: 1px 0;
+}
+.fh-directory-row :is(.fh-club-card, .fh-community-card) {
+  flex: 0 0 25%;
   min-width: 0;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  color: #fff;
-  font:
-    600 11px/13px 'RF Dewi',
-    sans-serif;
+  height: auto;
   scroll-snap-align: start;
-  text-decoration: none;
 }
-
-.fh-club-card > span:last-child {
-  max-width: 100%;
-  color: #1d1036;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.fh-directory-row .fh-community-card > a {
+  width: 100%;
+}
+.fh-directory-row a {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+  font:
+    500 clamp(10px, 3vw, 12px)/1.25 'Inter Display',
+    sans-serif;
+  letter-spacing: -0.02em;
   white-space: nowrap;
 }
-
-.fh-club-card i {
-  background: #593ba4;
+.fh-directory-name {
+  max-width: calc(100% - 3px);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-.fh-all-clubs {
-  height: 56px;
-  justify-content: center;
-  border: 1px solid rgb(255 255 255 / 40%);
-  border-radius: 18px;
-  text-align: center;
-  background: #593ba4;
+.fh-directory-row :is(.fh-community-logo, .fh-directory-grid) {
+  display: grid;
+  place-items: center;
+  width: min(80%, 60px);
+  aspect-ratio: 1;
+  height: auto;
+  padding: 0;
+  flex: none;
+  border: none;
+  border-radius: 26%;
 }
-
+.fh-directory-row .fh-community-logo > :is(img, i) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.fh-directory-row .fh-community-logo > i {
+  background: var(--app-accent);
+  font:
+    800 15px 'RF Dewi',
+    sans-serif;
+}
+.fh-directory-row .fh-community-logo > i > span {
+  color: #1d1830;
+  font-size: 15px;
+}
+.fh-directory-row .fh-community-logo > i > svg {
+  display: none;
+}
+.fh-directory-row .fh-community-logo > b {
+  right: -2px;
+  bottom: -1px;
+}
+.fh-directory-row :is(.fh-all-clubs, .fh-all-communities) {
+  padding-top: 1px;
+}
+.fh-directory-grid {
+  position: relative;
+  background: var(--home-grid);
+  color: var(--home-grid-ink);
+}
+.fh-directory-grid svg {
+  width: 47%;
+  height: 47%;
+}
+:root[data-skin='padlhub'] .fh-directory-row :is(.fh-community-logo, .fh-directory-grid)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 45%);
+}
 .fh-directory-message {
-  color: #1d1036;
   align-self: center;
-  margin: 0;
+  margin: 0 6px;
   font-size: 13px;
   line-height: 16px;
+}
+.fh-primary .fh-hero-promotion,
+.fh-primary .fh-actions {
+  width: calc(100% - 2 * var(--home-inset));
+  margin-inline: auto;
+}
+.fh-primary .fh-hero-promo {
+  width: 100%;
+}
+.fh-primary .fh-actions {
+  display: grid;
+  grid-template-columns: 0.96fr 1.04fr;
+  height: auto;
+  margin-top: 9px;
+  gap: 8px;
+}
+.fh-primary .fh-actions > a {
+  height: 56px;
+  min-width: 0;
+  border: 1px solid var(--home-line);
+  border-radius: 16px;
+  gap: clamp(5px, 2vw, 9px);
+  padding: 0 clamp(6px, 3vw, 14px);
+}
+.fh-primary .fh-action-icon {
+  width: 35px;
+  height: 35px;
+  flex: 0 0 35px;
+  border-radius: 11px;
+}
+.fh-primary .fh-actions > a > span:nth-child(2) {
+  font:
+    800 clamp(11px, 3.55vw, 14px)/1.18 'RF Dewi',
+    sans-serif;
+  letter-spacing: -0.02em;
+}
+.fh-primary .fh-tabs-bar {
+  margin: 0;
+  background: var(--home-surface);
+}
+.fh-primary .fh-tabs {
+  gap: 0;
+  width: 82%;
+  position: relative;
+}
+.fh-primary .fh-tabs-bar.has-scroll-top .fh-tabs {
+  width: calc(100% - 54px);
+  margin-left: 0;
+}
+.fh-primary .fh-tabs button {
+  flex: 1 1 50%;
+  min-width: 0;
+  padding: 0;
+  justify-content: center;
+  gap: 6px;
+  font-size: clamp(14px, 4.45vw, 17px);
+  color: var(--home-muted);
+  white-space: nowrap;
+}
+.fh-primary .fh-tabs button:first-child {
+  padding-left: 8px;
+  padding-right: 22px;
+}
+.fh-primary .fh-tabs button[aria-selected='true'] {
+  color: var(--home-ink);
+}
+.fh-primary .fh-tabs-bar .fh-tabs button::after,
+.fh-primary .fh-tabs-bar.has-scroll-top .fh-tabs button:first-child::after {
+  width: 70%;
+  align-self: center;
+  border-radius: 3px;
+}
+.fh-primary .fh-tabs button[aria-selected='true']::after {
+  background: var(--home-marker);
+}
+.fh-primary .fh-tabs-bar .fh-tabs .fh-preferences-edit {
+  top: 6px;
+  left: calc(25% + clamp(24px, 8vw, 34px));
+  width: 32px;
+  height: 32px;
+  color: var(--home-ink);
+}
+.fh-primary .fh-bookings {
+  border-color: var(--home-line);
+}
+.fh-primary .fh-calendar button.is-selected:not(.fh-calendar-reset) {
+  background: var(--home-tint);
+}
+.fh-primary .fh-calendar button.is-selected :is(strong, small) {
+  color: color-mix(in srgb, var(--app-accent) 84%, black);
+}
+.fh-primary :is(.fh-hero, .fh-tabs-bar) :focus-visible {
+  outline: 2px solid var(--home-marker);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+.fh-primary .fh-profile-row :focus-visible {
+  outline-color: var(--app-accent);
+}
+
+@media (max-width: 355px) {
+  .fh-primary .fh-action-icon {
+    width: 30px;
+    height: 30px;
+    flex-basis: 30px;
+    padding: 7px;
+  }
+  .fh-primary .fh-actions > a {
+    padding-inline: 7px;
+  }
 }
 
 .fh-community-card {
@@ -10821,7 +11079,7 @@ label {
   place-items: center;
   padding: 10px;
   border-radius: 12px;
-  background: #8766eb;
+  background: var(--app-accent);
   color: #fafafa;
 }
 
@@ -11511,7 +11769,7 @@ button.participant-avatar-stack__open-slot {
 
 button.participant-avatar-stack__open-slot:focus-visible {
   border-radius: 50%;
-  outline: 2px solid #7253d8;
+  outline: 2px solid var(--app-accent);
   outline-offset: 2px;
 }
 
@@ -11528,7 +11786,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
   gap: 4px;
   margin: 0 auto;
   border-radius: 24px;
-  background: #8766eb;
+  background: var(--app-accent);
   color: #fafafa;
   font-family: 'RF Dewi', 'Inter Display', sans-serif;
   font-size: 12px;
@@ -11597,7 +11855,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
   padding: 0 16px;
   border: 0;
   border-radius: 18px;
-  background: #7650f4;
+  background: var(--app-accent);
   color: #fff;
   font-weight: 700;
 }
@@ -11672,7 +11930,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
 
 .fh-bookings-footer-action > a:focus-visible,
 .fh-bookings-footer-action > button:focus-visible {
-  outline: 2px solid #8766eb;
+  outline: 2px solid var(--app-accent);
   outline-offset: 2px;
 }
 
@@ -12578,7 +12836,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
 }
 
 .fh-bottom-nav > a[aria-current='page'] {
-  color: #353436;
+  color: var(--app-accent);
 }
 
 .fh-bottom-nav > a svg {
@@ -12936,7 +13194,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
   min-height: 48px;
   border: 0;
   border-radius: 12px;
-  background: #7253d8;
+  background: var(--app-accent);
   color: #fff;
   cursor: pointer;
   font-family: 'RF Dewi', 'Inter Display', sans-serif;
@@ -15296,7 +15554,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
   padding: 10px 16px;
   border: 0;
   border-radius: 12px;
-  background: #6a5af9;
+  background: var(--app-accent);
   color: #fff;
 }
 
@@ -15393,7 +15651,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
 
 .push-opt-in-primary:focus-visible,
 .push-opt-in-link:focus-visible {
-  outline: 3px solid #8766eb;
+  outline: 3px solid var(--app-accent);
   outline-offset: 3px;
 }
 

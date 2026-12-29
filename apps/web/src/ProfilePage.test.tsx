@@ -5,6 +5,7 @@ import type { PlayerProfileView } from '@phub/api-sdk';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { restoreAppearance } from './appearance.js';
 import { ProfilePage } from './ProfilePage.js';
 import friendshipArtwork from './assets/subscriptions/friendship-badge.png';
 import raArtwork from './assets/subscriptions/ra-badge.png';
@@ -28,6 +29,7 @@ afterEach(() => {
   cleanup();
   window.history.replaceState({}, '', '/');
   window.localStorage.clear();
+  restoreAppearance();
   Reflect.deleteProperty(window.navigator, 'share');
   Reflect.deleteProperty(window.navigator, 'clipboard');
 });
@@ -451,6 +453,59 @@ describe('ProfilePage', () => {
       expect(screen.getByRole('main')).toHaveAttribute('data-profile-level-theme', 'unrated');
     },
   );
+
+  it('applies the skin and accent independently, restores them and resets to classic', () => {
+    restoreAppearance();
+    const root = document.documentElement;
+    expect(root.dataset.skin).toBe('classic');
+    render(
+      <ProfilePage profile={selfProfile('D+')} logoutBusy={false} onLogout={() => undefined} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Настройки приложения' }));
+    const sheet = screen.getByRole('dialog');
+    const radio = (name: string) => within(sheet).getByRole('radio', { name });
+    expect(radio('Классический')).toBeChecked();
+    expect(radio('Фиолетовый')).toBeChecked();
+    fireEvent.click(radio('Падлхаб'));
+    fireEvent.click(radio('Синий'));
+    expect(root.dataset.skin).toBe('padlhub');
+    expect(root.dataset.accent).toBe('blue');
+    const color = root.style.getPropertyValue('--app-accent');
+    delete root.dataset.skin;
+    delete root.dataset.accent;
+    root.style.removeProperty('--app-accent');
+    restoreAppearance();
+    expect(root.dataset.skin).toBe('padlhub');
+    expect(root.dataset.accent).toBe('blue');
+    expect(root.style.getPropertyValue('--app-accent')).toBe(color);
+    fireEvent.click(radio('Классический'));
+    expect(radio('Синий')).toBeChecked();
+    radio('Синий').focus();
+    fireEvent.keyDown(radio('Синий'), { key: 'Tab' });
+    expect(within(sheet).getByRole('button', { name: /^Закрыть/ })).toHaveFocus();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Сбросить' }));
+    restoreAppearance();
+    expect(root.dataset.skin).toBe('classic');
+    expect(root.dataset.accent).toBe('violet');
+  });
+
+  it('ignores malformed preferences and allows temporary changes if storage is blocked', () => {
+    for (const invalid of ['{', '{"skin":"padlhub","accent":"unknown"}']) {
+      window.localStorage.setItem('lk2:appearance:v1', invalid);
+      restoreAppearance();
+      expect(document.documentElement.dataset.skin).toBe('classic');
+    }
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    render(
+      <ProfilePage profile={selfProfile('C')} logoutBusy={false} onLogout={() => undefined} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Настройки профиля' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Падлхаб' }));
+    expect(document.documentElement.dataset.skin).toBe('padlhub');
+    expect(screen.getByText(/до перезагрузки/)).toBeVisible();
+  });
 
   it('opens the application settings sheet from both entry points and keeps QR available', () => {
     render(

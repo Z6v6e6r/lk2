@@ -162,14 +162,14 @@ function HomePreferencesEditIcon(): React.JSX.Element {
       <g opacity="0.92">
         <path
           d="M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9Z"
-          stroke="white"
+          stroke="currentColor"
           strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
         <path
           d="M12 4.7C12.5 4.7 12.9 5.1 12.9 5.6V6.3C13.5 6.5 14 6.7 14.5 7L15 6.5C15.4 6.1 16 6.1 16.4 6.5L17.5 7.6C17.9 8 17.9 8.6 17.5 9L17 9.5C17.3 10 17.5 10.5 17.7 11.1H18.4C18.9 11.1 19.3 11.5 19.3 12C19.3 12.5 18.9 12.9 18.4 12.9H17.7C17.5 13.5 17.3 14 17 14.5L17.5 15C17.9 15.4 17.9 16 17.5 16.4L16.4 17.5C16 17.9 15.4 17.9 15 17.5L14.5 17C14 17.3 13.5 17.5 12.9 17.7V18.4C12.9 18.9 12.5 19.3 12 19.3C11.5 19.3 11.1 18.9 11.1 18.4V17.7C10.5 17.5 10 17.3 9.5 17L9 17.5C8.6 17.9 8 17.9 7.6 17.5L6.5 16.4C6.1 16 6.1 15.4 6.5 15L7 14.5C6.7 14 6.5 13.5 6.3 12.9H5.6C5.1 12.9 4.7 12.5 4.7 12C4.7 11.5 5.1 11.1 5.6 11.1H6.3C6.5 10.5 6.7 10 7 9.5L6.5 9C6.1 8.6 6.1 8 6.5 7.6L7.6 6.5C8 6.1 8.6 6.1 9 6.5L9.5 7C10 6.7 10.5 6.5 11.1 6.3V5.6C11.1 5.1 11.5 4.7 12 4.7Z"
-          stroke="white"
+          stroke="currentColor"
           strokeWidth="1.35"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -192,15 +192,15 @@ function WalletIcon(): React.JSX.Element {
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
       <path
         d="M10.7249 6.81995V7.31995C10.7249 7.45495 10.6199 7.56495 10.4799 7.56995H9.74994C9.48494 7.56995 9.24494 7.37495 9.22494 7.11495C9.20994 6.95995 9.26994 6.81495 9.36994 6.71495C9.45994 6.61995 9.58494 6.56995 9.71994 6.56995H10.4749C10.6199 6.57495 10.7249 6.68495 10.7249 6.81995Z"
-        fill="#FAFAFA"
+        fill="currentColor"
       />
       <path
         d="M8.99461 6.34495C8.74461 6.58995 8.62461 6.95495 8.72461 7.33495C8.85461 7.79995 9.30961 8.09495 9.78961 8.09495H10.2246C10.4996 8.09495 10.7246 8.31995 10.7246 8.59495V8.68995C10.7246 9.72495 9.87961 10.5699 8.84461 10.5699H3.10461C2.06961 10.5699 1.22461 9.72495 1.22461 8.68995V5.32495C1.22461 4.70995 1.51961 4.16495 1.97461 3.82495C2.28961 3.58495 2.67961 3.44495 3.10461 3.44495H8.84461C9.87961 3.44495 10.7246 4.28995 10.7246 5.32495V5.54495C10.7246 5.81995 10.4996 6.04495 10.2246 6.04495H9.71461C9.43461 6.04495 9.17961 6.15495 8.99461 6.34495Z"
-        fill="#FAFAFA"
+        fill="currentColor"
       />
       <path
         d="M8.09954 2.41C8.23454 2.545 8.11954 2.755 7.92954 2.755L4.08954 2.75C3.86954 2.75 3.75454 2.48 3.91454 2.325L4.72454 1.51C5.40954 0.83 6.51954 0.83 7.20454 1.51L8.07954 2.395C8.08454 2.4 8.09454 2.405 8.09954 2.41Z"
-        fill="#FAFAFA"
+        fill="currentColor"
       />
     </svg>
   );
@@ -237,7 +237,7 @@ function BottomNavIcon({ name }: { readonly name: BottomNavIconName }): React.JS
       return (
         <svg width="88" height="72" viewBox="0 0 88 72" fill="none" aria-hidden="true">
           <g filter="url(#filter0_d_743_2030)">
-            <rect x="16" y="16" width="56" height="40" rx="16" fill="#8766EB" />
+            <rect x="16" y="16" width="56" height="40" rx="16" fill="var(--app-accent, #8766eb)" />
             <g className="fh-create-cross">
               <path
                 d="M41.75 36.75H38C37.5858 36.75 37.25 36.4142 37.25 36C37.25 35.5858 37.5858 35.25 38 35.25H41.75V36.75Z"
@@ -602,16 +602,20 @@ function mergeCommunities(
 
 function HomeCommunityCards({
   items,
+  directory,
 }: {
   readonly items: readonly HomeCommunity[];
+  readonly directory: boolean;
 }): React.JSX.Element {
   return (
     <>
-      <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
-        <span aria-hidden="true">
-          <CommunitySearchIcon />
-        </span>
-      </a>
+      {!directory && (
+        <a className="fh-community-search" href="/communities" aria-label="Найти сообщество">
+          <span aria-hidden="true">
+            <CommunitySearchIcon />
+          </span>
+        </a>
+      )}
       {items.map((community) => (
         <div
           className="fh-community-card"
@@ -625,6 +629,7 @@ function HomeCommunityCards({
         >
           <a href={community.route} aria-label={`Открыть сообщество «${community.title}»`}>
             <CommunityLogo community={community} />
+            {directory && <span className="fh-directory-name">{community.title}</span>}
           </a>
         </div>
       ))}
@@ -653,13 +658,30 @@ function HomeClubCards({
               <i>{communityInitials(club.title)}</i>
             )}
           </span>
-          <span>{club.title}</span>
+          <span className="fh-directory-name">{club.title}</span>
         </a>
       ))}
-      <a className="fh-all-clubs" href="/locations">
-        Все клубы
-      </a>
     </>
+  );
+}
+
+function DirectoryLink({ clubs }: { readonly clubs: boolean }): React.JSX.Element {
+  return (
+    <a
+      className={clubs ? 'fh-all-clubs' : 'fh-all-communities'}
+      href={clubs ? '/locations' : '/communities'}
+      aria-label={clubs ? 'Все клубы' : 'Все сообщества'}
+    >
+      <span className="fh-directory-grid" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+      </span>
+      <span>{clubs ? 'Все клубы' : 'Все'}</span>
+    </a>
   );
 }
 
@@ -786,6 +808,7 @@ function HomeCommunityCarousel({
     setClubsSelected(selected);
   }
 
+  const emptyDirectory = locations && (showClubs ? !locations.length : !items.length);
   const messageClass = locations ? 'fh-directory-message' : 'fh-section-unavailable';
   const unavailable =
     !snapshotAvailable && directoryItems === null ? (
@@ -802,40 +825,49 @@ function HomeCommunityCarousel({
 
   return (
     <section className="fh-hero-communities" aria-label={showClubs ? 'Клубы' : 'Сообщества'}>
-      {!locations && unavailable ? (
-        unavailable
-      ) : (
-        <div
-          ref={trackRef}
-          className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
-          role="region"
-          aria-label={showClubs ? 'Клубы на главной' : 'Мои сообщества'}
-          tabIndex={0}
-          onScroll={handleScroll}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={finishMouseDrag}
-          onMouseLeave={finishMouseDrag}
-          onClickCapture={handleClickCapture}
-          onDragStart={(event) => event.preventDefault()}
-        >
-          {locations && (
-            <div className="fh-directory-switch" data-clubs={showClubs}>
-              <button type="button" aria-pressed={showClubs} onClick={() => selectClubs(true)}>
-                Клубы
-              </button>
-              <button type="button" aria-pressed={!showClubs} onClick={() => selectClubs(false)}>
-                Сообщества
-              </button>
-            </div>
-          )}
-          {showClubs ? (
-            <HomeClubCards locations={locations} />
-          ) : (
-            (unavailable ?? <HomeCommunityCards items={items} />)
-          )}
+      {locations && (
+        <div className="fh-directory-switch">
+          <button type="button" aria-pressed={showClubs} onClick={() => selectClubs(true)}>
+            <span>Клубы</span>
+          </button>
+          <button type="button" aria-pressed={!showClubs} onClick={() => selectClubs(false)}>
+            <span>Сообщества</span>
+          </button>
         </div>
       )}
+      <div className={locations ? 'fh-directory-row' : undefined}>
+        {!locations && unavailable ? (
+          unavailable
+        ) : (
+          <div
+            ref={trackRef}
+            className={`fh-community-track${dragging ? ' is-dragging' : ''}`}
+            role="region"
+            aria-label={showClubs ? 'Клубы на главной' : 'Мои сообщества'}
+            tabIndex={emptyDirectory ? undefined : 0}
+            onScroll={handleScroll}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={finishMouseDrag}
+            onMouseLeave={finishMouseDrag}
+            onClickCapture={handleClickCapture}
+            onDragStart={(event) => event.preventDefault()}
+          >
+            {!showClubs && unavailable ? (
+              unavailable
+            ) : emptyDirectory ? (
+              <p className="fh-directory-message">
+                {showClubs ? 'Откройте каталог клубов' : 'Выберите сообщество в каталоге'}
+              </p>
+            ) : showClubs ? (
+              <HomeClubCards locations={locations} />
+            ) : (
+              <HomeCommunityCards items={items} directory={locations !== undefined} />
+            )}
+          </div>
+        )}
+        {locations && <DirectoryLink clubs={showClubs} />}
+      </div>
     </section>
   );
 }
@@ -1621,7 +1653,10 @@ export function HomeDashboardPage({
 
   return (
     <div className={shellClassName}>
-      <main className="figma-home" aria-label="Главная">
+      <main
+        className={usesCompactHero ? 'figma-home' : 'figma-home fh-primary'}
+        aria-label="Главная"
+      >
         <section
           ref={heroRef}
           className={`fh-hero${usesCompactHero ? ' fh-hero--v2' : ''}${

@@ -1,6 +1,7 @@
 import { StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 
+import { restoreAppearance } from './appearance.js';
 import { takeBotReturn } from './bot-return.js';
 import { App } from './App.js';
 import { createBrowserAuthGateway } from './auth-gateway.js';
@@ -34,6 +35,11 @@ const gateway = createBrowserAuthGateway({
   appVersion: bootstrap?.release ?? 'development',
 });
 
+restoreAppearance();
+// Returning from profile settings can restore a cached Home document.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) restoreAppearance();
+});
 createRoot(mount).render(
   <StrictMode>
     {realAccountPreview ? (
