@@ -671,7 +671,7 @@ export function validateCriticalWebRequestStat(info, owner = 0) {
   )
     fail('REQUEST_PATH');
 }
-function requestBytes(path) {
+export function requestBytes(path) {
   secureUpgradePath(dirname(path));
   const before = lstatSync(path);
   validateCriticalWebRequestStat(before);
@@ -694,7 +694,7 @@ function requestBytes(path) {
     closeSync(fd);
   }
 }
-async function ci(id, sha) {
+export async function ci(id, sha) {
   const run = await githubPublic(`actions/runs/${id}`);
   const jobs = await githubPublic(`actions/runs/${id}/attempts/1/jobs?per_page=100`);
   if (jobs.total_count !== jobs.jobs?.length) fail('SOURCE_JOBS');
@@ -947,7 +947,7 @@ function webForRecovery(plan) {
   );
 }
 
-function removeLock(pointer) {
+export function removeLock(pointer) {
   if (!readUpgradeFile(LOCK).equals(pointer)) fail('LOCK_DRIFT');
   unlinkSync(LOCK);
   const fd = openSync(dirname(LOCK), 'r');

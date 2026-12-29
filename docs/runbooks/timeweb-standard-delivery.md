@@ -2734,3 +2734,56 @@ backup and direct observation requirements as #770 above. No automatic activatio
    readiness and assets. For an interrupted journal use only `831-recover` or `831-reconcile`
    as appropriate under the original lock. Never replay deploy or manually clear a lock.
    Verify the terminal receipt and unchanged backend before reporting the outcome.
+
+## Station API #821 after the Web #832 rollout
+
+This is a manual API operation for lk2.padlhub.su, project 262717, server 8886471.
+It replaces the retained #816 API only. Web must already serve #831 under the successful
+#832 controller. Leave all other services, old dialogs, permissions and payments unchanged.
+The source includes #822 login behavior. Keep the existing identity settings and verify
+the sign-in path during acceptance.
+
+1. Require the exact #832 first parent (4c72c4ffc), reviewed eight-file controller delta,
+   successful first-attempt main CI and current main at the approved controller merge.
+   Use the pinned #821 publication 52272219721, canonical archive 18042070131 and the original
+   five-image manifest. Stage only its API image by index digest. The archive path ends in
+   `ec31c27ba249d05f94a3f9646c0df5e2e5e9c95d-52272219721-1/artifact/canonical-artifact.zip`.
+   Rehearse on isolated Linux amd64 with synthetic identities, both digests, restart failures
+   and recovery by container ID before an authorized switch. Confirm the management path,
+   server and fingerprint independently. Apply the same protected checkout, offline Node,
+   advisory lock on fd 9 and exclusive operator procedures as Web #831 above. Use
+   `821-install`, operation `station-api-821-after-832`, its own incoming directory and
+   enrollment with schema `PHUB_STATION_API_821_RUNTIME_V1`.
+2. Verify CUP, all writers, the five LK1 filters, the 13 operator routes and the four Academy
+   connectors. Require two complete scans, current independent acceptance and both successful
+   controls on the installed process. This controller cannot authorize a CUP switch, STOP,
+   secret provisioning or directory write. Stop if any required operation lacks authority.
+   With #816 still disabled, apply the separately approved [directory](station-support-directory.md)
+   atomically and check its exact tenant and both directions. Never enable the game mapping
+   fallback. Preserve the directory and history on recovery.
+3. Stage a never-started `phub-api-821` at the retained API address with the same host config,
+   hostname, aliases, mounts and application configuration. Change only the chat switch,
+   exact endpoint, tenant, signed media host (`s3.twcstorage.ru`) and dedicated service credential. Provision the same fresh, independent
+   32-byte base64url secret on the two APIs privately. Do not copy environment values into
+   requests, receipts or logs. Keep the former API intact and disabled for chat. Require fresh
+   D1 and isolated D2 in `backups/<candidateSha>-52272219721-1-station-api` as above, binding
+   D1.staged to this API ID, D1.release to the controller and all 20 backup files to D2.
+4. Under operator/ use the operation name as basename. The root-only 0600 request .json
+   contains exactly the exported station821 fields plus controllerSha, controllerSourceCiRunId,
+   expiresAt, apiId, stagedApiId, webId, excludedSha256 (snapshot820Backend with WEB831_SCHEMA
+   over the sorted seven running non-API services), restoreSha256, priorReceiptSha256 (the
+   successful #832 rollout receipt) and cupReceiptSha256. Bind the independent CUP acceptance
+   record in -cup.json to the approved #370 chat manifest and the checks in verifyCupReceipt.
+   Use the current systemd InvocationID, two complete
+   results from that generation, zero remaining and unverified payments, a verified
+   `--accept` result and actual ISO verification time less than eight minutes before activation. Never generate
+   a passing result from the intended plan. Bind the owner message and -direct.json to the
+   request with PHUB_STATION_API_821_DECISION_V1. Require approval for direct observation,
+   no induced alert, and return to #816 with chat disabled. Require at least 20 minutes remaining at activation.
+5. Invoke `821-deploy` once. The retained transition records intent before switching, observes
+   61 rounds over at least 900 seconds, checks the API, Web, directory and read-only CUP bridge,
+   and retains both API containers. If interrupted, inspect the lock and journal and use
+   `821-recover` for incomplete phases or `821-reconcile` for terminal phases under the same lock.
+   Never force-unlock or deploy a second time. Recovery must leave the compatible CUP in place.
+   On success, check 13 separate conversations with the owner's authorized accounts, including
+   replies in reverse order, reload, isolation and private media. Write no legacy message.

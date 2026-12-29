@@ -1145,6 +1145,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ['--critical-api-web', '--critical-api-web-recover', '--critical-api-web-reconcile'].includes(
       args[0],
     );
+  const stationApiMode =
+    args.length === 2
+      ? new Map([
+          ['--critical-station-api', 'deploy'],
+          ['--critical-station-api-recover', 'recover'],
+          ['--critical-station-api-reconcile', 'reconcile'],
+        ]).get(args[0])
+      : undefined;
   const criticalWeb =
     args.length === 2 &&
     ['--critical-web', '--critical-web-recover', '--critical-web-reconcile'].includes(args[0]);
@@ -1193,8 +1201,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     args.length === 3 && args[0] === '--critical-location-courts-activation-prepare';
   const attestActivation =
     args.length === 1 && args[0] === '--critical-game-invitations-activation-authority';
-  const operation =
-    closedMigration || prepareActivation || prepareLocationActivation || attestActivation
+  const operation = stationApiMode
+    ? import('./timeweb-station-api-821.js')
+        .then(({ runStationApi }) => runStationApi(stationApiMode, args[1]))
+        .then((receipt) => {
+          process.stdout.write(JSON.stringify(receipt) + '\n');
+        })
+    : closedMigration || prepareActivation || prepareLocationActivation || attestActivation
       ? Promise.resolve()
           .then(() => {
             if (prepareActivation) return prepareGameInvitationsActivation(args[1], args[2]);

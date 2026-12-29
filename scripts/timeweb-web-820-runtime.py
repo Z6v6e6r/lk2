@@ -112,9 +112,9 @@ def assemble(inputs, out):
 
 def enrollment(raw, profile="820"):
     record = json.loads(raw)
-    require(profile in ("820", "770", "831") and isinstance(record, dict) and set(record) == {
+    require(profile in ("820", "770", "831", "821") and isinstance(record, dict) and set(record) == {
         "schema", "controllerSha", "controllerTree", "nodeSha256", "modulesSha256"
-    } and record["schema"] == f"PHUB_WEB_{profile}_RUNTIME_V1"
+    } and record["schema"] == ("PHUB_STATION_API_821_RUNTIME_V1" if profile == "821" else f"PHUB_WEB_{profile}_RUNTIME_V1")
         and record["nodeSha256"] == NODE_HASH and record["modulesSha256"] == MODULE_HASH
         and all(re.fullmatch("[0-9a-f]{40}", record[k]) for k in ("controllerSha", "controllerTree")),
         "runtime receipt")
@@ -210,9 +210,10 @@ def install():
 def launch(mode):
     global ENROLLMENT, INCOMING
     profile, operation = "820", "web-820-after-828"
-    if mode.startswith(("770-", "831-")):
+    if mode.startswith(("770-", "831-", "821-")):
         profile, mode = mode[:3], mode[4:]
-        operation = "web-831-over-770" if profile == "831" else "web-770-over-820"
+        operation = {"831": "web-831-over-770", "770": "web-770-over-820",
+                     "821": "station-api-821-after-832"}[profile]
         ENROLLMENT = ROOT / f"operator/{operation}-runtime.json"
         INCOMING = ROOT / f"standard/{operation}-incoming"
     require(mode in ("install", "deploy", "recover", "reconcile"), "invocation")
@@ -244,7 +245,8 @@ def launch(mode):
         return
     verify_payload(MODULES)
     os.set_inheritable(9, True)
-    option = "--critical-web" + ("" if mode == "deploy" else "-" + mode)
+    option = "--critical-station-api" if profile == "821" else "--critical-web"
+    option += ("" if mode == "deploy" else "-" + mode)
     os.chdir(SOURCE)
     os.execve(NODE, [str(NODE), "--no-global-search-paths",
         str(SOURCE / "scripts/run-timeweb-standard-delivery.js"), option,
