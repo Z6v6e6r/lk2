@@ -134,6 +134,7 @@ export async function importCustomerChunk(
   batch: string,
   input: unknown,
   limit = 100,
+  guard?: (client: PoolClient) => Promise<void>,
 ) {
   const { rows, digest } = snapshot(input);
   if (
@@ -150,6 +151,9 @@ export async function importCustomerChunk(
       "select pg_advisory_xact_lock(hashtextextended('customer-import:' || $1::uuid::text,0))",
       [tenant],
     );
+    // Optional write-side preconditions run inside the same tenant lock and
+    // transaction as this bounded chunk. A throw rolls the whole chunk back.
+    if (guard) await guard(client);
     await client.query(
       `insert into integration.customer_imports(tenant_id,batch_id,digest) values ($1,$2,$3) on conflict do nothing`,
       [tenant, batch, digest],
