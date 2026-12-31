@@ -375,6 +375,29 @@ export class PostgresAuthRepository implements AuthRepository {
     });
   }
 
+  public matchesAdminPhoneIdentity(
+    input: Parameters<NonNullable<AuthRepository['matchesAdminPhoneIdentity']>>[0],
+  ): Promise<boolean> {
+    return this.withTenant(input.binding.tenantId, async (client) => {
+      const result = await client.query(
+        `select 1 from identity.users u
+          join profile.user_summaries p on p.tenant_id = u.tenant_id and p.user_id = u.id
+          join integration.external_identity_map e on e.tenant_id = u.tenant_id and e.user_id = u.id
+         where u.tenant_id = $1 and u.id = $2 and u.status = 'ACTIVE'
+           and p.phone_e164 = $3 and e.provider = $4 and e.issuer = $5 and e.subject = $6`,
+        [
+          input.binding.tenantId,
+          input.userId,
+          input.phoneE164,
+          input.binding.provider,
+          input.issuer,
+          input.subject,
+        ],
+      );
+      return result.rowCount === 1;
+    });
+  }
+
   public getUserByPhone(tenantId: string, phoneE164: string): Promise<AuthUser | undefined> {
     return this.withTenant(tenantId, async (client) => {
       const result = await client.query<{

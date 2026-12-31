@@ -56,7 +56,16 @@ canonical `VIVA/viva_profile` mapping for this PadlHub user (`VIVA_PROFILE_PHONE
 service account). It never moves an existing `viva_profile` mapping to a
 different user and never merges two PadlHub users by phone or email. Unknown Yandex subjects are
 either rejected (`AUTH_IDENTITY_LINK_REQUIRED`) or provisioned as a new user only when
-`YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true`.
+`YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED=true` and the provider supplies a normalized phone.
+A known subject may still sign in without a returned phone. For an unknown subject without a phone,
+use client phone OTP. The legacy Viva broker may resume a known subject but cannot provision
+a player from a subject alone.
+
+A CUP phone login requires an existing active phone owner with administrative permissions and
+the same mapped provider subject. The admin route only reads these bindings, rechecks permissions
+before issuing a session and leaves client Viva delegations unchanged. A denied attempt must never create a player or attach a login.
+When investigating a denial, compare the account bindings and authorized role without logging
+the phone, provider subject or codes. The PADEL level link grants no access to another account.
 
 This login does not create a Viva OAuth delegation. When the provider-verified phone is known, the
 server links the Viva profile through the Admin lookup described above. With direct Viva reads
