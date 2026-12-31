@@ -94,6 +94,26 @@ describe('CUP home range', () => {
     expect((await source.read(input)).activities).toHaveLength(1);
   });
 
+  it('keeps usable events but marks dropped rows incomplete and refuses partial HTTP data', async () => {
+    vi.useFakeTimers().setSystemTime(stamp);
+    const partial = new CupHomeEvents(fakeToken, vi.fn(), () =>
+      Promise.resolve(Response.json(payload, { status: 206 })),
+    );
+    expect(await partial.read(input)).toBe(missingHomeSchedule);
+    for (const extra of [
+      { tournaments: [...payload.tournaments, { ...payload.tournaments[0], endsAt: null }] },
+      { days: [{ ...payload.days[0], exercises: [exercise, { id: 'broken' }] }] },
+    ]) {
+      const client = new CupHomeEvents(fakeToken, vi.fn(), () =>
+        Promise.resolve(Response.json({ ...payload, ...extra })),
+      );
+      const page = await client.read(input);
+      expect(page.incomplete).toBe(true);
+      expect(page.activities).toHaveLength(1);
+      expect(page.tournaments).toHaveLength(1);
+    }
+  });
+
   it('preserves a public split session and the eligibility labels extracted by CUP', async () => {
     vi.useFakeTimers().setSystemTime(stamp);
     const split = { ...exercise, type: { name: 'Сплит' }, name: 'B+' };

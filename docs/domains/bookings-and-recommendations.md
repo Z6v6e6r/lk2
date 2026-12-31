@@ -116,7 +116,10 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   Native iOS and Android recommendation GETs retain their existing query allowlist.
 - The API reads one CUP range for `local-padel` at
   `https://padlhub.su/api/internal/home-events`. No client receives the integration token.
-  A server-side `CUP_HOME_EVENTS_TOKEN` of at least 32 characters is required. The request
+  Set a unique server-side `CUP_HOME_EVENTS_TOKEN` in CUP and the local-padel API only.
+  Timeweb requires a random 32-byte value encoded as unpadded base64url. Older releases
+  may omit it. Reject reuse across services. Before switching, verify a complete read
+  from the API host and retain the prior credential set for rollback. The request
   uses the dedicated header, rejects redirects, and has a 2.5 s deadline and 5 MiB cap.
   After three failures the circuit opens for 30 s. Cache only the normalized schedule by
   tenant and date range for up to 15 s, or 5 s for partial coverage. Concurrent viewers

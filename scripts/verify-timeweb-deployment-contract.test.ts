@@ -890,6 +890,29 @@ describe('Timeweb deployment contract', () => {
     );
   });
 
+  it('isolates the Home schedule credential to the local-padel API and rejects a reused key', () => {
+    const values = syntheticEnvironments();
+    const api = values.api!;
+    const validate = () => validateRuntimeEnvironments(values, runtime, target);
+    const token = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 5)).toString('base64url');
+    api.CUP_HOME_EVENTS_TOKEN = token;
+    expect(validate).toThrow('env_cup_home_events_configuration');
+    api.TENANT_KEY = 'local-padel';
+    values.worker!.TENANT_KEY = 'local-padel';
+    api.VIVA_OAUTH_REDIRECT_URI = `https://${target.hostname}/user/api/v1/local-padel/auth/viva/callback`;
+    expect(validate).not.toThrow();
+    for (const other of ['worker', 'realtime', 'migrator']) {
+      values[other]!.CUP_HOME_EVENTS_TOKEN = token;
+      expect(validate).toThrow('unknown_key');
+      delete values[other]!.CUP_HOME_EVENTS_TOKEN;
+    }
+    values.worker!.OTEL_SERVICE_INSTANCE_ID = token;
+    expect(validate).toThrow('env_cup_home_events_key_reused');
+    expect(validate).not.toThrow(token);
+    values.worker!.OTEL_SERVICE_INSTANCE_ID = Buffer.from(token, 'base64url').toString('base64');
+    expect(validate).toThrow('env_cup_home_events_key_reused');
+  });
+
   const cupSupportHandoffKey = Buffer.alloc(32, 133).toString('base64url');
 
   it('allows the CUP Support handoff settings only in the API runtime', () => {

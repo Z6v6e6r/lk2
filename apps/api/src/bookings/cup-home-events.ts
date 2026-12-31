@@ -42,7 +42,12 @@ function record(x: unknown): Record<string, unknown> {
 }
 
 async function parseResponse(response: Response): Promise<unknown> {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxSize) {
+  if (
+    response.status !== 200 ||
+    response.headers.has('content-range') ||
+    !response.body ||
+    Number(response.headers.get('content-length')) > maxSize
+  ) {
     await response.body?.cancel();
     invalid();
   }
@@ -82,6 +87,7 @@ function normalize(payload: unknown, dates: readonly string[], now: number) {
   const stations = new Map<string, string>();
   const activities = new Map<string, VivaExerciseRecommendation>();
   const tournaments = new Map<string, PublicTournamentSummary>();
+  let dropped = false;
   let expiresAt = now + 15_000;
   for (const raw of data.days) {
     const day = record(raw);
@@ -102,8 +108,12 @@ function normalize(payload: unknown, dates: readonly string[], now: number) {
       publicSplit: true,
       onStationExternalId: (id, station) => stations.set(id, station),
     });
+    if (items.length !== day.exercises.length) dropped = true;
     for (const item of items) {
-      if (item.kind !== 'TRAINING') continue;
+      if (item.kind !== 'TRAINING') {
+        dropped = true;
+        continue;
+      }
       if (localDate(Date.parse(item.startsAt)) !== day.date || activities.has(item.id)) invalid();
       activities.set(item.id, item);
     }
@@ -111,12 +121,19 @@ function normalize(payload: unknown, dates: readonly string[], now: number) {
   for (const raw of data.tournaments) {
     const row = record(raw);
     const tournament = publicTournamentSummary(row);
-    if (!tournament || !dates.includes(localDate(Date.parse(tournament.startsAt)))) continue;
+    if (
+      !tournament ||
+      !dates.includes(localDate(Date.parse(tournament.startsAt))) ||
+      tournaments.has(tournament.id)
+    ) {
+      dropped = true;
+      continue;
+    }
     tournaments.set(tournament.id, tournament);
     if (typeof row.studioId === 'string' && row.studioId)
       stations.set(tournament.id, localStationAssociationId(row.studioId));
   }
-  const incomplete = seen.size !== dates.length || !data.tournamentsAvailable;
+  const incomplete = dropped || seen.size !== dates.length || !data.tournamentsAvailable;
   const schedule: HomeSchedule = {
     activities: [...activities.values()],
     tournaments: [...tournaments.values()],
