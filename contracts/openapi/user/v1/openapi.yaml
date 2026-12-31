@@ -34,6 +34,22 @@ tags:
   - name: game-sales
     description: Contract-only preblocked game sales. No runtime routing is enabled.
 paths:
+  /{tenantKey}/game-sales/open-games:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games
+  /{tenantKey}/game-sales/open-games/{gameId}:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}
+  /{tenantKey}/game-sales/open-games/{gameId}/applications:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1applications
+  /{tenantKey}/game-sales/open-games/{gameId}/departures:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1departures
+  /{tenantKey}/game-sales/open-games/{gameId}/acceptances:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1acceptances
+  /{tenantKey}/game-sales/open-games/{gameId}/top-ups:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1top-ups
+  /{tenantKey}/game-sales/open-games/{gameId}/declines:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1declines
+  /{tenantKey}/game-sales/open-games/{gameId}/orders/{orderId}:
+    $ref: ./open-seats.yaml#/paths/~1{tenantKey}~1game-sales~1open-games~1{gameId}~1orders~1{orderId}
   /{tenantKey}/game-sales/offers:
     $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1offers
   /{tenantKey}/game-sales/holds:

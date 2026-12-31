@@ -1,0 +1,767 @@
+paths:
+  /{tenantKey}/game-sales/open-games:
+    post:
+      tags:
+        - game-sales
+      operationId: createOpenGame
+      summary: Reserve one court and await verified organizer payment before publication
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: createOpenGame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenGameCreate'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}:
+    get:
+      tags:
+        - game-sales
+      operationId: getOpenGameRoster
+      summary: Read the roster with my current application and my orders
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/applications:
+    post:
+      tags:
+        - game-sales
+      operationId: applyForOpenSeat
+      summary: Hold a single seat or join the queue without a payment
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: applyForOpenSeat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenGameApply'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/departures:
+    post:
+      tags:
+        - game-sales
+      operationId: leaveOpenGame
+      summary: Leave my own application without releasing the court
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: leaveOpenGame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenGameLeave'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/acceptances:
+    post:
+      tags:
+        - game-sales
+      operationId: acceptOpenInvitation
+      summary: Accept my unexpired invitation under the quoted terms
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: acceptOpenInvitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAcceptInvite'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/top-ups:
+    post:
+      tags:
+        - game-sales
+      operationId: acceptOpenTopUp
+      summary: Explicitly cover the exact unpaid seats under the current offer
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: acceptOpenTopUp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAcceptTopUp'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/declines:
+    post:
+      tags:
+        - game-sales
+      operationId: declineOpenTopUp
+      summary: Decline the organizer offer and start cancellation reconciliation
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: declineOpenTopUp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenDeclineTopUp'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/game-sales/open-games/{gameId}/orders/{orderId}:
+    get:
+      tags:
+        - game-sales
+      operationId: getMyOpenSeatOrder
+      summary: Resume my original seat order and read only my document references
+      description: Only for the verified subject of this tenant. Never expose another payer’s orders
+        or documents. Read the original result on uncertainty.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenSeatOrder'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+components:
+  schemas:
+    OpenGameRoster:
+      type: object
+      additionalProperties: false
+      required:
+        - gameId
+        - bookingId
+        - stationId
+        - courtId
+        - status
+        - rosterVersion
+        - startsAt
+        - recruitmentClosesAt
+        - topUpExpiresAt
+        - seats
+        - myOrders
+      properties:
+        gameId:
+          type: string
+          format: uuid
+        bookingId:
+          type: string
+          format: uuid
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - draft
+            - recruiting
+            - reconciling
+            - topup
+            - confirmed
+            - converted
+            - cancelled
+        rosterVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        startsAt:
+          type: string
+          format: date-time
+        recruitmentClosesAt:
+          type: string
+          format: date-time
+        topUpExpiresAt:
+          type: string
+          format: date-time
+        seats:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            $ref: ../../common/open-seats.yaml#/components/schemas/OpenSeat
+        myApplication:
+          $ref: ../../common/open-seats.yaml#/components/schemas/OpenApplication
+        myOrders:
+          type: array
+          minItems: 0
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/OpenSeatOrder'
+        topUpOffer:
+          $ref: '#/components/schemas/OpenTopUpOffer'
+    OpenSeatOrder:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - orderVersion
+        - kind
+        - seats
+        - amountMinor
+        - currency
+        - paymentStatus
+        - documentIds
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        orderVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        kind:
+          type: string
+          enum:
+            - seat
+            - topup
+        seats:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: integer
+            enum:
+              - 1
+              - 2
+              - 3
+              - 4
+          uniqueItems: true
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          enum:
+            - RUB
+        paymentStatus:
+          type: string
+          enum:
+            - pending
+            - unknown
+            - declined
+            - captured
+            - partially_refunded
+            - refunded
+        documentIds:
+          type: array
+          minItems: 0
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+          uniqueItems: true
+    OpenTopUpOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - offerId
+        - rosterVersion
+        - termsVersion
+        - priceVersion
+        - sellerName
+        - seats
+        - amountMinor
+        - currency
+        - expiresAt
+        - requiresConversion
+      properties:
+        offerId:
+          type: string
+          format: uuid
+        rosterVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        priceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        sellerName:
+          type: string
+          minLength: 1
+          maxLength: 160
+        seats:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: integer
+            enum:
+              - 1
+              - 2
+              - 3
+              - 4
+          uniqueItems: true
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          enum:
+            - RUB
+        expiresAt:
+          type: string
+          format: date-time
+        requiresConversion:
+          type: boolean
+    OpenGameCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - quoteId
+        - termsVersion
+        - acceptedAmountMinor
+        - receiptContactId
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        quoteId:
+          type: string
+          format: uuid
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        acceptedAmountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        receiptContactId:
+          type: string
+          format: uuid
+    OpenGameApply:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - expectedVersion
+            - action
+          properties:
+            expectedVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            action:
+              type: string
+              enum:
+                - queue
+        - type: object
+          additionalProperties: false
+          required:
+            - expectedVersion
+            - action
+            - seat
+            - quoteId
+            - termsVersion
+            - acceptedAmountMinor
+            - receiptContactId
+          properties:
+            expectedVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            action:
+              type: string
+              enum:
+                - hold
+            seat:
+              type: integer
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4
+            quoteId:
+              type: string
+              format: uuid
+            termsVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            acceptedAmountMinor:
+              type: integer
+              minimum: 1
+              maximum: 10000000
+            receiptContactId:
+              type: string
+              format: uuid
+    OpenGameLeave:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - applicationId
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        applicationId:
+          type: string
+          format: uuid
+    OpenAcceptInvite:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - applicationId
+        - quoteId
+        - termsVersion
+        - acceptedAmountMinor
+        - receiptContactId
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        applicationId:
+          type: string
+          format: uuid
+        quoteId:
+          type: string
+          format: uuid
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        acceptedAmountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        receiptContactId:
+          type: string
+          format: uuid
+    OpenAcceptTopUp:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - offerId
+        - termsVersion
+        - priceVersion
+        - seats
+        - acceptedAmountMinor
+        - receiptContactId
+        - confirmConversion
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        offerId:
+          type: string
+          format: uuid
+        termsVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        priceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        seats:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: integer
+            enum:
+              - 1
+              - 2
+              - 3
+              - 4
+          uniqueItems: true
+        acceptedAmountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        receiptContactId:
+          type: string
+          format: uuid
+        confirmConversion:
+          type: boolean
+    OpenDeclineTopUp:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - offerId
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        offerId:
+          type: string
+          format: uuid

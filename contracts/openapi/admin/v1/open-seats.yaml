@@ -1,0 +1,181 @@
+paths:
+  /admin/api/v1/{tenantKey}/game-sales/open-games/{gameId}:
+    get:
+      tags:
+        - game-sales
+      operationId: getDeskOpenGameRoster
+      summary: Read the current applications and seat positions
+      description:
+        Require verified staff for the same tenant and station with game_sales.roster.read.
+        Return the current roster without orders or documents.
+      x-pilot-stage: contract-only
+      x-required-permission: game_sales.roster.read
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/open-games/{gameId}/invitations:
+    post:
+      tags:
+        - game-sales
+      operationId: inviteOpenQueueHead
+      summary: Invite only the first queued player to a vacant seat
+      description: Require verified staff for the same tenant and station with
+        game_sales.roster.invite. Return the current roster without orders or documents.
+      x-pilot-stage: contract-only
+      x-required-permission: game_sales.roster.invite
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: inviteOpenQueueHead
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenGameInvite'
+      responses:
+        '200':
+          description: Authorized snapshot for the original operation.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOpenGameRoster'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+components:
+  schemas:
+    AdminOpenGameRoster:
+      type: object
+      additionalProperties: false
+      required:
+        - gameId
+        - bookingId
+        - stationId
+        - courtId
+        - status
+        - rosterVersion
+        - startsAt
+        - recruitmentClosesAt
+        - topUpExpiresAt
+        - seats
+        - applications
+      properties:
+        gameId:
+          type: string
+          format: uuid
+        bookingId:
+          type: string
+          format: uuid
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - draft
+            - recruiting
+            - reconciling
+            - topup
+            - confirmed
+            - converted
+            - cancelled
+        rosterVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        startsAt:
+          type: string
+          format: date-time
+        recruitmentClosesAt:
+          type: string
+          format: date-time
+        topUpExpiresAt:
+          type: string
+          format: date-time
+        seats:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            $ref: ../../common/open-seats.yaml#/components/schemas/OpenSeat
+        applications:
+          type: array
+          items:
+            $ref: ../../common/open-seats.yaml#/components/schemas/OpenDeskApplication
+    OpenGameInvite:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - applicationId
+        - seat
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        applicationId:
+          type: string
+          format: uuid
+        seat:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
