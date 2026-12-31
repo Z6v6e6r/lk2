@@ -230,9 +230,9 @@ const verifiedItem = item.extend({
     order: item.shape.original.shape.order.extend({ saleScope: order.shape.saleScope }),
   }),
 });
-const verifiedSnapshot = snapshot
-  .extend({ orders: z.array(verifiedItem).max(5000), primary: primary.nullish() })
-  .strict();
+const verifiedOrders = snapshot.extend({ orders: z.array(verifiedItem).max(5000) }).strict();
+export const gameSalesLedger = verifiedOrders.extend({ complete: z.literal(true) });
+const verifiedSnapshot = verifiedOrders.extend({ primary: primary.nullish() });
 export type GameSalesPrimary = z.input<typeof primary>;
 
 function assertCapacity(orders: Item[]) {

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 import examples from '../../../../packages/api-contracts/src/fixtures/game-sales-v1.json';
 import { readGameSalesAnalytics } from './game-sales-analytics.js';
+import { readPostgresGameSalesDay } from './game-sales-postgres.js';
 import {
   readGameSalesDay,
   readVerifiedGameSalesDay,
@@ -785,4 +787,209 @@ it('SC-27 checks the test-only grant and revocation and rejects client selection
     readVerifiedGameSalesDay(source(snapshot, { read, current }), query, clock),
   ).rejects.toThrow('GAME_SALES_DENIED');
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+function dbOrder() {
+  return {
+    ...origin,
+    profileId: profile.sellerProfileId,
+    profileVersion: profile.sellerProfileVersion,
+    orderId,
+    gameId: paid.gameId,
+    bookingId: paid.bookingId,
+    revision: paid.version,
+    courtId: examples.protection.courtId,
+    source: 'customer',
+    bookingStatus: 'confirmed',
+    startsAt: new Date(examples.protection.startsAt),
+    endsAt: new Date(examples.protection.endsAt),
+    amountMinor: examples.offer.amountMinor,
+    evidenceId: examples.protection.evidenceId,
+    mode: 'PREBLOCKED',
+    protectionState: 'VERIFIED',
+    saleId: facts[0]!.entryId,
+    saleAt: new Date(paid.updatedAt),
+    serviceId: null,
+    serviceAt: null,
+    documents: [{ id: row.documents[0]!.documentId, kind: 'prepayment', state: 'issued' }],
+    validBooking: true,
+    validReceipt: true,
+    validCapture: true,
+    validService: true,
+  };
+}
+// Exercise the real read-snapshot transaction wrapper with an in-memory client.
+function postgres(records: unknown[], beforeRead?: () => void) {
+  const statements: string[] = [];
+  const args: unknown[] = [];
+  const release = vi.fn();
+  const db = {
+    query: (sql: string, values?: unknown[]) => {
+      statements.push(sql.trim());
+      if (values) args.push(values);
+      if (sql.includes('from games.sale_orders')) beforeRead?.();
+      return Promise.resolve({ rows: records });
+    },
+    release,
+  };
+  const pool = { connect: () => Promise.resolve(db) } as unknown as Pool;
+  return { pool, statements, args, release };
+}
+const ledger = () => ({ ...daily(), complete: true });
+
+it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied proof', async () => {
+  const db = postgres([dbOrder()]);
+  const result = await readPostgresGameSalesDay(db.pool, source(ledger()), query, clock);
+  expect(result).toEqual(await verified({ ...daily(), primary: primaryFor([row]) }));
+  expect(db.statements).toEqual([
+    'begin isolation level repeatable read read only',
+    "select set_config('app.tenant_id', $1, true)",
+    expect.stringContaining('from games.sale_orders'),
+    'commit',
+  ]);
+  expect(db.args).toEqual([[tenantId], [tenantId, stationId, sellerId, query.day]]);
+  // The day predicate on the outer query must not hide an earlier visit or
+  // a second creation on a different day. These checks cover the full history.
+  const sql = db.statements[2]!.replace(/\s+/g, ' ');
+  for (const [alias, operation] of [
+    ['c', 'createGameOrder'],
+    ['k', 'recordGameSaleAttendance'],
+  ] as const) {
+    expect(sql).toContain(
+      `not exists(select from games.sale_commands ${alias}2 where ${alias}2.tenant_id=o.tenant_id ` +
+        `and ${alias}2.aggregate_id=o.id and ${alias}2.operation='${operation}' and ${alias}2.id<>${alias}.id)`,
+    );
+  }
+  expect(sql).toContain("v.attendance_status='not_marked'");
+  expect(sql).toContain("'axis','service','attendanceStatus','not_marked'");
+  expect(db.release).toHaveBeenCalledOnce();
+  for (const bad of [
+    { complete: false },
+    { nextCursor: 'more' },
+    { primary: primaryFor([row]) },
+    { binding: { ...binding, actorId: randomUUID() } },
+    { asOf: '2030-01-15T09:44:59Z' },
+  ]) {
+    await expect(
+      readPostgresGameSalesDay(db.pool, source({ ...ledger(), ...bad }), query, clock),
+    ).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  }
+  expect(db.release).toHaveBeenCalledOnce();
+});
+
+it('SC-27 rejects incomplete PG cohorts, unknown proofs and changed order identities or revisions', async () => {
+  const r = dbOrder();
+  for (const rows of [
+    [],
+    [r, r],
+    Array(5001).fill(r),
+    ...[
+      'tenantId',
+      'stationId',
+      'sellerId',
+      'profileId',
+      'bookingId',
+      'orderId',
+      'gameId',
+      'courtId',
+      'saleId',
+    ].map((key) => [{ ...r, [key]: randomUUID() }]),
+    ...['validBooking', 'validReceipt', 'validCapture', 'validService'].map((key) => [
+      { ...r, [key]: false },
+    ]),
+    [{ ...r, source: 'desk' }],
+    [{ ...r, protectionState: 'UNKNOWN' }],
+    [{ ...r, amountMinor: amountMinor - 1 }],
+    [{ ...r, revision: paid.version + 1 }],
+    [{ ...r, saleAt: new Date(asOf) }],
+    [{ ...r, startsAt: new Date(asOf) }],
+    [{ ...r, documents: [] }],
+    [{ ...r, serviceId: randomUUID() }],
+  ]) {
+    await expect(
+      readPostgresGameSalesDay(postgres(rows).pool, source(ledger()), query, clock),
+    ).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  }
+});
+
+it('SC-27 checks the service event on its posting day against the PG service projection', async () => {
+  const at = '2030-01-16T17:00:00Z';
+  const day = '2030-01-16';
+  const service = fact('service', amountMinor, at);
+  const receipt = document('settlement');
+  const order = { ...paid, serviceStatus: 'provided', updatedAt: at };
+  const test = {
+    ...daily(at),
+    complete: true,
+    binding: { ...binding, day },
+    orders: [{ ...row, order, facts: [...facts, service], documents: [...row.documents, receipt] }],
+  };
+  const r = dbOrder();
+  const data = {
+    ...r,
+    serviceId: service.entryId,
+    serviceAt: new Date(at),
+    documents: [...r.documents, { id: receipt.documentId, kind: receipt.kind, state: 'issued' }],
+  };
+  const run = (pg: unknown, attendanceStatus: string | null = null) =>
+    readPostgresGameSalesDay(
+      postgres([pg]).pool,
+      source({
+        ...test,
+        orders: test.orders.map((item) => ({ ...item, attendanceStatus })),
+      }),
+      { ...query, day },
+      () => Date.parse(at),
+    );
+  expect(await run(data)).toMatchObject({
+    report: { status: 'matched', totals: { providedMinor: amountMinor, salesMinor: 0 } },
+    verification: { status: 'verified', salesFromTechnicalBlocks: 0 },
+  });
+  expect((await run(data, 'not_marked')).report.status).toBe('matched');
+  for (const status of ['present', 'absent']) {
+    await expect(run(data, status)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  }
+  for (const delta of [
+    { validReceipt: false },
+    { serviceId: randomUUID() },
+    { serviceAt: new Date(asOf) },
+    { validService: false },
+    { serviceId: null, serviceAt: null },
+  ]) {
+    await expect(run({ ...data, ...delta })).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  }
+});
+
+it('SC-27 rechecks at both waits, rolls back failures and never reads PG with a live grant', async () => {
+  let valid = true;
+  const current = () => Promise.resolve({ ...grant, active: valid });
+  const db = postgres([dbOrder()], () => {
+    valid = false;
+  });
+  const run = (overrides: Partial<GameSalesReader>) =>
+    readPostgresGameSalesDay(db.pool, source(ledger(), overrides), query, clock);
+  await expect(
+    run({ current: () => Promise.resolve({ ...grant, environment: 'production' }) }),
+  ).rejects.toThrow('GAME_SALES_DENIED');
+  await expect(
+    run({
+      current,
+      read: () => {
+        valid = false;
+        return Promise.resolve(ledger());
+      },
+    }),
+  ).rejects.toThrow('GAME_SALES_DENIED');
+  expect(db.statements).toHaveLength(0);
+  valid = true;
+  await expect(run({ current })).rejects.toThrow('GAME_SALES_DENIED');
+  expect(db.release).toHaveBeenCalledOnce();
+  const lost = postgres([], () => {
+    throw Error('driver details');
+  });
+  await expect(readPostgresGameSalesDay(lost.pool, source(ledger()), query, clock)).rejects.toThrow(
+    'GAME_SALES_UNAVAILABLE',
+  );
+  expect(lost.statements.at(-1)).toBe('rollback');
+  expect(lost.release).toHaveBeenCalledOnce();
 });
