@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../../../../packages/api-contracts/src/fixtures/game-sales-v1.json';
 import {
   GameFiscalRepository,
+  type CorrectionBinding,
   type FiscalContext,
   type FiscalDocument,
   type FiscalScope,
@@ -18,7 +19,13 @@ import {
   type FiscalTestPort,
   type GameReceipt,
 } from './fiscal-adapter.js';
-import { processGameReceipt, runGameReceiptBatch, type FiscalServices } from './fiscal-worker.js';
+import type { CorrectionRecords } from './fiscal-correction.js';
+import {
+  processGameReceipt,
+  runGameReceiptBatch,
+  reconcileGameCorrection,
+  type FiscalServices,
+} from './fiscal-worker.js';
 
 const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const { tenantId, stationId, sellerProfileId, sellerProfileVersion } = fixture.profile;
@@ -110,6 +117,7 @@ function setup(bank = false) {
     },
     serviceStatus: 'not_provided' as FiscalContext['serviceStatus'],
     attendanceRevision: null as number | null,
+    correction: null as Exclude<FiscalContext['correction'], undefined>,
     confirmedRefunds: 0,
     refund: null as FiscalContext['refund'],
   };
@@ -130,7 +138,12 @@ function setup(bank = false) {
     pending: () => Promise.resolve([pre]),
     transact(_s, t, decide) {
       const ctx = structuredClone(context(t));
-      const { save, result } = decide(ctx);
+      const { save, result, correction } = decide(ctx);
+      if (correction) {
+        if (!source.correction || save) throw Error('invalid correction');
+        source.correction = { ...source.correction, journal: structuredClone(correction) };
+        log.push(correction);
+      }
       if (save) {
         const { jobId, originalId, ...journal } = save;
         if (journal.review && !ctx.document.journal?.review) log.push('review');
@@ -213,6 +226,286 @@ function setup(bank = false) {
   };
 }
 afterEach(() => vi.useRealTimers());
+
+async function corrected() {
+  const s = setup();
+  await s.issue();
+  s.source.serviceStatus = 'provided';
+  s.source.attendanceRevision = 1;
+  const info = { shift: 1, number: 2, proofId: id(601), registerId: s.policy.registerId };
+  s.original.mockImplementationOnce((originalId) =>
+    Promise.resolve({
+      ...info,
+      jobId: originalId,
+      originalId,
+      receipt: s.references.get(originalId),
+    }),
+  );
+  s.ofd.mockImplementationOnce((originalId) =>
+    Promise.resolve({
+      ...info,
+      originalId,
+      ofdId: s.policy.ofdId,
+      accepted: true,
+    }),
+  );
+  await s.issue(settlement);
+  const before = structuredClone(s.docs);
+  s.source.attendanceRevision = 2;
+  s.source.serviceStatus = 'not_provided';
+  s.source.correction = { evidenceId: id(602), recordedBy: id(603), journal: null };
+  const invoice = { shift: 1, number: 3, accepted: true, correctionId: id(604) };
+  const kktProofId = id(605),
+    ofdProofId = id(606);
+  const records = {
+    environment: 'test',
+    allows: vi.fn(() => true),
+    kkt: vi.fn((b: CorrectionBinding) => ({ ...b, ...invoice, proofId: kktProofId })),
+    ofd: vi.fn((b: CorrectionBinding) => ({ ...b, ...invoice, proofId: ofdProofId })),
+    finance: vi.fn((b: CorrectionBinding) => ({
+      ...b,
+      correctionId: invoice.correctionId,
+      kktProofId,
+      ofdProofId,
+      approvalId: id(607),
+      approvedBy: id(608),
+      approved: true,
+    })),
+  } satisfies CorrectionRecords;
+  s.services.corrections = records;
+  const reconcile = () => reconcileGameCorrection(s.services, scope, orderId);
+  return { ...s, records, reconcile, before };
+}
+describe('SC-21 issued settlement corrections', () => {
+  it('opens once in the receipt batch, closes independently, replays without another submit', async () => {
+    const s = await corrected();
+    s.services.store.pending = () => Promise.resolve([settlement]);
+    const expected = { issued: 0, unresolved: 0, errors: 0, review: 1 };
+    expect(await runGameReceiptBatch(s.services, scope, 1)).toEqual(expected);
+    const started = s.source.correction?.journal;
+    expect(started?.state).toBe('open');
+    expect(await runGameReceiptBatch(s.services, scope, 1)).toEqual(expected);
+    expect(s.records.kkt).not.toHaveBeenCalled();
+    const [first, again] = await Promise.all([s.reconcile(), s.reconcile()]);
+    expect(first).toEqual({ caseId: started?.binding.caseId, state: 'closed', changed: true });
+    expect(again).toEqual({ ...first, changed: false });
+    expect(s.records.kkt).toHaveBeenCalledTimes(1);
+    expect(s.records.ofd).toHaveBeenCalledTimes(1);
+    expect(s.records.finance).toHaveBeenCalledTimes(1);
+    expect(await s.process(settlement)).toEqual({ state: 'issued', review: false });
+    expect(s.docs).toEqual(s.before);
+    expect(s.submit).toHaveBeenCalledTimes(2);
+    expect(s.log.filter((row) => row && typeof row === 'object' && 'binding' in row)).toHaveLength(
+      2,
+    );
+  });
+  it('requires an L14 fact, a separate grant and prior opening before any proof lookup', async () => {
+    const s = await corrected();
+    s.source.correction = null;
+    expect(await s.process(settlement)).toEqual({ state: 'issued', review: true });
+    await expect(s.reconcile()).rejects.toThrow('FISCAL_CORRECTION_INVALID');
+    delete s.services.corrections;
+    await expect(s.reconcile()).rejects.toThrow('FISCAL_CORRECTION_FORBIDDEN');
+    expect(s.records.kkt).not.toHaveBeenCalled();
+  });
+  it('does not close when authority is lost during evidence validation', async () => {
+    const s = await corrected();
+    expect(await s.reconcile()).toMatchObject({ state: 'open', changed: true });
+    s.records.finance.mockImplementationOnce((b) => {
+      s.records.allows.mockReturnValue(false);
+      return s.records.finance(b);
+    });
+    await expect(s.reconcile()).rejects.toThrow('FISCAL_CORRECTION_FORBIDDEN');
+    expect(s.source.correction?.journal?.state).toBe('open');
+  });
+  it.each([
+    ['tenantId', id(999)],
+    ['stationId', id(999)],
+    ['orderId', id(999)],
+    ['amountMinor', amountMinor - 1],
+    ['attemptId', id(999)],
+    ['sellerProfileVersion', sellerProfileVersion + 1],
+    ['cashboxId', id(999)],
+    ['settlementProofId', id(999)],
+    ['prepaymentOriginalId', id(999)],
+    ['serviceRevision', 3],
+    ['evidenceId', id(999)],
+    ['registerId', id(999)],
+    ['ofdId', id(999)],
+    ['number', 4],
+    ['shift', 2],
+    ['proofId', id(605)],
+    ['accepted', false],
+    ['correctionId', id(999)],
+    ['extra', 'untrusted'],
+  ] as const)('leaves mismatched OFD %s open', async (key, value) => {
+    const s = await corrected();
+    await s.process(settlement);
+    const prior = s.source.correction?.journal;
+    s.records.ofd.mockImplementationOnce((b) => ({ ...s.records.ofd(b), [key]: value }));
+    expect(await s.reconcile()).toMatchObject({ state: 'open', changed: false });
+    expect(s.source.correction?.journal).toEqual(prior);
+    expect(s.submit).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ['approvedBy', scope.actorId],
+    ['approvedBy', id(603)],
+    ['approvalId', id(601)],
+    ['approved', false],
+    ['ofdProofId', id(777)],
+    ['caseId', id(777)],
+  ] as const)('requires independent finance approval %s = %s', async (key, value) => {
+    const s = await corrected();
+    await s.reconcile();
+    s.records.finance.mockImplementationOnce((b) => ({ ...s.records.finance(b), [key]: value }));
+    expect(await s.reconcile()).toMatchObject({ state: 'open', changed: false });
+  });
+  it('preserves the case after an unavailable original and rejects stale revisions', async () => {
+    const s = await corrected();
+    await s.process(settlement);
+    s.records.kkt.mockImplementationOnce(() => {
+      throw Error('timeout');
+    });
+    expect(await s.reconcile()).toMatchObject({ state: 'open', changed: false });
+    s.source.attendanceRevision = 4;
+    await expect(s.reconcile()).rejects.toThrow('FISCAL_CORRECTION_INVALID');
+    expect(s.source.correction?.journal?.state).toBe('open');
+  });
+  it.each([false, true])(
+    'signals a second reversal once without reopening or submitting, closed=%s',
+    async (closed) => {
+      const s = await corrected();
+      await s.process(settlement);
+      const opened = s.source.correction?.journal;
+      if (closed) await s.reconcile();
+      const previous = s.source.correction?.journal;
+      const writes: unknown[][] = [];
+      let revision = 4;
+      const seen = new Set<number>();
+      const pool = {
+        connect: () =>
+          Promise.resolve({
+            release: () => undefined,
+            query: (query: string, values: unknown[] = []) => {
+              const sql = query.trim().replace(/\s+/g, ' ');
+              const result = (...rows: unknown[]) =>
+                Promise.resolve({ rows, rowCount: rows.length });
+              if (sql.includes('cross join lateral')) {
+                expect(sql).toContain(
+                  "a.new_value #>> '{binding,serviceRevision}'=v.revision::text",
+                );
+                expect(sql).toContain(
+                  "k.operation='gameFiscalRevisionAlert' and k.aggregate_version=v.revision",
+                );
+                return seen.has(revision) ? result() : result(settlement);
+              }
+              if (sql.includes('for update of o')) return result(s.source);
+              if (sql.includes('for update of d')) return result(...s.docs.values());
+              if (sql.startsWith('select service_status'))
+                return result({ serviceStatus: 'not_provided', attendanceRevision: revision });
+              if (sql.includes('clock_timestamp() as now')) return result({ now: s.clock.now });
+              if (sql.startsWith('select c.aggregate_version')) {
+                const first = { revision: 1, journal: opened };
+                return closed ? result(first, { revision: 2, journal: previous }) : result(first);
+              }
+              if (sql.startsWith('select v.correction_evidence_id'))
+                return result({ recordedBy: id(609), evidenceId: id(610 + revision) });
+              if (sql.startsWith('select id from games.sale_commands')) {
+                expect(values).toEqual([tenantId, opened?.binding.settlementDocumentId, revision]);
+                return seen.has(revision) ? result({ id: id(701) }) : result();
+              }
+              if (sql.startsWith('insert into games.sale_commands')) {
+                expect(values[8]).toBe('gameFiscalRevisionAlert');
+                seen.add(values[6] as number);
+              }
+              if (sql.startsWith('insert') || sql.startsWith('update')) writes.push(values);
+              return result();
+            },
+          }),
+      } as unknown as Pool;
+      s.services.store = new GameFiscalRepository(pool);
+      expect(await runGameReceiptBatch(s.services, scope, 1)).toMatchObject({
+        review: 1,
+        errors: 0,
+      });
+      const other = { ...scope, actorId: id(777) };
+      await expect(processGameReceipt(s.services, other, settlement)).rejects.toThrow(
+        'FISCAL_FORBIDDEN',
+      );
+      const authorized = { ...s.services, allows: (candidate: FiscalScope) => candidate === other };
+      expect(await processGameReceipt(authorized, other, settlement)).toEqual({
+        state: 'issued',
+        review: true,
+      });
+      expect(await runGameReceiptBatch(s.services, scope, 1)).toMatchObject({
+        review: 0,
+        errors: 0,
+      });
+      expect(writes).toHaveLength(3);
+      expect(writes[1]?.[6]).toEqual({
+        state: 'review',
+        caseId: opened?.binding.caseId,
+        previousRevision: 2,
+        serviceRevision: 4,
+        evidenceId: id(614),
+        recordedBy: id(609),
+      });
+      expect(writes[2]?.[5]).toMatchObject({
+        aggregateId: opened?.binding.caseId,
+        aggregateVersion: 4,
+        type: 'reconciliation.required',
+      });
+      await expect(s.reconcile()).rejects.toThrow('FISCAL_CORRECTION_INVALID');
+      revision = 6;
+      expect(await runGameReceiptBatch(s.services, scope, 1)).toMatchObject({
+        review: 1,
+        errors: 0,
+      });
+      expect(writes).toHaveLength(6);
+      expect(s.submit).toHaveBeenCalledTimes(2);
+      expect(s.records.kkt).toHaveBeenCalledTimes(closed ? 1 : 0);
+      expect(s.docs).toEqual(s.before);
+    },
+  );
+  it('rolls back a reused correction reference under the order lock before updating any document', async () => {
+    const s = await corrected();
+    await s.process(settlement);
+    const trace: string[] = [];
+    const pool = {
+      connect: () =>
+        Promise.resolve({
+          release: () => trace.push('release'),
+          query: (query: string, values: unknown[] = []) => {
+            const sql = query.trim().replace(/\s+/g, ' ');
+            trace.push(sql);
+            const result = (...rows: unknown[]) => Promise.resolve({ rows, rowCount: rows.length });
+            if (sql.includes('for update of o')) return result(s.source);
+            if (sql.includes('for update of d')) return result(...s.docs.values());
+            if (sql.startsWith('select service_status'))
+              return result({ serviceStatus: s.source.serviceStatus, attendanceRevision: 2 });
+            if (sql.includes('clock_timestamp() as now')) return result({ now: s.clock.now });
+            if (sql.startsWith('select c.aggregate_version'))
+              return result({ revision: 1, journal: s.source.correction?.journal });
+            if (sql.startsWith('select v.correction_evidence_id')) {
+              expect(values).toEqual([tenantId, orderId, 2]);
+              expect(sql).toContain("a.new_value->>'axis'='service'");
+              return result({ recordedBy: id(603), evidenceId: id(602) });
+            }
+            if (sql.startsWith('insert into integration.external_entity_map'))
+              expect(values[1]).toBe('receipt_original');
+            return result();
+          },
+        }),
+    } as unknown as Pool;
+    s.services.store = new GameFiscalRepository(pool);
+    await expect(s.reconcile()).rejects.toThrow('GAME_FISCAL_CONFLICT');
+    expect(trace.some((q) => q.startsWith('insert into integration.external_entity_map'))).toBe(
+      true,
+    );
+    expect(trace.some((q) => q.startsWith('update games.sale_documents'))).toBe(false);
+    expect(trace.slice(-2)).toEqual(['rollback', 'release']);
+  });
+});
 
 describe('L13 issuer and pinned game service', () => {
   it('accepts the same PostgreSQL instants without changing the approved policy or digest', async () => {
