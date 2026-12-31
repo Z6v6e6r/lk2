@@ -86,7 +86,6 @@ class FakeRepository implements AuthRepository {
   private refreshSessionCreationCount = 0;
   private vivaDelegationSaveCount = 0;
   private rejectNextActiveSessionSave = false;
-  private rejectIdentityUpsertAsDisabled = false;
   private vivaDelegation:
     | {
         issuer: string;
@@ -153,10 +152,6 @@ class FakeRepository implements AuthRepository {
     this.currentLegalAcceptances = value;
   }
 
-  public rejectNextIdentityUpsertForDisabledUser(): void {
-    this.rejectIdentityUpsertAsDisabled = true;
-  }
-
   public resolveTenantAuthBinding(tenantKey: string): Promise<TenantAuthBinding | undefined> {
     return Promise.resolve(
       tenantKey === this.bindingValue.tenantKey ? this.bindingValue : undefined,
@@ -172,10 +167,6 @@ class FakeRepository implements AuthRepository {
   ): Promise<AuthUser> {
     void input;
     this.identityUpsertCount += 1;
-    if (this.rejectIdentityUpsertAsDisabled) {
-      this.rejectIdentityUpsertAsDisabled = false;
-      return Promise.reject(new Error('AUTH_USER_NOT_ACTIVE'));
-    }
     return Promise.resolve(user);
   }
 
@@ -226,6 +217,10 @@ class FakeRepository implements AuthRepository {
 
   public getUserContext(tenantId: string, userId: string): Promise<AuthUser | undefined> {
     return Promise.resolve(tenantId === user.tenantId && userId === user.id ? user : undefined);
+  }
+
+  public matchesAdminPhoneIdentity(input: { readonly userId: string }): Promise<boolean> {
+    return Promise.resolve(this.existingSubjectUser?.id === input.userId);
   }
 
   public getUserByPhone(tenantId: string, phoneE164: string): Promise<AuthUser | undefined> {
@@ -335,6 +330,7 @@ const oauthProvider: VivaOAuthProviderPort = {
       identity: {
         issuer: 'https://identity.example.test',
         subject: 'external-user-1',
+        providerUserId: 'canonical-profile',
         phoneE164: '+79990000001',
         displayName: user.displayName,
       },
@@ -373,7 +369,7 @@ describe('provider-neutral authentication routes', () => {
     async (scenario) => {
       const repository = new FakeRepository();
       const social = { tenantId: user.tenantId, id: user.id, displayName: user.displayName };
-      vi.spyOn(repository, 'upsertExternalIdentity').mockResolvedValue(social);
+      repository.setExistingSubjectUser(social);
       const proof = {
         claim: 'clientId',
         issuer: 'https://identity.example.test',
@@ -1073,7 +1069,7 @@ describe('provider-neutral authentication routes', () => {
     }
   });
 
-  it('creates a PadlHub user for a verified Yandex subject when provisioning is enabled', async () => {
+  it('rejects a new broker subject without a canonical profile even when provisioning is enabled', async () => {
     const oauthConfig = loadConfig({
       APP_ENV: 'ci',
       DATABASE_URL: 'postgresql://phub:test@localhost:5432/phub',
@@ -1128,21 +1124,20 @@ describe('provider-neutral authentication routes', () => {
       correlationId: 'subject-provisioning-start',
     });
     const state = new URL(started.redirectUrl).searchParams.get('state') ?? '';
-    const completed = await service.completeVivaOAuth({
-      tenantKey: binding.tenantKey,
-      state,
-      code: 'authorization-code',
-      correlationId: 'subject-provisioning-complete',
-      idempotencyKey: 'subject-provisioning-idempotency',
-      oauthBrowserNonce: started.browserNonce,
-    });
-    if ('androidRedirectUrl' in completed) throw new Error('Unexpected native callback');
-
-    expect(completed.user.id).toBe(user.id);
-    expect(repository.identityUpserts).toBe(1);
-    expect(repository.refreshSessionCreations).toBe(1);
-    expect(repository.legalAcceptances).toBe(1);
-    expect(repository.hasVivaDelegation).toBe(true);
+    await expect(
+      service.completeVivaOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'authorization-code',
+        correlationId: 'subject-provisioning-complete',
+        idempotencyKey: 'subject-provisioning-idempotency',
+        oauthBrowserNonce: started.browserNonce,
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_IDENTITY_LINK_REQUIRED' });
+    expect(repository.identityUpserts).toBe(0);
+    expect(repository.refreshSessionCreations).toBe(0);
+    expect(repository.legalAcceptances).toBe(0);
+    expect(repository.hasVivaDelegation).toBe(false);
   });
 
   it('issues no session or delegation when the Yandex subject maps to a disabled user', async () => {
@@ -1167,7 +1162,9 @@ describe('provider-neutral authentication routes', () => {
       VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
     });
     const repository = new FakeRepository();
-    repository.rejectNextIdentityUpsertForDisabledUser();
+    vi.spyOn(repository, 'resolveExistingExternalIdentity').mockRejectedValueOnce(
+      new Error('AUTH_USER_NOT_ACTIVE'),
+    );
     const stateStore = new MemoryVivaOAuthStateStore();
     const subjectProvisioningProvider: VivaOAuthProviderPort = {
       ...oauthProvider,
@@ -1210,7 +1207,7 @@ describe('provider-neutral authentication routes', () => {
         oauthBrowserNonce: started.browserNonce,
       }),
     ).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CONFLICT' });
-    expect(repository.identityUpserts).toBe(1);
+    expect(repository.identityUpserts).toBe(0);
     expect(repository.legalAcceptances).toBe(0);
     expect(repository.vivaDelegationSaves).toBe(0);
     expect(repository.refreshSessionCreations).toBe(0);
@@ -1743,6 +1740,85 @@ describe('provider-neutral authentication routes', () => {
     expect(logoutResponse.statusCode).toBe(204);
     expect(repository.vivaDelegationRevocations).toBe(0);
   });
+
+  it.each([
+    'unknown phone',
+    'client only',
+    'unknown subject',
+    'different subject owner',
+    'authorized',
+  ] as const)(
+    'CUP OTP requires an existing authorized phone and subject before saving credentials (%s)',
+    async (scenario) => {
+      const repository = new FakeRepository();
+      if (scenario === 'unknown phone')
+        vi.spyOn(repository, 'getUserByPhone').mockResolvedValue(undefined);
+      if (scenario === 'client only')
+        vi.spyOn(repository, 'getUserAccessProfile').mockResolvedValue({
+          roles: ['client'],
+          permissions: ['profile.read'],
+        });
+      if (scenario === 'unknown subject') repository.setExistingSubjectUser(undefined);
+      if (scenario === 'different subject owner')
+        repository.setExistingSubjectUser({ ...user, id: binding.tenantId });
+      const lookup = vi.spyOn(repository, 'matchesAdminPhoneIdentity');
+      const resolver = vi.spyOn(repository, 'resolveExistingExternalIdentity');
+      const challengeStore = new MemoryAuthChallengeStore();
+      const release = vi.spyOn(challengeStore, 'release');
+      const service = new AuthService({
+        config: loadVivaPhoneConfig(),
+        repository,
+        challengeStore,
+        providers: new Map([
+          [
+            'VIVA',
+            {
+              ...provider,
+              verifyPhoneCode: (input) =>
+                Promise.resolve({
+                  identity: {
+                    issuer: 'https://identity.example.test',
+                    subject: 'operator-login',
+                    displayName: user.displayName,
+                    phoneE164: input.phoneE164,
+                  },
+                  delegation: {
+                    refreshToken: 'synthetic-delegation',
+                    accessToken: 'synthetic-access',
+                  },
+                }),
+            },
+          ],
+        ]),
+      });
+      const common = {
+        tenantKey: binding.tenantKey,
+        accessAudience: 'admin' as const,
+        correlationId: 'cup-otp-guard-test',
+        idempotencyKey: 'cup-otp-guard-test-0001',
+      };
+      const { challengeId } = await service.startPhoneChallenge({
+        ...common,
+        phone: '+79990000001',
+      });
+      const result = service.verifyPhoneChallenge({ ...common, challengeId, code: '0000' });
+      if (scenario === 'authorized') {
+        await expect(result).resolves.toMatchObject({ user: { id: user.id } });
+        expect(repository.refreshSessionCreations).toBe(1);
+        expect(repository.vivaDelegationSaves).toBe(0);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'AUTH_ADMIN_ACCESS_DENIED' });
+        expect(release).toHaveBeenCalledOnce();
+        expect(repository.refreshSessionCreations).toBe(0);
+        expect(repository.vivaDelegationSaves).toBe(0);
+        if (scenario === 'client only' || scenario === 'unknown phone')
+          expect(lookup).not.toHaveBeenCalled();
+      }
+      expect(resolver).not.toHaveBeenCalled();
+      expect(repository.identityUpserts).toBe(0);
+      expect(repository.phoneLegalAcceptances).toBe(0);
+    },
+  );
 
   it('allows only one concurrent verification to consume a challenge', async () => {
     let releaseVerification: (() => void) | undefined;
@@ -2523,7 +2599,7 @@ describe('Viva profile phone link after OTP login (ADR 0029 D5)', () => {
     };
     const { link } = phoneLink();
     const sync = subscriptionSync();
-    expect((await login(link, otherPhoneProvider, sync.sync)).statusCode).toBe(200);
+    expect((await login(link, otherPhoneProvider, sync.sync)).statusCode).toBe(409);
     expect(link.hasMapping).not.toHaveBeenCalled();
     expect(link.lookup).not.toHaveBeenCalled();
     expect(sync.sync.sync).not.toHaveBeenCalled();
@@ -2700,6 +2776,50 @@ describe('direct Yandex OAuth', () => {
       correlationId: 'direct-yandex-complete',
     });
   });
+  it.each([true, false])(
+    'handles direct Yandex without phone only for an existing identity (known=%s)',
+    async (known) => {
+      const repository = new FakeRepository();
+      if (!known) repository.setExistingSubjectUser(undefined);
+      const service = new AuthService({
+        config: directYandexConfig(),
+        repository,
+        challengeStore: new MemoryAuthChallengeStore(),
+        providers: new Map([['VIVA', provider]]),
+        vivaOAuthStateStore: new MemoryVivaOAuthStateStore(),
+        yandexOAuthProvider: {
+          ...directYandexProvider,
+          exchangeAuthorizationCode: () =>
+            Promise.resolve({
+              issuer: 'https://login.yandex.ru',
+              subject: 'no-phone',
+              displayName: 'Test player',
+            }),
+        },
+      });
+      const started = await service.startYandexOAuth({
+        tenantKey: binding.tenantKey,
+        publicOfferAccepted: true,
+        personalDataPolicyAccepted: true,
+        correlationId: 'test-no-phone',
+      });
+      const state = started.state;
+      const result = service.completeYandexOAuth({
+        tenantKey: binding.tenantKey,
+        state,
+        code: 'synthetic-code',
+        correlationId: 'test-no-phone-finish',
+        idempotencyKey: state,
+        oauthBrowserNonce: started.browserNonce,
+      });
+      if (known) await expect(result).resolves.toMatchObject({ user: { id: user.id } });
+      else await expect(result).rejects.toMatchObject({ code: 'AUTH_IDENTITY_LINK_REQUIRED' });
+      expect(repository.identityUpserts).toBe(0);
+      expect(repository.refreshSessionCreations).toBe(known ? 1 : 0);
+      expect(repository.legalAcceptances).toBe(known ? 1 : 0);
+    },
+  );
+
   it('links a Yandex subject to the existing phone-owner account after the unique-phone conflict', async () => {
     const repository = new FakeRepository();
     repository.setExistingSubjectUser(undefined);
