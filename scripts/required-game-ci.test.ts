@@ -313,8 +313,17 @@ describe('required physical game CI boundary', () => {
     ).rejects.toThrow('PROCESS_GROUP_UNCONFIRMED');
     expect(cleanup).not.toHaveBeenCalled();
   });
+  it('keeps an unrelated macOS ?E row from interrupting the owned group check', () => {
+    expect(hasLiveGroupMembers('  456   ?E  \n123 S+', 123)).toBe(true);
+    expect(hasLiveGroupMembers('123 Z\n456 ?E', 123)).toBe(false);
+    expect(hasLiveGroupMembers('456 ?E', 123)).toBe(false);
+    for (const row of ['123 ?E', '0123 ?E', '456 ?', '456 ?E extra', 'broken ?E']) {
+      expect(() => hasLiveGroupMembers(`123 S\n${row}`, 123)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    }
+  });
   it('waits for the TERM-ignoring grandchild after the direct parent closes its stdio', async () => {
-    const descendant = `process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000);`;
+    // Outlive the test deadline, but eventually exit if the test runner itself dies.
+    const descendant = `process.on('SIGTERM', () => {}); process.send('ready'); setTimeout(() => process.exit(1), 15000);`;
     const parent = `const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }); child.on('message', () => console.log(JSON.stringify({ pgid: process.pid, descendant: child.pid })));`;
     const started = Date.now();
     const result = await command([process.execPath, '-e', parent], process.env, 1000);

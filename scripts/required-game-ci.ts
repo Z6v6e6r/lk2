@@ -260,9 +260,14 @@ export function hasLiveGroupMembers(snapshot: string, pgid: number): boolean {
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const match = /^\s*([0-9]+)\s+([A-Za-z][^\s]*)\s*$/.exec(line);
+      // macOS ps can show ?E transiently while an unrelated process exits.
+      // Never use that state to confirm the owned group has terminated.
+      const match = /^\s*([0-9]+)\s+([A-Za-z][^\s]*|\?E)\s*$/.exec(line);
       if (!match) throw new UnconfirmedProcessGroup();
-      return { group: Number(match[1]), state: match[2]! };
+      const group = Number(match[1]);
+      if (!Number.isSafeInteger(group) || (group === pgid && match[2] === '?E'))
+        throw new UnconfirmedProcessGroup();
+      return { group, state: match[2]! };
     });
   // Linux orphan zombies can remain visible until PID1 reaps them. They cannot
   // execute or reconnect; kill(0) alone would misclassify them as live workers.
