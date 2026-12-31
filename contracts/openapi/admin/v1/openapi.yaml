@@ -30,6 +30,10 @@ tags:
   - name: game-sales
     description: Contract-only preblocked game sales. No runtime routing is enabled.
 paths:
+  /admin/api/v1/{tenantKey}/game-sales/open-games/{gameId}:
+    $ref: ./open-seats.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1open-games~1{gameId}
+  /admin/api/v1/{tenantKey}/game-sales/open-games/{gameId}/invitations:
+    $ref: ./open-seats.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1open-games~1{gameId}~1invitations
   /admin/api/v1/{tenantKey}/game-sales/schedules:
     $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1schedules
   /admin/api/v1/{tenantKey}/game-sales/holds:

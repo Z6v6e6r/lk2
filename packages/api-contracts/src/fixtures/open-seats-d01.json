@@ -1,0 +1,587 @@
+{
+  "version": "D01.2",
+  "status": "SYNTHETIC",
+  "gate": "Q02",
+  "source": ["ADR 0030", "A07.2 / PH-16", "D02.1"],
+  "currency": "RUB",
+  "unit": "kopeck",
+  "base": 10001,
+  "seatBase": [2501, 2500, 2500, 2500],
+  "organizer": "A",
+  "oneBooking": true,
+  "minimumPlayers": 2,
+  "topupDeadline": "2030-01-16T16:15:00+03:00",
+  "resalePolicy": "forbidden",
+  "seed": [
+    {
+      "players": "A",
+      "paid": 2501,
+      "remaining": 7500,
+      "offer": "Q1",
+      "coveredSeats": [2, 3, 4]
+    },
+    {
+      "players": "AB",
+      "paid": 5001,
+      "remaining": 5000,
+      "offer": "Q2",
+      "coveredSeats": [3, 4]
+    },
+    {
+      "players": "ABC",
+      "paid": 7501,
+      "remaining": 2500,
+      "offer": "Q3",
+      "coveredSeats": [4]
+    },
+    {
+      "players": "ABCD",
+      "paid": 10001,
+      "remaining": 0,
+      "offer": null,
+      "coveredSeats": []
+    }
+  ],
+  "consentExample": {
+    "expectedVersion": 4,
+    "offerId": "00000000-0000-4000-8000-000000000036",
+    "termsVersion": 2,
+    "priceVersion": 3,
+    "seats": [3, 4],
+    "acceptedAmountMinor": 5000,
+    "receiptContactId": "00000000-0000-4000-8000-000000000051",
+    "confirmConversion": false
+  },
+  "cases": [
+    {
+      "key": "accept-1",
+      "seed": "A",
+      "actions": ["explicit-whole-court-conversion", "confirm-current-quote", "bank-success"],
+      "expected": {
+        "participants": 1,
+        "initial": 2501,
+        "discount": 0,
+        "consent": 7500,
+        "topupOrders": 1,
+        "topupCaptured": 7500,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CONVERTED",
+        "net": 10001
+      }
+    },
+    {
+      "key": "accept-2",
+      "seed": "AB",
+      "actions": ["confirm-current-quote", "bank-success"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 5000,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "COST_COVERED",
+        "net": 10001
+      }
+    },
+    {
+      "key": "accept-3",
+      "seed": "ABC",
+      "actions": ["confirm-current-quote", "bank-success"],
+      "expected": {
+        "participants": 3,
+        "initial": 7501,
+        "discount": 0,
+        "consent": 2500,
+        "topupOrders": 1,
+        "topupCaptured": 2500,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "COST_COVERED",
+        "net": 10001
+      }
+    },
+    {
+      "key": "full",
+      "seed": "ABCD",
+      "actions": ["check-underfill"],
+      "expected": {
+        "participants": 4,
+        "initial": 10001,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "NO_OFFER",
+        "net": 10001
+      }
+    },
+    {
+      "key": "decline",
+      "seed": "AB",
+      "actions": ["decline", "cancel", "refund-eligible"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {
+          "A": 2501,
+          "B": 2500
+        },
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CANCELLED",
+        "net": 0
+      }
+    },
+    {
+      "key": "expire-without-consent",
+      "seed": "AB",
+      "actions": ["expire-without-consent", "cancel", "refund-eligible"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {
+          "A": 2501,
+          "B": 2500
+        },
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CANCELLED",
+        "net": 0
+      }
+    },
+    {
+      "key": "double",
+      "seed": "AB",
+      "actions": ["confirm-current-quote", "repeat-click", "bank-success", "duplicate-callback"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 5000,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "COST_COVERED",
+        "net": 10001
+      }
+    },
+    {
+      "key": "refused-by-bank",
+      "seed": "AB",
+      "actions": ["confirm-current-quote", "bank-final-decline"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "BANK_DECLINED",
+        "net": 5001
+      }
+    },
+    {
+      "key": "race-player-first",
+      "seed": "ABC",
+      "actions": ["D-pays-seat-4", "attempt-accept-stale-Q3"],
+      "expected": {
+        "participants": 4,
+        "initial": 7501,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 2500,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "NO_OFFER",
+        "net": 10001
+      }
+    },
+    {
+      "key": "race-organizer-first",
+      "seed": "ABC",
+      "actions": ["confirm-current-quote", "D-attempts-same-seat", "bank-success"],
+      "expected": {
+        "participants": 3,
+        "initial": 7501,
+        "discount": 0,
+        "consent": 2500,
+        "topupOrders": 1,
+        "topupCaptured": 2500,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "COST_COVERED",
+        "net": 10001
+      }
+    },
+    {
+      "key": "bank-timeout",
+      "seed": "AB",
+      "actions": ["confirm-current-quote", "bank-status-unknown", "repeat-click"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 5000,
+        "openDispute": 1,
+        "status": "RECONCILE",
+        "net": 5001
+      }
+    },
+    {
+      "key": "late-after-cancel",
+      "seed": "AB",
+      "actions": [
+        "confirm-current-quote",
+        "bank-status-unknown",
+        "independent-authorized-cancel",
+        "refund-originals",
+        "late-topup-success",
+        "reconcile",
+        "refund-if-eligible"
+      ],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 5000,
+        "otherCaptured": 0,
+        "refunds": {
+          "A": 2501,
+          "B": 2500,
+          "A_topup": 5000
+        },
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CANCELLED",
+        "net": 0
+      }
+    },
+    {
+      "key": "refund-after-topup",
+      "seed": "ABC",
+      "actions": [
+        "confirm-current-quote",
+        "bank-success",
+        "independent-authorized-cancel",
+        "refund-eligible",
+        "repeat-refund"
+      ],
+      "expected": {
+        "participants": 3,
+        "initial": 7501,
+        "discount": 0,
+        "consent": 2500,
+        "topupOrders": 1,
+        "topupCaptured": 2500,
+        "otherCaptured": 0,
+        "refunds": {
+          "A": 2501,
+          "B": 2500,
+          "C": 2500,
+          "A_topup": 2500
+        },
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CANCELLED",
+        "net": 0
+      }
+    },
+    {
+      "key": "unknown-personal",
+      "seed": "AB",
+      "actions": ["C-attempt-unknown", "block-topup"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 2500,
+        "openDispute": 1,
+        "status": "RECONCILE",
+        "net": 5001
+      }
+    },
+    {
+      "key": "discount",
+      "seed": "AB",
+      "actions": ["apply-B-discount-500", "confirm-current-quote", "bank-success"],
+      "expected": {
+        "participants": 2,
+        "initial": 4501,
+        "discount": 500,
+        "consent": 5000,
+        "topupOrders": 1,
+        "topupCaptured": 5000,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "COST_COVERED",
+        "net": 9501
+      }
+    },
+    {
+      "key": "wrong-amount",
+      "seed": "AB",
+      "actions": ["attempt-accept-4999-instead-of-5000"],
+      "expected": {
+        "participants": 2,
+        "initial": 5001,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {},
+        "pending": 0,
+        "openDispute": 0,
+        "status": "STALE_OFFER",
+        "net": 5001
+      }
+    },
+    {
+      "key": "solo-without-conversion",
+      "seed": "A",
+      "actions": ["refuse-conversion", "expire-without-consent", "cancel", "refund-eligible"],
+      "expected": {
+        "participants": 1,
+        "initial": 2501,
+        "discount": 0,
+        "consent": null,
+        "topupOrders": 0,
+        "topupCaptured": 0,
+        "otherCaptured": 0,
+        "refunds": {
+          "A": 2501
+        },
+        "pending": 0,
+        "openDispute": 0,
+        "status": "CANCELLED",
+        "net": 0
+      }
+    }
+  ],
+  "wholeCourtWithExplicitConversion": true,
+  "organizerView": {
+    "gameId": "00000000-0000-4000-8000-000000000030",
+    "bookingId": "00000000-0000-4000-8000-000000000031",
+    "stationId": "00000000-0000-4000-8000-000000000001",
+    "courtId": "00000000-0000-4000-8000-000000000002",
+    "status": "topup",
+    "rosterVersion": 4,
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "recruitmentClosesAt": "2030-01-16T16:00:00+03:00",
+    "topUpExpiresAt": "2030-01-16T16:15:00+03:00",
+    "seats": [
+      {
+        "seat": 1,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 2,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 3,
+        "state": "available",
+        "seatVersion": 1
+      },
+      {
+        "seat": 4,
+        "state": "available",
+        "seatVersion": 1
+      }
+    ],
+    "myApplication": {
+      "applicationId": "00000000-0000-4000-8000-000000000041",
+      "applicationVersion": 1,
+      "state": "paid",
+      "seat": 1
+    },
+    "myOrders": [
+      {
+        "orderId": "00000000-0000-4000-8000-000000000049",
+        "orderVersion": 1,
+        "kind": "seat",
+        "seats": [1],
+        "amountMinor": 2501,
+        "currency": "RUB",
+        "paymentStatus": "captured",
+        "documentIds": ["00000000-0000-4000-8000-000000000050"]
+      }
+    ],
+    "topUpOffer": {
+      "offerId": "00000000-0000-4000-8000-000000000036",
+      "rosterVersion": 4,
+      "termsVersion": 2,
+      "priceVersion": 3,
+      "sellerName": "Test club",
+      "seats": [3, 4],
+      "amountMinor": 5000,
+      "currency": "RUB",
+      "expiresAt": "2030-01-16T16:15:00+03:00",
+      "requiresConversion": false
+    }
+  },
+  "deskView": {
+    "gameId": "00000000-0000-4000-8000-000000000030",
+    "bookingId": "00000000-0000-4000-8000-000000000031",
+    "stationId": "00000000-0000-4000-8000-000000000001",
+    "courtId": "00000000-0000-4000-8000-000000000002",
+    "status": "topup",
+    "rosterVersion": 4,
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "recruitmentClosesAt": "2030-01-16T16:00:00+03:00",
+    "topUpExpiresAt": "2030-01-16T16:15:00+03:00",
+    "seats": [
+      {
+        "seat": 1,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 2,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 3,
+        "state": "available",
+        "seatVersion": 1
+      },
+      {
+        "seat": 4,
+        "state": "available",
+        "seatVersion": 1
+      }
+    ],
+    "applications": [
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000041",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 1
+      },
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000042",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 2
+      }
+    ]
+  },
+  "deskFifthPlayer": {
+    "gameId": "00000000-0000-4000-8000-000000000030",
+    "bookingId": "00000000-0000-4000-8000-000000000031",
+    "stationId": "00000000-0000-4000-8000-000000000001",
+    "courtId": "00000000-0000-4000-8000-000000000002",
+    "status": "recruiting",
+    "rosterVersion": 5,
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "recruitmentClosesAt": "2030-01-16T16:00:00+03:00",
+    "topUpExpiresAt": "2030-01-16T16:15:00+03:00",
+    "seats": [
+      {
+        "seat": 1,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 2,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 3,
+        "state": "paid",
+        "seatVersion": 1
+      },
+      {
+        "seat": 4,
+        "state": "paid",
+        "seatVersion": 1
+      }
+    ],
+    "applications": [
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000041",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 1
+      },
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000042",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 2
+      },
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000043",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 3
+      },
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000044",
+        "applicationVersion": 1,
+        "state": "paid",
+        "seat": 4
+      },
+      {
+        "applicationId": "00000000-0000-4000-8000-000000000045",
+        "applicationVersion": 1,
+        "state": "queued",
+        "queuePosition": 1
+      }
+    ]
+  }
+}
