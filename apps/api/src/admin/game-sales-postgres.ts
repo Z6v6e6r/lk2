@@ -1,6 +1,7 @@
 import { withTenantTransaction } from '@phub/database';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { refundJoins, refundProof } from './game-sales-refund-proof.js';
 import {
   gameSalesLedger,
   readVerifiedGameSalesDay,
@@ -10,6 +11,7 @@ import {
   assertBinding,
   consistent,
   id,
+  instant,
   money,
   readScoped,
   stationDay,
@@ -30,6 +32,7 @@ select o.tenant_id "tenantId", q.station_id "stationId", p.seller_id "sellerId",
        h.evidence_id "evidenceId", h.mode, h.state "protectionState",
        c.event_id "saleId", (e.payload->>'occurredAt')::timestamptz "saleAt",
        k.event_id "serviceId", f.occurred_at "serviceAt",
+       o.refunded_minor "refundedMinor", ${refundProof} refund,
        (select jsonb_agg(jsonb_build_object('id',d.id,'kind',d.kind,'state',d.state))
           from games.sale_documents d where d.tenant_id=o.tenant_id and d.order_id=o.id) documents,
        (b.payer_id=o.payer_id and b.quote_id=q.id and b.interval_id=i.id
@@ -67,10 +70,11 @@ select o.tenant_id "tenantId", q.station_id "stationId", p.seller_id "sellerId",
         and e.payload @> jsonb_build_object('tenantId',o.tenant_id,'commandId',c.id,'eventId',e.id,
           'aggregateId',o.id,'aggregateVersion',1,'type',e.event_type,'schemaVersion',1)
        ) "validReceipt",
-       (o.captured_minor=o.amount_minor and o.refunded_minor=0 and o.refund_reserved_minor=0
+       (o.captured_minor=o.amount_minor and o.refund_reserved_minor=0
+        and o.refunded_minor=coalesce(r.amount_minor,0)
         and exists(select from games.sale_attempts t where t.tenant_id=o.tenant_id
-          and t.order_id=o.id and t.state='captured' and t.amount_minor=o.amount_minor)
-        and not exists(select from games.sale_refunds r where r.tenant_id=o.tenant_id and r.order_id=o.id)
+          and t.order_id=o.id and t.state='captured' and t.amount_minor=o.amount_minor
+          and (r.id is null or r.attempt_id=t.id))
        ) "validCapture",
        (case when k.id is null and v.revision is null then true else
         v.revision=1 and v.correction_evidence_id is null and v.service_status='provided'
@@ -106,9 +110,12 @@ left join games.sale_commands k on k.tenant_id=o.tenant_id and k.aggregate_id=o.
   and k.operation='recordGameSaleAttendance'
 left join audit.audit_log f on f.tenant_id=k.tenant_id and f.id=k.id
 left join audit.outbox_events s on s.tenant_id=k.tenant_id and s.id=k.event_id
+${refundJoins}
 where o.tenant_id=$1 and q.station_id=$2 and p.seller_id=$3 and p.environment='test'
   and ((coalesce((e.payload->>'occurredAt')::timestamptz,a.occurred_at) at time zone 'Europe/Moscow')::date=$4::date
-    or (coalesce(f.occurred_at,s.occurred_at) at time zone 'Europe/Moscow')::date=$4::date)
+    or (coalesce(f.occurred_at,s.occurred_at) at time zone 'Europe/Moscow')::date=$4::date
+    or (coalesce((re.payload->>'occurredAt')::timestamptz,ra.occurred_at,re.occurred_at)
+      at time zone 'Europe/Moscow')::date=$4::date)
 order by o.id limit 5001`;
 
 const origin = z.strictObject({
@@ -134,15 +141,35 @@ const origin = z.strictObject({
   saleAt: z.date(),
   serviceId: id.nullable(),
   serviceAt: z.date().nullable(),
+  refundedMinor: money,
+  refund: z
+    .strictObject({
+      id,
+      orderId: id,
+      documentId: id,
+      entryId: id,
+      amountMinor: money.positive(),
+      occurredAt: instant,
+      closedAt: instant,
+      captureId: id,
+      capturedAt: instant,
+      receipts: z.strictObject({
+        valid: z.literal(true),
+        prepaymentAt: instant,
+        refundAt: instant,
+      }),
+      valid: z.literal(true),
+    })
+    .nullable(),
   documents: z
     .array(
       z.strictObject({
         id,
-        kind: z.enum(['prepayment', 'settlement']),
+        kind: z.enum(['prepayment', 'settlement', 'refund']),
         state: z.literal('issued'),
       }),
     )
-    .max(2),
+    .max(3),
   validBooking: z.literal(true),
   validReceipt: z.literal(true),
   validCapture: z.literal(true),
@@ -178,7 +205,9 @@ function reconcile(
     const saleAt = r.saleAt.toISOString();
     const serviceAt = r.serviceAt?.toISOString();
     consistent(
-      (stationDay(saleAt) === target.day || (serviceAt && stationDay(serviceAt) === target.day)) &&
+      (stationDay(saleAt) === target.day ||
+        (serviceAt && stationDay(serviceAt) === target.day) ||
+        (r.refund && stationDay(r.refund.occurredAt) === target.day)) &&
         r.saleAt < r.startsAt &&
         r.saleAt.getTime() <= Date.parse(ledger.asOf) &&
         row.facts.some((f) => f.kind === 'sale' && f.entryId === r.saleId) &&
@@ -188,7 +217,6 @@ function reconcile(
         order.bookingStatus === r.bookingStatus &&
         order.paymentStatus === 'captured' &&
         order.receiptStatus === 'issued' &&
-        order.refundStatus === 'none' &&
         row.protection === 'VERIFIED' &&
         (row.attendanceStatus === null || row.attendanceStatus === 'not_marked') &&
         documents.length === r.documents.length &&
@@ -198,10 +226,55 @@ function reconcile(
               d.id === doc.documentId &&
               d.kind === doc.kind &&
               d.state === doc.status &&
-              doc.amountMinor === r.amountMinor,
+              doc.amountMinor === (d.kind === 'refund' ? r.refundedMinor : r.amountMinor),
           ),
         ),
     );
+    const refunds = row.facts.filter((f) => f.kind === 'refund');
+    const returns = documents.filter((d) => d.kind === 'refund');
+    if (r.refund) {
+      const { id, orderId, entryId, documentId, amountMinor, occurredAt, closedAt, receipts } =
+        r.refund;
+      const captures = row.facts.filter((f) => f.kind === 'capture');
+      consistent(
+        orderId === r.orderId &&
+          r.refundedMinor === amountMinor &&
+          amountMinor <= r.amountMinor &&
+          order.refundStatus === (amountMinor === r.amountMinor ? 'refunded' : 'partial') &&
+          refunds.length === 1 &&
+          refunds[0]?.entryId === entryId &&
+          refunds[0].amountMinor === amountMinor &&
+          refunds[0].occurredAt === occurredAt &&
+          returns.length === 1 &&
+          returns[0]?.documentId === documentId &&
+          ![r.orderId, r.bookingId, r.gameId, r.evidenceId].includes(id) &&
+          !documents.some((d) => d.documentId === id) &&
+          !row.facts.some((f) => f.entryId === id) &&
+          captures.length === 1 &&
+          captures[0]?.amountMinor === r.amountMinor &&
+          captures[0].entryId === r.refund.captureId &&
+          captures[0].occurredAt === r.refund.capturedAt &&
+          r.refund.capturedAt <= receipts.prepaymentAt &&
+          saleAt <= captures[0].occurredAt &&
+          captures[0].occurredAt <= occurredAt &&
+          saleAt < receipts.prepaymentAt &&
+          receipts.prepaymentAt <= receipts.refundAt &&
+          receipts.prepaymentAt <= closedAt &&
+          saleAt < receipts.refundAt &&
+          occurredAt <= receipts.refundAt &&
+          receipts.refundAt <= closedAt &&
+          closedAt <= ledger.asOf &&
+          row.bank?.settled &&
+          row.bank.grossMinor === r.amountMinor &&
+          row.bank.refundedMinor === amountMinor,
+      );
+    } else
+      consistent(
+        r.refundedMinor === 0 &&
+          order.refundStatus === 'none' &&
+          refunds.length === 0 &&
+          returns.length === 0,
+      );
     const services = row.facts.filter((f) => f.kind === 'service');
     consistent((r.serviceAt === null) === (r.serviceId === null));
     if (r.serviceAt) {

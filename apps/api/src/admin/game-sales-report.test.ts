@@ -811,6 +811,8 @@ function dbOrder() {
     saleAt: new Date(paid.updatedAt),
     serviceId: null,
     serviceAt: null,
+    refund: null,
+    refundedMinor: 0,
     documents: [{ id: row.documents[0]!.documentId, kind: 'prepayment', state: 'issued' }],
     validBooking: true,
     validReceipt: true,
@@ -862,6 +864,16 @@ it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied
   }
   expect(sql).toContain("v.attendance_status='not_marked'");
   expect(sql).toContain("'axis','service','attendanceStatus','not_marked'");
+  expect(sql).toContain("t.merchant_reference=t.id and t.state='captured'");
+  expect(sql).toContain("ev.event_type='payment.captured'");
+  expect(sql).toContain(
+    "min((e.payload->>'occurredAt')::timestamptz)>=cap.captured_at::timestamptz",
+  );
+  expect(sql).toContain('r2.tenant_id=o.tenant_id and r2.id<>r.id');
+  for (const field of ['recorded_evidence_id', 'verified_evidence_id']) {
+    expect(sql).toContain(`r2.${field} in (r.recorded_evidence_id,r.verified_evidence_id)`);
+  }
+  expect(sql).toContain('x.aggregate_version=6 or x.actor_id=');
   expect(db.release).toHaveBeenCalledOnce();
   for (const bad of [
     { complete: false },
@@ -958,6 +970,193 @@ it('SC-27 checks the service event on its posting day against the PG service pro
   ]) {
     await expect(run({ ...data, ...delta })).rejects.toThrow('GAME_SALES_UNAVAILABLE');
   }
+});
+
+function refundFixture(amount = 200000) {
+  const day = '2030-01-17';
+  const verifiedAt = '2030-01-16T21:15:00Z';
+  const closedAt = '2030-01-17T21:15:00Z';
+  const cutoff = '2030-01-17T21:16:00Z';
+  const full = amount === amountMinor;
+  const refund = {
+    id: randomUUID(),
+    orderId,
+    entryId: randomUUID(),
+    documentId: randomUUID(),
+    occurredAt: verifiedAt,
+    captureId: capture.entryId,
+    capturedAt: capture.occurredAt,
+    closedAt,
+    receipts: { valid: true, prepaymentAt: asOf, refundAt: '2030-01-16T21:16:00Z' },
+    amountMinor: amount,
+    valid: true,
+  };
+  const base = dbOrder();
+  const pg = {
+    ...base,
+    revision: 8,
+    refundedMinor: amount,
+    refund,
+    documents: [...base.documents, { id: refund.documentId, kind: 'refund', state: 'issued' }],
+  };
+  const posting = { ...fact('refund', amount, verifiedAt), entryId: refund.entryId };
+  const receipt = { ...document('refund', amount), documentId: refund.documentId };
+  const ownerRow = {
+    ...row,
+    order: {
+      ...paid,
+      version: 8,
+      refundStatus: full ? 'refunded' : 'partial',
+      updatedAt: verifiedAt,
+    },
+    documents: [...row.documents, receipt],
+    facts: [
+      ...facts.filter((f) => f.kind !== 'fee' && f.kind !== 'payout'),
+      posting,
+      ...(full ? [] : [fact('payout', 590000), fact('fee', 10000)]),
+    ],
+    bank: {
+      ...row.bank,
+      refundedMinor: amount,
+      payoutMinor: full ? 0 : 590000,
+      feeMinor: full ? 0 : 10000,
+    },
+  };
+  const run = (pgDelta: object = {}, rowDelta: object = {}, selectDay = day) => {
+    const db = postgres([{ ...pg, ...pgDelta }]);
+    const snapshot = {
+      ...daily(cutoff),
+      complete: true,
+      binding: { ...binding, day: selectDay },
+      orders: [{ ...ownerRow, ...rowDelta }],
+    };
+    return readPostgresGameSalesDay(db.pool, source(snapshot), { ...query, day: selectDay }, () =>
+      Date.parse(cutoff),
+    );
+  };
+  return { run, pg, refund, ownerRow, receipt, posting };
+}
+
+it.each([200000, 800000])(
+  'SC-27 posts a closed refund of %i once on the verified bank day',
+  async (amount) => {
+    const { run, refund } = refundFixture(amount);
+    const result = await run();
+    expect(result).toMatchObject({
+      report: {
+        status: 'matched',
+        day: '2030-01-17',
+        totals: { salesMinor: 0, capturedMinor: 0, refundedMinor: amount },
+        rows: [
+          {
+            refundStatus: amount === amountMinor ? 'refunded' : 'partial',
+            entries: [{ kind: 'refund', entryId: refund.entryId, amountMinor: amount }],
+          },
+        ],
+      },
+      verification: {
+        status: 'verified',
+        customerOrders: 1,
+        technicalBlocks: 1,
+        salesFromTechnicalBlocks: 0,
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(refund.id);
+    expect(JSON.stringify(result)).not.toContain(refund.documentId);
+    expect((await run({}, {}, query.day)).report.totals).toMatchObject({
+      salesMinor: amountMinor,
+      capturedMinor: amountMinor,
+      refundedMinor: 0,
+    });
+    await expect(run({}, {}, '2030-01-18')).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  },
+);
+
+it('SC-27 checks both receipt event times before reporting a closed refund', async () => {
+  const { run, refund } = refundFixture();
+  for (const delta of [
+    { valid: false },
+    { valid: null },
+    { prepaymentAt: undefined },
+    { refundAt: null },
+    { prepaymentAt: paid.updatedAt },
+    { prepaymentAt: '2030-01-16T21:16:00.001Z' },
+    { prepaymentAt: '2030-01-17T21:15:01Z' },
+    { refundAt: '2030-01-16T21:14:59Z' },
+    { refundAt: '2030-01-17T21:15:01Z' },
+    { refundAt: '2030-01-17T21:19:00Z' },
+  ]) {
+    await expect(
+      run({ refund: { ...refund, receipts: { ...refund.receipts, ...delta } } }),
+    ).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  }
+  const simultaneous = { ...refund.receipts, prepaymentAt: refund.receipts.refundAt };
+  expect((await run({ refund: { ...refund, receipts: simultaneous } })).report.status).toBe(
+    'matched',
+  );
+  for (const refundAt of [refund.occurredAt, refund.closedAt]) {
+    const result = await run({ refund: { ...refund, receipts: { ...refund.receipts, refundAt } } });
+    expect(result.report.status).toBe('matched');
+  }
+});
+
+it('SC-27 refuses unsupported PG refund histories, stale receipts and cross-order identifiers', async () => {
+  const { run, pg, refund } = refundFixture();
+  for (const change of [
+    { valid: false },
+    { valid: null },
+    { orderId: randomUUID() },
+    { id: refund.entryId },
+    { id: pg.evidenceId },
+    { entryId: randomUUID() },
+    { documentId: randomUUID() },
+    { amountMinor: 1 },
+    { occurredAt: '2030-01-16T21:16:00Z' },
+    { closedAt: asOf },
+    { captureId: randomUUID() },
+    { capturedAt: asOf },
+    { closedAt: '2030-01-20T12:00:00Z' },
+  ])
+    await expect(run({ refund: { ...refund, ...change } })).rejects.toThrow(
+      'GAME_SALES_UNAVAILABLE',
+    );
+  for (const change of [
+    { refund: null },
+    { refundedMinor: 0 },
+    { refundedMinor: 1 },
+    { validCapture: false },
+    { protectionState: 'UNKNOWN' },
+    { documents: pg.documents.slice(0, 1) },
+    { documents: pg.documents.map((d) => (d.kind === 'refund' ? { ...d, state: 'pending' } : d)) },
+    { documents: pg.documents.map((d) => (d.kind === 'refund' ? { ...d, id: randomUUID() } : d)) },
+  ])
+    await expect(run(change)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+});
+
+it('SC-27 refuses missing, duplicated or disputed bank, refund and receipt facts', async () => {
+  const { run, ownerRow, receipt, posting } = refundFixture();
+  const { order, bank, documents, facts } = ownerRow;
+  const withoutPosting = facts.filter((f) => f.kind !== 'refund');
+  const withoutReceipt = documents.filter((d) => d.kind !== 'refund');
+  for (const delta of [
+    ...['unknown', 'none', 'refunded', 'review', 'pending'].map((refundStatus) => ({
+      order: { ...order, refundStatus },
+    })),
+    { bank: null },
+    { bank: { ...bank, settled: false } },
+    { bank: { ...bank, refundedMinor: 1 } },
+    { bank: { ...bank, orderId: randomUUID() } },
+    { documents: withoutReceipt },
+    { documents: [...documents, receipt] },
+    { documents: [...withoutReceipt, { ...receipt, amountMinor: 1 }] },
+    { documents: [...withoutReceipt, { ...receipt, orderId: randomUUID() }] },
+    { facts: withoutPosting },
+    { facts: [...facts, posting] },
+    { facts: [...withoutPosting, { ...posting, entryId: randomUUID() }] },
+    { facts: [...withoutPosting, { ...posting, amountMinor: 1 }] },
+    { facts: [...withoutPosting, { ...posting, tenantId: randomUUID() }] },
+  ])
+    await expect(run({}, delta)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
 });
 
 it('SC-27 rechecks at both waits, rolls back failures and never reads PG with a live grant', async () => {

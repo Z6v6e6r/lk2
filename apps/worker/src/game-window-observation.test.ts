@@ -1,6 +1,6 @@
 import { createHash, randomUUID as uid } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createWindowObservation } from './game-window-observation.js';
+import { createIntervalObservation, createWindowObservation } from './game-window-observation.js';
 
 const w = {
   tenantId: uid(),
@@ -35,7 +35,7 @@ const grant = {
   expiresAt: w.startsAt,
   correlationId: uid(),
 };
-function fixture() {
+function fixture(observeWith: typeof createWindowObservation = createWindowObservation) {
   const at = Date.now();
   const evidence = {
     window: w,
@@ -75,7 +75,7 @@ function fixture() {
   const transport = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(() =>
     Promise.resolve(state.reply()),
   );
-  const observe = createWindowObservation(w.tenantId, {
+  const observe = observeWith(w.tenantId, {
     mode: 'test',
     transport,
     current,
@@ -224,4 +224,140 @@ it('does not send a request after the credential lookup times out', async () => 
   await vi.advanceTimersByTimeAsync(4100);
   expect((await observation).state).toBe('UNKNOWN');
   expect(f.transport).not.toHaveBeenCalled();
+});
+
+function intervals() {
+  const f = fixture(createIntervalObservation);
+  const stamp = (minutes: number) =>
+    new Date(Date.parse(w.startsAt) + minutes * 60000).toISOString();
+  const block = (a: number, b: number, state = 'blocked') => ({
+    startsAt: stamp(a),
+    endsAt: stamp(b),
+    state,
+  });
+  const data = f.evidence.channels.map((c) => ({
+    channel: c.channel,
+    window: { ...w },
+    evidenceId: request.evidenceId,
+    sourceRevision: c.sourceRevision,
+    observedAt: f.evidence.observedAt,
+    validUntil: f.evidence.validUntil,
+    complete: true,
+    nextCursor: null as string | null,
+    total: 4,
+    includesLunda: c.channel === 'partners',
+    includesCompoundBookings: c.channel === 'lk1',
+    intervals: [block(45, 90), block(-30, 0, 'reservation'), block(90, 180, 'offer'), block(0, 45)],
+  }));
+  return { ...f, data, block, stamp };
+}
+it('covers every minute from unordered spans and keeps adjacent windows independent', async () => {
+  const f = intervals();
+  const shortest = new Date(Date.now() + 22000).toISOString();
+  f.data[3]!.validUntil = shortest;
+  const result = await f.check(f.data);
+  expect(result.state).toBe('VERIFIED');
+  expect(result.validUntil.toISOString()).toBe(shortest);
+  expect(f.transport).toHaveBeenCalledOnce();
+});
+it.each(['offer', 'reservation', 'unknown'])(
+  'vetoes %s overlaps even under a complete technical block',
+  async (state) => {
+    for (let i = 0; i < 8; i++) {
+      const f = intervals();
+      f.data[i]!.intervals[2] = f.block(89, 180, state);
+      expect((await f.check(f.data)).state).toBe('UNKNOWN');
+      expect(f.transport).not.toHaveBeenCalled();
+    }
+  },
+);
+it('does not bridge a one-second gap or substitute one physical court for another', async () => {
+  for (const bad of [
+    'gap',
+    'court',
+    'tenant',
+    'version',
+    'evidence',
+    'end',
+    'future',
+    'expiry',
+    'age',
+    'quantity',
+    'page',
+    'stale',
+    'duplicate',
+    'anonymous',
+    'partner',
+    'compound',
+    'empty',
+    'overflow',
+    'summary',
+    'missing',
+  ]) {
+    const f = intervals(),
+      row = f.data[0]!;
+    switch (bad) {
+      case 'gap':
+        row.intervals[0]!.startsAt = f.stamp(45).replace(':00.000Z', ':01.000Z');
+        break;
+      case 'court':
+        row.window.courtId = uid();
+        break;
+      case 'tenant':
+        row.window.tenantId = uid();
+        break;
+      case 'version':
+        row.window.mappingVersion++;
+        break;
+      case 'evidence':
+        row.evidenceId = uid();
+        break;
+      case 'end':
+        row.intervals[0]!.endsAt = f.stamp(45);
+        break;
+      case 'future':
+        row.observedAt = new Date(Date.now() + 120000).toISOString();
+        break;
+      case 'expiry':
+        row.validUntil = new Date(Date.now()).toISOString();
+        break;
+      case 'age':
+        row.observedAt = new Date(Date.now() - 300000).toISOString();
+        break;
+      case 'quantity':
+        row.total++;
+        break;
+      case 'page':
+        row.nextCursor = 'more';
+        break;
+      case 'stale':
+        row.complete = false;
+        break;
+      case 'duplicate':
+        f.data[7] = row;
+        break;
+      case 'anonymous':
+        row.sourceRevision = ' ';
+        break;
+      case 'partner':
+        f.data[1]!.includesLunda = false;
+        break;
+      case 'compound':
+        row.includesCompoundBookings = false;
+        break;
+      case 'empty':
+        row.total = 0;
+        row.intervals = [];
+        break;
+      case 'overflow':
+        row.total = 4097;
+        row.intervals = Array.from({ length: 4097 }, () => f.block(-1, 92));
+        break;
+      case 'missing':
+        f.data.pop();
+        break;
+    }
+    expect((await f.check(bad === 'summary' ? f.evidence : f.data)).state, bad).toBe('UNKNOWN');
+    expect(f.transport).not.toHaveBeenCalled();
+  }
 });
