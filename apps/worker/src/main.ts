@@ -1,3 +1,4 @@
+import { startBotLoginDelivery } from './bot-login-delivery.js';
 import { readBotSenders, startBotSender } from './bot-notifications.js';
 import { customerProjection } from './customer-projection.js';
 import { TournamentMessageNotificationRepository } from '@phub/database/tournament-message-notifications';
@@ -177,6 +178,7 @@ const profileFriendshipRepository = createProfileFriendshipRepository(pool);
 const supportTicketRepository = createSupportTicketRepository(pool);
 const SUPPORT_TICKET_AUTOCLOSE_INTERVAL_MS = 60_000;
 const SUPPORT_TICKET_AUTOCLOSE_BATCH_SIZE = 100;
+let stopBotLoginDelivery: (() => void) | undefined;
 const gamesProcessManagerWorkerId = `games-process-manager-${randomUUID()}`;
 const COMMUNITY_DIRECT_INVITE_EXPIRY_INTERVAL_MS = 60_000;
 const DEFERRED_FRIEND_REQUEST_DELIVERY_INTERVAL_MS = 60_000;
@@ -1788,6 +1790,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   shuttingDown = true;
   rabbitReady = false;
   logger.info({ signal, exitCode }, 'shutting down');
+  stopBotLoginDelivery?.();
   healthServer.close();
   const forcedExit = setTimeout(() => process.exit(exitCode), 5_000);
   forcedExit.unref();
@@ -1958,6 +1961,16 @@ async function runTournamentNotifications(): Promise<void> {
 }
 if (process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE) {
   const senders = await readBotSenders(process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE);
+  if (config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS) {
+    stopBotLoginDelivery = startBotLoginDelivery(
+      pool,
+      senders,
+      config.REDIS_URL,
+      config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS,
+      config.NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID,
+      () => logger.warn({ code: 'BOT_LOGIN_DELIVERY_HELD' }, 'bot login delivery paused'),
+    );
+  }
   for (const sender of senders)
     startBotSender(
       pool,

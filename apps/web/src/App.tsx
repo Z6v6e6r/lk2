@@ -289,15 +289,14 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   return { kind: 'not-found' };
 }
 
-type BotAuthProviderName = 'MAX' | 'TELEGRAM';
 type BotAuthFlowStatus =
   'CREATED' | 'PRESENCE_VERIFIED' | 'APPROVED' | 'CONSUMED' | 'CANCELLED' | 'FAILED' | 'EXPIRED';
 
 interface BotAuthFlow {
-  readonly provider: BotAuthProviderName;
+  readonly resendAt: number;
   readonly attemptId: string;
   readonly botUrl: string;
-  readonly presenceCode: string;
+  readonly maxBotUrl?: string;
   readonly expiresAt: string;
   readonly status: BotAuthFlowStatus;
 }
@@ -724,18 +723,14 @@ function VivaProviderIcon({
   );
 }
 
-function botAuthProviderLabel(provider: BotAuthProviderName): string {
-  return provider === 'MAX' ? 'МАКС' : 'Telegram';
-}
-
 function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   switch (status) {
     case 'CREATED':
-      return 'Поделитесь своим номером в боте.';
+      return 'Проверьте Telegram и MAX. Код придёт во все привязанные к номеру чаты с ботом.';
     case 'PRESENCE_VERIFIED':
       return 'Подтвердите свой номер телефона в боте.';
     case 'APPROVED':
-      return 'Телефон подтверждён. Нажмите «Войти в ПадлХАБ» в сообщении бота.';
+      return 'Телефон подтверждён. Введите код или вернитесь в ЛК по кнопке в сообщении.';
     case 'CONSUMED':
       return 'Вход уже завершён. Если страница не открылась, начните заново.';
     case 'CANCELLED':
@@ -1183,7 +1178,10 @@ export function App({
   const [botAuthFlow, setBotAuthFlow] = useState<BotAuthFlow | null>(null);
   const [botAuthError, setBotAuthError] = useState<string | null>(null);
   const [botAuthCompletionCode, setBotAuthCompletionCode] = useState('');
-  const [botAuthStarting, setBotAuthStarting] = useState<BotAuthProviderName | null>(null);
+  const [botLoginOpen, setBotLoginOpen] = useState(false);
+  const [botBusy, setBotBusy] = useState<'start' | 'complete' | 'cancel' | null>(null);
+  const botPhoneInput = useRef<HTMLInputElement>(null);
+  const botCodeInput = useRef<HTMLInputElement>(null);
   const botAuthCompletingRef = useRef(false);
   const [homeBase, setHomeBase] = useState<HomeBase | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
@@ -2477,6 +2475,12 @@ export function App({
   }, [state.busy, state.view]);
 
   useEffect(() => {
+    if (!botLoginOpen || botBusy) return;
+    if (botAuthFlow) botCodeInput.current?.focus();
+    else botPhoneInput.current?.focus();
+  }, [botLoginOpen, botBusy, botAuthFlow?.attemptId]);
+
+  useEffect(() => {
     if (!botAuthFlow) return;
     const attemptId = botAuthFlow.attemptId;
     const approved = botAuthFlow.status === 'APPROVED';
@@ -2622,42 +2626,45 @@ export function App({
     dispatch({ type: 'code-changed', value: code });
   }
 
-  function startBotAuth(provider: BotAuthProviderName): void {
-    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
-      dispatch({
-        type: 'operation-failed',
-        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
-      });
+  function startBotAuth(): void {
+    const start = gateway.startBotAuth;
+    if (!start || botBusy) return;
+    const phoneE164 = normalizePhoneE164(state.phoneInput);
+    if (!phoneE164 || !/^[+\d ()-]+$/.test(state.phoneInput)) {
+      setBotAuthError('Проверьте номер телефона. Укажите 10 цифр после +7.');
       return;
     }
-    const start = gateway.startBotAuth;
-    if (!start || botAuthStarting) return;
+    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
+      setBotAuthError('Подтвердите публичную оферту и согласие на обработку персональных данных.');
+      return;
+    }
     rememberAuthContinuation(window.location.href);
     setBotAuthError(null);
-    setBotAuthStarting(provider);
+    setBotBusy('start');
     void start({
-      provider,
+      provider: 'TELEGRAM',
+      phoneE164,
       acceptance: {
         publicOfferAccepted: state.publicOfferAccepted,
         personalDataPolicyAccepted: state.personalDataPolicyAccepted,
       },
     }).then(
       (started) => {
-        setBotAuthStarting(null);
+        setBotBusy(null);
         setCurrentTime(Date.now());
         setBotAuthCompletionCode('');
         setBotAuthFlow({
-          provider,
+          resendAt: Date.now() + 60_000,
           attemptId: started.attemptId,
           botUrl: started.botUrl,
-          presenceCode: started.presenceCode,
+          ...(started.maxBotUrl ? { maxBotUrl: started.maxBotUrl } : {}),
           expiresAt: started.expiresAt,
           status: 'CREATED',
         });
       },
       (error: unknown) => {
-        setBotAuthStarting(null);
-        dispatch({ type: 'operation-failed', message: userMessage(error, 'bot') });
+        setBotBusy(null);
+        setBotAuthError(userMessage(error, 'bot'));
       },
     );
   }
@@ -2667,6 +2674,7 @@ export function App({
     const complete = gateway.completeBotAuth;
     if (!complete) return;
     botAuthCompletingRef.current = true;
+    setBotBusy('complete');
     setBotAuthError(null);
     void complete({
       attemptId: botAuthFlow.attemptId,
@@ -2674,13 +2682,16 @@ export function App({
     }).then(
       (session) => {
         botAuthCompletingRef.current = false;
+        setBotBusy(null);
         setBotAuthFlow(null);
+        setBotLoginOpen(false);
         setBotAuthError(null);
         setBotAuthCompletionCode('');
         dispatch({ type: 'verify-completed', session });
       },
       (error: unknown) => {
         botAuthCompletingRef.current = false;
+        setBotBusy(null);
         setBotAuthError(userMessage(error, 'verify'));
       },
     );
@@ -2688,6 +2699,8 @@ export function App({
 
   function handleBotAuthCodeSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (botBusy) return;
+    if (!botAuthFlow || botAuthTerminal) return startBotAuth();
     if (botAuthCompletionCode.length !== 6) {
       setBotAuthError('Введите шестизначный код из сообщения бота.');
       return;
@@ -2695,14 +2708,20 @@ export function App({
     completeBotAuth(botAuthCompletionCode);
   }
 
-  function cancelBotAuth(): void {
+  function cancelBotAuth(edit = false): void {
+    if (botBusy) return;
     const flow = botAuthFlow;
     setBotAuthFlow(null);
     setBotAuthError(null);
     setBotAuthCompletionCode('');
-    setBotAuthStarting(null);
+    if (!edit) setBotLoginOpen(false);
     if (flow && gateway.cancelBotAuth) {
-      void gateway.cancelBotAuth(flow.attemptId).catch(() => undefined);
+      // Wait for the old cookie clear before allowing another attempt.
+      setBotBusy('cancel');
+      void gateway
+        .cancelBotAuth(flow.attemptId)
+        .catch(() => undefined)
+        .finally(() => setBotBusy(null));
     }
   }
 
@@ -4248,7 +4267,7 @@ export function App({
   const isRequesting = state.busy === 'request-code';
   const isVerifying = state.busy === 'verify-code';
   const isStartingViva = state.busy === 'start-viva';
-  const isStartingAuth = isStartingViva || botAuthStarting !== null;
+  const isStartingAuth = isStartingViva || botBusy !== null;
   const botLoginAvailable =
     clientPlatform === 'web' &&
     Boolean(
@@ -4271,84 +4290,189 @@ export function App({
     : 0;
   const errorId = state.error ? 'auth-error' : undefined;
 
+  const legalAcceptances = (
+    <div className="legal-acceptances">
+      <label className="legal-acceptance">
+        <input
+          type="checkbox"
+          checked={state.publicOfferAccepted}
+          disabled={isStartingAuth}
+          onChange={() => dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })}
+        />
+        <span>
+          Принимаю условия{' '}
+          <a href="https://padlhub.ru/docs" target="_blank" rel="noreferrer">
+            публичной оферты
+          </a>
+        </span>
+      </label>
+      <label className="legal-acceptance">
+        <input
+          type="checkbox"
+          checked={state.personalDataPolicyAccepted}
+          disabled={isStartingAuth}
+          onChange={() => dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })}
+        />
+        <span>
+          Даю согласие на{' '}
+          <a href="https://padlhub.ru/politica" target="_blank" rel="noreferrer">
+            обработку персональных данных
+          </a>
+        </span>
+      </label>
+    </div>
+  );
+  const waitingForBotCode = Boolean(botAuthFlow && !botAuthTerminal);
+  const botResendSeconds = botAuthFlow
+    ? Math.max(0, Math.ceil((botAuthFlow.resendAt - currentTime) / 1000))
+    : 0;
   return (
     <main className="auth-layout" aria-labelledby="auth-title" data-tenant-key={tenantKey}>
       <section className="auth-panel">
-        <div className={botAuthFlow ? 'auth-card bot-login' : 'auth-card'}>
+        <div className={botLoginOpen ? 'auth-card bot-login' : 'auth-card'}>
           <Brand />
-          {botAuthFlow ? (
+          {botLoginOpen ? (
             <>
-              <span className="step-label">Вход через бота</span>
-              <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
-
-              {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
-                <p className="field-help">
-                  Осталось {Math.floor(botAuthRemainingSeconds / 60)}:
-                  {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
-                </p>
-              ) : null}
-              {botAuthFlow.status === 'CREATED' ? (
-                <>
+              <h1 id="auth-title">Вход по коду</h1>
+              <p className="bot-login-intro">Через Telegram и MAX</p>
+              <form onSubmit={handleBotAuthCodeSubmit} noValidate aria-busy={Boolean(botBusy)}>
+                <div className="bot-field-heading">
+                  <label htmlFor="bot-phone">Номер телефона</label>
+                  {waitingForBotCode ? (
+                    <button
+                      className="text-button"
+                      type="button"
+                      disabled={Boolean(botBusy)}
+                      onClick={() => cancelBotAuth(true)}
+                    >
+                      Изменить
+                    </button>
+                  ) : null}
+                </div>
+                <input
+                  ref={botPhoneInput}
+                  id="bot-phone"
+                  name="tel"
+                  className="text-input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="+7 999 000-00-00"
+                  value={state.phoneInput}
+                  readOnly={waitingForBotCode}
+                  required
+                  disabled={Boolean(botBusy)}
+                  aria-invalid={Boolean(botAuthError && !waitingForBotCode)}
+                  onPaste={(event) => {
+                    const pasted = normalizePhoneE164(event.clipboardData.getData('text'));
+                    if (pasted && !waitingForBotCode) {
+                      event.preventDefault();
+                      dispatch({ type: 'phone-changed', value: pasted });
+                      setBotAuthError(null);
+                    }
+                  }}
+                  onChange={(event) => {
+                    handlePhoneChange(event);
+                    setBotAuthError(null);
+                  }}
+                />
+                <div className="bot-field-heading">
+                  <label htmlFor="bot-auth-code">Код из сообщения</label>
+                  {waitingForBotCode ? (
+                    <span role="timer" aria-label="Осталось времени">
+                      {Math.floor(botAuthRemainingSeconds / 60)}:
+                      {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
+                    </span>
+                  ) : null}
+                </div>
+                <input
+                  ref={botCodeInput}
+                  id="bot-auth-code"
+                  name="bot-auth-code"
+                  className="text-input otp-input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="••••••"
+                  aria-invalid={Boolean(botAuthError && waitingForBotCode)}
+                  aria-describedby={botAuthFlow ? 'bot-instructions' : undefined}
+                  value={botAuthCompletionCode}
+                  disabled={!waitingForBotCode || Boolean(botBusy)}
+                  onChange={(event) => {
+                    setBotAuthCompletionCode(
+                      event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
+                    );
+                    setBotAuthError(null);
+                  }}
+                />
+                {botAuthFlow ? (
+                  <p id="bot-instructions" role="status">
+                    {botAuthStatusMessage(botAuthFlow.status)}
+                  </p>
+                ) : null}
+                {!botAuthFlow ? legalAcceptances : null}
+                {botAuthError ? (
+                  <p id="auth-error" className="error-message" role="alert">
+                    {botAuthError}
+                  </p>
+                ) : null}
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={
+                    Boolean(botBusy) || (waitingForBotCode && botAuthCompletionCode.length !== 6)
+                  }
+                >
+                  {botBusy === 'start'
+                    ? 'Запрашиваем код…'
+                    : botBusy === 'complete'
+                      ? 'Проверяем код…'
+                      : waitingForBotCode
+                        ? 'Войти по коду'
+                        : 'Получить код'}
+                </button>
+              </form>
+              {botAuthFlow?.status === 'CREATED' ? (
+                <div className="bot-login-fallback">
+                  <p>Первый вход или код не пришёл? Поделитесь своим номером в Telegram.</p>
                   <a
-                    className="primary-button bot-auth-open"
+                    className="bot-auth-open"
                     href={botAuthFlow.botUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Открыть {botAuthProviderLabel(botAuthFlow.provider)}
+                    Авторизоваться в боте
                   </a>
-                  <BotLoginQr url={botAuthFlow.botUrl} />
-                </>
-              ) : null}
-              <p className="notice-message" role="status" aria-live="polite">
-                {botAuthStatusMessage(botAuthFlow.status)}
-              </p>
-              {botAuthError ? (
-                <p id="auth-error" className="error-message" role="alert">
-                  {botAuthError}
-                </p>
-              ) : null}
-              {!botAuthTerminal ? (
-                <>
-                  <p className="field-help">
-                    Если бот открыт на другом устройстве или ссылка открылась внутри мессенджера,
-                    введите код из сообщения здесь.
-                  </p>
-                  <form onSubmit={handleBotAuthCodeSubmit} noValidate>
-                    <label htmlFor="bot-auth-code">Код авторизации из бота</label>
-                    <input
-                      id="bot-auth-code"
-                      name="bot-auth-code"
-                      className="text-input otp-input"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={botAuthCompletionCode}
-                      disabled={botAuthFlow.status === 'EXPIRED'}
-                      onChange={(event) => {
-                        setBotAuthCompletionCode(
-                          event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
-                        );
-                        setBotAuthError(null);
-                      }}
-                    />
-                    <button
-                      className="primary-button"
-                      type="submit"
-                      disabled={botAuthCompletionCode.length !== 6}
+                  {botAuthFlow.maxBotUrl ? (
+                    <a
+                      className="bot-max-link"
+                      href={botAuthFlow.maxBotUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      Войти по коду
-                    </button>
-                  </form>
-                </>
+                      Поделиться номером в MAX
+                    </a>
+                  ) : null}
+                  <BotLoginQr url={botAuthFlow.botUrl} />
+                </div>
+              ) : null}
+              {waitingForBotCode && !botResendSeconds ? (
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={Boolean(botBusy)}
+                  onClick={startBotAuth}
+                >
+                  Получить новый код
+                </button>
               ) : null}
               <button
                 className="text-button auth-alternative"
                 type="button"
-                onClick={cancelBotAuth}
+                disabled={Boolean(botBusy)}
+                onClick={() => cancelBotAuth()}
               >
-                {botAuthTerminal ? 'Вернуться ко входу' : 'Отмена'}
+                Другие способы входа
               </button>
             </>
           ) : state.view === 'oauth' ? (
@@ -4380,26 +4504,14 @@ export function App({
                   </button>
                 ) : null}
                 {botLoginAvailable ? (
-                  <>
-                    <button
-                      className="viva-login-button"
-                      type="button"
-                      disabled={isStartingAuth || botAuthStarting !== null}
-                      onClick={() => startBotAuth('TELEGRAM')}
-                    >
-                      {botAuthStarting === 'TELEGRAM'
-                        ? 'Открываем Telegram…'
-                        : 'Войти через Telegram'}
-                    </button>
-                    <button
-                      className="viva-login-button"
-                      type="button"
-                      disabled={isStartingAuth || botAuthStarting !== null}
-                      onClick={() => startBotAuth('MAX')}
-                    >
-                      {botAuthStarting === 'MAX' ? 'Открываем МАКС…' : 'Войти через МАКС'}
-                    </button>
-                  </>
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    disabled={isStartingAuth}
+                    onClick={() => setBotLoginOpen(true)}
+                  >
+                    Войти через Telegram или MAX
+                  </button>
                 ) : null}
                 {iosWeb ? (
                   <button
@@ -4413,40 +4525,7 @@ export function App({
                 ) : null}
               </div>
 
-              <div className="legal-acceptances">
-                <label className="legal-acceptance">
-                  <input
-                    type="checkbox"
-                    checked={state.publicOfferAccepted}
-                    disabled={isStartingAuth}
-                    onChange={() =>
-                      dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })
-                    }
-                  />
-                  <span>
-                    Принимаю условия{' '}
-                    <a href="https://padlhub.ru/docs" target="_blank" rel="noreferrer">
-                      публичной оферты
-                    </a>
-                  </span>
-                </label>
-                <label className="legal-acceptance">
-                  <input
-                    type="checkbox"
-                    checked={state.personalDataPolicyAccepted}
-                    disabled={isStartingAuth}
-                    onChange={() =>
-                      dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })
-                    }
-                  />
-                  <span>
-                    Даю согласие на{' '}
-                    <a href="https://padlhub.ru/politica" target="_blank" rel="noreferrer">
-                      обработку персональных данных
-                    </a>
-                  </span>
-                </label>
-              </div>
+              {legalAcceptances}
 
               {state.error ? (
                 <p id="auth-error" className="error-message" role="alert">

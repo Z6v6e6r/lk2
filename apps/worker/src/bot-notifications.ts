@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { readNotificationCredentialFile } from './notification-provider-credentials.js';
 
 type Outcome = 'SENT' | 'UNKNOWN' | 'REJECTED' | 'SUPPRESSED';
-interface Sender {
+export interface Sender {
   tenantId: string;
   provider: BotChannel;
   token: string;
@@ -98,7 +98,14 @@ export async function sendBotNotification(
   sender: Sender,
   subject: string,
   transport?: typeof fetch,
+  loginCode?: string,
 ): Promise<Outcome> {
+  if (loginCode !== undefined && !/^\d{6}$/.test(loginCode)) return 'SUPPRESSED';
+  const message = loginCode
+    ? 'Код входа ' +
+      loginCode +
+      '\n\nВведите его в личном кабинете ПадлХАБ. Никому не передавайте код. Если вы не начинали вход, проигнорируйте сообщение.'
+    : text;
   if (!/^[1-9][0-9]{0,18}$/.test(subject)) return 'SUPPRESSED';
   const telegram = sender.provider === 'TELEGRAM';
   try {
@@ -121,8 +128,22 @@ export async function sendBotNotification(
         },
         body: JSON.stringify(
           telegram
-            ? { chat_id: subject, text, link_preview_options: { is_disabled: true } }
-            : { text },
+            ? {
+                chat_id: subject,
+                text: message,
+                link_preview_options: { is_disabled: true },
+                ...(loginCode
+                  ? {
+                      protect_content: true,
+                      reply_markup: {
+                        inline_keyboard: [
+                          [{ text: 'Скопировать код', copy_text: { text: loginCode } }],
+                        ],
+                      },
+                    }
+                  : {}),
+              }
+            : { text: message },
         ),
       },
     );

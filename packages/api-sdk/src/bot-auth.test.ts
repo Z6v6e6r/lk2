@@ -65,6 +65,7 @@ describe('PadlHubApiClient bot-auth methods', () => {
     await expect(
       api.createBotAuthAttempt({
         provider: 'TELEGRAM',
+        phoneE164: '+79990000001',
         acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
       }),
     ).resolves.toMatchObject({ attemptId, presenceCode: '123456' });
@@ -76,6 +77,7 @@ describe('PadlHubApiClient bot-auth methods', () => {
     expect(header(init, 'Idempotency-Key')).toBeTruthy();
     expect(JSON.parse(stringRequestBody(init?.body))).toEqual({
       provider: 'TELEGRAM',
+      phoneE164: '+79990000001',
       acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
     });
   });

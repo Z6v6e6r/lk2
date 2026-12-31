@@ -546,11 +546,13 @@ export interface AuthGateway {
   }) => Promise<void>;
   readonly startYandexOAuth: (input: { readonly acceptance: LegalAcceptance }) => Promise<void>;
   readonly startBotAuth?: (input: {
+    readonly phoneE164: string;
     readonly provider: 'MAX' | 'TELEGRAM';
     readonly acceptance: LegalAcceptance;
   }) => Promise<{
     readonly attemptId: string;
     readonly botUrl: string;
+    readonly maxBotUrl?: string;
     readonly presenceCode: string;
     readonly expiresAt: string;
   }>;
@@ -2679,12 +2681,14 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         throw new Error('Required legal acceptance is missing');
       }
       const started = await client.createBotAuthAttempt({
+        phoneE164: input.phoneE164,
         provider: input.provider,
         acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
       });
       return {
         attemptId: started.attemptId,
         botUrl: started.botUrl,
+        ...(started.maxBotUrl ? { maxBotUrl: started.maxBotUrl } : {}),
         presenceCode: started.presenceCode,
         expiresAt: started.expiresAt,
       };
