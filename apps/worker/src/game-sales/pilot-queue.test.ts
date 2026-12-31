@@ -177,9 +177,9 @@ describe('test stand supervisor', () => {
     const h = setup();
     const ctrl = new AbortController();
     const report = vi.fn();
-    const run = (intervalMs = 250) =>
+    const run = (intervalMs = 250, config = h.options.config) =>
       runPilotWorker(
-        [h.options, { connect: h.connect } as unknown as Pool, h.owners],
+        [{ ...h.options, config }, { connect: h.connect } as unknown as Pool, h.owners],
         ctrl.signal,
         report,
         intervalMs,
@@ -189,10 +189,8 @@ describe('test stand supervisor', () => {
   it('refuses real providers, invalid polling budgets and pre-aborted tasks before any connection', async () => {
     const { h, ctrl, report, run } = worker();
     await expect(run(0)).rejects.toThrow('INVALID_PILOT_INTERVAL');
-    h.options.config = { APP_ENV: 'production', VIVA_MODE: 'mock' };
-    await run();
-    h.options.config = { APP_ENV: 'local', VIVA_MODE: 'live' };
-    await run();
+    await run(250, { APP_ENV: 'production', VIVA_MODE: 'mock' });
+    await run(250, { APP_ENV: 'local', VIVA_MODE: 'live' });
     ctrl.abort();
     await run();
     expect(report).toHaveBeenCalledTimes(2);
