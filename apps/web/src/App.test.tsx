@@ -3281,6 +3281,67 @@ describe('PadlHub web authentication', () => {
     );
   });
 
+  it('shows device events after admission before base, preferences and refresh, preserving focus', async () => {
+    let finish!: (value: BookingRecommendationPage & { homeComplete: true }) => void;
+    let admit!: (value: AuthenticatedSession) => void;
+    const activity = {
+      id: '55555555-5555-4555-8555-555555555555',
+      kind: 'TRAINING' as const,
+      title: 'На устройстве',
+      startsAt: '2099-07-20T09:00:00Z',
+      endsAt: '2099-07-20T10:00:00Z',
+      timezone: 'Europe/Moscow',
+      station: { id: '60000000-0000-4000-8000-000000000001', name: 'Станция' },
+      levelRange: null,
+      capacity: { total: null, open: null },
+      host: null,
+      route: '/trainings?event=55555555-5555-4555-8555-555555555555',
+    };
+    const cache = {
+      snapshot: {
+        cards: [{ kind: 'TRAINING' as const, reasons: [], activity }],
+        preferencesVersion: 0,
+        display: 'CARDS' as const,
+        expires: Date.now() + 60000,
+      },
+      current: () => true,
+      save: vi.fn(),
+    };
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockReturnValue(
+        new Promise<AuthenticatedSession>((resolve) => {
+          admit = resolve;
+        }),
+      ),
+      openHomeEventCache: vi.fn().mockResolvedValue(cache),
+      listHomeBookingRecommendations: vi.fn().mockReturnValue(
+        new Promise<BookingRecommendationPage & { homeComplete: true }>((resolve) => {
+          finish = resolve;
+        }),
+      ),
+      getHomeBase: vi.fn().mockReturnValue(new Promise(() => undefined)),
+      getBookingPreferences: vi.fn().mockReturnValue(new Promise(() => undefined)),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(gateway.openHomeEventCache).not.toHaveBeenCalled();
+    act(() => admit(session));
+    const first = await screen.findByRole('link', { name: 'На устройстве' });
+    first.focus();
+    expect(gateway.listHomeBookingRecommendations).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Подбираем игры')).not.toBeInTheDocument();
+    act(() =>
+      finish({
+        ...bookingRecommendations,
+        homeComplete: true,
+        items: [
+          { kind: 'TRAINING', reasons: [], activity: { ...activity, title: 'Актуальное событие' } },
+        ],
+      }),
+    );
+    expect(await screen.findByRole('link', { name: 'Актуальное событие' })).toHaveFocus();
+    expect(screen.queryByText('На устройстве')).not.toBeInTheDocument();
+  });
+
   it('starts both Home reads before saved settings resolve and keeps the preview during rerenders', async () => {
     window.history.replaceState({}, '', '/home-v3');
     let ready!: (value: BookingPreferences) => void;

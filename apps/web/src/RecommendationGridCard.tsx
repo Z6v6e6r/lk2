@@ -14,13 +14,11 @@ import { recommendationCover } from './recommendation-cover.js';
 import gameHeroUrl from './assets/recommendation-cards/game-hero.webp';
 import tournamentHeroUrl from './assets/recommendation-cards/tournament-hero.webp';
 import trainingHeroUrl from './assets/recommendation-cards/training-hero.webp';
-import type { BookingRecommendationPage } from './auth-gateway.js';
+import type { GridItem as RecommendationItem } from './home-event-cache.js';
 import {
   ParticipantAvatarStack,
   type ParticipantAvatarStackItem,
 } from './ParticipantAvatarStack.js';
-
-type RecommendationItem = BookingRecommendationPage['items'][number];
 
 interface RecommendationSchedule {
   readonly dateLabel: string;
@@ -177,14 +175,16 @@ function gamePresentation(
         ? `от ${game.levelRange.from} до ${game.levelRange.to}`
         : level
           ? `Уровень ${level}`
-          : 'Любой уровень',
+          : 'reasons' in item
+            ? 'Любой уровень'
+            : 'Уровень уточняется',
     participants,
     participantCapacity,
     activityOpenSlotCount: 0,
     availabilityLabel: occupancyLabel({
       total: game.capacity.total,
       open: game.capacity.open,
-      occupied: game.capacity.occupied,
+      ...(game.capacity.occupied === null ? {} : { occupied: game.capacity.occupied }),
     }),
   };
 }

@@ -4,8 +4,10 @@ import '@testing-library/jest-dom/vitest';
 import coachGameBadgeUrl from './assets/recommendation-cards/coach-game-badge.svg';
 import gameHeroUrl from './assets/recommendation-cards/game-hero.webp';
 
+import { webcrypto } from 'node:crypto';
+import { openHomeEvents } from './home-event-cache.js';
 import { cleanup, fireEvent, render, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BookingRecommendationPage } from './auth-gateway.js';
 import { BookingRecommendations } from './BookingRecommendations.js';
@@ -73,6 +75,58 @@ function recommendationPage(items: BookingRecommendationPage['items']): BookingR
 }
 
 describe('Home V3 recommendation photo grid', () => {
+  it('preserves public discovery games without retaining titles, roster, commands or eligibility', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    try {
+      const open = () => openHomeEvents(['synthetic'], 6, () => true);
+      const game = recommendationGame({
+        startsAt: '2099-01-03T11:00:00Z',
+        endsAt: '2099-01-03T12:00:00Z',
+      });
+      const page = recommendationPage(
+        [
+          game,
+          { ...game, visibility: 'PRIVATE' as const },
+          { ...game, surface: 'MY_UPCOMING' as const },
+          { ...game, visibility: 'COMMUNITY' as const },
+        ].map((value) => ({ kind: 'GAME' as const, game: value, reasons: [] })),
+      );
+      (await open())!.save(
+        {
+          ...page,
+          generatedAt: new Date(Date.now() - 1000).toISOString(),
+          staleAt: new Date(Date.now() + 30000).toISOString(),
+        },
+        {
+          favoriteStationIds: [],
+          preferredTimeWindows: [],
+          useHistory: false,
+          recommendFriends: false,
+          recommendationDisplay: 'CARDS',
+          version: 1,
+          updatedAt: null,
+        },
+      );
+      expect(localStorage.getItem('phub.home.events.v1')).not.toMatch(
+        /Анна|Открытая игра|participants|JOIN|viewer|price|allowedActions/iu,
+      );
+      const cards = (await open())!.snapshot!.cards;
+      expect(cards).toHaveLength(1);
+      const { container } = render(
+        <BookingRecommendations
+          page={{ device: true, items: cards }}
+          compact
+          compactVisualVariant="photo-grid"
+        />,
+      );
+      expect(within(container).getByText('Уровень уточняется')).toBeVisible();
+      expect(within(container).getByRole('link')).toHaveAttribute('href', '/games/' + game.id);
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
   it('uses the configured station photo and recovers from a missing asset', () => {
     const { container } = render(
       <BookingRecommendations

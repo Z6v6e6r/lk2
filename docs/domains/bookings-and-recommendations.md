@@ -108,7 +108,17 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   the current settings. Old clients and old profile commands remain compatible.
   A photo-settings read failure records `recommendation_photo_read_failed` without raw database
   errors and retains the legacy covers; public station directory reads do not depend on this table.
-- Web Home requests a cursorless `preview=true` page together with the full
+- After session admission Web Home can display a small device preview while base, settings
+  and a fresh weekly GET are pending. Web keeps one localStorage slot keyed by an opaque
+  digest of API base, tenant, viewer and limit. Only the public event label, time, station,
+  kind and PadlHub IDs of the first page are retained. Public discovery games use generic
+  labels. HTTP responses remain private and no-store. Never persist credentials, profiles,
+  rosters, capacity, actions, cursors, personalized reasons, media URLs or deep links here.
+  Expire at the earlier of server staleAt and five minutes after generation, skip started
+  events and discard on logout, explicit sign-in, principal change or preference update.
+  A partial or failed read cannot replace the stored selection. A complete empty page clears
+  it. A selected date always uses the live date flow.
+- On a device miss Web Home requests a cursorless `preview=true` page together with the full
   `surface=HOME` GET. A preview uses local Games and fresh CUP data already in the API
   process. Only the authenticated tenant, viewer preferences, level, history and friends
   determine the final ranking. The browser uses the local PadlHub profile for Home.

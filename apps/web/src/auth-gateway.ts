@@ -1,3 +1,4 @@
+import { clearHomeEvents, openHomeEvents, type HomeEventCache } from './home-event-cache.js';
 import { monthlyDisplayReporter, type MonthlyPurchaseGateway } from './monthly-purchase-attempt.js';
 import type { CupReplyPage, CupReplySource } from './chats-ui/CupSupportChat.js';
 import {
@@ -611,6 +612,10 @@ export interface AuthGateway {
   readonly listBookingRecommendations: (
     input?: BookingRecommendationFilters,
   ) => Promise<BookingRecommendationPage>;
+  readonly openHomeEventCache?: (
+    session: AuthenticatedSession,
+    limit: number,
+  ) => Promise<HomeEventCache | null>;
   readonly listHomeBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
@@ -1710,6 +1715,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       vivaAccessPromise = undefined;
       homeDashboardPromise = undefined;
       upcomingBookingsPromise = undefined;
+      homeBasePromise = undefined;
+      bookingPreferencesPromise = undefined;
+      if (!nativeClient) clearHomeEvents();
       invalidateRecommendations();
       principalGeneration += 1;
     }
@@ -2482,7 +2490,10 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     } catch (error) {
       // The SDK retires only the refresh generation that failed. A stale restore must
       // not clear credentials installed by a newer successful authentication.
-      if (isUnauthorized(error)) return null;
+      if (isUnauthorized(error)) {
+        if (!nativeClient && !client.getAccessToken()) clearHomeEvents();
+        return null;
+      }
       throw error;
     }
   }
@@ -2579,6 +2590,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
           personalDataPolicyAccepted: true,
         },
       });
+      if (!nativeClient) clearHomeEvents();
       const normalized = normalizeSession(session);
       if (
         tournamentAuthenticationOutsideLogout &&
@@ -2683,6 +2695,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
           : { completionCode: input.completionCode },
         idempotencyKey,
       );
+      if (!nativeClient) clearHomeEvents();
       const normalized = normalizeSession(session);
       if (
         tournamentAuthenticationOutsideLogout &&
@@ -2861,6 +2874,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     async updateBookingPreferences(input) {
+      const generation = principalGeneration;
       const original = nativeClient
         ? { principal: requireQuarterPrincipal(), token: client.getAccessToken() }
         : undefined;
@@ -2871,6 +2885,8 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         requireQuarterPrincipal(original.principal);
         if (client.getAccessToken() !== original.token) throw new Error('AUTH_PRINCIPAL_CHANGED');
       }
+      if (generation !== principalGeneration) throw new Error('AUTH_PRINCIPAL_CHANGED');
+      if (!nativeClient) clearHomeEvents();
       invalidateRecommendations();
       bookingPreferencesPromise = Promise.resolve(settings);
       return settings;
@@ -2914,6 +2930,24 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         });
       bookingRecommendationPromises.set(limit, request);
       return request;
+    },
+
+    async openHomeEventCache(session, limit) {
+      if (nativeClient || !currentTenantId || !currentUserId) return null;
+      const revision = recommendationRevision;
+      const admitted = () =>
+        revision === recommendationRevision &&
+        !!client.getAccessToken() &&
+        currentUserId === session.context.user.id &&
+        currentTenantId === session.context.tenant.id;
+      if (!admitted()) return null;
+      // A new visit always revalidates the feed. Keep in-flight deduplication for StrictMode.
+      homeBookingRecommendationCache.delete(limit);
+      return openHomeEvents(
+        [clientOptions.baseUrl, options.tenantKey, currentTenantId, currentUserId],
+        limit,
+        admitted,
+      );
     },
 
     listHomeBookingRecommendations(input = {}) {
@@ -3935,6 +3969,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     async logout() {
+      if (!nativeClient) clearHomeEvents();
       tournamentLogoutStarted = true;
       tournamentSessionEpoch += 1;
       tournamentLogoutPending += 1;
