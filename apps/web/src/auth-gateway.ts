@@ -580,6 +580,7 @@ export interface AuthGateway {
   readonly sendCupSupportMessage?: CupReplySource['send'];
   readonly issueRealtimeTicket: () => Promise<RealtimeTicket>;
   readonly getRoutingPlan: (forceRefresh?: boolean) => Promise<ClientRoutingPlan>;
+  readonly getHomeViewerProfile?: () => Promise<UserProfile>;
   readonly getSelfProfile: () => Promise<UserProfile>;
   readonly getUserProfile: (userId: string) => Promise<UserProfile>;
   readonly getPlayerProfile: (userId: string) => Promise<PlayerProfileView>;
@@ -971,7 +972,6 @@ interface BrowserAuthGatewayOptions {
   readonly onVivaRecoveryRedirect?: (redirectUrl: string) => void;
 }
 
-const HOME_INITIAL_SCHEDULE_DAYS = 3;
 const NOTIFICATION_CACHE_TTL_MS = 2_000;
 const VIVA_REAUTH_RETURN_PATH_STORAGE_KEY = 'phub.viva-reauth-return-path.v1';
 const VIVA_REAUTH_ATTEMPT_STORAGE_KEY = 'phub.viva-reauth-attempt.v1';
@@ -1446,13 +1446,6 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     number,
     { readonly page: HomeBookingRecommendationPage; readonly expiresAt: number }
   >();
-  const homeBookingRecommendationExpansions = new Map<
-    number,
-    {
-      readonly job: BookingScreenReadJob;
-      readonly commands: readonly BookingScreenScheduleReadCommand[];
-    }
-  >();
   let recommendationRevision = 0;
   function invalidateRecommendations(): void {
     recommendationRevision += 1;
@@ -1460,7 +1453,6 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     bookingRecommendationCache.clear();
     homeBookingRecommendationPromises.clear();
     homeBookingRecommendationCache.clear();
-    homeBookingRecommendationExpansions.clear();
   }
 
   function requireCurrentRecommendations(revision: number): void {
@@ -2291,57 +2283,6 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return completeRecommendationJob(job, limit);
   }
 
-  async function loadInitialHomeRecommendations(
-    limit: number,
-    revision: number,
-  ): Promise<HomeBookingRecommendationPage> {
-    const assisted = await clientAssistedVivaReadsAvailable();
-    requireCurrentRecommendations(revision);
-    if (!assisted) {
-      return { ...(await client.listBookingRecommendations({ limit })), homeComplete: true };
-    }
-    const job = await client.startBookingScreenReadJob('FOR_ME');
-    requireCurrentRecommendations(revision);
-    const commands = job.commands.filter(
-      (command): command is BookingScreenScheduleReadCommand =>
-        command.operation === 'schedule.read',
-    );
-    const initialCommands = commands.slice(0, HOME_INITIAL_SCHEDULE_DAYS);
-    await executeScheduleCommands(job, initialCommands);
-    requireCurrentRecommendations(revision);
-    const page = await completeRecommendationJob(job, limit, 'HOME_INITIAL');
-    requireCurrentRecommendations(revision);
-    const remainingCommands = commands.slice(HOME_INITIAL_SCHEDULE_DAYS);
-    if (remainingCommands.length > 0) {
-      homeBookingRecommendationExpansions.set(limit, { job, commands: remainingCommands });
-    }
-    return page;
-  }
-
-  async function loadExpandedHomeRecommendations(
-    limit: number,
-  ): Promise<BookingRecommendationPage> {
-    const expansion = homeBookingRecommendationExpansions.get(limit);
-    if (!expansion) return loadClientAssistedRecommendations({ limit });
-    try {
-      const revision = recommendationRevision;
-      await executeScheduleCommands(expansion.job, expansion.commands);
-      requireCurrentRecommendations(revision);
-      return await completeRecommendationJob(expansion.job, limit, 'FULL');
-    } finally {
-      if (homeBookingRecommendationExpansions.get(limit) === expansion)
-        homeBookingRecommendationExpansions.delete(limit);
-    }
-  }
-
-  async function loadHomeTournamentRecommendations(
-    limit: number,
-  ): Promise<BookingRecommendationPage> {
-    const expansion = homeBookingRecommendationExpansions.get(limit);
-    if (!expansion) return loadClientAssistedRecommendations({ limit });
-    return completeRecommendationJob(expansion.job, limit, 'HOME_TOURNAMENTS');
-  }
-
   async function loadClientAssistedTrainingSchedule(): Promise<TrainingSchedulePage> {
     const job = await client.startBookingScreenReadJob('GROUP_TRAININGS');
     const commands = job.commands.filter(
@@ -2799,6 +2740,20 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return loadRoutingPlan(forceRefresh);
     },
 
+    async getHomeViewerProfile() {
+      const generation = principalGeneration;
+      const userId = currentUserId;
+      const profile = await client.getUserProfile();
+      if (
+        generation !== principalGeneration ||
+        !userId ||
+        currentUserId !== userId ||
+        profile.userId !== userId
+      )
+        throw new Error('AUTH_PRINCIPAL_CHANGED');
+      return profile;
+    },
+
     getSelfProfile() {
       return loadSelfProfile();
     },
@@ -2958,42 +2913,37 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listHomeBookingRecommendations(input = {}) {
-      if (nativeClient) {
-        if (input.localDate || input.preview) return nativeUnavailable();
-        return client
-          .listBookingRecommendations(input)
-          .then((page) => ({ ...page, homeComplete: true }));
+      const filters = nativeClient ? input : { ...input, surface: 'HOME' as const };
+      if (nativeClient || input.cursor || input.localDate) {
+        if (nativeClient && (input.localDate || input.preview)) return nativeUnavailable();
+        const generation = recommendationRevision;
+        return client.listBookingRecommendations(filters).then((page) => {
+          requireCurrentRecommendations(generation);
+          return nativeClient ? { ...page, homeComplete: true } : page;
+        });
       }
-      if (input.cursor) return client.listBookingRecommendations(input);
-      if (input.localDate) return loadClientAssistedRecommendations(input);
       const limit = input.limit ?? 6;
       const revision = recommendationRevision;
-      const phase = input.preview ? 'PREVIEW' : (input.phase ?? 'INITIAL');
+      const phase = input.preview ? 'PREVIEW' : 'INITIAL';
       const promiseKey = `${phase}:${limit}`;
-      if (phase === 'INITIAL' || phase === 'PREVIEW') {
-        const cached = homeBookingRecommendationCache.get(limit);
-        if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.page);
-      }
+      const cached = homeBookingRecommendationCache.get(limit);
+      if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.page);
       const pending = homeBookingRecommendationPromises.get(promiseKey);
       if (pending) return pending;
-      const request = (
-        phase === 'PREVIEW'
-          ? client.listBookingRecommendations({ limit, preview: true })
-          : phase === 'EXPANDED'
-            ? loadExpandedHomeRecommendations(limit)
-            : phase === 'TOURNAMENTS'
-              ? loadHomeTournamentRecommendations(limit)
-              : loadInitialHomeRecommendations(limit, revision)
-      )
+      const request = client
+        .listBookingRecommendations(filters)
         .then((result) => {
           requireCurrentRecommendations(revision);
           if (phase === 'PREVIEW') return result;
-          const page = phase === 'INITIAL' ? result : { ...result, homeComplete: true };
+          const page = { ...result, homeComplete: true };
+          // Share a rapid partial response across shell remounts, but never
+          // past the first scheduled recovery read.
+          const reuseMs = result.incomplete ? 2000 : 60000;
           const staleAt = Date.parse(page.staleAt);
           if (Number.isFinite(staleAt) && staleAt > Date.now()) {
             homeBookingRecommendationCache.set(limit, {
               page,
-              expiresAt: Math.min(staleAt, Date.now() + 60_000),
+              expiresAt: Math.min(staleAt, Date.now() + reuseMs),
             });
           }
           return page;

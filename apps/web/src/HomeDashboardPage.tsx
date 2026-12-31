@@ -71,6 +71,7 @@ interface HomeDashboardPageProps {
   readonly error?: string | null;
   readonly onRetryViewer: () => void;
   readonly onActivateUpcoming?: () => void;
+  readonly onDeactivateUpcoming?: () => void;
   readonly onRetryUpcoming: () => void;
   readonly onLogout: () => void;
 }
@@ -99,6 +100,7 @@ function appendRecommendationPage(
   const existing = new Set(current.items.map(recommendationItemKey));
   return {
     ...next,
+    ...(current.incomplete ? { incomplete: true } : {}),
     items: [
       ...current.items,
       ...next.items.filter((item) => !existing.has(recommendationItemKey(item))),
@@ -1422,6 +1424,7 @@ export function HomeDashboardPage({
   error,
   onRetryViewer,
   onActivateUpcoming = () => undefined,
+  onDeactivateUpcoming = () => undefined,
   onRetryUpcoming,
   onLogout,
 }: HomeDashboardPageProps): React.JSX.Element {
@@ -1464,6 +1467,7 @@ export function HomeDashboardPage({
   const initialBookingRecommendationLimit = useRef(layoutVariant === 'v3' ? 14 : 6);
   const earlyRead = useRef(earlyRecommendations);
   const [recommendationAttempt, setRecommendationAttempt] = useState(0);
+  const weeklyGeneration = useRef(0);
   const bookingRecommendationsLoadMoreStarted = useRef(false);
   const bookingRecommendationsLoadMoreFailed = useRef(false);
   const [bookingRecommendationsMoreError, setBookingRecommendationsMoreError] = useState(false);
@@ -1553,9 +1557,11 @@ export function HomeDashboardPage({
 
   const loadMoreBookingRecommendations = useCallback(
     (retry = false): void => {
+      const generation = weeklyGeneration.current;
       const cursor = bookingRecommendations?.nextCursor;
       if (
         !cursor ||
+        bookingRecommendationsLoading ||
         bookingRecommendationsLoadMoreStarted.current ||
         (bookingRecommendationsLoadMoreFailed.current && !retry)
       )
@@ -1566,13 +1572,17 @@ export function HomeDashboardPage({
       setBookingRecommendationsMoreError(false);
       void loadBookingRecommendations({ limit: 12, cursor }).then(
         (page) => {
+          if (generation !== weeklyGeneration.current) return;
           setBookingRecommendations((current) =>
-            current ? appendRecommendationPage(current, page) : page,
+            current?.nextCursor === cursor && current.version === page.version
+              ? appendRecommendationPage(current, page)
+              : current,
           );
           bookingRecommendationsLoadMoreStarted.current = false;
           setBookingRecommendationsLoadingMore(false);
         },
         () => {
+          if (generation !== weeklyGeneration.current) return;
           bookingRecommendationsLoadMoreStarted.current = false;
           setBookingRecommendationsLoadingMore(false);
           bookingRecommendationsLoadMoreFailed.current = true;
@@ -1580,12 +1590,22 @@ export function HomeDashboardPage({
         },
       );
     },
-    [bookingRecommendations?.nextCursor, loadBookingRecommendations],
+    [bookingRecommendations?.nextCursor, bookingRecommendationsLoading, loadBookingRecommendations],
   );
 
   useEffect(() => {
     let active = true;
     let showingCards = false;
+    let retryTimer: number | undefined;
+    let partial: BookingRecommendationPage | undefined;
+    function finishPartial() {
+      if (partial) {
+        setBookingRecommendations(partial);
+        setPreview(null);
+      }
+      setBookingRecommendationsError('Часть расписания пока недоступна.');
+      setBookingRecommendationsLoading(false);
+    }
     const early = recommendationAttempt === 0 ? earlyRead.current : undefined;
     const load = initialBookingRecommendationsLoader.current;
     const limit = initialBookingRecommendationLimit.current;
@@ -1598,13 +1618,31 @@ export function HomeDashboardPage({
     }
     void early?.preview.then(showFirst);
 
-    async function read(): Promise<void> {
-      const first = await (early ? early.initial : load({ limit }).catch(() => null));
+    async function read(retry = 0): Promise<void> {
+      const first = await (early && !retry ? early.initial : load({ limit }).catch(() => null));
       if (!active) return;
       if (!first) {
+        if (partial) return finishPartial();
         setBookingRecommendationsError('Не удалось загрузить рекомендации.');
         setBookingRecommendationsLoading(false);
         return;
+      }
+      if (first.incomplete) {
+        // Cold CUP days recover independently of the visitor. Keep the first useful
+        // cards on screen, then retry only this PadlHub GET with bounded delays.
+        if (first.items.length && (!partial || first.items.length >= partial.items.length)) {
+          partial = first;
+          showingCards = true;
+          setPreview({ ...first, nextCursor: null });
+        }
+        const delay = [6000, 17000, 45000][retry];
+        if (delay !== undefined) {
+          retryTimer = window.setTimeout(() => {
+            void read(retry + 1);
+          }, delay);
+          return;
+        }
+        return finishPartial();
       }
       let final = first;
       if (!first.homeComplete) {
@@ -1638,6 +1676,7 @@ export function HomeDashboardPage({
     void read();
     return () => {
       active = false;
+      window.clearTimeout(retryTimer);
     };
   }, [recommendationAttempt]);
 
@@ -1645,11 +1684,17 @@ export function HomeDashboardPage({
     if (!bookingRecommendationsError || bookingRecommendationsLoading) return;
     setBookingRecommendationsError(null);
     setBookingRecommendationsLoading(true);
+    weeklyGeneration.current += 1;
+    bookingRecommendationsLoadMoreStarted.current = false;
+    bookingRecommendationsLoadMoreFailed.current = false;
+    setBookingRecommendationsLoadingMore(false);
+    setBookingRecommendationsMoreError(false);
     setRecommendationAttempt((value) => value + 1);
   }
 
   function showBookingRecommendations(): void {
     setBookingTab('FOR_ME');
+    onDeactivateUpcoming();
     requestBookingRecommendations();
   }
 
@@ -1886,7 +1931,7 @@ export function HomeDashboardPage({
                 ) : null}
                 {bookingRecommendationsError &&
                 !recommendationDateKey &&
-                !visibleRecommendations ? (
+                (!visibleRecommendations || visibleRecommendations.incomplete) ? (
                   <p role="alert">
                     {bookingRecommendationsError}{' '}
                     <button type="button" onClick={requestBookingRecommendations}>

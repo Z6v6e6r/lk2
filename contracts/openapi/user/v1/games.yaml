@@ -701,6 +701,13 @@ paths:
         station/time preferences and eligible completed activity history to Games, trainings and
         tournaments without exposing scores, provider identifiers or subscription state.
       parameters:
+        - name: surface
+          in: query
+          required: false
+          description: Home screen. Reads published schedule projections only, including on a cold start.
+          schema:
+            type: string
+            enum: [HOME]
         - name: preview
           in: query
           required: false
@@ -842,6 +849,9 @@ components:
       additionalProperties: false
       required: [version, generatedAt, staleAt, personalization, items, nextCursor]
       properties:
+        incomplete:
+          type: boolean
+          description: Some schedule days are unavailable. Do not retain this as a complete empty page.
         version:
           type: string
           pattern: '^[0-9a-f]{64}$'

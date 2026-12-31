@@ -1691,7 +1691,7 @@ export function App({
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
     let active = true;
-    void gateway.getSelfProfile().then(
+    void (gateway.getHomeViewerProfile?.() ?? gateway.getSelfProfile()).then(
       (profile) => {
         if (active) setHomeViewer({ state: 'READY', value: profile });
       },
@@ -1757,9 +1757,11 @@ export function App({
   }, [gateway, isHomeRoute, state.session, state.view]);
 
   useEffect(() => {
-    if (state.view !== 'home' || !state.session || !isHomeRoute || !homeUpcomingRequested) {
+    if (state.view !== 'home' || !state.session || !isHomeRoute) {
+      setHomeUpcomingRequested(false);
       return;
     }
+    if (!homeUpcomingRequested) return;
     let active = true;
     void gateway.getUpcomingBookings().then(
       (bookings) => {
@@ -4286,6 +4288,7 @@ export function App({
             setHomeViewerReloadToken((token) => token + 1);
           }}
           onActivateUpcoming={() => setHomeUpcomingRequested(true)}
+          onDeactivateUpcoming={() => setHomeUpcomingRequested(false)}
           onRetryUpcoming={() => {
             setHomeUpcoming(null);
             setHomeUpcomingReloadToken((token) => token + 1);

@@ -42,6 +42,7 @@ import { createManagedSelfLeaveRuntime } from './games/game-managed-self-leave.j
 import { createNotificationScenarioRepository } from '@phub/database/notification-scenarios';
 import type { IdentityProviderKey, IdentityProviderPort } from '@phub/auth';
 import { RedisPasswordLoginLimiter } from './auth/password-login-limiter.js';
+import { CupHomeEvents } from './bookings/cup-home-events.js';
 import { loadCupSupportHandoffIssuer } from './auth/cup-support-staging-handoff.js';
 import { loadCupConversation } from './support/cup-replies.js';
 import { loadConfig, runtimeContourTargetFingerprint } from '@phub/config';
@@ -1662,6 +1663,15 @@ const app = await buildApp({
   ...(trainingCatalogueSource ? { trainingCatalogueSource } : {}),
   ...(vivaAdminExerciseScheduleSource
     ? { exerciseRecommendationSource: vivaAdminExerciseScheduleSource }
+    : {}),
+  ...(config.GAMES_READ_ENABLED && process.env.CUP_HOME_EVENTS_TOKEN
+    ? {
+        cupHomeEvents: new CupHomeEvents(
+          process.env.CUP_HOME_EVENTS_TOKEN?.trim(),
+          (outcome, durationMs) =>
+            logger.info({ event: 'cup_home_events', outcome, durationMs }, 'Home events'),
+        ),
+      }
     : {}),
   bookingPreferencesRepository: createBookingPreferencesRepository(pool),
   upcomingBookingsRepository: createUpcomingBookingsRepository(pool),

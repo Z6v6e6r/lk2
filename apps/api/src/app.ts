@@ -162,6 +162,7 @@ import {
   type EventCatalogItem,
 } from './bookings/booking-recommendation-routes.js';
 import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
+import type { CupHomeEvents } from './bookings/cup-home-events.js';
 import type { EventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import {
   registerActivityHistoryRoutes,
@@ -515,6 +516,7 @@ export interface BuildAppOptions {
   readonly eventAvatarMedia?: EventAvatarMedia;
   readonly trainerAvatarRepository?: TrainerAvatarRepository;
   readonly trainerAvatarMediaStore?: TrainerAvatarMediaStore;
+  readonly cupHomeEvents?: Pick<CupHomeEvents, 'read'>;
   readonly exerciseRecommendationSource?: Pick<
     VivaExerciseRecommendationSourceAdapter,
     'readDate'
@@ -1894,6 +1896,7 @@ export async function buildApp(options: BuildAppOptions) {
     handlers: [authenticate, authorizeGamesPlayer, resolveTenant],
   });
   registerBookingRecommendationRoutes(app as unknown as FastifyInstance, {
+    ...(options.cupHomeEvents ? { homeEvents: options.cupHomeEvents } : {}),
     tournamentStations: tournamentStationBindings(options.config),
     getTrainingRoutingRevision: async (tenantId, userId, tenantKey) => {
       if (!options.config.VIVA_DIRECT_READ_ENABLED) return undefined;

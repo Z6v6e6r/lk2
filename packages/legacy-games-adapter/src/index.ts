@@ -1766,7 +1766,7 @@ function tournamentRegistrationLevelRange(value: unknown): TournamentRegistratio
   return contiguous ? range : { ...range, dataQuality: 'INVALID' };
 }
 
-function publicTournamentSummary(value: unknown): PublicTournamentSummary | undefined {
+export function publicTournamentSummary(value: unknown): PublicTournamentSummary | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   const externalId = stringValue(item.id) ?? stringValue(item.exerciseId);

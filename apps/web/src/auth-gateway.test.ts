@@ -3030,7 +3030,7 @@ describe('browser auth gateway', () => {
     expect(urls).toHaveLength(3);
   });
 
-  it('loads three Home dates first and expands the same job with the remaining four', async () => {
+  it('reads Home profile, weekly, preview and date from PadlHub even with direct reads available', async () => {
     const session = {
       accessToken: 'short-lived-padlhub-token',
       tokenType: 'Bearer',
@@ -3045,12 +3045,6 @@ describe('browser auth gateway', () => {
         permissions: ['profile.read', 'games.play'],
       },
     };
-    const jobId = '10000000-0000-4000-8000-000000000010';
-    const commands = Array.from({ length: 7 }, (_, index) => ({
-      commandId: `20000000-0000-4000-8000-00000000001${index}`,
-      operation: 'schedule.read',
-      date: `2026-08-0${index + 1}`,
-    }));
     const initialPage = {
       version: 'a'.repeat(64),
       generatedAt: '2026-08-01T09:00:00.000Z',
@@ -3059,133 +3053,47 @@ describe('browser auth gateway', () => {
       items: [],
       nextCursor: null,
     };
-    const expandedPage = { ...initialPage, version: 'b'.repeat(64) };
-    let completionCount = 0;
-    let requestedDate: string | undefined;
-    const completionPhases: unknown[] = [];
-    const fetchImplementation = vi.fn<typeof fetch>((input, init) => {
-      const url = requestUrl(input);
-      if (url.endsWith('/auth/session/refresh')) return Promise.resolve(Response.json(session));
-      if (url.endsWith('/booking-screen-read-jobs')) {
-        requestedDate = (JSON.parse(init?.body as string) as { localDate?: string }).localDate;
-        return Promise.resolve(
-          Response.json({
-            jobId,
-            screen: 'FOR_ME',
-            expiresAt: '2099-08-01T09:02:00.000Z',
-            concurrency: 3,
-            commands: requestedDate ? [{ ...commands[0], date: requestedDate }] : commands,
-          }),
-        );
-      }
-      if (url.endsWith('/routing-plan')) {
-        return Promise.resolve(
-          Response.json({
-            revision: '8',
-            mode: 'MIXED_END_USER_READS',
-            issuedAt: new Date().toISOString(),
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            operations: [
-              'profile.read',
-              'bookings.read',
-              'bookings.details.read',
-              'bookings.history.read',
-              'subscriptions.read',
-              'schedule.read',
-            ].map((operation) => ({
-              operation,
-              transport: operation === 'profile.read' ? 'DIRECT_VIVA' : 'PADLHUB_API',
-              fallback: operation === 'profile.read' ? 'UNAVAILABLE' : 'PADLHUB_API',
-            })),
-            directViva: {
-              apiBaseUrl: 'https://api.vivacrm.invalid/end-user/api',
-              providerTenantKey: 'iSkq6G',
-              accessTokenPath: '/auth/viva/access',
-              allowedRequestHeaders: ['Authorization'],
-            },
-          }),
-        );
-      }
-      if (url.endsWith('/auth/viva/access')) {
-        return Promise.resolve(
-          Response.json({
-            accessToken: 'short-lived-viva-token',
-            expiresAt: '2099-08-01T09:05:00.000Z',
-          }),
-        );
-      }
-      if (url.startsWith('https://api.vivacrm.invalid/')) {
-        return Promise.resolve(Response.json({ content: [] }));
-      }
-      if (url.includes('/results/')) {
-        return Promise.resolve(
-          Response.json({ accepted: true, replayed: false, itemCount: 0 }, { status: 202 }),
-        );
-      }
-      if (url.endsWith(`/booking-screen-read-jobs/${jobId}/complete`)) {
-        completionCount += 1;
-        completionPhases.push((JSON.parse(init?.body as string) as { phase?: unknown }).phase);
-        return Promise.resolve(
-          Response.json({
-            screen: 'FOR_ME',
-            state: requestedDate ? 'PARTIAL' : completionCount < 3 ? 'PARTIAL' : 'READY',
-            completedCommands: completionCount < 3 ? 3 : 7,
-            totalCommands: 7,
-            page: completionCount < 3 ? initialPage : expandedPage,
-          }),
-        );
-      }
-      return Promise.resolve(new Response(null, { status: 404 }));
-    });
+
+    const urls: string[] = [];
+    let partial = true;
     const gateway = createBrowserAuthGateway({
       baseUrl: 'https://api.padlhub.test/',
-      tenantKey: 'padlhub',
+      tenantKey: 'local-padel',
       appVersion: 'test',
-      fetchImplementation,
+      fetchImplementation: (input) => {
+        const url = requestUrl(input);
+        urls.push(url);
+        if (url.endsWith('/auth/session/refresh')) return Promise.resolve(Response.json(session));
+        if (url.endsWith('/profile'))
+          return Promise.resolve(Response.json({ userId: session.user.id }));
+        if (url.includes('/recommendations/bookings?'))
+          return Promise.resolve(Response.json({ ...initialPage, incomplete: partial }));
+        throw Error('Unexpected request');
+      },
     });
-
     await gateway.restoreSession();
-    await expect(gateway.listHomeBookingRecommendations?.({ limit: 14 })).resolves.toEqual(
-      initialPage,
-    );
-    let urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
-    expect(urls.filter((url) => url.startsWith('https://api.vivacrm.invalid/'))).toHaveLength(3);
-    expect(urls.filter((url) => url.includes('/results/'))).toHaveLength(3);
-    expect(completionPhases).toEqual(['HOME_INITIAL']);
-
-    await expect(
-      gateway.listHomeBookingRecommendations?.({ limit: 14, phase: 'TOURNAMENTS' }),
-    ).resolves.toEqual({ ...initialPage, homeComplete: true });
-    urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
-    expect(urls.filter((url) => url.startsWith('https://api.vivacrm.invalid/'))).toHaveLength(3);
-    expect(completionPhases).toEqual(['HOME_INITIAL', 'HOME_TOURNAMENTS']);
-
-    await expect(
-      gateway.listHomeBookingRecommendations?.({ limit: 14, phase: 'EXPANDED' }),
-    ).resolves.toEqual({ ...expandedPage, homeComplete: true });
-    urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
-    expect(
-      urls.filter((url) => url.endsWith('/user/api/v1/padlhub/booking-screen-read-jobs')),
-    ).toHaveLength(1);
-    expect(urls.filter((url) => url.startsWith('https://api.vivacrm.invalid/'))).toHaveLength(7);
-    expect(urls.filter((url) => url.includes('/results/'))).toHaveLength(7);
-    expect(
-      urls.filter((url) => url.endsWith(`/booking-screen-read-jobs/${jobId}/complete`)),
-    ).toHaveLength(3);
-    expect(completionPhases).toEqual(['HOME_INITIAL', 'HOME_TOURNAMENTS', 'FULL']);
-    await expect(
-      gateway.listHomeBookingRecommendations?.({ limit: 14, localDate: '2026-08-14' }),
-    ).resolves.toEqual({ ...expandedPage, incomplete: true });
-    const datedRequests = fetchImplementation.mock.calls.filter(([input]) =>
-      requestUrl(input).endsWith('/booking-screen-read-jobs'),
-    );
-    expect(datedRequests).toHaveLength(2);
-    expect(JSON.parse(datedRequests[1]?.[1]?.body as string)).toEqual({
-      screen: 'FOR_ME',
-      localDate: '2026-08-14',
+    await expect(gateway.getHomeViewerProfile!()).resolves.toMatchObject({
+      userId: session.user.id,
     });
-    urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
-    expect(urls.filter((url) => url.startsWith('https://api.vivacrm.invalid/'))).toHaveLength(8);
+    const list = gateway.listHomeBookingRecommendations!;
+    await list({ preview: true, limit: 14 });
+    await expect(list({ limit: 14 })).resolves.toMatchObject({ incomplete: true, items: [] });
+    partial = false;
+    await expect(list({ limit: 14 })).resolves.toMatchObject({ incomplete: true });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    try {
+      await expect(list({ limit: 14 })).resolves.toMatchObject({
+        homeComplete: true,
+        incomplete: false,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    await list({ limit: 14, localDate: '2026-08-14' });
+    expect(urls.filter((url) => url.includes('surface=HOME'))).toHaveLength(4);
+    expect(urls.some((url) => url.includes('localDate=2026-08-14'))).toBe(true);
+    expect(urls.every((url) => url.startsWith('https://api.padlhub.test/'))).toBe(true);
+    expect(urls.join(' ')).not.toMatch(/routing-plan|booking-screen-read-jobs|viva/i);
   });
 
   it('loads the complete group-training catalog through the dedicated read screen', async () => {

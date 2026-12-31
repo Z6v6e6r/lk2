@@ -102,6 +102,52 @@ describe('weekly Home preview', () => {
     route: '/trainings/test',
   } as const;
 
+  it('reads only CUP and local Games for Home, including when CUP fails or another tenant requests the page', async () => {
+    const schedule = vi.fn().mockResolvedValue([training]);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        activities: [training],
+        tournaments: [],
+        stations: new Map(),
+        incomplete: false,
+      })
+      .mockRejectedValue(new Error('offline'));
+    const token = vi.fn();
+    const { app, readDate } = setup(false, {
+      homeEvents: { read },
+      exerciseSource: { readDate: schedule, serverManaged: true },
+      getExerciseAccessToken: token,
+    });
+    const home = url + '&surface=HOME';
+    const result = await app.inject({ method: 'GET', url: home });
+    expect(result.statusCode).toBe(200);
+    expect(result.json<{ items: unknown[] }>().items).toHaveLength(1);
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dates: expect.arrayContaining(['2026-07-17', '2026-07-23']) as unknown,
+      }),
+    );
+    for (const route of [
+      home,
+      home + '&localDate=2026-07-17',
+      home.replace('local-padel', 'other'),
+    ]) {
+      const res = await app.inject({ method: 'GET', url: route });
+      expect(res.json()).toMatchObject({ items: [], incomplete: true });
+    }
+    expect(read).toHaveBeenCalledTimes(3);
+    for (const platform of ['ios', 'android']) {
+      const res = await app.inject({ method: 'GET', url, headers: { 'x-app-platform': platform } });
+      expect(res.json()).toMatchObject({ items: [], incomplete: true });
+    }
+    expect(read).toHaveBeenCalledTimes(5);
+    expect((await app.inject({ method: 'GET', url: url + '&surface=VIVA' })).statusCode).toBe(400);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(readDate).not.toHaveBeenCalled();
+    expect(token).not.toHaveBeenCalled();
+  });
+
   it('does not wait for outstanding reads and reuses only fresh successful server days', async () => {
     let release!: () => void;
     const slow = new Promise<void>((resolve) => {

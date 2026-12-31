@@ -97,10 +97,12 @@ export function createCabinetData(session: IOSSession, viewerId: string) {
       read((api) => {
         // This GET contract has no selected-day field; never pretend an unfiltered page is filtered.
         if (input.localDate) throw new Error('Selected-day recommendations are unavailable');
-        return api.listBookingRecommendations({
-          limit: Math.min(input.limit ?? 6, 20),
-          ...(input.cursor ? { cursor: input.cursor } : {}),
-        });
+        return api
+          .listBookingRecommendations({
+            limit: Math.min(input.limit ?? 6, 20),
+            ...(input.cursor ? { cursor: input.cursor } : {}),
+          })
+          .then((page) => ({ ...page, homeComplete: true }));
       }),
     history: (input: ActivityHistoryQuery = {}) => read((api) => api.listActivityHistory(input)),
   };
