@@ -16025,20 +16025,176 @@ button.participant-avatar-stack__open-slot:focus-visible {
   border-radius: 12px;
 }
 
+/* Login shares the user's chosen LK2 accent with the rest of the cabinet. */
+.auth-layout {
+  color: #1f1e20;
+}
+.auth-layout .auth-card h1,
+.auth-layout label {
+  color: #1f1e20;
+}
+.auth-layout .auth-card .auth-badge,
+.auth-layout .step-label,
+.auth-layout .notice-message {
+  color: #34313c;
+  background: color-mix(in srgb, var(--app-accent) 9%, white);
+}
+.auth-layout .form-lead,
+.auth-layout .field-help,
+.auth-layout .legal-acceptance {
+  color: #55525e;
+}
+.auth-layout .text-input {
+  border-color: #cecbd4;
+  color: #1f1e20;
+}
+.auth-layout .text-input:hover:not(:disabled),
+.auth-layout .text-input:focus {
+  border-color: var(--app-accent);
+  box-shadow: none;
+}
+.auth-layout .text-input[aria-invalid='true'] {
+  border-color: #b34a44;
+}
+.auth-layout :focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 3px;
+}
+.auth-layout .legal-acceptance input {
+  accent-color: var(--app-accent);
+}
+.auth-layout .legal-acceptance a,
+.auth-layout .text-button,
+.bot-login-qr summary {
+  color: color-mix(in srgb, var(--app-accent) 86%, black);
+}
+.auth-layout .primary-button,
+.auth-layout .primary-button:hover:not(:disabled) {
+  border: none;
+  background: var(--app-accent) !important;
+  color: #fff;
+  box-shadow: none;
+  font-weight: 650;
+  cursor: pointer;
+}
 .auth-card.bot-login {
-  max-width: 440px;
+  max-width: 410px;
   min-width: 0;
   gap: 12px;
   text-align: center;
   overflow-wrap: anywhere;
 }
 .auth-card.bot-login > .brand {
-  margin-bottom: 12px;
+  margin-bottom: clamp(4px, 3vh, 30px);
+}
+.auth-card.bot-login h1 {
+  font-size: clamp(30px, 5vw, 38px);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+.bot-login-intro,
+.bot-login-fallback p,
+#bot-instructions {
+  margin: 0;
+  color: #55525e;
+  line-height: 1.4;
+}
+.bot-login-intro {
+  margin-top: -6px;
+  font-size: 16px;
+}
+.bot-login form {
+  text-align: left;
+}
+.bot-login .legal-acceptances {
+  margin-top: 20px;
+  gap: 12px;
+}
+.bot-login .legal-acceptance {
+  font-size: 14px;
+  line-height: 1.35;
+}
+.bot-login .legal-acceptance input {
+  width: 20px;
+  height: 20px;
+}
+.bot-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  margin-top: 6px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.bot-field-heading label {
+  margin: 0;
+  font-weight: 600;
+}
+.bot-login .text-input {
+  height: 54px;
+  font-variant-numeric: tabular-nums;
+}
+.bot-login .text-input:read-only {
+  background: #f4f3f7;
+  opacity: 1;
+}
+.bot-login .otp-input {
+  max-width: none;
+  text-indent: 0.3em;
+  letter-spacing: 0.3em;
+  font-size: 24px;
+  font-weight: 650;
+}
+.bot-login .otp-input::placeholder {
+  color: #a7a4af;
+}
+.bot-login .primary-button {
+  margin-top: 18px;
+  font-size: 16px;
+}
+.bot-login .primary-button:disabled {
+  opacity: 1;
+  background: #e6e4ec !important;
+  color: #605e68;
+}
+#bot-instructions,
+.bot-login-fallback {
+  font-size: 14px;
+}
+#bot-instructions {
+  margin-top: 12px;
+}
+.bot-login-fallback {
+  width: 100%;
+  margin-top: 4px;
+}
+.bot-login-fallback .bot-auth-open {
+  min-height: 48px;
+  margin-top: 12px;
+  border: 1px solid var(--app-accent);
+  border-radius: 15px;
+  color: var(--app-accent);
+  background: white;
+  font-size: 16px;
+  font-weight: 650;
+}
+.bot-login .auth-alternative {
+  margin-top: 0;
+  min-height: 44px;
+  font-size: 15px;
+}
+.bot-login .bot-max-link {
+  display: inline-block;
+  padding: 14px 0 0;
+  color: var(--app-accent);
+  text-underline-offset: 3px;
 }
 .bot-login-qr summary {
   cursor: pointer;
-  padding: 10px 0;
+  padding: 14px 0 4px;
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .bot-login-qr svg {
   display: block;
@@ -16046,11 +16202,12 @@ button.participant-avatar-stack__open-slot:focus-visible {
   max-width: 100%;
   height: auto;
 }
-
-.bot-login .primary-button {
-  color: #fff;
-}
-.bot-login .primary-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
+@media (max-width: 767px) {
+  .auth-panel:has(.bot-login) {
+    padding-top: max(20px, env(safe-area-inset-top));
+  }
+  .auth-card.bot-login > .brand {
+    width: 112px;
+    margin-bottom: 6px;
+  }
 }

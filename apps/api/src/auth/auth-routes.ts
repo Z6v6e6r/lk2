@@ -91,6 +91,10 @@ const botAuthProviderSchema = z.enum(['MAX', 'TELEGRAM']);
 const botAuthStartBodySchema = z
   .object({
     provider: botAuthProviderSchema,
+    phoneE164: z
+      .string()
+      .regex(/^\+7[0-9]{10}$/)
+      .optional(),
     acceptance: z
       .object({ publicOfferAccepted: z.literal(true), personalDataPolicyAccepted: z.literal(true) })
       .strict(),
@@ -1154,6 +1158,7 @@ export function registerAuthRoutes(
         const body = botAuthStartBodySchema.parse(request.body);
         const started = await authService.startBotAuthAttempt({
           tenantKey,
+          ...(body.phoneE164 ? { phoneE164: body.phoneE164 } : {}),
           provider: body.provider,
           publicOfferAccepted: body.acceptance.publicOfferAccepted,
           personalDataPolicyAccepted: body.acceptance.personalDataPolicyAccepted,

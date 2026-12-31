@@ -1,4 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { attestBotLoginContact, readBotLoginRecipient, type BotLoginBinding } from './bot-login.js';
+
+export interface BotLoginProof extends BotLoginBinding {
+  phoneE164: string;
+  publicOfferVersion: string;
+  personalDataPolicyVersion: string;
+}
 
 // `profile.user_summaries (tenant_id, phone_e164)` is unique since migration 0091: a phone that a
 // phone login verified can belong to one account per tenant. The provider profile sync is the only
@@ -60,6 +67,7 @@ export interface UpsertExternalUserInput {
 }
 
 export interface ResolveBotAuthUserInput {
+  readonly phoneTag: string;
   readonly tenantId: string;
   readonly provider: 'MAX' | 'TELEGRAM';
   readonly issuer: string;
@@ -83,6 +91,7 @@ export interface ResolveExistingExternalUserInput {
 }
 
 export interface CreateRefreshSessionInput {
+  readonly botLogin?: BotLoginProof;
   readonly tenantId: string;
   readonly userId: string;
   readonly tokenHash: string;
@@ -261,7 +270,7 @@ async function writeBotLegalAcceptancesInTransaction(
     readonly tenantId: string;
     readonly userId: string;
     readonly correlationId: string;
-    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT';
+    readonly source: 'MAX_BOT' | 'TELEGRAM_BOT' | 'PHONE_OTP';
     readonly publicOfferVersion: string;
     readonly personalDataPolicyVersion: string;
   },
@@ -876,6 +885,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
             });
           }
           await linkExternalIdentity(client, input, chosen.user.id);
+          await attestBotLoginContact(client, chosen.user.id, input);
           await client.query(
             'update identity.users set updated_at = now() where tenant_id = $1 and id = $2',
             [input.tenantId, chosen.user.id],
@@ -919,6 +929,7 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
           throw error;
         }
         await linkExternalIdentity(client, input, user.id);
+        await attestBotLoginContact(client, user.id, input);
         if (input.vivaProfileClientId) {
           await ensureVivaProfileForUser(client, {
             tenantId: input.tenantId,
@@ -968,6 +979,30 @@ export function createIdentityAuthRepository(pool: Pool): IdentityAuthRepository
           'select id from identity.users where tenant_id = $1 and id = $2 for update',
           [input.tenantId, input.userId],
         );
+        if (input.botLogin) {
+          const proof = input.botLogin;
+          const current = await readBotLoginRecipient(
+            client,
+            input.tenantId,
+            proof.phoneE164,
+            proof.phoneTag,
+            true,
+          );
+          if (
+            !current ||
+            current.binding.userId !== input.userId ||
+            current.binding.fingerprint !== proof.fingerprint
+          )
+            throw new Error('AUTH_BOT_BINDING_CHANGED');
+          await writeBotLegalAcceptancesInTransaction(client, {
+            tenantId: input.tenantId,
+            userId: input.userId,
+            correlationId: input.correlationId,
+            source: 'PHONE_OTP',
+            publicOfferVersion: proof.publicOfferVersion,
+            personalDataPolicyVersion: proof.personalDataPolicyVersion,
+          });
+        }
         const row = await queryOne<RefreshSessionRow>(
           client,
           `

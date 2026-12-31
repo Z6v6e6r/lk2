@@ -117,7 +117,11 @@ import {
   LegacyTournamentResultAdapter,
   LegacyTournamentSummaryAdapter,
 } from '@phub/legacy-games-adapter';
-import { notificationReceiptSecret } from '@phub/notifications';
+import {
+  notificationReceiptSecret,
+  BOT_LOGIN_CHANNEL,
+  botLoginEnvelope,
+} from '@phub/notifications';
 import { createRuntimeNotificationEndpointCipher } from './notifications/runtime-endpoint-cipher.js';
 import { createLogger, recordLevelEligibilityMetrics, startTelemetry } from '@phub/observability';
 import {
@@ -438,6 +442,13 @@ const playerLookup = config.VIVA_PLAYER_LINK_TENANT_KEY
         onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
       })
   : undefined;
+const botEnvelope =
+  config.BOT_AUTH_ENABLED && config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS
+    ? botLoginEnvelope(
+        config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS,
+        config.NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID,
+      )
+    : undefined;
 const authRepository = new PostgresAuthRepository(pool);
 const authService = new AuthService({
   config,
@@ -446,6 +457,19 @@ const authService = new AuthService({
   passwordLoginLimiter: new RedisPasswordLoginLimiter(redis, config.JWT_REFRESH_SECRET),
   challengeStore: new RedisAuthChallengeStore(redis),
   botAuthAttemptStore: new RedisBotAuthAttemptStore(redis),
+  dispatchBotLogin(message) {
+    // A disconnected worker must not block first contact or expose the account lookup to the browser.
+    const unavailable = () =>
+      logger.warn({ code: 'BOT_LOGIN_DISPATCH_UNAVAILABLE' }, 'bot login held');
+    if (!botEnvelope) return unavailable();
+    try {
+      void redis.publish(BOT_LOGIN_CHANNEL, botEnvelope.seal(message)).then((count) => {
+        if (!count) unavailable();
+      }, unavailable);
+    } catch {
+      unavailable();
+    }
+  },
   vivaOAuthProvider: vivaIdentityProvider,
   vivaOAuthStateStore: new RedisVivaOAuthStateStore(redis),
   ...(yandexOAuthProvider ? { yandexOAuthProvider } : {}),

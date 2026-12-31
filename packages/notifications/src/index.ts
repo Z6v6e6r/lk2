@@ -1115,3 +1115,46 @@ export function createNotificationEndpointCipher(input: {
     },
   };
 }
+
+// Ephemeral API → worker messages. Never send a login proof through the inbox or a durable outbox.
+export const BOT_LOGIN_CHANNEL = 'phub:auth:bot:delivery:v1';
+const botLoginMessage = z
+  .object({
+    phoneTag: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    tenantId: uuid,
+    attemptId: uuid,
+    userId: uuid,
+    phone: z.string().regex(/^\+7\d{10}$/),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    code: z.string().regex(/^\d{6}$/),
+    deadline: z.number().int().positive(),
+  })
+  .strict();
+export type BotLoginMessage = z.infer<typeof botLoginMessage>;
+
+export function botLoginEnvelope(serializedKeys: string, activeKeyId: string) {
+  // Domain-separate the transient envelope from endpoint encryption and notification receipts.
+  const keys = Array.from(parseEndpointKeyring(serializedKeys), ([id, key]) => [
+    id,
+    createHmac('sha256', key).update(BOT_LOGIN_CHANNEL).digest('base64'),
+  ]);
+  const cipher = createNotificationEndpointCipher({
+    serializedKeys: JSON.stringify(Object.fromEntries(keys)),
+    activeKeyId,
+  });
+  return {
+    seal(message: BotLoginMessage) {
+      const sealed = cipher.encrypt(JSON.stringify(botLoginMessage.parse(message)));
+      return sealed.keyId + ':' + sealed.ciphertext.toString('base64');
+    },
+    open(value: string) {
+      if (value.length > 2048) throw new Error('BOT_LOGIN_INVALID');
+      const [id, body, extra] = value.split(':');
+      if (!id || !body || extra !== undefined) throw new Error('BOT_LOGIN_INVALID');
+      return botLoginMessage.parse(
+        JSON.parse(cipher.decrypt(Buffer.from(body, 'base64'), id)) as unknown,
+      );
+    },
+  };
+}

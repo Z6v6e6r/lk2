@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.31.0
+  version: 1.32.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -1675,7 +1675,9 @@ paths:
         a six-digit presence code. The bot verifies that code immediately when the link is opened;
         the user is not asked to type it. The response sets the attempt capability HttpOnly cookie
         scoped to the bot auth path; it is not a PadlHub session. The browser capability is required
-        before a session can be issued.
+        before a session can be issued. With phoneE164, also request a private code on all
+        verified bot channels. The same browser response and Telegram contact fallback are
+        available whether or not a matching account exists.
       security: []
       requestBody:
         required: true
@@ -8615,6 +8617,10 @@ components:
         provider:
           type: string
           enum: [MAX, TELEGRAM]
+        phoneE164:
+          type: string
+          pattern: '^\+7[0-9]{10}$'
+          description: Optional phone-first login. The provider selects the fallback bot only.
         acceptance:
           $ref: '#/components/schemas/VivaOAuthAuthorizationRequest/properties/acceptance'
     BotAuthAttemptStart:
@@ -8629,6 +8635,10 @@ components:
           type: string
           format: uri
           description: One-use bot deep link embedding the attempt id and presence code; contains no phone or account data.
+        maxBotUrl:
+          type: string
+          format: uri
+          description: Optional MAX contact fallback for phone-first Telegram starts. Only the first channel can establish presence.
         presenceCode:
           type: string
           pattern: '^[0-9]{6}$'

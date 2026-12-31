@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- Synthetic asynchronous bot and repository fixtures. */
+import type { BotLoginMessage } from '@phub/notifications';
 import { loadConfig } from '@phub/config';
 import { createLogger } from '@phub/observability';
 import { describe, expect, it } from 'vitest';
@@ -58,6 +59,8 @@ function botConfig() {
 function createHarness(
   input: {
     readonly phoneOwner?: AuthUser;
+    readonly linked?: boolean;
+    readonly bindingChanged?: boolean;
     readonly newUser?: AuthUser;
     readonly lookup?: VivaProfilePhoneLinkLookup;
     readonly withVivaLink?: boolean;
@@ -103,7 +106,12 @@ function createHarness(
     onOutcome: (outcome) => outcomes.push(outcome),
     lookupDeadlineMs: 50,
   };
+  const messages: BotLoginMessage[] = [];
   const repository = {
+    getBotLoginBinding: async (tenant: string, value: string, phoneTag: string) =>
+      input.linked && tenant === tenantId && value === phone
+        ? { userId: existingUser.id, phoneTag, fingerprint: 'a'.repeat(64) }
+        : undefined,
     resolveTenantAuthBinding: async (tenantKey: string) =>
       tenantKey === binding.tenantKey ? binding : undefined,
     getUserByPhone: async (_tenantId: string, phoneE164: string) => phoneOwners.get(phoneE164),
@@ -125,6 +133,8 @@ function createHarness(
       readonly expiresAt: Date;
     }) => {
       createRefreshCalls += 1;
+      if (input.bindingChanged && 'botLogin' in inputValue)
+        throw new Error('AUTH_BOT_BINDING_CHANGED');
       if (input.failFirstWrite && createRefreshCalls === 1) throw new Error('test-write-error');
       const owner = context.get(inputValue.userId);
       if (!owner) throw new Error('AUTH_USER_NOT_ACTIVE');
@@ -151,12 +161,14 @@ function createHarness(
     repository,
     challengeStore: new MemoryAuthChallengeStore(),
     botAuthAttemptStore: new MemoryBotAuthAttemptStore(),
+    dispatchBotLogin: (message) => messages.push(message),
     providers: new Map(),
     vivaProfilePhoneLink: viva,
     now: () => new Date(nowMs),
   });
   return {
     service,
+    messages,
     context,
     sessions,
     resolutions,
@@ -179,12 +191,14 @@ async function start(
   service: AuthService,
   overrides: Partial<{
     provider: 'MAX' | 'TELEGRAM';
+    phoneE164: string;
     idempotencyKey: string;
   }> = {},
 ) {
   return service.startBotAuthAttempt({
     tenantKey: binding.tenantKey,
     provider: overrides.provider ?? 'TELEGRAM',
+    ...(overrides.phoneE164 ? { phoneE164: overrides.phoneE164 } : {}),
     publicOfferAccepted: true,
     personalDataPolicyAccepted: true,
     idempotencyKey: overrides.idempotencyKey ?? 'bot-start-key-1',
@@ -224,6 +238,156 @@ async function reachApproved(h: ReturnType<typeof createHarness>) {
     },
   };
 }
+
+describe('phone-first private bot login', () => {
+  const request = { phoneE164: phone };
+  const browser = (a: Awaited<ReturnType<typeof start>>) => ({
+    tenantKey: binding.tenantKey,
+    attemptId: a.attemptId,
+    browserSecret: a.browserSecret,
+    idempotencyKey: 'private-complete',
+    correlationId: 'phone-test',
+  });
+  it('sends one proof under parallel starts and requires the browser and the correct code', async () => {
+    const h = createHarness({ phoneOwner: existingUser, linked: true });
+    const [a, b] = await Promise.all([start(h.service, request), start(h.service, request)]);
+    expect(a).toEqual(b);
+    expect(h.messages).toHaveLength(1);
+    expect(h.messages[0]).toMatchObject({
+      attemptId: a.attemptId,
+      tenantId,
+      phone,
+      userId: existingUser.id,
+    });
+    expect(h.sessions.size).toBe(0);
+    expect(h.resolutions).toHaveLength(0);
+    expect(h.lookupCalls).toHaveLength(0);
+    await expect(start(h.service, { phoneE164: '+79990000002' })).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_KEY_CONFLICT',
+    });
+    const code = h.messages[0]!.code;
+    const complete = { ...browser(a), completionCode: code };
+    await expect(
+      h.service.completeBotAuthAttempt({ ...complete, browserSecret: 'wrong' }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_EXPIRED' });
+    await expect(
+      h.service.completeBotAuthAttempt({ ...browser(a), returnToken: 'r'.repeat(43) }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_EXPIRED' });
+    await expect(
+      h.service.completeBotAuthAttempt({
+        ...complete,
+        completionCode: code === '000000' ? '111111' : '000000',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    const session = await h.service.completeBotAuthAttempt(complete);
+    expect(session.user.id).toBe(existingUser.id);
+    await expect(
+      h.service.completeBotAuthAttempt({ ...complete, idempotencyKey: 'replay' }),
+    ).rejects.toMatchObject({ code: 'AUTH_SESSION_REVOKED' });
+    expect(h.createRefreshCalls).toBe(1);
+  });
+
+  it('does not disclose linked, unlinked or missing profiles and caps guesses equally', async () => {
+    for (const input of [
+      {},
+      { phoneOwner: existingUser },
+      { phoneOwner: existingUser, linked: true },
+    ]) {
+      const h = createHarness(input);
+      const a = await start(h.service, request);
+      expect(Object.keys(a).sort()).toEqual([
+        'attemptId',
+        'botUrl',
+        'browserSecret',
+        'expiresAt',
+        'maxBotUrl',
+        'presenceCode',
+      ]);
+      expect(a.botUrl).not.toContain(phone.slice(1));
+      expect(await h.service.getBotAuthAttemptStatus(browser(a))).toEqual({
+        state: 'CREATED',
+        expiresAt: a.expiresAt,
+      });
+      const wrong = h.messages[0]?.code === '000000' ? '111111' : '000000';
+      for (let n = 1; n <= 5; n++) {
+        await expect(
+          h.service.completeBotAuthAttempt({ ...browser(a), completionCode: wrong }),
+        ).rejects.toMatchObject({
+          code: n === 5 ? 'AUTH_RATE_LIMITED' : 'AUTH_CODE_INVALID',
+        });
+      }
+      expect(h.sessions.size).toBe(0);
+    }
+  });
+
+  it('requires an exact own contact before resolving an unknown phone and returning to LK', async () => {
+    const h = createHarness();
+    const a = await start(h.service, request);
+    expect(h.messages).toHaveLength(0);
+    const linked = {
+      attemptId: a.attemptId,
+      tenantKey: binding.tenantKey,
+      provider: 'TELEGRAM' as const,
+      providerSubject: subject,
+      correlationId: 'contact-test',
+    };
+    await h.service.verifyBotAuthPresence({ ...linked, presenceCode: a.presenceCode });
+    await expect(
+      h.service.confirmBotAuthPhone({ ...linked, phoneE164: '+79990000002' }),
+    ).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CONFLICT' });
+    expect(h.resolutions).toHaveLength(0);
+    expect(h.lookupCalls).toHaveLength(0);
+    const proof = await h.service.confirmBotAuthPhone({ ...linked, phoneE164: phone });
+    expect(proof.completionCode).toMatch(/^\d{6}$/);
+    const session = await h.service.completeBotAuthAttempt({
+      ...browser(a),
+      returnToken: proof.returnToken!,
+    });
+    expect(session.user.id).toBe(newUser.id);
+  });
+
+  it('pins the first contact provider even if the second deep link is used', async () => {
+    const h = createHarness();
+    const a = await start(h.service, request);
+    expect(a.maxBotUrl).toContain('https://max.ru/');
+    const params = {
+      attemptId: a.attemptId,
+      tenantKey: binding.tenantKey,
+      providerSubject: subject,
+      correlationId: 'max-test',
+      presenceCode: a.presenceCode,
+    };
+    await h.service.verifyBotAuthPresence({ ...params, provider: 'MAX' });
+    await expect(
+      h.service.verifyBotAuthPresence({ ...params, provider: 'TELEGRAM' }),
+    ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
+    await h.service.confirmBotAuthPhone({ ...params, provider: 'MAX', phoneE164: phone });
+    expect(h.resolutions[0]).toHaveProperty('provider', 'MAX');
+    expect(h.resolutions[0]).toHaveProperty('phoneTag', expect.stringMatching(/^[\w-]{43}$/));
+  });
+
+  it.each(['changed', 'expired', 'cancelled'])('rejects a %s direct proof', async (mode) => {
+    const h = createHarness({
+      phoneOwner: existingUser,
+      linked: true,
+      bindingChanged: mode === 'changed',
+    });
+    const a = await start(h.service, request);
+    if (mode === 'expired') h.advance(1000000);
+    if (mode === 'cancelled') await h.service.cancelBotAuthAttempt(browser(a));
+    await expect(
+      h.service.completeBotAuthAttempt({ ...browser(a), completionCode: h.messages[0]!.code }),
+    ).rejects.toMatchObject({
+      code:
+        mode === 'changed'
+          ? 'AUTH_SESSION_REVOKED'
+          : mode === 'expired'
+            ? 'AUTH_CODE_EXPIRED'
+            : 'AUTH_CODE_INVALID',
+    });
+    expect(h.sessions.size).toBe(0);
+  });
+});
 
 describe('bot-auth attempts in AuthService', () => {
   it('logs in the unambiguous phone owner and safely replays one created session', async () => {
@@ -567,6 +731,40 @@ describe('bot-auth attempts in AuthService', () => {
 });
 
 describe('bot-auth browser and CUP integration routes', () => {
+  it('validates the phone contract and keeps delivery and user data out of the browser response', async () => {
+    const h = createHarness({ phoneOwner: existingUser, linked: true });
+    const app = await buildAppWithActiveSession({
+      config: botConfig(),
+      logger: createLogger('bot-route', 'silent'),
+      authService: h.service,
+    });
+    const post = (phoneE164: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/user/api/v1/local-padel/auth/bot/attempts',
+        headers: { 'idempotency-key': 'phone-first-test-start-key-01' },
+        payload: {
+          provider: 'TELEGRAM',
+          phoneE164,
+          acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
+        },
+      });
+    expect((await post('invalid')).statusCode).toBe(400);
+    const response = await post(phone);
+    expect(response.statusCode).toBe(200);
+    expect(h.messages).toHaveLength(1);
+    expect(Object.keys(response.json<object>()).sort()).toEqual([
+      'attemptId',
+      'botUrl',
+      'expiresAt',
+      'maxBotUrl',
+      'presenceCode',
+    ]);
+    expect(response.body).not.toContain(phone);
+    expect(response.body).not.toContain(existingUser.id);
+    await app.close();
+  });
+
   it('requires the CUP token and never exposes a session to the internal bot call', async () => {
     const h = createHarness({ phoneOwner: existingUser });
     const app = await buildAppWithActiveSession({

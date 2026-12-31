@@ -755,6 +755,44 @@ async function openPhoneLogin(user: ReturnType<typeof userEvent.setup>): Promise
 }
 
 describe('PadlHub web authentication', () => {
+  it('requires consent and a valid phone, clears stale proof on phone edit', async () => {
+    const expiresAt = new Date(Date.now() + 300000).toISOString();
+    const startBotAuth = vi.fn().mockResolvedValue({
+      attemptId: 'attempt',
+      botUrl: 'https://t.me/test',
+      presenceCode: '345678',
+      expiresAt,
+    });
+    const cancelBotAuth = vi.fn().mockResolvedValue(undefined);
+    const gateway = createGateway({
+      startBotAuth,
+      cancelBotAuth,
+      getBotAuthAttempt: vi.fn().mockResolvedValue({ state: 'CREATED', expiresAt }),
+      completeBotAuth: vi.fn().mockRejectedValue({ code: 'AUTH_CODE_INVALID' }),
+    });
+    const user = userEvent.setup();
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    await user.click(await screen.findByRole('button', { name: 'Войти через Telegram или MAX' }));
+    const request = screen.getByRole('button', { name: 'Получить код' });
+    await user.click(request);
+    expect(screen.getByRole('alert')).toHaveTextContent('Проверьте номер');
+    await user.type(screen.getByLabelText('Номер телефона'), '9990000001');
+    await user.click(request);
+    expect(screen.getByRole('alert')).toHaveTextContent('Подтвердите публичную');
+    expect(startBotAuth).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
+    await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
+    await user.click(request);
+    await user.type(screen.getByLabelText('Код из сообщения'), '000012');
+    await user.click(screen.getByRole('button', { name: 'Войти по коду' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Код не подошёл');
+    await user.click(screen.getByRole('button', { name: 'Изменить' }));
+    expect(cancelBotAuth).toHaveBeenCalledWith('attempt');
+    expect(screen.getByLabelText('Код из сообщения')).toHaveValue('');
+    expect(screen.getByLabelText('Номер телефона')).toHaveFocus();
+    expect(screen.queryByRole('link', { name: 'Авторизоваться в боте' })).not.toBeInTheDocument();
+  });
+
   it('never completes from polling alone', async () => {
     const attemptId = 'ed120c5d-0a4f-45f7-8b1d-7f6a1e2d3c4b';
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
@@ -774,11 +812,20 @@ describe('PadlHub web authentication', () => {
     });
     const user = userEvent.setup();
     render(<App gateway={gateway} tenantKey="padlhub" />);
-    expect(await screen.findByRole('button', { name: 'Войти через Telegram' })).toBeVisible();
+    expect(
+      await screen.findByRole('button', { name: 'Войти через Telegram или MAX' }),
+    ).toBeVisible();
     await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
     await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
-    await user.click(screen.getByRole('button', { name: 'Войти через Telegram' }));
+    await user.click(screen.getByRole('button', { name: 'Войти через Telegram или MAX' }));
+    expect(startBotAuth).not.toHaveBeenCalled();
+    const number = screen.getByLabelText('Номер телефона');
+    expect(number).toHaveFocus();
+    expect(screen.getByLabelText('Код из сообщения')).toBeDisabled();
+    await user.type(number, '9990000001');
+    await user.click(screen.getByRole('button', { name: 'Получить код' }));
     expect(startBotAuth).toHaveBeenCalledWith({
+      phoneE164: '+79990000001',
       provider: 'TELEGRAM',
       acceptance: { publicOfferAccepted: true, personalDataPolicyAccepted: true },
     });
@@ -845,7 +892,7 @@ describe('PadlHub web authentication', () => {
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
     const startBotAuth = vi.fn().mockResolvedValue({
       attemptId,
-      botUrl: 'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
+      botUrl: 'https://t.me/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
       presenceCode: '123456',
       expiresAt,
     });
@@ -859,19 +906,26 @@ describe('PadlHub web authentication', () => {
     });
     const user = userEvent.setup();
     render(<App gateway={gateway} tenantKey="padlhub" />);
-    expect(await screen.findByRole('button', { name: 'Войти через МАКС' })).toBeVisible();
+    expect(
+      await screen.findByRole('button', { name: 'Войти через Telegram или MAX' }),
+    ).toBeVisible();
     await user.click(screen.getByRole('checkbox', { name: /публичной оферты/i }));
     await user.click(screen.getByRole('checkbox', { name: /обработку персональных данных/i }));
-    await user.click(screen.getByRole('button', { name: 'Войти через МАКС' }));
-    expect(await screen.findByRole('heading', { name: 'МАКС' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Войти через Telegram или MAX' }));
+    expect(await screen.findByRole('heading', { name: 'Вход по коду' })).toBeVisible();
+    await user.paste('8 (999) 000-00-01');
+    expect(screen.getByLabelText('Номер телефона')).toHaveValue('+79990000001');
+    await user.click(screen.getByRole('button', { name: 'Получить код' }));
+    expect(screen.getByLabelText('Код из сообщения')).toHaveFocus();
     expect(screen.queryByText('123456')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Открыть МАКС' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Авторизоваться в боте' })).toHaveAttribute(
       'href',
-      'https://max.ru/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
+      'https://t.me/synthetic_padelhub_bot?start=auth_' + attemptId + '_123456',
     );
     await user.click(screen.getByText('Открыть бота на телефоне по QR-коду'));
     expect(screen.getByRole('img', { name: 'QR-код для перехода в бота' })).toBeVisible();
-    await user.type(screen.getByLabelText('Код авторизации из бота'), '654321');
+    await user.click(screen.getByLabelText('Код из сообщения'));
+    await user.paste('654 321');
     await user.click(screen.getByRole('button', { name: 'Войти по коду' }));
     expect(completeBotAuth).toHaveBeenCalledWith({ attemptId, completionCode: '654321' });
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
