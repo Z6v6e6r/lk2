@@ -1,0 +1,197 @@
+.open-games {
+  --og-purple: var(--schedule-accent, #6848c7);
+  --og-pale: var(--schedule-pale, #f5f2ff);
+  --og-line: var(--schedule-line, #e3dfe9);
+  --og-muted: #615e6a;
+  color: var(--schedule-ink, #201e28);
+  margin-inline: auto;
+  max-width: 960px;
+  padding: clamp(12px, 3vw, 24px);
+  display: grid;
+  gap: 16px;
+  font:
+    400 14px/1.45 'Inter Display',
+    Arial,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.open-games,
+.open-games * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.open-games :is(p, h1, h2, ol) {
+  margin: 0;
+}
+.open-games h1,
+.open-games h2 {
+  font: 800 21px/1.25 var(--schedule-display, 'RF Dewi', Arial, sans-serif);
+}
+.open-games h2 {
+  font-size: 18px;
+}
+.open-games h2 + p {
+  margin-top: 4px;
+  color: var(--og-muted);
+}
+.open-games :is(header, .og-head, .og-price) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.open-games .og-head {
+  font-size: 13px;
+  font-weight: 600;
+}
+.open-games .og-state {
+  color: #5535a7;
+  background: var(--og-pale);
+  padding: 5px 9px;
+  border-radius: 20px;
+}
+.open-games button {
+  min-height: 44px;
+  background: var(--og-purple);
+  border: 0;
+  border-radius: 13px;
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  padding: 11px 14px;
+  cursor: pointer;
+}
+.open-games .og-alt {
+  color: #503499;
+  background: var(--og-pale);
+}
+.open-games button:disabled {
+  background: #e8e5ee;
+  color: #595464;
+  cursor: default;
+}
+.open-games :is(button, input, summary):focus-visible {
+  outline: 3px solid var(--og-purple);
+  outline-offset: 3px;
+}
+.open-games > [role='group'] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  background: var(--og-pale);
+  border-radius: 16px;
+  padding: 4px;
+}
+.open-games [aria-pressed='false'] {
+  background: transparent;
+  color: #554b73;
+}
+.open-games .og-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.open-games article {
+  background: var(--schedule-paper, #fff);
+  padding: 16px;
+  border: 1px solid var(--og-line);
+  border-radius: 20px;
+  display: grid;
+  gap: 13px;
+}
+.open-games ol {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0;
+  gap: 5px;
+  list-style: none;
+}
+.open-games li {
+  border-radius: 12px;
+  padding: 10px 4px;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 5px;
+  border: 1px solid var(--og-line);
+  background: #faf9fc;
+  text-align: center;
+}
+.open-games li[data-seat='available'] {
+  background: var(--schedule-paper, #fff);
+  border-style: dashed;
+}
+.open-games li[data-seat='paid'],
+.open-games li[data-seat='covered'] {
+  background: #e6f6eb;
+  color: #145232;
+  border-color: transparent;
+}
+.open-games li strong {
+  font-size: 14px;
+}
+.open-games li span {
+  font-size: 12px;
+  line-height: 1.28;
+  hyphens: auto;
+}
+.open-games .og-price {
+  padding: 12px 14px;
+  background: var(--og-pale);
+  border-radius: 14px;
+}
+.open-games .og-price strong {
+  font-size: 17px;
+}
+.open-games .og-timer {
+  font-weight: 600;
+  color: #824605;
+  font-variant-numeric: tabular-nums;
+}
+.open-games summary {
+  padding-block: 12px;
+  color: #5235a2;
+  cursor: pointer;
+  font-weight: 600;
+}
+.open-games details p {
+  color: var(--og-muted);
+  margin-bottom: 8px;
+}
+.open-games .og-review {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--og-line);
+  padding-top: 12px;
+}
+.open-games .og-review label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.open-games .og-review input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--og-purple);
+}
+@media (max-width: 420px) {
+  .open-games article {
+    padding: 13px;
+    gap: 11px;
+  }
+  .open-games h1 {
+    font-size: 19px;
+  }
+  .open-games header button {
+    font-size: 13px;
+    padding: 9px;
+  }
+  .open-games ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
