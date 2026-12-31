@@ -32,22 +32,38 @@ export type OpenGameContext = Pick<
     refunds?: readonly { orderId: string; orderVersion: number; returnedMinor: number }[];
   };
 
+type PendingCreation = { draftId: string; operationKey: string };
+export type OpenGameDirectory = {
+  access: Access;
+  freshUntil: string;
+  games: readonly { gameId: string; rosterVersion: number }[];
+  // A test stand can restore these references from its authenticated command journal.
+  // Never recover order details, prices or actor claims from the browser.
+  pendingCreations?: readonly PendingCreation[];
+};
+
 export interface OpenGameHost extends Pick<
   OpenGamePreview,
   'environment' | 'active' | 'subscribe'
 > {
   client: Client;
-  gameIds(): readonly string[] | Promise<readonly string[]>;
+  directory?(): OpenGameDirectory | Promise<OpenGameDirectory>;
+  // Compatibility with standalone D05 previews. Never used when directory is present.
+  gameIds?(): readonly string[] | Promise<readonly string[]>;
   context(roster: Roster): OpenGameContext | Promise<OpenGameContext>;
   // Drafts have an owner-issued temporary ID and a binding to the original hold.
   drafts?(): readonly Roster[] | Promise<readonly Roster[]>;
   // This lookup is read-only. Missing evidence must never trigger a new create.
   readCreation?(body: Creation, key: string): Promise<{ gameId: string } | null>;
+  lookupCreation?(draftId: string, operationKey: string): Promise<{ gameId: string } | null>;
   onCreated?(draftId: string, gameId: string): void;
 }
 
 function check(valid: unknown): asserts valid {
   if (!valid) throw Error('OPEN_GAME_SNAPSHOT_UNAVAILABLE');
+}
+function bounded(rows: readonly unknown[]) {
+  return Array.isArray(rows) && rows.length <= 100;
 }
 function version(n: number) {
   return Number.isInteger(n) && n > 0 && n <= 2147483647;
@@ -245,45 +261,107 @@ function dispatch(
   );
 }
 
+// Preserve up to ten full directories per grant. Evicting a previous game
+// could let an older quote become actionable after changing the selected day.
+const maxTrackedGames = 1000;
 type Row = ReturnType<typeof project>;
 export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
   order(gameId: string, orderId: string): Promise<Order>;
 } {
+  const directory = host.directory?.bind(host);
   const claimed = new Set<string>();
+  let seen: { access: Access; versions: Map<string, number> } | undefined;
   // The host keeps the canonical list across reloads. Hold the lost response
   // only in memory and only for the initiating grant.
-  const pending = new Map<string, { access: Access; draftId: string; body: Creation }>();
+  const pending = new Map<string, { access: Access; draftId: string; body?: Creation }>();
+  const restored = new Map<string, { access: Access; draftId: string; gameId: string }>();
   let generation = 0;
-  let latest: { access: Access; rows: Row[]; at: number } | undefined;
+  let latest: { access: Access; rows: Row[]; at: number; expires: number } | undefined;
   function current(access: Access | null): asserts access is Access {
     check(host.environment === 'test' && access && belongs(access, host.active()));
   }
-  async function recover(access: Access, epoch: number) {
+  async function recover(
+    access: Access,
+    epoch: number,
+    snapshot?: { rows: Row[]; expires: number },
+  ) {
+    function verify() {
+      current(access);
+      check(generation === epoch && (!snapshot || snapshot.expires > Date.now()));
+    }
     for (const [key, original] of pending) {
-      current(access);
-      if (!belongs(original.access, access)) {
-        pending.delete(key);
-        continue;
+      verify();
+      check(belongs(original.access, access));
+      const receipt =
+        original.body && host.readCreation
+          ? await host.readCreation({ ...original.body }, key).catch(() => null)
+          : await host.lookupCreation?.(original.draftId, key).catch(() => null);
+      verify();
+      if (!receipt || !isId(receipt.gameId) || !host.onCreated) continue;
+      if (snapshot) {
+        const row = snapshot.rows.find((r) => r.game.gameId === receipt.gameId);
+        if (!row?.game.mine.organizer || !row.game.mine.myOrders?.some((o) => o.kind === 'seat'))
+          continue;
       }
-      if (!host.readCreation) continue;
-      const result = await host.readCreation({ ...original.body }, key).catch(() => null);
-      current(access);
-      check(epoch === generation);
-      if (!result || !isId(result.gameId) || !host.onCreated) continue;
+      host.onCreated(original.draftId, receipt.gameId);
       pending.delete(key);
-      host.onCreated(original.draftId, result.gameId);
+      if (snapshot)
+        restored.set(key, {
+          access: { ...access },
+          draftId: original.draftId,
+          gameId: receipt.gameId,
+        });
     }
   }
-  async function load(access: Access) {
-    current(access);
-    const ids = [...(await host.gameIds())];
-    const drafts = [...((await host.drafts?.()) ?? [])].filter(
-      (d) =>
-        !Array.from(pending.values()).some(
-          (p) => p.draftId === d.gameId && belongs(access, p.access),
-        ),
-    );
-    current(access);
+  async function load(access: Access, epoch: number) {
+    const verify = () => {
+      current(access);
+      check(generation === epoch);
+    };
+    verify();
+    let ids: string[];
+    let expires = Infinity;
+    const versions = new Map<string, number>();
+    const history = new Map(seen && belongs(seen.access, access) ? seen.versions : undefined);
+    let unresolved: readonly PendingCreation[] = [];
+    if (directory) {
+      const index = await directory();
+      verify();
+      check(belongs(index.access, access) && bounded(index.games));
+      expires = saleTime(index.freshUntil);
+      check(expires > Date.now());
+      for (const { gameId, rosterVersion } of index.games) {
+        check(
+          isId(gameId) &&
+            version(rosterVersion) &&
+            !versions.has(gameId) &&
+            rosterVersion >= (history.get(gameId.toLowerCase()) ?? 0),
+        );
+        versions.set(gameId, rosterVersion);
+        history.set(gameId.toLowerCase(), rosterVersion);
+        check(history.size <= maxTrackedGames);
+      }
+      ids = [...versions.keys()];
+      if (index.pendingCreations !== undefined) {
+        const refs = index.pendingCreations;
+        check(
+          bounded(refs) &&
+            refs.every((r) => isId(r.draftId) && isId(r.operationKey)) &&
+            new Set(refs.map((r) => r.draftId)).size === refs.length &&
+            new Set(refs.map((r) => r.operationKey)).size === refs.length,
+        );
+        unresolved = refs.map(({ draftId, operationKey }) => ({ draftId, operationKey }));
+      }
+    } else {
+      check(typeof host.gameIds === 'function');
+      ids = [...(await host.gameIds())];
+      verify();
+    }
+    const blocked = new Set([...pending.values()].map((p) => p.draftId));
+    for (const ref of unresolved) blocked.add(ref.draftId);
+    for (const ref of restored.values()) blocked.add(ref.draftId);
+    const drafts = [...((await host.drafts?.()) ?? [])].filter((d) => !blocked.has(d.gameId));
+    verify();
     const all = [...ids, ...drafts.map((d) => d.gameId)];
     check(
       all.every(isId) &&
@@ -291,48 +369,70 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         all.length <= 100 &&
         drafts.every((d) => d.status === 'draft' && d.myOrders.length === 0 && !d.myApplication),
     );
-    return Promise.all(
+    const rows = await Promise.all(
       all.map(async (id, i) => {
         const r = i < ids.length ? await host.client.roster(id) : drafts[i - ids.length];
-        current(access);
-        check(r && r.gameId === id);
+        verify();
+        check(r && r.gameId === id && (!versions.has(id) || versions.get(id) === r.rosterVersion));
         const c = await host.context(r);
-        current(access);
+        verify();
         return project(r, c, access);
       }),
     );
+    verify();
+    check(expires > Date.now());
+    return { rows, expires, versions, unresolved, history };
   }
   function selected(gameId: string) {
     const snapshot = latest;
     check(snapshot);
     current(snapshot.access);
     const row = snapshot.rows.find((x) => x.game.gameId === gameId);
-    check(row && Date.now() >= snapshot.at && saleTime(row.freshUntil) > Date.now());
+    check(
+      row &&
+        Date.now() >= snapshot.at &&
+        snapshot.expires > Date.now() &&
+        saleTime(row.freshUntil) > Date.now(),
+    );
     return { snapshot, row };
   }
   return {
     environment: 'test',
     active: () => (host.environment === 'test' ? host.active() : null),
     subscribe(invalidate) {
-      return host.subscribe(() => {
+      const drop = () => {
         ++generation;
         latest = undefined;
+      };
+      const unsubscribe = host.subscribe(() => {
+        drop();
         invalidate();
       });
+      return () => {
+        drop();
+        unsubscribe();
+      };
     },
     async read() {
       const epoch = ++generation;
       latest = undefined;
       const grant = host.active();
+      if (seen && !belongs(seen.access, grant)) seen = undefined;
       current(grant);
       const access = { ...grant };
-      if (pending.size) await recover(access, epoch);
-      const rows = await load(access);
+      for (const [key, record] of pending) if (!belongs(record.access, access)) pending.delete(key);
+      for (const [key, record] of restored)
+        if (!belongs(record.access, access)) restored.delete(key);
+      if (!directory && pending.size) await recover(access, epoch);
+      const { rows, expires, versions, unresolved, history } = await load(access, epoch);
       const at = Date.now();
       current(access);
       check(generation === epoch);
       const freshUntil = new Date(
-        rows.length ? Math.min(...rows.map((row) => saleTime(row.freshUntil))) : at + 30000,
+        Math.min(
+          expires,
+          rows.length ? Math.min(...rows.map((row) => saleTime(row.freshUntil))) : at + 30000,
+        ),
       ).toISOString();
       const feed = checkedFeed(
         {
@@ -344,7 +444,35 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         access,
         at,
       );
-      latest = { access: { ...access }, rows: structuredClone(rows), at };
+      if (directory) {
+        for (const { operationKey, draftId } of unresolved) {
+          const prior = restored.get(operationKey);
+          if (prior) {
+            check(prior.draftId === draftId && versions.has(prior.gameId));
+            continue;
+          }
+          const existing = pending.get(operationKey);
+          if (existing) check(existing.draftId === draftId);
+          else pending.set(operationKey, { access: { ...access }, draftId });
+        }
+        check(
+          pending.size <= 100 &&
+            new Set([...pending.values()].map((p) => p.draftId)).size === pending.size,
+        );
+        if (pending.size) {
+          await recover(access, epoch, { rows, expires: saleTime(freshUntil) });
+          current(access);
+          check(generation === epoch && saleTime(freshUntil) > Date.now());
+          feed.creationPending = pending.size > 0;
+        }
+        seen = { access: { ...access }, versions: history };
+      }
+      latest = {
+        access: { ...access },
+        rows: structuredClone(rows),
+        at,
+        expires: saleTime(freshUntil),
+      };
       return feed;
     },
     async order(gameId, orderId) {
@@ -367,7 +495,10 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           !claimed.has(original.operationKey),
       );
       // Re-read the owner-issued grant and quote immediately before the single write.
-      const rows = await load(snapshot.access);
+      const { rows, unresolved, expires } = await load(snapshot.access, generation);
+      check(
+        expires > Date.now() && !unresolved.some((p) => p.operationKey === original.operationKey),
+      );
       check(selected(original.gameId).snapshot === snapshot);
       const next = rows.find((item) => item.game.gameId === original.gameId);
       check(next);
@@ -387,33 +518,25 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           !claimed.has(accepted.operationKey),
       );
       claimed.add(accepted.operationKey);
-      ++generation;
+      const epoch = ++generation;
       latest = undefined;
-      let body: Creation | undefined;
-      let response: Roster;
-      try {
-        response = await dispatch(host.client, accepted, next.quote, (creation) => {
-          body = { ...creation };
+      // Preserve the exact request before dispatch. An early invalidation or
+      // an unreadable reply must not silently restore the draft capability.
+      const response = await dispatch(host.client, accepted, next.quote, (creation) => {
+        pending.set(accepted.operationKey, {
+          access: snapshot.access,
+          draftId: accepted.gameId,
+          body: { ...creation },
         });
-        current(snapshot.access);
-        check(isId(response.gameId));
-      } catch (error) {
-        if (
-          body &&
-          host.readCreation &&
-          host.onCreated &&
-          belongs(snapshot.access, host.active())
-        ) {
-          pending.set(accepted.operationKey, {
-            access: snapshot.access,
-            draftId: accepted.gameId,
-            body,
-          });
+      });
+      current(snapshot.access);
+      check(generation === epoch && isId(response.gameId));
+      if (accepted.intent === 'create') {
+        if (host.onCreated) {
+          host.onCreated(accepted.gameId, response.gameId);
+          pending.delete(accepted.operationKey);
         }
-        throw error;
-      }
-      if (accepted.intent === 'create') host.onCreated?.(accepted.gameId, response.gameId);
-      else check(response.gameId === accepted.gameId);
+      } else check(response.gameId === accepted.gameId);
       // The response can already be stale. The UI refreshes from the owner on
       // success, timeout and return from the bank, without replaying the POST.
     },

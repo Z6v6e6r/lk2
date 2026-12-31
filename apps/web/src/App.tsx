@@ -1412,13 +1412,20 @@ export function App({
       active,
       client: openGameHost.client,
       subscribe: (listener) => openGameHost.subscribe(listener),
-      gameIds: () => openGameHost.gameIds(),
+      ...(openGameHost.directory
+        ? { directory: openGameHost.directory.bind(openGameHost) }
+        : openGameHost.gameIds
+          ? { gameIds: openGameHost.gameIds.bind(openGameHost) }
+          : {}),
       context: (roster) => openGameHost.context(roster),
       drafts: () => openGameHost.drafts?.() ?? [],
       ...(openGameHost.readCreation
         ? { readCreation: openGameHost.readCreation.bind(openGameHost) }
         : {}),
-      onCreated: (draft, game) => openGameHost.onCreated?.(draft, game),
+      ...(openGameHost.lookupCreation
+        ? { lookupCreation: openGameHost.lookupCreation.bind(openGameHost) }
+        : {}),
+      ...(openGameHost.onCreated ? { onCreated: openGameHost.onCreated.bind(openGameHost) } : {}),
     });
   }, [clientPlatform, localPreview, realAccountPreview, openGameHost, session, state.busy]);
   const salePath = pilotPath(typeof window === 'undefined' ? '' : window.location.pathname);

@@ -410,3 +410,225 @@ it('rejects a mutable access grant changed by the host while the request is in f
   await expect(x.preview.read()).rejects.toThrow();
   expect(x.request).not.toHaveBeenCalled();
 });
+
+function withDirectory() {
+  const x = stand();
+  const index = {
+    access: { ...access },
+    freshUntil: stamp(-15),
+    games: [{ gameId: x.r.gameId, rosterVersion: x.r.rosterVersion }],
+    pendingCreations: [] as { draftId: string; operationKey: string }[],
+  };
+  const directory = vi.fn(() => Promise.resolve(index));
+  const fallback = vi.fn(() => [x.r.gameId]);
+  x.host.directory = directory;
+  x.host.gameIds = fallback;
+  const preview = createOpenGamePreview(x.host);
+  return { ...x, preview, index, directory, fallback };
+}
+
+it('reads the scoped directory and limits the quote and order to the shorter owner expiry', async () => {
+  const x = withDirectory();
+  x.orders();
+  const feed = await x.preview.read();
+  expect(feed.freshUntil).toBe(x.index.freshUntil);
+  expect(feed.entries[0]!.gameId).toBe(x.r.gameId);
+  vi.mocked(Date.now).mockReturnValue(Date.parse(feed.freshUntil));
+  await expect(x.preview.order(x.r.gameId, x.r.myOrders[0]!.orderId)).rejects.toThrow();
+  expect(x.request).toHaveBeenCalledOnce();
+  expect(x.fallback).not.toHaveBeenCalled();
+});
+it.each([
+  'tenantId',
+  'grantId',
+  'userId',
+  'expiry',
+  'duplicate',
+  'version',
+  'bound',
+  'missing',
+  'failure',
+  'changed',
+] as const)('refuses a directory with %s and never falls back to unscoped ids', async (field) => {
+  const x = withDirectory();
+  if (field === 'userId' || field === 'grantId' || field === 'tenantId')
+    x.index.access[field] = id(71);
+  if (field === 'expiry') x.index.freshUntil = stamp(-21);
+  if (field === 'duplicate') x.index.games.push({ ...x.index.games[0]! });
+  if (field === 'version') x.index.games[0]!.rosterVersion = 0;
+  if (field === 'bound')
+    x.index.games = Array.from({ length: 101 }, (_, i) => ({
+      gameId: id(i + 106),
+      rosterVersion: 1,
+    }));
+  if (field === 'missing') x.directory.mockResolvedValueOnce(undefined as never);
+  if (field === 'failure') x.directory.mockRejectedValueOnce(Error('lost'));
+  if (field === 'changed')
+    x.directory.mockImplementationOnce(() => {
+      x.host.active = () => null;
+      return Promise.resolve(x.index);
+    });
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(x.request).not.toHaveBeenCalled();
+  expect(x.fallback).not.toHaveBeenCalled();
+});
+it('discards an old directory after a notification even before starting roster reads', async () => {
+  const x = withDirectory();
+  const invalidate = vi.fn();
+  const stop = x.preview.subscribe(invalidate);
+  x.directory.mockImplementationOnce(() => {
+    x.notify();
+    return Promise.resolve(x.index);
+  });
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(invalidate).toHaveBeenCalledOnce();
+  expect(x.request).not.toHaveBeenCalled();
+  stop();
+});
+it.each([
+  'missing',
+  'different',
+  'expired',
+  'older',
+  'changed',
+  'failed',
+  'notice',
+  'unmount',
+] as const)('sends no command if the repeated catalog is %s', async (field) => {
+  const x = withDirectory();
+  const stop = x.preview.subscribe(() => {});
+  const action = command((await x.preview.read()).entries[0]!, 'apply', before)!;
+  if (field === 'unmount') stop();
+  if (field === 'missing') x.index.games = [];
+  if (field === 'different') x.index.games[0]!.rosterVersion++;
+  if (field === 'expired') x.index.freshUntil = stamp(-20);
+  if (field === 'older') x.index.games[0]!.rosterVersion--;
+  if (field === 'changed') x.index.access.grantId = id(77);
+  if (field === 'failed') x.directory.mockRejectedValueOnce(Error('lost'));
+  if (field === 'notice')
+    x.host.context = () => {
+      x.notify();
+      return x.ctx;
+    };
+  await expect(x.preview.send(action)).rejects.toThrow();
+  expect(x.writes()).toHaveLength(0);
+  expect(x.fallback).not.toHaveBeenCalled();
+  stop();
+});
+it('rejects stale versions even when the roster and directory both went back', async () => {
+  const x = withDirectory();
+  await x.preview.read();
+  x.r.rosterVersion--;
+  x.ctx.rosterVersion--;
+  x.index.games[0]!.rosterVersion--;
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(x.request).toHaveBeenCalledOnce();
+});
+it('retains the highest accepted revision across an empty day only for the same grant', async () => {
+  const x = withDirectory();
+  const select = (v: number) => {
+    x.r.rosterVersion = x.ctx.rosterVersion = v;
+    x.index.games = [{ gameId: x.r.gameId, rosterVersion: v }];
+  };
+  select(5);
+  await x.preview.read();
+  x.index.games = [];
+  await expect(x.preview.read()).resolves.toMatchObject({ entries: [] });
+  select(4);
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(x.request).toHaveBeenCalledOnce();
+  const grant = { ...access, grantId: id(93) };
+  x.host.active = () => grant;
+  x.ctx.access = x.index.access = grant;
+  await expect(x.preview.read()).resolves.toMatchObject({ entries: [{ rosterVersion: 4 }] });
+  expect(x.writes()).toHaveLength(0);
+});
+it('fails closed at the grant history limit without evicting older game revisions', async () => {
+  const x = withDirectory();
+  x.request.mockImplementation((path) =>
+    Promise.resolve({ ...x.r, gameId: String(path).split('/').at(-1) }),
+  );
+  x.host.context = (r) => ({ ...x.ctx, gameId: r.gameId });
+  for (let day = 0; day < 10; day++) {
+    x.index.games = Array.from({ length: 100 }, (_, i) => ({
+      gameId: id(1000 + day * 100 + i),
+      rosterVersion: 4,
+    }));
+    await x.preview.read();
+  }
+  x.index.games = [{ gameId: id(2000), rosterVersion: 4 }];
+  await expect(x.preview.read()).rejects.toThrow();
+  x.r.rosterVersion = x.ctx.rosterVersion = 3;
+  x.index.games = [{ gameId: id(1000), rosterVersion: 3 }];
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(x.request).toHaveBeenCalledTimes(1000);
+});
+it('keeps a creation unavailable after reload until both the original receipt and personal order are visible', async () => {
+  const x = withDirectory();
+  const draftId = id(81),
+    key = id(88);
+  x.index.pendingCreations = [{ draftId, operationKey: key }];
+  const entry = x.index.games[0]!;
+  x.index.games = [];
+  const draft = { ...x.r, gameId: draftId, status: 'draft' as const };
+  x.host.drafts = () => [draft];
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce(Error('lost'))
+    .mockResolvedValue({ gameId: x.r.gameId });
+  x.host.lookupCreation = lookup;
+  const onCreated = vi.fn();
+  x.host.onCreated = onCreated;
+  const page = render(<OpenGamesPage preview={x.preview} />);
+  await screen.findByText(/Проверяем создание игры/);
+  expect(lookup).toHaveBeenCalledWith(draftId, key);
+  expect(x.request).not.toHaveBeenCalled();
+  page.unmount();
+  const reloaded = createOpenGamePreview(x.host);
+  await expect(reloaded.read()).resolves.toMatchObject({ creationPending: true, entries: [] });
+  x.index.games = [entry];
+  const stillMissing = await reloaded.read();
+  expect(stillMissing.creationPending).toBe(true);
+  expect(onCreated).not.toHaveBeenCalled();
+  x.orders();
+  const actual = await reloaded.read();
+  expect(actual.creationPending).toBe(false);
+  expect(actual.entries[0]?.mine.myOrders?.[0]?.orderId).toBe(x.r.myOrders[0]?.orderId);
+  await reloaded.read();
+  expect(onCreated).toHaveBeenCalledTimes(1);
+  expect(onCreated).toHaveBeenCalledWith(draftId, x.r.gameId);
+  expect(sessionStorage.length).toBe(0);
+  expect(x.writes()).toHaveLength(0);
+});
+it.each(['grant', 'notice', 'expired'] as const)(
+  'rejects a stale receipt after %s during lookup',
+  async (field) => {
+    const x = withDirectory();
+    x.orders();
+    const stop = x.preview.subscribe(() => {});
+    x.index.pendingCreations = [{ draftId: id(75), operationKey: id(77) }];
+    const onCreated = vi.fn();
+    x.host.onCreated = onCreated;
+    x.host.lookupCreation = () => {
+      if (field === 'grant') x.host.active = () => ({ ...access, grantId: id(96) });
+      if (field === 'notice') x.notify();
+      if (field === 'expired') vi.mocked(Date.now).mockReturnValue(Date.parse(x.index.freshUntil));
+      return Promise.resolve({ gameId: x.r.gameId });
+    };
+    await expect(x.preview.read()).rejects.toThrow();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(x.writes()).toHaveLength(0);
+    stop();
+  },
+);
+it('retains the lost draft lock without a lookup port after the directory stops returning its pending item', async () => {
+  const x = withDirectory();
+  x.index.games = [];
+  x.index.pendingCreations = [{ draftId: x.r.gameId, operationKey: id(75) }];
+  x.r.status = 'draft';
+  x.host.drafts = () => [x.r];
+  await expect(x.preview.read()).resolves.toMatchObject({ entries: [], creationPending: true });
+  x.index.pendingCreations = [];
+  await expect(x.preview.read()).resolves.toMatchObject({ entries: [], creationPending: true });
+  expect(x.writes()).toHaveLength(0);
+});
