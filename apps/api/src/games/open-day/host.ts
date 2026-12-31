@@ -15,8 +15,8 @@ import {
 
 // Resolve both proofs from one authenticated server request. A D07 principal
 // alone has no grant ID or expiry. The day binding cannot supply D07 rights.
-type Current = (request: FastifyRequest) => ReturnType<OpenDaySession>;
-async function bind(
+export type Current = (request: FastifyRequest) => ReturnType<OpenDaySession>;
+export async function bindDaySubject(
   options: OpenOptions,
   request: FastifyRequest,
   session: Current,
@@ -49,7 +49,7 @@ export async function bindShiftDay(
   request: FastifyRequest,
   session: Current,
 ) {
-  const { current } = await bind(options, request, session, 'game_sales.roster.read');
+  const { current } = await bindDaySubject(options, request, session, 'game_sales.roster.read');
   return { list: (day: string) => readShiftDay(options, current, day) };
 }
 
@@ -57,10 +57,14 @@ const journalScope = principal.extend({ grantId: id, day: dayInput });
 type Scope = Readonly<z.infer<typeof journalScope>>;
 // Keys are opaque and case-sensitive to D07. Never normalize the key before
 // reading its digest. D09 accepts only UUID pointers for this preview.
-const key = z
+export const operationKeySchema = z
   .uuid()
   .refine((value) => id.safeParse(value).success && value === value.toLowerCase());
-const pending = z.strictObject({ draftId: id, operationKey: key, body: z.unknown() });
+const pending = z.strictObject({
+  draftId: id,
+  operationKey: operationKeySchema,
+  body: z.unknown(),
+});
 const source = journalScope.extend({
   complete: z.literal(true),
   entries: z.array(pending).max(100),
@@ -75,7 +79,12 @@ export async function bindPlayerDay(
   journal: CreationJournal,
 ) {
   dayInput.parse(day);
-  const { current, subject, grantId } = await bind(options, request, session, 'games.play');
+  const { current, subject, grantId } = await bindDaySubject(
+    options,
+    request,
+    session,
+    'games.play',
+  );
   const scope = Object.freeze({ ...subject, grantId, day });
   async function check() {
     await current();
@@ -113,7 +122,7 @@ export async function bindPlayerDay(
     },
     async lookupCreation(draftId: string, operationKey: string) {
       const draft = id.parse(draftId);
-      key.parse(operationKey);
+      operationKeySchema.parse(operationKey);
       const match = (row: z.infer<typeof pending>) =>
         row.draftId === draft && row.operationKey === operationKey;
       const original = (await read()).find(match);

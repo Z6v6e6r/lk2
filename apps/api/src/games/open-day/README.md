@@ -34,10 +34,47 @@ lowercase UUID. Persist the original body and key on the server before dispatch.
 Keep the pointer until the caller has resolved the original outcome. Reject
 unavailable or partial reads. A genuinely empty journal returns an empty list.
 D07 stores digests and receipts, so it cannot reconstruct a missing pointer or
-command. This module does not provision that private store.
+command. The explicit test composition below provides that private store.
 
 Expose only the returned directory and the lookup result to the D09 host.
 The directory provides draft and operation references, never the source bodies.
 Lookup checks the original command with D07 and requires that its game belongs
 to the current directory. Unresolved results stay pending. Neither callback
 creates a game, starts a payment or retries the command.
+
+## D10 PostgreSQL intent journal
+
+Migration 0150 adds two append-only tables for the synthetic stand. The D07 actor,
+tenant, station and Moscow day restrict every journal operation. Use a non-owner
+role with SELECT and INSERT on `games.open_creation_intents` and
+`games.open_invite_intents`, plus the existing D07 privileges. No runtime grant is
+included. Each table forces row security. The binding requires a fresh verified
+session and compares the actor, grant, expiry and permission throughout the request.
+A renewed grant needs a new binding for the same verified owner. Neither table stores
+tokens, session identifiers, contact values or provider replies.
+
+For players, call `await bindCreationJournal(options, request, day, session)` in
+the trusted server. Pass its `journal` callback to `bindPlayerDay`. For submission,
+call `create(draftId, body, key, dispatch)` on that same binding. The host supplies
+the D07 client for the authenticated actor as `dispatch(original, key)`. The journal
+checks the locked hold, quote, seller protection, verified contact and seat-one
+price before committing the typed fields of the command. Only the winner may call
+the dispatcher. A failed validation leaves the key available. A duplicate key,
+draft, or hold cannot start a second call. The complete day limit is 100 drafts.
+Every stored reference remains available on reload for D07 receipt verification.
+
+For the CUP server, call `await bindInviteJournal(options, request, session)` and
+supply `recentInvite(target)` and `reserveInvite(ref)` to the test roster binding.
+The target includes tenant, station, actor, game and Moscow day. The reference adds
+the original key, UTC issue and expiry times and the CUP invitation fingerprint.
+The test host checks both roster permissions, the first queue member, free seat,
+current roster revision and protection. Only `inserted` permits one D07 dispatch.
+The result `existing` permits receipt lookup only. The original times stay fixed.
+A later key requires the prior D07 receipt to match the stored actor, game,
+version and fingerprint. An expired unresolved reference blocks the next invitation.
+
+A crash after commit but before dispatch is indistinguishable from a lost reply.
+Keep the reference and investigate missing evidence with the original owner.
+Rollback disables intake at the server binding and preserves the tables and D07
+receipts for reconciliation. Never retry a write on the basis of missing evidence.
+There is no production bootstrap, retention job or change to client API routes.
