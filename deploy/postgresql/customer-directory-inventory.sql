@@ -34,8 +34,8 @@ select case
     or runtime_ledger_unsafe or runtime_access<>0 or default_grants<>0 or migration_locks<>0 then 'STOP'
   when files=132 and digest='8038d783699356b56ddb9e7ae8919ec5daf572ca2889b3b4f2ea8176d86352fa'
     and relations=0 and directory_roles=0 then 'BASE_0128'
-  when files=153 and digest='8806a23aa872e64d3cf585116fe53cee15187b3fbeddfb2b4d5b28c617ecee2e'
-    and relations=31 and forced=29 and views=2 and policies=30 then 'SCHEMA_0149'
+  when files=154 and digest='6dab30f0f5ce161bc6aa05d2a6d83926849a752073cd1d411cf228fda2c82321'
+    and relations=31 and forced=29 and views=2 and policies=30 then 'SCHEMA_0150'
   else 'STOP' end as state, ledger.*, inventory.*, risks.*
 from ledger cross join inventory cross join risks;
 rollback;

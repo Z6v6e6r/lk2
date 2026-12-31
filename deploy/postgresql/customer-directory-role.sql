@@ -1,4 +1,4 @@
--- LK2 customer directory, PostgreSQL 16. Run in one explicit transaction after 0149.
+-- LK2 customer directory, PostgreSQL 16. Run in one explicit transaction after 0150.
 -- No activation, credentials, inherited rights, access to event history or source identifiers.
 -- A pre-existing role is a conflict. Never replace or normalize it on retry.
 do $directory$
@@ -6,7 +6,7 @@ begin
   if current_setting('server_version_num')::integer / 10000 <> 16 or pg_is_in_recovery()
      or (select encode(sha256(convert_to(string_agg(filename||':'||checksum, E'\n'
        order by filename collate "C"),'UTF8')),'hex') from public.schema_migrations)
-       is distinct from '8806a23aa872e64d3cf585116fe53cee15187b3fbeddfb2b4d5b28c617ecee2e'
+       is distinct from '6dab30f0f5ce161bc6aa05d2a6d83926849a752073cd1d411cf228fda2c82321'
      or (select count(*) from pg_class where relnamespace='integration'::regnamespace
        and left(relname,9)='customer_' and relkind='r' and relrowsecurity and relforcerowsecurity) <> 29
      or exists (select from pg_roles r where r.rolname='phub_runtime' and (
