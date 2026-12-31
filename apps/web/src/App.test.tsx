@@ -3300,15 +3300,18 @@ describe('PadlHub web authentication', () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
     await screen.findByRole('heading', { name: 'Предложения' });
-    load.mockImplementation((input) =>
-      input?.preview ? Promise.resolve(card('Событие после возврата')) : new Promise(() => {}),
-    );
+    load.mockImplementation((input) => {
+      if (input?.preview) return Promise.resolve(card('Событие после возврата'));
+      if (input?.phase) return Promise.reject(new Error('offline'));
+      return Promise.resolve(card('Промежуточный ответ'));
+    });
     act(() => {
       window.history.pushState({}, '', '/home-v3');
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
-    expect(await screen.findByText('Событие после возврата')).toBeVisible();
-    expect(load).toHaveBeenCalledTimes(5);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(6));
+    expect(screen.getByText('Событие после возврата')).toBeVisible();
+    expect(screen.queryByText('Промежуточный ответ')).not.toBeInTheDocument();
   });
 
   it('waits for saved preferences before opening Home V3', async () => {

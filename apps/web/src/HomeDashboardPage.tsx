@@ -1608,6 +1608,7 @@ export function HomeDashboardPage({
       }
       let final = first;
       if (!first.homeComplete) {
+        const keepPreviewOnError = showingCards;
         showFirst(first);
         try {
           final = await load({
@@ -1618,8 +1619,8 @@ export function HomeDashboardPage({
                 : 'TOURNAMENTS',
           });
         } catch {
-          // A failed refresh must not replace useful cards with a false empty state.
-          if (!first.items.length) {
+          // A failed refresh must not displace a useful preview or signal a false empty state.
+          if (keepPreviewOnError || !first.items.length) {
             if (active) {
               setBookingRecommendationsError('Не удалось загрузить рекомендации.');
               setBookingRecommendationsLoading(false);

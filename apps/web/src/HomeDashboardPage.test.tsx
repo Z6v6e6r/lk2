@@ -1086,14 +1086,14 @@ describe('Home progressive navigation', () => {
     observer.restore();
   });
   it('keeps an empty preview provisional and retries a failed full read', async () => {
-    const page = {
+    const page: BookingRecommendationPage = {
       version: 'test',
       generatedAt: '2026-07-18T09:00:00Z',
       staleAt: '2099-07-18T09:05:00Z',
       personalization: 'BASIC',
       items: [],
       nextCursor: null,
-    } as const;
+    };
     let fail!: (result: null) => void;
     const initial = new Promise<null>((resolve) => {
       fail = resolve;
