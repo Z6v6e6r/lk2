@@ -23,7 +23,8 @@ export async function saveOrder(db: Store, tx: LockedBook, o: PersonalOrder) {
     [db.tenant, orderId, storedStatus(o), tx.book.terms.gameId],
   );
   await db.one(
-    `update games.open_attempts set snapshot=$3,bank_id=$4,payment_revision=$5,detached=$6 where tenant_id=$1 and order_id=$2 and attempt_id=$7`,
+    // Preserve the original invitation deadline across observations and reconciliation.
+    `update games.open_attempts set snapshot=snapshot || $3::jsonb,bank_id=$4,payment_revision=$5,detached=$6 where tenant_id=$1 and order_id=$2 and attempt_id=$7`,
     [
       db.tenant,
       orderId,

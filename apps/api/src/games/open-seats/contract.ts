@@ -23,6 +23,8 @@ export type OpenOptions = {
   authorizeWorker(worker: Principal): Promise<boolean>;
   // Independent L14 decision for this game, local capability only. Never inferred from roster access.
   authorizeCancellation?(worker: Principal, gameId: string): Promise<boolean>;
+  // A separate L14 decision for one original payment. It cannot cancel an entire game.
+  authorizeLateInviteRefund?(worker: Principal, gameId: string, orderId: string): Promise<boolean>;
   canReadCreation(actor: Principal): Promise<boolean>;
   canReadInvite(actor: Principal): Promise<boolean>;
   verifiedContact: ResolveReceiptContact;
