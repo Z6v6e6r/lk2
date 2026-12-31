@@ -21,6 +21,8 @@ export type OpenOptions = {
   // These are request-scoped server capabilities, never request JSON or delegated user IDs.
   authorize(request: FastifyRequest, scope: Scope): Promise<Principal | null>;
   authorizeWorker(worker: Principal): Promise<boolean>;
+  // Independent L14 decision for this game, local capability only. Never inferred from roster access.
+  authorizeCancellation?(worker: Principal, gameId: string): Promise<boolean>;
   canReadCreation(actor: Principal): Promise<boolean>;
   canReadInvite(actor: Principal): Promise<boolean>;
   verifiedContact: ResolveReceiptContact;

@@ -269,7 +269,10 @@ export class Store {
  from games.open_rosters r join games.games g on g.tenant_id=r.tenant_id and g.id=r.game_id
  where r.tenant_id=$1 and r.game_id=$2 and r.booking_id=$3 and g.booking_id=r.booking_id and g.payment_mode='SPLIT'
  and g.organizer_user_id=r.organizer_id and g.station_id=$4 and g.court_id=$5 and g.starts_at=$6 and g.ends_at=$7
- and g.capacity=4 and g.lifecycle_state in ('DRAFT','SCHEDULED') for update of r,g`,
+ and g.capacity=4 and (
+   (r.state<>'cancelled' and g.lifecycle_state in ('DRAFT','SCHEDULED'))
+   or (r.state='cancelled' and g.lifecycle_state='CANCELLED')
+ ) for update of r,g`,
       [...args, b.bookingId, this.actor.stationId, b.courtId, b.startsAt, b.endsAt],
     );
     if (!r) throw new Missing();

@@ -105,6 +105,7 @@ async function apply(db: Store, s: Loaded, tx: LockedBook, actor: Actor, key: st
     return charge(db, s, tx, actor, key, c.body, fresh(actor.actorId, 1));
   }
   requireSale(c.body.expectedVersion === r.revision);
+  requireSale(!tx.book.cancelled);
   if (c.op === 'leave') return leave(db, s, tx, actor, c.body.applicationId);
   requireSale(b.state === 'confirmed' && r.scheduled);
   if (c.op === 'acceptTopUp' || c.op === 'declineTopUp') {
@@ -212,7 +213,8 @@ export async function readRoster(db: Store, gameId: string, desk: boolean, order
   requireSale(
     desk ||
       b.organizerId === db.actor.actorId ||
-      (s.r.state !== 'draft' && b.state === 'confirmed' && s.r.scheduled),
+      (s.r.state !== 'draft' && b.state === 'confirmed' && s.r.scheduled) ||
+      (tx.book.cancelled && s.orders.some((o) => o.payerId === db.actor.actorId)),
     'FORBIDDEN',
   );
   const result = view(db, s, tx, desk);

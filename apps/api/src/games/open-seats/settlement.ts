@@ -11,12 +11,14 @@ import {
   type PersonalOrder,
 } from '../share-settlement/ledger.js';
 import {
+  unfinished,
   reserveRefund,
   recordRefund,
   recordReceipt,
   type ShareReceipt,
 } from '../share-settlement/obligations.js';
 import { openLedger, protection, state, storedStatus } from './book.js';
+import { assertCancellation } from './cancellations.js';
 import { changeSeat, saveOrder } from './commands.js';
 import { principal, type OpenOptions, type Principal } from './contract.js';
 import { inStore, type Loaded, type Store } from './store.js';
@@ -35,10 +37,16 @@ export async function recordObservation(
   o: PersonalOrder,
   source: AlfaAttempt,
 ) {
+  requireSale(isDeepStrictEqual(o.payment, source.order));
   const before = structuredClone(o);
   observePayment(tx, actor, source);
   if (isDeepStrictEqual(before, o)) return false;
   const a = o.assignment;
+  if (tx.book.cancelled && o.paymentStatus === 'captured') {
+    // Capture is a real liability but never reactivates a cancelled game or a participant.
+    requireSale(o.detached === 'cancel');
+    o.detached = 'late';
+  }
   if (!o.detached && o.paymentStatus === 'captured') {
     const current = await protection(db, s);
     const expectedBooking =
@@ -74,7 +82,7 @@ export async function recordObservation(
         [db.tenant, s.b.bookingId],
       );
     }
-    const status = o.detached ? 'pending' : o.paymentStatus === 'captured' ? 'paid' : 'expired';
+    const status = o.paymentStatus === 'declined' ? 'expired' : o.detached ? 'pending' : 'paid';
     await db.app(s.r, { ...entry, state: status, revision: entry.revision + 1 });
     changeSeat(s, a.seat);
   } else if (a.kind === 'topup' && o.paymentStatus === 'declined') {
@@ -99,7 +107,11 @@ async function refund(
   const a = o.assignment;
   requireSale(
     a.kind === 'seat' &&
-      o.detached === 'leave' &&
+      (o.detached === 'leave' ||
+        (tx.book.cancelled && (o.detached === 'cancel' || o.detached === 'late'))) &&
+      !o.refund?.documentId &&
+      source.prepayment.kind === 'prepayment' &&
+      source.receipt.kind === 'refund' &&
       source.refund.reason === 'cancellation' &&
       o.payment.amountMinor === source.refund.amountMinor,
   );
@@ -140,14 +152,22 @@ async function reconcile(
   const cmd = command('open.' + work.op, key, [id.parse(gameId), orderId ?? '']);
   // Read the original trusted test journal outside the DB lock. Re-lock and check
   // the exact evidence against the current owner and revision before recording it.
+  const requireRefundGrant = async (result: object) => {
+    if (work.op === 'refund' && 'cancelled' in result && result.cancelled === true)
+      await assertCancellation(options, p, gameId);
+  };
   const original = orderId
     ? await inStore(options, p, async (db) => {
         const prior = await db.prior(cmd);
         if (prior) return { prior };
-        const row = await queryOne<{ snapshot: { order: PersonalOrder } }>(
+        const row = await queryOne<{ snapshot: { order: PersonalOrder }; cancelled: boolean }>(
           db.db,
           `
- select t.snapshot from games.open_attempts t
+ select t.snapshot, (g.lifecycle_state='CANCELLED' or exists (
+   select 1 from games.open_rosters r
+   where r.tenant_id=o.tenant_id and r.game_id=o.game_id and r.state='cancelled'
+ )) cancelled
+ from games.open_attempts t
  join games.open_share_orders o on o.tenant_id=t.tenant_id and o.id=t.order_id
  join games.games g on g.tenant_id=o.tenant_id and g.id=o.game_id
  where o.tenant_id=$1 and o.game_id=$2 and o.id=$3 and g.station_id=$4`,
@@ -159,10 +179,11 @@ async function reconcile(
             row.snapshot.order.payment.tenantId === p.tenantId,
           'FORBIDDEN',
         );
-        return { order: row.snapshot.order };
+        return { order: row.snapshot.order, cancelled: row.cancelled };
       })
     : null;
   if (original?.prior) {
+    await requireRefundGrant(original.prior);
     await authorize();
     return original.prior;
   }
@@ -170,6 +191,13 @@ async function reconcile(
     work.op === 'observe' && original?.order
       ? await work.read(structuredClone(original.order.payment))
       : null;
+  // D06 keeps the original departure reason even if the whole game is later cancelled.
+  if (
+    work.op === 'refund' &&
+    original?.order &&
+    (original.cancelled !== false || original.order.detached !== 'leave')
+  )
+    await assertCancellation(options, p, gameId);
   const documents =
     work.op === 'refund' && original?.order
       ? await work.read(structuredClone(original.order))
@@ -177,7 +205,10 @@ async function reconcile(
   return inStore(options, p, async (db) => {
     const prior = await db.prior(cmd);
     await authorize();
-    if (prior) return prior;
+    if (prior) {
+      await requireRefundGrant(prior);
+      return prior;
+    }
     const b = await db.lock({ gameId });
     const s = await db.load(gameId, b);
     const tx = openLedger(db, s, await db.now());
@@ -207,21 +238,26 @@ async function reconcile(
     } else if (order && payment) {
       changed = await recordObservation(db, s, tx, actor, order, payment);
     } else if (order && documents) {
+      if (tx.book.cancelled) await assertCancellation(options, p, gameId);
       await refund(db, s, tx, actor, order, documents);
       changed = true;
     } else throw Error('MISSING_JOURNAL_OBSERVATION');
     if (changed) {
-      const status = order?.detached === 'late' ? 'reconciling' : state(tx, s);
+      const status = state(tx, s);
       await db.bump(s.r, status);
     }
     const result = {
       gameId,
       rosterVersion: s.r.revision + Number(changed),
       changed,
-      requiresReview: state(tx, s) === 'reconciling',
+      requiresReview: tx.book.cancelled
+        ? unfinished(tx, actor).length > 0
+        : state(tx, s) === 'reconciling',
+      ...(tx.book.cancelled ? { cancelled: true } : {}),
       ...(order ? { orderId, paymentStatus: storedStatus(order) } : { expired: count }),
     };
     if (changed) await db.record(cmd, gameId, result.rosterVersion, result, actor.correlationId);
+    await requireRefundGrant(result);
     await authorize();
     return result;
   });

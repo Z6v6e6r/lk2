@@ -1,0 +1,432 @@
+import { randomUUID as uid } from 'node:crypto';
+import type { Pool } from 'pg';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  close,
+  expiry,
+  scenario,
+  worker,
+  receipt,
+  reserve,
+} from '../share-settlement/scenario.test-fixture.js';
+import { cancelShares, leaveShare, type PersonalOrder } from '../share-settlement/ledger.js';
+import { outcome } from './cancellations.js';
+import type { Loaded } from './store.js';
+import {
+  runOpenCancellations,
+  refundOpenSeat,
+  observeOpenSeat,
+  type OpenOptions,
+} from './routes.js';
+
+// SQL transcripts exercise transaction and projection boundaries. PostgreSQL concurrency
+// and RLS are verified separately in the isolated cross-product stand.
+function fixture() {
+  const x = scenario();
+  const { book } = x.tx;
+  const { tenantId, stationId } = book.binding;
+  const { gameId, organizerId, bookingId } = book.terms;
+  const p = { tenantId, tenantKey: 'test', stationId, actorId: worker.actorId };
+  const calls: { sql: string; args: unknown[] }[] = [];
+  const opts: OpenOptions = {
+    environment: 'local',
+    pool: { connect: () => Promise.resolve(client) } as unknown as Pool,
+    testNow: () => new Date(x.tx.now),
+    authorize: () => Promise.resolve(null),
+    authorizeWorker: (who) => Promise.resolve(who.actorId === p.actorId),
+    authorizeCancellation: (w, g) => Promise.resolve(w.actorId === p.actorId && g === gameId),
+    verifiedContact: () => Promise.resolve(null),
+    port: x.seat(1).source.port,
+    sellerName: 'Test',
+    canReadCreation: () => Promise.resolve(false),
+    canReadInvite: () => Promise.resolve(false),
+    admit: () => false,
+    benefit: () => ({ state: 'none' }),
+  };
+  const b = {
+    ...book.binding,
+    organizerId,
+    bookingId,
+    profile: book.binding.seller.profile,
+    state: 'confirmed',
+    startsAt: new Date(book.binding.startsAt),
+    endsAt: new Date(book.binding.endsAt),
+    priceVersion: book.terms.priceVersion,
+    termsVersion: book.terms.termsVersion,
+    amountMinor: book.terms.courtMinor,
+  };
+  const r = {
+    gameId,
+    state: 'recruiting',
+    revision: 4,
+    seatVersions: [2, 2, 2, 1],
+    scheduled: true,
+    closesAt: new Date(close),
+    topupUntil: new Date(expiry),
+    declinedOffer: false,
+  };
+  const ids = [gameId];
+  const snapshot = (o: PersonalOrder) => ({
+    // D07 persists the UTC instants read from PostgreSQL, D06's example uses +03:00.
+    order: structuredClone({
+      ...o,
+      payment: { ...o.payment, startsAt: b.startsAt.toISOString(), endsAt: b.endsAt.toISOString() },
+    }),
+    offerId: book.offerId,
+    documents: [],
+  });
+  let prior: { op: unknown; digest: unknown; key: unknown; response: unknown } | undefined;
+  function replay() {
+    expect(calls.at(-1)?.sql).toBe('commit');
+    const cmd = calls.find((q) => q.sql.includes('insert into games.sale_commands'))!.args;
+    const res = calls.find((q) => q.sql.includes('insert into games.open_command_results'))!.args;
+    prior = { op: cmd[3], key: cmd[4], digest: cmd[5], response: res[5] };
+  }
+  const client = {
+    release: vi.fn(),
+    query(sql: string, args: unknown[] = []) {
+      calls.push({ sql, args });
+      const rows = (...items: unknown[]) => ({ rows: items, rowCount: items.length });
+      if (sql.includes('order by r.game_id limit')) {
+        expect(args[0]).toBe(tenantId);
+        expect(args[1]).toBe(stationId);
+        expect(sql).toContain('g.station_id=$2');
+        expect(sql).toContain("p.environment='test'");
+        return rows(...ids.map((gameId) => ({ gameId })));
+      }
+      if (sql.includes('from games.sale_commands c') && sql.includes('payload_digest digest'))
+        return prior && prior.op === args[2] && prior.key === args[3]
+          ? rows({ stationId, digest: prior.digest, response: prior.response })
+          : rows();
+      if (sql.includes('from games.sale_bookings b')) return rows(b);
+      if (sql.includes('for update of r,g')) return rows(structuredClone(r));
+      if (sql.includes('from games.open_applications where'))
+        return rows(
+          ...book.orders.map((o) => {
+            const a = o.assignment;
+            if (a.kind !== 'seat') throw Error('test only');
+            return {
+              id: a.applicationId,
+              seat: a.seat,
+              playerId: o.payerId,
+              state: o.detached || o.paymentStatus === 'pending' ? 'pending' : 'paid',
+              revision: 1,
+              position: null,
+              expiresAt: null,
+              coveredBy: null,
+            };
+          }),
+        );
+      if (sql.includes('select t.snapshot') && sql.includes('from games.open_attempts t')) {
+        const order = book.orders.find((o) => o.payment.orderId === args[2]);
+        return order
+          ? rows({ snapshot: snapshot(order), cancelled: r.state === 'cancelled' })
+          : rows();
+      }
+      if (sql.includes('left join games.open_attempts'))
+        return rows(
+          ...book.orders.map((o) => ({
+            id: o.payment.orderId,
+            payerId: o.payerId,
+            contactId: o.contactId,
+            amountMinor: o.payment.amountMinor,
+            state: o.paymentStatus,
+            attemptId: o.payment.attemptId,
+            snapshot: snapshot(o),
+            revision: 1,
+            documentIds: [],
+          })),
+        );
+      return rows({});
+    },
+  };
+  function cancelled() {
+    cancelShares(x.tx, worker, book.rosterVersion);
+    r.scheduled = false;
+    r.state = 'cancelled';
+    b.state = 'review';
+  }
+  return { ...x, p, opts, calls, ids, b, r, gameId, cancelled, replay };
+}
+
+describe('D10 local cancellation ownership', () => {
+  it('refuses late workers, ambiguous authorities, unbounded scans and use outside test', async () => {
+    const { opts, p, calls } = fixture();
+    for (const input of [
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 1, afterGameId: 'bad' },
+      { limit: 1, tenantId: uid() },
+    ]) {
+      await expect(runOpenCancellations(opts, p, input)).rejects.toThrow();
+    }
+    await expect(
+      runOpenCancellations({ ...opts, environment: 'production' as 'ci' }, p, { limit: 1 }),
+    ).rejects.toThrow('OPEN_SEATS_TEST_ONLY');
+    await expect(
+      runOpenCancellations(opts, { ...p, actorId: uid() }, { limit: 1 }),
+    ).rejects.toThrow('FORBIDDEN');
+    delete opts.authorizeCancellation;
+    await expect(runOpenCancellations(opts, p, { limit: 1 })).rejects.toThrow('FORBIDDEN');
+    expect(calls).toHaveLength(0);
+  });
+  it('guards the original deadline, authorized decline and actual start', () => {
+    const f = fixture();
+    f.sell(1);
+    f.sell(2);
+    const get = () => outcome(f.tx, f as unknown as Loaded);
+    f.tx.now = close - 1;
+    expect(get()).toBe('waiting');
+    f.tx.now = close;
+    expect(get()).toBe('waiting');
+    f.r.declinedOffer = true;
+    expect(get()).toBe('cancelled');
+    f.r.declinedOffer = false;
+    f.tx.now = expiry - 1;
+    expect(get()).toBe('waiting');
+    f.tx.now = expiry;
+    expect(get()).toBe('cancelled');
+    f.tx.now = f.b.startsAt.getTime();
+    expect(get()).toBe('review');
+  });
+  it('never cancels a complete roster or retries an uncertain accepted top-up', () => {
+    const x = fixture();
+    for (let i = 1; i <= 4; i++) x.sell(i);
+    x.tx.now = expiry;
+    expect(outcome(x.tx, x as unknown as Loaded)).toBe('complete');
+    const f = fixture();
+    f.sell(1);
+    f.tx.now = close;
+    const o = f.topup().begin();
+    f.observe(o, 'unknown');
+    f.tx.now = expiry;
+    expect(outcome(f.tx, f as unknown as Loaded)).toBe('review');
+    f.observe(o, 'captured');
+    expect(o.detached).toBe('late');
+    expect(outcome(f.tx, f as unknown as Loaded)).toBe('review');
+    const q = fixture();
+    q.sell(1);
+    q.sell(2);
+    q.sell(3);
+    q.seat(4).begin();
+    q.tx.now = expiry;
+    expect(outcome(q.tx, q as unknown as Loaded)).toBe('review');
+  });
+  it('follows definitive decline and protects a converted court', () => {
+    for (const result of ['captured', 'declined'] as const) {
+      const f = fixture();
+      f.sell(1);
+      f.tx.now = close;
+      const o = f.topup().begin();
+      f.observe(o, result);
+      expect(outcome(f.tx, f as unknown as Loaded)).toBe(
+        result === 'captured' ? 'complete' : 'cancelled',
+      );
+    }
+  });
+  it('bounds a page, persists the three original obligations, locks the court and emits one masked event', async () => {
+    const f = fixture();
+    const a = f.sell(1),
+      b = f.sell(2),
+      c = f.seat(3).begin();
+    f.observe(c, 'unknown');
+    f.tx.now = expiry;
+    f.ids.push(uid());
+    const cursor = uid();
+    const report = await runOpenCancellations(f.opts, f.p, { limit: 1, afterGameId: cursor });
+    expect(report.nextAfterGameId).toBe(f.gameId);
+    expect(report.cases).toEqual([
+      {
+        gameId: f.gameId,
+        status: 'cancelled',
+        requiresReview: true,
+        changed: true,
+        rosterVersion: 5,
+        obligations: [a, b, c].map((o) => ({
+          orderId: o.payment.orderId,
+          attemptId: o.payment.attemptId,
+          task: o === c ? 'reconcile_payment' : 'prepayment',
+        })),
+      },
+    ]);
+    expect(f.calls.find((c) => c.sql.includes('order by r.game_id limit'))?.args.slice(2)).toEqual([
+      cursor,
+      new Date(expiry),
+      2,
+    ]);
+    const writes = (q: string) => f.calls.filter((c) => c.sql.includes(q));
+    expect(writes("set state='review'")).toHaveLength(1);
+    expect(writes("lifecycle_state='CANCELLED',revision")).toHaveLength(1);
+    expect(writes("set state='released'")).toHaveLength(0);
+    expect(writes('update games.open_attempts').map((c) => c.args[5])).toEqual([
+      'cancel',
+      'cancel',
+      'cancel',
+    ]);
+    expect(writes('insert into games.sale_commands')).toHaveLength(1);
+    expect(writes('insert into audit.audit_log')).toHaveLength(1);
+    const outbox = writes('insert into audit.outbox_events');
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.args[4]).toMatchObject({
+      operation: 'open.cancelUnderfilled',
+      requiresReview: true,
+    });
+    for (const o of [a, b, c]) expect(JSON.stringify(outbox)).not.toContain(o.payment.orderId);
+    expect(f.calls.at(-1)?.sql).toBe('commit');
+  });
+  it('rolls back even after staging the outbox if the scoped grant is revoked', async () => {
+    const f = fixture();
+    f.sell(1);
+    f.tx.now = expiry;
+    let checks = 0;
+    f.opts.authorizeCancellation = () => Promise.resolve(++checks === 1);
+    await expect(runOpenCancellations(f.opts, f.p, { limit: 1 })).rejects.toThrow('FORBIDDEN');
+    expect(f.calls.some((c) => c.sql.includes('insert into audit.outbox_events'))).toBe(true);
+    expect(f.calls.at(-1)?.sql).toBe('rollback');
+  });
+  it('returns current work from a cancelled game without writing it again', async () => {
+    const f = fixture();
+    f.sell(1);
+    f.tx.now = expiry;
+    f.cancelled();
+    const result = await runOpenCancellations(f.opts, f.p, { limit: 1 });
+    expect(result).toMatchObject({
+      nextAfterGameId: null,
+      cases: [{ changed: false, status: 'cancelled', obligations: [{ task: 'prepayment' }] }],
+    });
+    expect(f.calls.some((c) => /insert into|update games|delete from/i.test(c.sql))).toBe(false);
+  });
+  it('rejects a late observation for another original attempt in the same game', async () => {
+    const f = fixture();
+    f.sell(1);
+    const b = f.seat(2).begin();
+    const c = f.seat(3).begin();
+    f.tx.now = expiry;
+    f.cancelled();
+    await expect(
+      observeOpenSeat(f.opts, f.p, f.gameId, b.payment.orderId, uid(), (order) =>
+        Promise.resolve({
+          order: { ...order, orderId: c.payment.orderId, attemptId: c.payment.attemptId },
+          bankId: uid(),
+          paymentStatus: 'captured',
+          revision: 1,
+          requiresReconciliation: false,
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(f.calls.at(-1)?.sql).toBe('rollback');
+    expect(f.calls.some((q) => q.sql.includes('update games.open_attempts'))).toBe(false);
+  });
+  it.each(['captured', 'declined'] as const)(
+    'handles a late %s without assigning the seat',
+    async (status) => {
+      const f = fixture();
+      f.sell(1);
+      const c = f.seat(2).begin();
+      f.observe(c, 'unknown');
+      f.tx.now = expiry;
+      f.cancelled();
+      const result = await observeOpenSeat(
+        f.opts,
+        f.p,
+        f.gameId,
+        c.payment.orderId,
+        uid(),
+        (order) =>
+          Promise.resolve({
+            order,
+            bankId: c.bankId,
+            paymentStatus: status,
+            revision: 2,
+            requiresReconciliation: false,
+          }),
+      );
+      expect(result).toMatchObject({ cancelled: true, changed: true, paymentStatus: status });
+      expect(f.calls.find((c) => c.sql.includes('update games.open_attempts'))?.args[5]).toBe(
+        status === 'captured' ? 'late' : 'cancel',
+      );
+      expect(
+        f.calls.find((c) => c.sql.includes('insert into games.open_applications'))?.args[6],
+      ).toBe(status === 'captured' ? 'pending' : 'expired');
+      expect(f.calls.find((c) => c.sql.includes('update games.open_rosters'))?.args[3]).toBe(
+        'cancelled',
+      );
+      expect(
+        f.calls.some(
+          (c) =>
+            c.sql.includes('update games.games') || c.sql.includes('update games.sale_bookings'),
+        ),
+      ).toBe(false);
+    },
+  );
+  it('checks cancellation authority before reading a refund for an earlier departure', async () => {
+    const f = fixture();
+    f.sell(1);
+    const seat = f.seat(2);
+    const o = seat.begin();
+    f.observe(o);
+    leaveShare(f.tx, seat.who, o.payment.orderId, f.tx.book.rosterVersion);
+    f.tx.now = expiry;
+    f.cancelled();
+    expect(o.detached).toBe('leave');
+    const read = vi.fn(() => Promise.reject(new Error('unexpected journal read')));
+    const opts = { ...f.opts, authorizeCancellation: () => Promise.resolve(false) };
+    await expect(
+      refundOpenSeat(opts, f.p, f.gameId, o.payment.orderId, uid(), read),
+    ).rejects.toThrow('FORBIDDEN');
+    expect(read).not.toHaveBeenCalled();
+    expect(f.calls.some((q) => q.sql.includes('for update of r,g'))).toBe(false);
+  });
+  it('links one verified refund only to the authorized original, rejecting a missing grant, another payer or the wrong receipt', async () => {
+    const f = fixture();
+    const a = f.sell(1);
+    f.tx.now = expiry;
+    f.cancelled();
+    const copy = structuredClone(f.tx.book);
+    const o = copy.orders[0]!;
+    const prepayment = receipt(o);
+    o.advanceId = prepayment.documentId;
+    const refund = reserve({ ...f.tx, book: copy }, o);
+    const original = { prepayment, refund, receipt: receipt(o, 'refund') };
+    const read = vi.fn(() => Promise.resolve(original));
+    const record = (fn: typeof read | (() => Promise<typeof original>) = read, opts = f.opts) =>
+      refundOpenSeat(opts, f.p, f.gameId, a.payment.orderId, uid(), fn);
+    await expect(
+      record(read, { ...f.opts, authorizeCancellation: () => Promise.resolve(false) }),
+    ).rejects.toThrow('FORBIDDEN');
+    expect(read).not.toHaveBeenCalled();
+    await expect(
+      record(() =>
+        Promise.resolve({ ...original, receipt: { ...original.receipt, payerId: uid() } }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      record(() => Promise.resolve({ ...original, receipt: prepayment })),
+    ).rejects.toThrow();
+    await expect(
+      record(() => Promise.resolve({ ...original, refund: { ...refund, attemptId: uid() } })),
+    ).rejects.toThrow();
+    const key = uid();
+    const confirm = (orderId = a.payment.orderId, opts = f.opts) =>
+      refundOpenSeat(opts, f.p, f.gameId, orderId, key, read);
+    const result = await confirm();
+    expect(result).toMatchObject({
+      cancelled: true,
+      requiresReview: false,
+      paymentStatus: 'refunded',
+    });
+    f.replay();
+    await expect(confirm()).resolves.toEqual(result);
+    await expect(confirm(uid())).rejects.toThrow();
+    await expect(
+      confirm(a.payment.orderId, {
+        ...f.opts,
+        authorizeCancellation: () => Promise.resolve(false),
+      }),
+    ).rejects.toThrow('FORBIDDEN');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(
+      f.calls.filter((c) => c.sql.includes('insert into games.open_share_documents')),
+    ).toHaveLength(2);
+  });
+});
