@@ -2,6 +2,13 @@ import type { components } from '@phub/api-contracts';
 import type { createOpenSeatsClient } from '@phub/api-sdk';
 import { isId, saleTime } from '../game-sales/order-status.js';
 import {
+  personalQuote,
+  sameTarget,
+  type Target,
+  type Quote,
+  type SeatQuoteReader,
+} from './personal-quote.js';
+import {
   belongs,
   checkedFeed,
   command,
@@ -17,7 +24,6 @@ type Order = components['schemas']['OpenSeatOrder'];
 type Client = ReturnType<typeof createOpenSeatsClient>;
 type Creation = components['schemas']['OpenGameCreate'];
 type Mine = OpenGame['mine'];
-type Quote = NonNullable<Mine['seatOffer']> & { quoteId: string; holdId?: string };
 
 // D02 omits the catalogue labels, last authorized quote and actor capabilities.
 // The test host must supply these for this exact actor and roster revision.
@@ -29,6 +35,8 @@ export type OpenGameContext = Pick<
     freshUntil: string;
     keys: Omit<Mine['keys'], 'pay'>;
     seatOffer?: Quote;
+    // Current request's server-only reader. Directory participants never use a static offer.
+    seatQuote?: SeatQuoteReader;
     refunds?: readonly { orderId: string; orderVersion: number; returnedMinor: number }[];
   };
 
@@ -125,7 +133,7 @@ function paidOrders(r: Roster, c: OpenGameContext) {
   return orders;
 }
 
-function project(r: Roster, c: OpenGameContext, access: Access) {
+function project(r: Roster, c: OpenGameContext, access: Access, personal: boolean) {
   check(
     belongs(c.access, access) &&
       r.gameId === c.gameId &&
@@ -143,7 +151,7 @@ function project(r: Roster, c: OpenGameContext, access: Access) {
       Object.values(keys).every(isId) &&
       new Set(Object.values(keys)).size === Object.values(keys).length,
   );
-  const quote = c.seatOffer;
+  const quote = personal ? undefined : c.seatOffer;
   if (quote) check(isId(quote.quoteId) && (!quote.holdId || isId(quote.holdId)));
   const orders = paidOrders(r, c);
   const app = r.myApplication;
@@ -203,7 +211,7 @@ function project(r: Roster, c: OpenGameContext, access: Access) {
     seats: r.seats.map(({ seat, state }) => ({ seat, state })),
     mine,
   };
-  return { game, quote, freshUntil: c.freshUntil };
+  return { game, quote, freshUntil: c.freshUntil, binding: undefined as Target | undefined };
 }
 
 function dispatch(
@@ -270,6 +278,9 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
 } {
   const directory = host.directory?.bind(host);
   const claimed = new Set<string>();
+  // The host keeps operation keys stable across reloads. A rotated key on
+  // a stale read is not proof that the original seat command failed.
+  let joining: { access: Access; games: Set<string> } | undefined;
   let seen: { access: Access; versions: Map<string, number> } | undefined;
   // The host keeps the canonical list across reloads. Hold the lost response
   // only in memory and only for the initiating grant.
@@ -313,7 +324,7 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         });
     }
   }
-  async function load(access: Access, epoch: number) {
+  async function load(access: Access, epoch: number, confirming?: string) {
     const verify = () => {
       current(access);
       check(generation === epoch);
@@ -376,7 +387,34 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         check(r && r.gameId === id && (!versions.has(id) || versions.get(id) === r.rosterVersion));
         const c = await host.context(r);
         verify();
-        return project(r, c, access);
+        const personal = i < ids.length && (!!directory || !!c.seatQuote);
+        const row = project(r, c, access, personal);
+        if (personal && (!confirming || confirming === id)) {
+          if (
+            joining &&
+            belongs(joining.access, access) &&
+            joining.games.has(id) &&
+            !r.myOrders.length
+          ) {
+            row.game.mine.seatPending = true;
+            return row;
+          }
+          const now = Date.now();
+          check(expires > now);
+          checkedFeed({ access, freshUntil: row.freshUntil, entries: [row.game] }, access, now);
+          const priced = await personalQuote(
+            row.game,
+            r.stationId,
+            r.seats,
+            directory ? c.seatQuote : undefined,
+          );
+          verify();
+          if (priced) {
+            row.binding = priced.target;
+            row.quote = row.game.mine.seatOffer = priced.quote;
+          }
+        }
+        return row;
       }),
     );
     verify();
@@ -418,6 +456,7 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
       latest = undefined;
       const grant = host.active();
       if (seen && !belongs(seen.access, grant)) seen = undefined;
+      if (joining && !belongs(joining.access, grant)) joining = undefined;
       current(grant);
       const access = { ...grant };
       for (const [key, record] of pending) if (!belongs(record.access, access)) pending.delete(key);
@@ -495,7 +534,11 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           !claimed.has(original.operationKey),
       );
       // Re-read the owner-issued grant and quote immediately before the single write.
-      const { rows, unresolved, expires } = await load(snapshot.access, generation);
+      const { rows, unresolved, expires } = await load(
+        snapshot.access,
+        generation,
+        original.gameId,
+      );
       check(
         expires > Date.now() && !unresolved.some((p) => p.operationKey === original.operationKey),
       );
@@ -511,12 +554,19 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
       check(
         accepted &&
           JSON.stringify(accepted) === JSON.stringify(original) &&
+          sameTarget(next.binding, row.binding) &&
+          next.quote?.expiresAt === row.quote?.expiresAt &&
           next.quote?.quoteId === row.quote?.quoteId &&
           next.quote?.holdId === row.quote?.holdId &&
           next.game.mine.terms === row.game.mine.terms &&
           next.game.mine.seller === row.game.mine.seller &&
           !claimed.has(accepted.operationKey),
       );
+      if (next.binding) {
+        joining ??= { access: { ...snapshot.access }, games: new Set() };
+        check(belongs(joining.access, snapshot.access));
+        joining.games.add(accepted.gameId);
+      }
       claimed.add(accepted.operationKey);
       const epoch = ++generation;
       latest = undefined;

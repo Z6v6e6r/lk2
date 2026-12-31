@@ -423,8 +423,19 @@ function withDirectory() {
   const fallback = vi.fn(() => [x.r.gameId]);
   x.host.directory = directory;
   x.host.gameIds = fallback;
+  const price = {
+    ...x.ctx.seatOffer!,
+    quoteId: id(52),
+    offerId: id(52),
+    expiresAt: stamp(-18),
+    amountMinor: 2123,
+  };
+  const prices = vi.fn<NonNullable<OpenGameContext['seatQuote']>>((target) =>
+    Promise.resolve({ target, offer: price }),
+  );
+  x.ctx.seatQuote = prices;
   const preview = createOpenGamePreview(x.host);
-  return { ...x, preview, index, directory, fallback };
+  return { ...x, preview, index, directory, fallback, price, prices };
 }
 
 it('reads the scoped directory and limits the quote and order to the shorter owner expiry', async () => {
@@ -631,4 +642,266 @@ it('retains the lost draft lock without a lookup port after the directory stops 
   x.index.pendingCreations = [];
   await expect(x.preview.read()).resolves.toMatchObject({ entries: [], creationPending: true });
   expect(x.writes()).toHaveLength(0);
+});
+
+function invited() {
+  const x = withDirectory();
+  x.r.seats[2]!.state = 'invited';
+  x.r.myApplication = {
+    applicationId: id(55),
+    applicationVersion: 3,
+    seat: 3,
+    state: 'invited',
+    expiresAt: stamp(-16),
+  };
+  x.ctx.keys = { acceptInvite: id(56) };
+  return x;
+}
+it.each(['apply', 'acceptInvite'] as const)(
+  'reads the bound price twice for %s and never replays a lost reply',
+  async (intent) => {
+    const x = intent === 'apply' ? withDirectory() : invited();
+    const game = (await x.preview.read()).entries[0]!;
+    const action = command(game, intent, before)!;
+    expect(x.prices).toHaveBeenCalledWith({
+      access,
+      gameId: x.r.gameId,
+      stationId: x.r.stationId,
+      receiptContactId: id(5),
+      expectedVersion: 4,
+      seat: 3,
+      seatVersion: 1,
+      ...(intent === 'apply'
+        ? {}
+        : { applicationId: id(55), applicationVersion: 3, inviteExpiresAt: stamp(-16) }),
+    });
+    expect(action.offer?.acceptedAmountMinor).toBe(2123);
+    expect(x.writes()).toHaveLength(0);
+    x.request.mockResolvedValueOnce(x.r).mockRejectedValueOnce(Error('lost'));
+    await expect(x.preview.send(action)).rejects.toThrow('lost');
+    expect(x.prices).toHaveBeenCalledTimes(2);
+    expect(body(x.writes()[0]![1]!.body)).toEqual({
+      expectedVersion: 4,
+      ...(intent === 'apply' ? { action: 'hold', seat: 3 } : { applicationId: id(55) }),
+      quoteId: id(52),
+      receiptContactId: id(5),
+      acceptedAmountMinor: 2123,
+      termsVersion: 2,
+    });
+    await x.preview.read();
+    await expect(x.preview.send(action)).rejects.toThrow();
+    expect(x.writes()).toHaveLength(1);
+  },
+);
+
+it.each([
+  'reader',
+  'timeout',
+  'tenantId',
+  'userId',
+  'grantId',
+  'gameId',
+  'stationId',
+  'receiptContactId',
+  'expectedVersion',
+  'seat',
+  'seatVersion',
+  'applicationId',
+  'applicationVersion',
+  'inviteExpiresAt',
+  'seller',
+  'wrong seat',
+  'deadline',
+  'expired',
+  'quoteId',
+  'price',
+  'terms',
+  'offer version',
+  'hold',
+] as const)('never falls back to a catalog price after missing or mismatched %s', async (field) => {
+  const x = invited();
+  if (field === 'reader') delete x.ctx.seatQuote;
+  else if (field === 'timeout') x.prices.mockRejectedValueOnce(Error('unavailable'));
+  else
+    x.prices.mockImplementationOnce((target) => {
+      const checked = { ...target, access: { ...target.access } };
+      const offer = { ...x.price, seats: [...x.price.seats] };
+      if (field === 'tenantId' || field === 'userId' || field === 'grantId')
+        checked.access[field] = id(88);
+      if (
+        field === 'gameId' ||
+        field === 'stationId' ||
+        field === 'receiptContactId' ||
+        field === 'applicationId'
+      )
+        checked[field] = id(77);
+      if (field === 'expectedVersion' || field === 'seatVersion' || field === 'applicationVersion')
+        checked[field] = 9;
+      if (field === 'seat') checked.seat = 4;
+      if (field === 'inviteExpiresAt') checked.inviteExpiresAt = stamp(-15);
+      if (field === 'seller') offer.sellerName = 'Other';
+      if (field === 'wrong seat') offer.seats = [4];
+      if (field === 'deadline') offer.expiresAt = stamp(-15);
+      if (field === 'expired') offer.expiresAt = stamp(-20);
+      if (field === 'quoteId') offer.quoteId = id(77);
+      if (field === 'price') offer.amountMinor = -1;
+      if (field === 'terms') offer.termsVersion = 0;
+      if (field === 'offer version') offer.rosterVersion = 3;
+      if (field === 'hold') offer.holdId = id(80);
+      return Promise.resolve({ target: checked, offer });
+    });
+  const g = (await x.preview.read()).entries[0]!;
+  expect(g.mine.myApplication?.state).toBe('invited');
+  expect(g.mine.seatOffer).toBeUndefined();
+  expect(command(g, 'acceptInvite', before)).toBeUndefined();
+  expect(x.writes()).toHaveLength(0);
+});
+it.each([
+  'terms',
+  'price',
+  'contact',
+  'station',
+  'seat revision',
+  'application',
+  'invitation expiry',
+  'quote expiry',
+  'key',
+  'clock',
+  'lost price',
+  'other session',
+] as const)('blocks the accepted invitation before posting on changed %s', async (changed) => {
+  const x = invited();
+  const action = command((await x.preview.read()).entries[0]!, 'acceptInvite', before)!;
+  if (changed === 'terms') x.price.termsVersion++;
+  if (changed === 'price') x.price.amountMinor++;
+  if (changed === 'contact') x.ctx.receiptContactId = id(84);
+  if (changed === 'station') x.r.stationId = id(81);
+  if (changed === 'seat revision') x.r.seats[2]!.seatVersion++;
+  if (changed === 'application' && x.r.myApplication) x.r.myApplication.applicationVersion++;
+  if (changed === 'invitation expiry' && x.r.myApplication?.state === 'invited')
+    x.r.myApplication.expiresAt = stamp(-15);
+  if (changed === 'quote expiry') x.price.expiresAt = stamp(-17);
+  if (changed === 'key') x.ctx.keys.acceptInvite = id(70);
+  if (changed === 'clock') vi.mocked(Date.now).mockReturnValue(Date.parse(x.price.expiresAt));
+  if (changed === 'lost price') x.prices.mockRejectedValueOnce(Error('lost'));
+  if (changed === 'other session')
+    x.prices.mockImplementationOnce((target) => {
+      x.host.active = () => ({ ...access, grantId: id(89) });
+      return Promise.resolve({ target, offer: x.price });
+    });
+  await expect(x.preview.send(action)).rejects.toThrow();
+  expect(x.writes()).toHaveLength(0);
+});
+it('keeps orders available without an eligible seat and never requests another player’s price', async () => {
+  const x = withDirectory();
+  x.orders();
+  const feed = await x.preview.read();
+  expect(feed.entries[0]!.mine.myOrders).toHaveLength(2);
+  expect(feed.entries[0]!.mine.seatOffer).toBeUndefined();
+  expect(x.prices).not.toHaveBeenCalled();
+  expect(x.writes()).toHaveLength(0);
+});
+it('discards the open confirmation on a notification, keeps the invitation deadline and clears all details on signout', async () => {
+  const x = invited();
+  render(<OpenGamesPage preview={x.preview} />);
+  await screen.findByText('Вас пригласили');
+  expect(screen.getByText('21,23 ₽')).toBeInTheDocument();
+  expect(screen.getByRole('timer')).toHaveTextContent('4 мин 00 с');
+  expect(screen.getByText(/Цена действует ещё 2 мин 00 с/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Принять приглашение' }));
+  expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeInTheDocument();
+  x.prices.mockRejectedValueOnce(Error('missing'));
+  act(() => x.notify());
+  await screen.findByText(/Не удалось подтвердить цену/);
+  expect(screen.queryByText('21,23 ₽')).toBeNull();
+  expect(screen.queryByText('Подтвердить')).toBeNull();
+  expect(screen.queryByText('Принять приглашение')).toBeNull();
+  act(() => {
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  await screen.findByText('21,23 ₽');
+  x.host.active = () => null;
+  act(() => x.notify());
+  await screen.findByText(/Не удалось проверить доступ/);
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(x.writes()).toHaveLength(0);
+});
+
+it('keeps an uncertain seat read-only across updates, key rotation and late grants', async () => {
+  const x = invited();
+  const original = command((await x.preview.read()).entries[0]!, 'acceptInvite', before)!;
+  x.request.mockResolvedValueOnce(x.r).mockRejectedValueOnce(Error('lost'));
+  await expect(x.preview.send(original)).rejects.toThrow('lost');
+  x.ctx.keys.acceptInvite = id(73);
+  x.ctx.rosterVersion = ++x.r.rosterVersion;
+  x.index.games[0]!.rosterVersion = x.r.rosterVersion;
+  x.price.rosterVersion = x.r.rosterVersion;
+  const g = (await x.preview.read()).entries[0]!;
+  expect(g.mine.seatPending).toBe(true);
+  expect(g.mine.seatOffer).toBeUndefined();
+  expect(command(g, 'acceptInvite', before)).toBeUndefined();
+  const other = { ...access, userId: id(72), grantId: id(71) };
+  x.host.active = () => other;
+  x.ctx.access = x.index.access = other;
+  x.ctx.receiptContactId = id(60);
+  x.ctx.keys = { apply: id(69) };
+  delete x.r.myApplication;
+  x.r.seats[2]!.state = 'available';
+  x.price.amountMinor = 1900;
+  const next = (await x.preview.read()).entries[0]!;
+  expect(next.mine.seatPending).toBeUndefined();
+  expect(next.mine.seatOffer?.amountMinor).toBe(1900);
+  expect(x.writes()).toHaveLength(1);
+});
+
+it('completes the directory in four seconds even when one seat quote never resolves', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const x = withDirectory(),
+      other = id(94);
+    x.index.games.push({ gameId: other, rosterVersion: x.r.rosterVersion });
+    x.host.context = (r) => ({ ...x.ctx, gameId: r.gameId });
+    x.request.mockImplementation((path) =>
+      Promise.resolve({ ...x.r, gameId: String(path).split('/').at(-1) }),
+    );
+    x.prices.mockImplementation((target) =>
+      target.gameId === x.r.gameId
+        ? new Promise(() => {})
+        : Promise.resolve({ target, offer: x.price }),
+    );
+    const read = x.preview.read();
+    await vi.advanceTimersByTimeAsync(4000);
+    const feed = await read;
+    expect(feed.entries).toHaveLength(2);
+    expect(feed.entries[0]!.mine.seatOffer).toBeUndefined();
+    expect(command(feed.entries[0]!, 'apply', before)).toBeUndefined();
+    expect(command(feed.entries[1]!, 'apply', before)?.offer?.acceptedAmountMinor).toBe(2123);
+    expect(x.prices).toHaveBeenCalledTimes(2);
+    expect(x.writes()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('does not post or retry when the confirmation price times out and arrives late', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const x = invited();
+    const action = command((await x.preview.read()).entries[0]!, 'acceptInvite', before)!;
+    let finish = () => {};
+    x.prices.mockImplementationOnce(
+      (target) =>
+        new Promise((resolve) => {
+          finish = () => resolve({ target, offer: x.price });
+        }),
+    );
+    const denied = expect(x.preview.send(action)).rejects.toThrow('OPEN_GAME_SNAPSHOT_UNAVAILABLE');
+    await vi.advanceTimersByTimeAsync(4000);
+    await denied;
+    finish();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(x.prices).toHaveBeenCalledTimes(2);
+    expect(x.writes()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

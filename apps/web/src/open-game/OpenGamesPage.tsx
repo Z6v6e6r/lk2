@@ -99,7 +99,7 @@ function message(g: OpenGame) {
   if ((a?.state === 'held' || a?.state === 'invited') && ownSeat(g) !== a.state)
     return 'Обновите список, чтобы проверить свободные места или встать в очередь.';
   if (a?.state === 'queued')
-    return 'Если освободится место, пришлём приглашение. Сейчас платить не нужно.';
+    return 'Если освободится место, приглашение появится здесь. Сейчас платить не нужно.';
   if (g.status === 'draft')
     return 'Оплатите только своё место. Игра появится в списке после подтверждения оплаты организатора.';
   if (g.status === 'topup' && g.mine.myOrders?.some((o) => o.kind === 'topup'))
@@ -129,18 +129,44 @@ function Actions({ g, now, send }: { g: OpenGame; now: number; send: Send }) {
   const queueExit = g.mine.myApplication?.state === 'queued';
   const label = (intent: Intent) =>
     intent === 'leave' && queueExit ? 'Покинуть очередь' : labels[intent];
+  if (g.mine.seatPending)
+    return <p role="status">Сверяем заявку. Не отправляйте её повторно. Обновите статус игры.</p>;
   if (pending) return <p role="status">Действие уже отправлено или недоступно. Обновите статус.</p>;
   if (accepted && !active) return <p role="status">Условия изменились. Обновите статус игры.</p>;
-  if (!items.length) return null;
+  if (!items.length) {
+    const app = g.mine.myApplication;
+    const available = !app && g.mine.keys.apply && g.seats.some((s) => s.state === 'available');
+    const invited =
+      app?.state === 'invited' &&
+      g.mine.keys.acceptInvite &&
+      ownSeat(g) === 'invited' &&
+      now < saleTime(app.expiresAt);
+    if (
+      (available || invited) &&
+      !g.mine.organizer &&
+      !g.mine.myOrders?.length &&
+      !g.mine.myOrder &&
+      g.status === 'recruiting' &&
+      now < saleTime(g.recruitmentClosesAt)
+    ) {
+      return <p role="status">Не удалось подтвердить цену места. Обновите статус игры.</p>;
+    }
+    return null;
+  }
   return (
     <>
       {offer && (
         <div className="og-price">
           <span>
-            {g.status === 'topup' ? 'Доплата за места ' + offer.seats.join(', ') : 'Ваше место'}
+            {g.status === 'topup'
+              ? 'Доплата за места ' + offer.seats.join(', ')
+              : 'Место №' + offer.seats[0]}
           </span>
           <strong>{rubles(offer.acceptedAmountMinor)}</strong>
         </div>
+      )}
+      {offer && g.status === 'recruiting' && g.mine.seatOffer && (
+        <p>Цена действует ещё {remaining(saleTime(g.mine.seatOffer.expiresAt) - now)}</p>
       )}
       {active ? (
         <div
@@ -261,7 +287,7 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         ? Math.min(
             saleTime(app.expiresAt),
             saleTime(g.recruitmentClosesAt),
-            saleTime(m.seatOffer?.expiresAt),
+            app.state === 'invited' ? Infinity : saleTime(m.seatOffer?.expiresAt),
           )
         : 0;
   const help = message(g);

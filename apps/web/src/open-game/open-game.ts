@@ -66,6 +66,7 @@ export type OpenGame = {
     // The full roster also includes orders for seats that have already been released.
     myOrders?: PersonalOrder[];
     seatOffer?: Offer;
+    seatPending?: boolean;
     topUpOffer?: Offer;
     // Issued by the owner, stable across tabs, retries and devices.
     keys: Partial<Record<Intent, string>>;
@@ -251,6 +252,7 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     !key ||
     !isId(key) ||
     g.status === 'cancelled' ||
+    m.seatPending ||
     uncertain(g) ||
     (m.myOrders?.length &&
       (!app ||
