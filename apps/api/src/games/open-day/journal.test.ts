@@ -35,6 +35,13 @@ function fixture(staff = false) {
     key = uid();
   const start = Date.parse(day + 'T14:00:00+03:00');
   const booking = {
+    serviceId: example.tx.book.binding.serviceId,
+    serviceVersion: example.tx.book.binding.serviceVersion,
+    profile: {
+      ...example.tx.book.binding.seller.profile,
+      validFrom: new Date(start - 86400000).toISOString(),
+      validUntil: new Date(start + 86400000).toISOString(),
+    },
     bookingId: uid(),
     intervalId: uid(),
     amountMinor: 800000,
@@ -345,6 +352,41 @@ describe('D10 durable creation intent', () => {
     await expect(send(199500)).resolves.toBe('sent');
     expect(f.creates).toHaveLength(1);
     expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  it('quotes only the current owner without dispatch and rechecks the price at creation', async () => {
+    const f = fixture(),
+      host = await f.creation(),
+      { holdId, receiptContactId, quoteId } = f.body;
+    const get = () => host.quote(holdId, receiptContactId);
+    f.state.validUntil = f.state.now + 15000;
+    const basisId = uid();
+    f.options.benefit = () => ({ state: 'verified', discountMinor: 500, basisId });
+    expect(await get()).toEqual({
+      holdId,
+      offerId: quoteId,
+      quoteId,
+      termsVersion: 1,
+      rosterVersion: 1,
+      priceVersion: 1,
+      amountMinor: 199500,
+      sellerName: 'Synthetic',
+      requiresConversion: false,
+      expiresAt: new Date(f.state.validUntil).toISOString(),
+      seats: [1],
+    });
+    await expect(host.create(f.draft, f.body, f.key, f.send)).rejects.toThrow();
+    f.state.contact = false;
+    await expect(get()).rejects.toThrow();
+    f.state.contact = true;
+    f.booking.profile.validUntil = new Date(f.state.now).toISOString();
+    await expect(get()).rejects.toThrow();
+    f.booking.profile.validUntil = new Date(f.state.validUntil).toISOString();
+    f.booking.profile.sellerId = uid();
+    await expect(get()).rejects.toThrow();
+    f.booking.organizerId = uid();
+    await expect(get()).rejects.toThrow();
+    expect(f.creates).toHaveLength(0);
+    expect(f.send).not.toHaveBeenCalled();
   });
   it('rejects unknown fields before storing and denies non-test composition', async () => {
     const f = fixture();

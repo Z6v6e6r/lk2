@@ -78,3 +78,16 @@ Keep the reference and investigate missing evidence with the original owner.
 Rollback disables intake at the server binding and preserves the tables and D07
 receipts for reconciliation. Never retry a write on the basis of missing evidence.
 There is no production bootstrap, retention job or change to client API routes.
+
+### Player session and organizer quote
+
+In the local preview, call `bindAuthenticatedPlayerDay` after authentication and tenant resolution.
+The binding checks the live access session, current user, player audience and station authorization
+again for each operation. Its grant is request-local. A newly authenticated request must bind again
+to read an earlier intent. Never serialize the grant or use a client-supplied identity.
+
+`quote(holdId, receiptContactId)` reads the organizer's held booking, test seller route, verified
+contact, protection and seat benefit. It returns seat 1 and the earliest business deadline.
+A revoked session invalidates access even if the price deadline is later. Reading the price never
+reserves an operation key or triggers a provider. Creation rechecks price and ownership before
+recording the intent. No public route or production payment path is enabled.

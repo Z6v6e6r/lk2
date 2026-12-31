@@ -13,6 +13,11 @@ import {
 import { active, protection } from '../open-seats/book.js';
 import { deadlines, priceSeat } from '../open-rules/rules.js';
 import { inStore, type Booking, type Store } from '../open-seats/store.js';
+import {
+  profileSchema,
+  assertPinnedRoute,
+  assertSaleProfile,
+} from '../local-payments/seller-profile.js';
 import { dayInput } from './directory.js';
 import { bindDaySubject, operationKeySchema, type CreationJournal, type Current } from './host.js';
 
@@ -74,7 +79,11 @@ function sameDay(b: Booking, day: string) {
 
 // A rejected quote must not consume the hold, draft or operation key. D07
 // revalidates the same business facts in its own transaction before admitting a sale.
-async function checkOffer(db: Store, b: Booking, original: Creation) {
+async function readOffer(
+  db: Store,
+  b: Booking,
+  original: Pick<Creation, 'quoteId' | 'receiptContactId' | 'termsVersion'>,
+) {
   const { actorId, stationId } = db.actor;
   requireSale(
     b.enabled &&
@@ -133,8 +142,37 @@ async function checkOffer(db: Store, b: Booking, original: Creation) {
       db.options.admit(db.actor, b.intervalId) === true,
     'SALE_PROTECTION_UNVERIFIED',
   );
+  const profile = profileSchema.parse(b.profile);
+  const route = db.options.port.route;
+  const seller = {
+    profile,
+    merchantId: route.acquiring.merchantId,
+    cashboxId: route.fiscal.cashboxId,
+  };
+  assertPinnedRoute(seller, route);
+  assertSaleProfile(
+    {
+      tenantId: db.tenant,
+      stationId,
+      serviceId: b.serviceId,
+      serviceVersion: b.serviceVersion,
+      seller,
+    },
+    [seller],
+    now,
+  );
   const right = db.options.benefit(db.actor, original.quoteId);
-  requireSale(priceSeat(b.amountMinor, 1, right).amountMinor === original.acceptedAmountMinor);
+  const amountMinor = priceSeat(b.amountMinor, 1, right).amountMinor;
+  const expiresAt = new Date(
+    Math.min(
+      b.holdExpiresAt.getTime(),
+      close,
+      row.expiresAt.getTime(),
+      row.until.getTime(),
+      Date.parse(profile.validUntil),
+    ),
+  ).toISOString();
+  return { amountMinor, expiresAt };
 }
 
 export async function bindCreationJournal(
@@ -190,7 +228,8 @@ export async function bindCreationJournal(
       requireSale(size.rows[0] && size.rows[0].n < 100);
       const b = await db.lock({ holdId: original.holdId });
       sameDay(b, day);
-      await checkOffer(db, b, original);
+      const offer = await readOffer(db, b, original);
+      requireSale(offer.amountMinor === original.acceptedAmountMinor);
       // One insert wins across new keys, drafts and re-bound sessions. Uncertainty
       // between this commit and dispatch leaves an intent, never a retry permit.
       await db.one(
@@ -213,7 +252,29 @@ export async function bindCreationJournal(
     await check();
     return result;
   }
-  return { journal, create };
+  async function quote(holdId: string, receiptContactId: string) {
+    id.parse(holdId);
+    id.parse(receiptContactId);
+    return run(day, async (db) => {
+      const b = await db.lock({ holdId });
+      sameDay(b, day);
+      const { quoteId, termsVersion, priceVersion } = b;
+      const price = await readOffer(db, b, { quoteId, termsVersion, receiptContactId });
+      return {
+        ...price,
+        offerId: quoteId,
+        quoteId,
+        holdId,
+        seats: [1] as [1],
+        rosterVersion: 1,
+        termsVersion,
+        priceVersion,
+        sellerName: options.sellerName,
+        requiresConversion: false,
+      };
+    });
+  }
+  return { journal, create, quote };
 }
 
 const target = z.strictObject({
