@@ -215,6 +215,29 @@ function setup(bank = false) {
 afterEach(() => vi.useRealTimers());
 
 describe('L13 issuer and pinned game service', () => {
+  it('accepts the same PostgreSQL instants without changing the approved policy or digest', async () => {
+    const s = setup();
+    const ctx = s.context(pre);
+    const before = prepareReceipt(scope, ctx, s.services.registry);
+    const stored = s.source.snapshot.order.seller.profile;
+    stored.validFrom = '2030-01-01T00:00:00+00:00';
+    stored.validUntil = '2030-02-01T03:00:00.000+03:00';
+    expect(prepareReceipt(scope, s.context(pre), s.services.registry)).toEqual(before);
+    expect(s.policy.seller.profile.validFrom).toBe('2030-01-01T00:00:00Z');
+    await s.issue();
+    expect(s.submit).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { validFrom: '2030-01-01T00:00:00.000001+00:00' },
+    { validFrom: '2030-01-01T00:00:00.001+00:00' },
+    { validUntil: '2030-02-01T00:00:00.000+03:00' },
+    { validUntil: '2030-02-01T00:00:00' },
+  ])('blocks changed or ambiguous seller validity %j', async (patch) => {
+    const s = setup();
+    Object.assign(s.source.snapshot.order.seller.profile, patch);
+    expect(await s.process()).toEqual({ state: 'failed', review: true });
+    expect(s.submit).not.toHaveBeenCalled();
+  });
   it.each([
     [true, true],
     [false, false],

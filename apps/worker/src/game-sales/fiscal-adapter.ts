@@ -79,13 +79,31 @@ export interface FiscalRegistry {
   lookup(binding: Readonly<Binding>): unknown;
   approved(policy: Readonly<FiscalPolicy>): boolean;
 }
+
+// PostgreSQL jsonb timestamps may use +00:00 where the registry uses Z.
+// Match L08 precision. Date.parse alone would silently truncate microseconds.
+function comparableSeller(binding: Binding) {
+  const { validFrom, validUntil } = binding.profile;
+  const from = Date.parse(validFrom);
+  const until = Date.parse(validUntil);
+  if (
+    !Number.isFinite(from) ||
+    !Number.isFinite(until) ||
+    from >= until ||
+    /\.\d{4,}/.test(validFrom) ||
+    /\.\d{4,}/.test(validUntil)
+  )
+    throw new Error('FISCAL_TEMPLATE_BLOCKED');
+  return { ...binding, profile: { ...binding.profile, validFrom: from, validUntil: until } };
+}
+
 export function checkPolicy(registry: FiscalRegistry, binding: Binding) {
   const stored = seller.parse(binding);
   const candidate = policySchema.safeParse(registry.lookup(structuredClone(stored)));
   if (!candidate.success) throw new Error('FISCAL_TEMPLATE_BLOCKED');
   const policy = candidate.data;
   if (
-    !isDeepStrictEqual(stored, policy.seller) ||
+    !isDeepStrictEqual(comparableSeller(stored), comparableSeller(policy.seller)) ||
     policy.bankIssues === policy.directIssues ||
     policy.directIssues !== (stored.profile.fiscalIssuer === 'direct') ||
     registry.approved(structuredClone(policy)) !== true
