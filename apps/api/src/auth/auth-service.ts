@@ -182,6 +182,13 @@ export interface AuthRepository {
     readonly permissions: readonly string[];
     readonly correlationId: string;
   }): Promise<UserAccessProfile | undefined>;
+  matchesAdminPhoneIdentity?(input: {
+    readonly binding: TenantAuthBinding;
+    readonly userId: string;
+    readonly phoneE164: string;
+    readonly issuer: string;
+    readonly subject: string;
+  }): Promise<boolean>;
   getUserByPhone?(tenantId: string, phoneE164: string): Promise<AuthUser | undefined>;
   getRefreshSessionPrincipal?(
     tenantKey: string,
@@ -904,7 +911,7 @@ export class AuthService {
       if (existing) {
         user = existing;
       } else {
-        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED) {
+        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED || !identity.phoneE164) {
           throw new AuthServiceError('AUTH_IDENTITY_LINK_REQUIRED');
         }
         user = await this.options.repository.upsertExternalIdentity({
@@ -1319,7 +1326,13 @@ export class AuthService {
     }
     let user: AuthUser;
     try {
-      if (pending.recoveryUserId || result.identityResolution === 'EXISTING_SUBJECT') {
+      // A broker subject identifies a login, not a player. Only the canonical profile
+      // flow can provision here, even if an old deployment enables subject provisioning.
+      if (
+        pending.recoveryUserId ||
+        result.identityResolution !== 'CANONICAL_PROFILE' ||
+        !result.identity.providerUserId
+      ) {
         const existing = await this.options.repository.resolveExistingExternalIdentity({
           binding,
           identity: result.identity,
@@ -2246,12 +2259,39 @@ export class AuthService {
         providerTenantKey: challenge.providerTenantKey,
       };
       try {
-        user = await this.options.repository.upsertExternalIdentity({
-          binding: identityBinding,
-          identity: externalIdentity,
-          correlationId: input.correlationId,
-        });
+        if (externalIdentity.phoneE164 !== challenge.phoneE164) {
+          throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+        }
+        if (audience === 'admin') {
+          // CUP authentication is lookup-only. The ordinary subject resolver
+          // records a successful login even before the two owners can be compared.
+          const owner = await this.options.repository.getUserByPhone?.(
+            challenge.tenantId,
+            challenge.phoneE164,
+          );
+          if (!owner || owner.tenantId !== challenge.tenantId) {
+            throw new AuthServiceError('AUTH_ADMIN_ACCESS_DENIED');
+          }
+          await this.assertUserAudienceAccess(challenge.tenantId, owner.id, audience);
+          const linked = await this.options.repository.matchesAdminPhoneIdentity?.({
+            binding: identityBinding,
+            userId: owner.id,
+            phoneE164: challenge.phoneE164,
+            issuer: externalIdentity.issuer,
+            subject: externalIdentity.subject,
+          });
+          if (!linked) throw new AuthServiceError('AUTH_ADMIN_ACCESS_DENIED');
+          user = owner;
+        } else {
+          user = await this.options.repository.upsertExternalIdentity({
+            binding: identityBinding,
+            identity: externalIdentity,
+            correlationId: input.correlationId,
+          });
+        }
       } catch (error) {
+        await this.options.challengeStore.release(challenge.id, claimId);
+        if (error instanceof AuthServiceError) throw error;
         this.mapIdentityRepositoryError(error);
       }
       if (audience === 'client') {
@@ -2263,7 +2303,7 @@ export class AuthService {
           personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
         });
       }
-      if (challenge.provider === 'VIVA' && phoneDelegation) {
+      if (audience === 'client' && challenge.provider === 'VIVA' && phoneDelegation) {
         await this.options.repository.saveVivaDelegation({
           tenantId: challenge.tenantId,
           userId: user.id,
@@ -2302,7 +2342,7 @@ export class AuthService {
         correlationId: input.correlationId,
       });
       await this.options.challengeStore.delete(challenge.id);
-      if (verifiedVivaPhone) {
+      if (audience === 'client' && verifiedVivaPhone) {
         const profileLink = await this.linkVivaProfileByPhone({
           tenantId: challenge.tenantId,
           userId: user.id,
