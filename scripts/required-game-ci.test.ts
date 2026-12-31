@@ -6,6 +6,7 @@ import {
   failureCodes,
   hasLiveGroupMembers,
   ownedGroupIsLive,
+  readGroupState,
   fixtureName,
   main,
   requireDatabaseOwnership,
@@ -320,6 +321,33 @@ describe('required physical game CI boundary', () => {
     for (const row of ['123 ?E', '0123 ?E', '456 ?', '456 ?E extra', 'broken ?E']) {
       expect(() => hasLiveGroupMembers(`123 S\n${row}`, 123)).toThrow('PROCESS_GROUP_UNCONFIRMED');
     }
+  });
+  it('discards an incomplete process snapshot and requires a complete replacement', () => {
+    const read = vi.fn().mockReturnValueOnce('456 ?+').mockReturnValueOnce('123 S+\n456 Z');
+    expect(readGroupState(123, read)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    const gone = vi.fn().mockReturnValueOnce('456 ?').mockReturnValueOnce('456 S');
+    expect(readGroupState(123, gone)).toBe(false);
+    const unknown = vi.fn(() => '456 ?+');
+    expect(() => readGroupState(123, unknown)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    expect(unknown).toHaveBeenCalledTimes(3);
+  });
+  it('never loses a live descendant observed in a discarded snapshot', () => {
+    const read = vi.fn().mockReturnValueOnce('123 S\n456 ?+').mockReturnValue('456 S');
+    expect(() => readGroupState(123, read)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('refuses ambiguous owned states, empty snapshots and read errors without retry', () => {
+    for (const row of ['123 ?E', '0123 ?+', '456 ?\n123 ?E', '123', '', '  ']) {
+      const read = vi.fn().mockReturnValueOnce(row).mockReturnValue('456 S');
+      expect(() => readGroupState(123, read)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+    const fail = vi.fn(() => {
+      throw new Error('ps failed');
+    });
+    expect(() => readGroupState(123, fail)).toThrow('ps failed');
+    expect(fail).toHaveBeenCalledTimes(1);
   });
   it('waits for the TERM-ignoring grandchild after the direct parent closes its stdio', async () => {
     // Outlive the test deadline, but eventually exit if the test runner itself dies.
