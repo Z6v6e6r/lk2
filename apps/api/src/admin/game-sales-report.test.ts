@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import examples from '../../../../packages/api-contracts/src/fixtures/game-sales-v1.json';
 import { readGameSalesAnalytics } from './game-sales-analytics.js';
-import { readGameSalesDay } from './game-sales-report.js';
+import {
+  readGameSalesDay,
+  readVerifiedGameSalesDay,
+  type GameSalesPrimary,
+} from './game-sales-report.js';
 import type { GameSalesReader } from './game-sales-source.js';
 
 const { paid, profile } = examples;
@@ -106,6 +110,70 @@ function daily(at = asOf) {
 }
 const read = (item: unknown) =>
   readGameSalesDay(source({ ...daily(), orders: [item] }), query, clock);
+
+// Synthetic owner only. In the host the two arrays come from the original
+// booking, order.created receipt and protection ledger, not the rows being checked.
+function primaryFor(rows: (typeof row)[]): GameSalesPrimary {
+  const bookings = rows.map(({ order, facts }, i) => {
+    const { orderId, bookingId, gameId, courtId, startsAt, endsAt } = order;
+    const { entryId, occurredAt, amountMinor } = facts.find((f) => f.kind === 'sale')!;
+    return {
+      ...origin,
+      orderId,
+      bookingId,
+      gameId,
+      courtId,
+      startsAt,
+      endsAt,
+      source: 'customer' as const,
+      protectionEvidenceId: i ? randomUUID() : examples.protection.evidenceId,
+      sale: { entryId, occurredAt, amountMinor, currency: 'RUB' as const },
+    };
+  });
+  return {
+    binding: { ...binding, environment: 'test' },
+    asOf,
+    complete: true,
+    nextCursor: null,
+    bookings,
+    blocks: bookings.map(({ courtId, startsAt, endsAt, protectionEvidenceId }) => ({
+      ...origin,
+      courtId,
+      startsAt,
+      endsAt,
+      evidenceId: protectionEvidenceId,
+      state: 'technical_block',
+    })),
+  };
+}
+
+function secondRental(changes: Partial<typeof paid> = {}) {
+  const order = {
+    ...paid,
+    orderId: randomUUID(),
+    bookingId: randomUUID(),
+    gameId: randomUUID(),
+    ...changes,
+  };
+  return {
+    ...row,
+    order,
+    original: {
+      bookingId: order.bookingId,
+      gameId: order.gameId,
+      order: { ...row.original.order, ...order },
+    },
+    facts: facts.map((f) => ({ ...f, orderId: order.orderId, entryId: randomUUID() })),
+    documents: row.documents.map((d) => ({
+      ...d,
+      orderId: order.orderId,
+      documentId: randomUUID(),
+    })),
+    bank: { ...row.bank, orderId: order.orderId },
+  };
+}
+
+const verified = (snapshot: unknown) => readVerifiedGameSalesDay(source(snapshot), query, clock);
 
 it('projects the L01 paid order once, scopes the pinned seller and drops all private fields', async () => {
   const report = await read({
@@ -516,4 +584,205 @@ it('deduplicates funnel stages and rejection categories, clips capacity at midni
       'GAME_SALES_UNAVAILABLE',
     );
   }
+});
+
+it('SC-27 reconciles one FULL and one independent B1 without exporting the protection or booking', async () => {
+  const primary = primaryFor([row]);
+  const data = { ...daily(), primary };
+  const result = await verified(data);
+  expect(result.actorId).toBe(binding.actorId);
+  expect(result.report).not.toHaveProperty('actorId');
+  expect(result).not.toHaveProperty('grantId');
+  expect(result.report).toEqual(await read(row));
+  expect(result.report.totals.salesMinor).toBe(800000);
+  expect(result.verification).toEqual({
+    status: 'verified',
+    customerOrders: 1,
+    technicalBlocks: 1,
+    salesFromTechnicalBlocks: 0,
+  });
+  expect(JSON.stringify(result)).not.toContain(examples.protection.evidenceId);
+  expect(JSON.stringify(result)).not.toContain(paid.bookingId);
+  expect(JSON.stringify(result)).not.toContain(paid.courtId);
+  const duplicate = { ...row, facts: [...facts, { ...facts[0]!, notificationId: randomUUID() }] };
+  expect(await verified({ ...data, orders: [duplicate] })).toEqual(result);
+});
+
+it('SC-27 requires the original creation scope without changing the L16 receipt contract', async () => {
+  const primary = primaryFor([row]);
+  const legacy = await read(row);
+  for (const saleScope of [undefined, 'TECHNICAL_BLOCK']) {
+    const original = { ...row.original, order: { ...row.original.order, saleScope } };
+    const receipt = { ...row, original };
+    expect(await read(receipt)).toEqual(legacy);
+    await expect(verified({ ...daily(), orders: [receipt], primary })).rejects.toThrow(
+      'GAME_SALES_UNAVAILABLE',
+    );
+  }
+});
+
+it('SC-27 never confirms an unobserved zero or closes uncertain amounts', async () => {
+  const primary = primaryFor([row]);
+  for (const proof of [
+    undefined,
+    null,
+    { ...primary, complete: false },
+    { ...primary, blocks: [] },
+    { ...primary, bookings: [] },
+  ]) {
+    expect(await verified({ ...daily(), primary: proof })).toMatchObject({
+      actorId: binding.actorId,
+      report: {
+        status: 'incomplete',
+        complete: false,
+        totals: { salesMinor: null, capturedMinor: null },
+        rows: [{ status: 'incomplete', totals: { salesMinor: null } }],
+      },
+      verification: {
+        status: 'incomplete',
+        customerOrders: null,
+        technicalBlocks: null,
+        salesFromTechnicalBlocks: null,
+      },
+    });
+  }
+  for (const partial of [
+    { orders: [{ ...row, protection: 'UNKNOWN' }] },
+    { orders: [{ ...row, facts: facts.filter((f) => f.kind !== 'sale') }] },
+    { sources: { ...daily().sources, protection: { asOf, complete: false } } },
+    { sources: { ...daily().sources, orders: { asOf: '2030-01-15T09:44:59Z', complete: true } } },
+  ]) {
+    expect(await verified({ ...daily(), primary, ...partial })).toMatchObject({
+      report: { status: 'incomplete', totals: { salesMinor: null, capturedMinor: null } },
+      verification: { status: 'incomplete', salesFromTechnicalBlocks: null },
+    });
+  }
+});
+
+it('SC-27 rejects a disguised technical sale and all mismatches with the original snapshot', async () => {
+  const p = primaryFor([row]),
+    b = p.bookings[0]!,
+    block = p.blocks[0]!;
+  const badBooking = (delta: object) => ({ ...p, bookings: [{ ...b, ...delta }] });
+  const badBlock = (delta: object) => ({ ...p, blocks: [{ ...block, ...delta }] });
+  for (const bad of [
+    { ...p, binding: { ...p.binding, grantId: randomUUID() } },
+    { ...p, asOf: paid.updatedAt },
+    { ...p, nextCursor: 'next' },
+    badBooking({ source: 'technical_block' }),
+    badBooking({ source: 'desk' }),
+    ...[
+      'orderId',
+      'gameId',
+      'bookingId',
+      'courtId',
+      'tenantId',
+      'stationId',
+      'sellerId',
+      'protectionEvidenceId',
+    ].map((k) => badBooking({ [k]: randomUUID() })),
+    badBooking({ sale: { ...b.sale, entryId: randomUUID() } }),
+    badBooking({ sale: { ...b.sale, amountMinor: 1 } }),
+    badBooking({ sale: { ...b.sale, occurredAt: asOf } }),
+    badBlock({ state: 'sold' }),
+    badBlock({ amountMinor: 800000 }),
+    badBlock({ startsAt: asOf }),
+    ...['courtId', 'tenantId', 'stationId', 'sellerId', 'evidenceId'].map((k) =>
+      badBlock({ [k]: randomUUID() }),
+    ),
+    { ...p, blocks: [block, block] },
+    { ...p, bookings: [b, b] },
+    ...[
+      b.orderId,
+      b.gameId,
+      b.bookingId,
+      b.sale.entryId,
+      capture.entryId,
+      row.documents[0]!.documentId,
+    ].map((evidenceId) => ({
+      ...badBlock({ evidenceId }),
+      bookings: [{ ...b, protectionEvidenceId: evidenceId }],
+    })),
+  ])
+    await expect(verified({ ...daily(), primary: bad })).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  await expect(verified({ ...daily(), primary: p, intervals: [block] })).rejects.toThrow(
+    'GAME_SALES_UNAVAILABLE',
+  );
+});
+
+it('SC-27 rejects overlapping rentals under new identities, but allows a neighbouring interval and another court', async () => {
+  for (const second of [secondRental(), secondRental({ startsAt: '2030-01-16T15:15:00Z' })]) {
+    const orders = [second, row];
+    const data = { ...daily(), orders, primary: primaryFor(orders) };
+    await expect(verified(data)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+    await expect(readGameSalesDay(source(data), query, clock)).rejects.toThrow(
+      'GAME_SALES_UNAVAILABLE',
+    );
+  }
+  for (const second of [
+    secondRental({ startsAt: paid.endsAt, endsAt: '2030-01-16T21:00:00+03:00' }),
+    secondRental({ courtId: randomUUID() }),
+  ]) {
+    const orders = [second, row];
+    const primary = primaryFor(orders);
+    expect(await verified({ ...daily(), orders, primary })).toMatchObject({
+      verification: {
+        status: 'verified',
+        customerOrders: 2,
+        technicalBlocks: 2,
+        salesFromTechnicalBlocks: 0,
+      },
+      report: { status: 'matched', totals: { salesMinor: 1600000 } },
+    });
+    primary.bookings[1]!.protectionEvidenceId = primary.blocks[0]!.evidenceId;
+    await expect(verified({ ...daily(), orders, primary })).rejects.toThrow(
+      'GAME_SALES_UNAVAILABLE',
+    );
+  }
+});
+
+it('SC-27 retains cancellation history without counting the previous booking as active', async () => {
+  const previous = secondRental({
+    bookingStatus: 'cancelled',
+    serviceStatus: 'cancelled',
+    refundStatus: 'pending',
+  });
+  previous.facts.push({ ...fact('cancellation'), orderId: previous.order.orderId });
+  const orders = [previous, row];
+  const primary = primaryFor(orders);
+  expect(await verified({ ...daily(), orders, primary })).toMatchObject({
+    verification: { status: 'verified', customerOrders: 2, technicalBlocks: 2 },
+    report: { status: 'open', totals: { salesMinor: 1600000, cancelledMinor: 800000 } },
+  });
+  previous.facts.pop();
+  expect(await verified({ ...daily(), orders, primary })).toMatchObject({
+    verification: { status: 'incomplete', salesFromTechnicalBlocks: null },
+    report: { status: 'incomplete', totals: { salesMinor: null } },
+  });
+});
+
+it('SC-27 checks the test-only grant and revocation and rejects client selection of the proof', async () => {
+  const snapshot = { ...daily(), primary: primaryFor([row]) };
+  const read = vi.fn().mockResolvedValue(snapshot);
+  const owner = source(snapshot, {
+    read,
+    current: () => Promise.resolve({ ...grant, environment: 'production' }),
+  });
+  await expect(readVerifiedGameSalesDay(owner, query, clock)).rejects.toThrow('GAME_SALES_DENIED');
+  await expect(
+    readVerifiedGameSalesDay(
+      source(snapshot, { read }),
+      { ...query, primary: snapshot.primary },
+      clock,
+    ),
+  ).rejects.toThrow('GAME_SALES_DENIED');
+  expect(read).not.toHaveBeenCalled();
+  const current = vi
+    .fn()
+    .mockResolvedValueOnce(grant)
+    .mockResolvedValueOnce({ ...grant, active: false });
+  await expect(
+    readVerifiedGameSalesDay(source(snapshot, { read, current }), query, clock),
+  ).rejects.toThrow('GAME_SALES_DENIED');
+  expect(read).toHaveBeenCalledTimes(1);
 });
