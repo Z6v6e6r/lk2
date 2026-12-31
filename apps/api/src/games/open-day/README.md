@@ -91,3 +91,25 @@ contact, protection and seat benefit. It returns seat 1 and the earliest busines
 A revoked session invalidates access even if the price deadline is later. Reading the price never
 reserves an operation key or triggers a provider. Creation rechecks price and ownership before
 recording the intent. No public route or production payment path is enabled.
+
+### Personal seat quotes
+
+On that same authenticated binding use
+`seatQuote(gameId, receiptContactId, { expectedVersion, seat })` for a free seat. For an
+invitation also supply `applicationId` from the player's current roster. Pass the result
+as `seatOffer` to the preview for this player and roster only. The method needs the existing
+`canReadCreation` decision for this specific subject even if another player organized the game.
+Do not reuse the organizer's grant or quote.
+
+D07 locks the booking, interval, roster, applications and orders. A free seat cannot bypass the
+queue. An invitation must match the player, application, seat and current roster version.
+The price owner must already have issued exactly one live personal quote matching the station,
+interval, service, test seller, terms, total and current protection. The server verifies the
+player's contact, applies the personal benefit to this seat and returns only the offer.
+No player ID, benefit basis, contact value or settlement identifier is included. Price validity
+ends at the earliest of recruitment close, invitation expiry, quote expiry, seller expiry and
+protection expiry. The organizer's old hold deadline does not apply to a confirmed game.
+
+Reject stale, ambiguous or missing evidence. Read the current roster and request a new offer
+after a version change. Reading does not reserve capacity or start a payment. D07 checks
+the versions, eligibility and accepted amount again on `apply` or `acceptInvite`.

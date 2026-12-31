@@ -19,6 +19,7 @@ import {
   assertSaleProfile,
 } from '../local-payments/seller-profile.js';
 import { dayInput } from './directory.js';
+import { readSeatQuote, seatSelection, verifyQuoteContact } from './seat-quote.js';
 import { bindDaySubject, operationKeySchema, type CreationJournal, type Current } from './host.js';
 
 type Creation = Extract<Mutation, { op: 'create' }>['body'];
@@ -120,16 +121,7 @@ async function readOffer(
   );
   const row = proof.rows[0];
   requireSale(row && proof.rows.length === 1, 'SALE_QUOTE_EXPIRED');
-  const contact = Object.freeze({
-    tenantId: db.tenant,
-    payerId: actorId,
-    contactId: original.receiptContactId,
-    version: row.version,
-  });
-  requireSale(
-    isDeepStrictEqual(await db.options.verifiedContact(db.db, contact), contact),
-    'FORBIDDEN',
-  );
+  await verifyQuoteContact(db, original.receiptContactId, row.version);
   const now = await db.now();
   const close = Date.parse(deadlines(b.startsAt.toISOString()).recruitmentClosesAt);
   requireSale(
@@ -274,7 +266,23 @@ export async function bindCreationJournal(
       };
     });
   }
-  return { journal, create, quote };
+  async function seatQuote(gameId: string, receiptContactId: string, value: unknown) {
+    const target = id.parse(gameId);
+    const contactId = id.parse(receiptContactId);
+    const input = seatSelection.parse(value);
+    const result = await run(day, async (db) => {
+      const b = await db.lock({ gameId: target });
+      sameDay(b, day);
+      return readSeatQuote(db, await db.load(target, b), contactId, input);
+    });
+    // Session and commit checks can run past a short-lived invitation.
+    requireSale(
+      (options.testNow?.().getTime() ?? Date.now()) < Date.parse(result.expiresAt),
+      'SALE_QUOTE_EXPIRED',
+    );
+    return result;
+  }
+  return { journal, create, quote, seatQuote };
 }
 
 const target = z.strictObject({

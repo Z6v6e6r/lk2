@@ -32,6 +32,7 @@ export async function bindPlayerSession(
     requireSale(
       actor.tenantId === p.data.tenantId &&
         actor.userId === p.data.actorId &&
+        typeof options.canReadCreation === 'function' &&
         (await options.canReadCreation(Object.freeze(p.data))) === true &&
         expiration > Date.now() / 1000,
       'FORBIDDEN',
@@ -59,7 +60,12 @@ export async function bindAuthenticatedPlayerDay(
   day: string,
 ) {
   const session = await bindPlayerSession(options, request, auth, audience);
-  const { journal, create, quote } = await bindCreationJournal(options, request, day, session);
+  const { journal, create, quote, seatQuote } = await bindCreationJournal(
+    options,
+    request,
+    day,
+    session,
+  );
   const reader = await bindPlayerDay(options, request, day, session, journal);
-  return { ...reader, create, quote };
+  return { ...reader, create, quote, seatQuote };
 }
