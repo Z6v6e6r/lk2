@@ -17,15 +17,49 @@ export type Source = {
   intervalId: string;
   payerId: string;
   safeCapture: boolean;
+  priorDelivery: number;
+  holdId: string;
+  courtId: string;
 };
 
 // Only the original command ledger produces jobs. Never take a lease on the
 // broker's outbox row or rely on published_at for per-consumer acknowledgement.
-export function readSource(db: PoolClient, s: PilotCycleScope, kind: Work, eventId?: string) {
+export function readSource(
+  db: PoolClient,
+  s: PilotCycleScope,
+  kind: Work,
+  eventId?: string,
+  localOwners = false,
+) {
   const refund = kind === 'refund';
   const locked = eventId !== undefined;
+  // Local L15 verification belongs to an independent verifier. An unrecorded
+  // manual permission is never a job. A bank-confirmed refund waits for BOTH
+  // documents before L15 rechecks their original issuance and closes it.
+  const refundReady = localOwners
+    ? `(
+     (f.state in ('pending','unknown') and f.recorded_by is not null and f.recorded_evidence_id is not null)
+     or (f.state='confirmed' and src.operation='verifyGameSaleRefund'
+       and f.verified_by is not null and f.verified_evidence_id is not null
+       and exists(select from games.sale_documents p0 where p0.tenant_id=o.tenant_id and p0.order_id=o.id
+        and p0.kind='prepayment' and p0.refund_id is null and p0.state='issued')
+       and exists(select from games.sale_documents r0 where r0.tenant_id=o.tenant_id and r0.order_id=o.id
+        and r0.kind='refund' and r0.refund_id=f.id and r0.state='issued'))
+     )`
+    : "f.state in ('pending','unknown')";
+  // L08/L15 write a new event even for UNKNOWN. Carry delay and the delivery
+  // budget across those versions, otherwise every poll starts at attempt one.
+  const carry = localOwners && kind !== 'booking';
+  const history = carry
+    ? `left join lateral (
+    select coalesce(max(h.delivery),0) previous,
+      bool_or(h.state='review' or (h.state in ('leased','deferred') and h.available_at>statement_timestamp())) blocked
+    from games.sale_delivery h where h.tenant_id=o.tenant_id and h.order_id=o.id and h.attempt_id=t.id
+    and h.kind='${refund ? 'refund' : 'payment'}' and h.event_id<>src.event_id and ${refund ? "h.refund_id=f.id and f.state<>'confirmed'" : 'h.refund_id is null'}
+    ) hist on true`
+    : '';
   const filter = refund
-    ? `t.state='captured' and o.captured_minor=o.amount_minor and f.state in ('pending','unknown')
+    ? `t.state='captured' and o.captured_minor=o.amount_minor and ${refundReady}
       and evidence.new_value->>'bankStatus'=f.state and evidence.new_value#>>'{refund,refundId}'=f.id::text
       and evidence.new_value#>>'{refund,orderId}'=o.id::text
       and evidence.new_value#>>'{refund,amountMinor}'=f.amount_minor::text`
@@ -51,6 +85,7 @@ export function readSource(db: PoolClient, s: PilotCycleScope, kind: Work, event
     db,
     `
  select o.id "orderId",o.revision "orderVersion",src.event_id "eventId",t.id "attemptId",
+ b.hold_id "holdId",b.court_id "courtId",${carry ? 'hist.previous' : '0'} "priorDelivery",
  b.id "bookingId",b.interval_id "intervalId",o.payer_id "payerId",o.game_id "gameId",
  ${
    refund
@@ -70,6 +105,7 @@ export function readSource(db: PoolClient, s: PilotCycleScope, kind: Work, event
  join audit.audit_log origin on origin.tenant_id=init.tenant_id and origin.id=init.id
    and origin.resource_id=o.id and origin.resource_type='game_sale_order' and origin.result='success'
  ${source}
+ ${history}
  ${locked ? '' : 'left join games.sale_delivery d on d.tenant_id=o.tenant_id and d.event_id=src.event_id'}
  where o.tenant_id=$1 and q.station_id=$2 and p.seller_id=$3 and p.profile_id=$4
   and p.profile_version=$5 and p.acquiring_route_id=$6 and p.environment='test'
@@ -81,6 +117,7 @@ export function readSource(db: PoolClient, s: PilotCycleScope, kind: Work, event
       'tenantId',o.tenant_id,'stationId',q.station_id,'sellerId',p.seller_id,'sellerProfileId',p.profile_id,
       'sellerProfileVersion',p.profile_version,'acquiringRouteId',p.acquiring_route_id,'environment','test'))))
   and evidence.result='success' and ${filter}
+  ${carry ? 'and not coalesce(hist.blocked,false)' : ''}
   ${
     locked
       ? 'and src.event_id=$9'
