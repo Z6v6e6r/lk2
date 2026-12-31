@@ -2,6 +2,7 @@ import { withTenantTransaction } from '@phub/database';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { uuid } from './fiscal-adapter.js';
+import { matchesFee, type LocalFeeSource } from './fee-review.js';
 import type { Guard, PilotCycleScope } from './pilot-cycle.js';
 
 // A server-loaded local test statement covering the full SERVICE DAY of this
@@ -10,6 +11,21 @@ import type { Guard, PilotCycleScope } from './pilot-cycle.js';
 export interface LocalStatementReader {
   readonly environment: 'test';
   read(scope: PilotCycleScope, signal: AbortSignal): Promise<unknown>;
+}
+
+// Keep the trusted tariff source out of the bank payload. An explicit tariff
+// review can never fall back to the arithmetic path, even if the source is missing.
+export class TariffStatementReader implements LocalStatementReader {
+  constructor(
+    readonly statement: LocalStatementReader,
+    readonly source: LocalFeeSource | null,
+  ) {}
+  get environment() {
+    return this.statement.environment;
+  }
+  read(scope: PilotCycleScope, signal: AbortSignal) {
+    return this.statement.read(scope, signal);
+  }
 }
 
 const version = z.int().positive().max(2147483647);
@@ -142,6 +158,11 @@ export async function inspectStatement(
 ) {
   guard.assertCurrent();
   if (reader.environment !== 'test') return unknown;
+  if (
+    reader instanceof TariffStatementReader &&
+    (reader.source?.environment !== 'test' || Object.is(reader.source, reader.statement))
+  )
+    return unknown;
   const incoming = statement.safeParse(await reader.read(s, guard.signal));
   guard.assertCurrent();
   if (!incoming.success) return unknown;
@@ -239,8 +260,7 @@ export async function inspectStatement(
     payoutMinor + feeMinor !== grossMinor - refundedMinor
   )
     return unknown;
-  return {
-    state: 'matched' as const,
+  const totals = {
     captures: orders.size,
     refunds: total - orders.size,
     grossMinor,
@@ -248,4 +268,13 @@ export async function inspectStatement(
     feeMinor,
     payoutMinor,
   };
+  if (!(reader instanceof TariffStatementReader))
+    return { state: 'matched' as const, basis: 'arithmetic' as const, ...totals };
+  if (
+    !reader.source ||
+    !(await matchesFee(s, guard, reader.source, orders.values(), feeMinor, payoutMinor)) ||
+    Date.now() - instant > 900000
+  )
+    return unknown;
+  return { state: 'tariff_matched' as const, basis: 'tariff' as const, ...totals };
 }

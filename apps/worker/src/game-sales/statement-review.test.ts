@@ -1,8 +1,14 @@
 import { randomUUID as uid } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PilotOptions } from './pilot-cycle.js';
-import { reviewLocalStatement } from './pilot-owners.js';
+import {
+  reviewLocalStatement,
+  reviewLocalStatementWithTariff,
+  type LocalFeeSource,
+  type FeeTariff,
+} from './pilot-owners.js';
 
 function setup() {
   const owner = {
@@ -69,12 +75,13 @@ function setup() {
   const pool = { connect } as unknown as Pool;
   const read = vi.fn((): Promise<unknown> => Promise.resolve(packet));
   const review = () => reviewLocalStatement(options, pool, { environment: 'test', read });
-  return { options, scope, packet, read, granted, ledger, query, release, connect, review };
+  return { options, scope, packet, read, granted, ledger, query, release, connect, review, pool };
 }
 
 const unknown = { state: 'unknown', review: true };
 const matched = {
   state: 'matched',
+  basis: 'arithmetic',
   captures: 1,
   refunds: 1,
   grossMinor: 800000,
@@ -260,5 +267,229 @@ describe('service-day bank statement and the L08/L13/L15 journals', () => {
     const dupe = setup();
     dupe.ledger[0] = dupe.ledger[1]!;
     expect(await dupe.review()).toEqual(unknown);
+  });
+});
+
+describe('fee and payout attested independently of the statement', () => {
+  function priced(alter: Partial<FeeTariff> = {}) {
+    const s = setup();
+    const {
+      tenantId,
+      stationId,
+      sellerId,
+      sellerProfileId,
+      sellerProfileVersion,
+      acquiringRouteId,
+      merchantId,
+    } = s.scope;
+    const approved: FeeTariff = {
+      environment: 'test',
+      tenantId,
+      stationId,
+      sellerId,
+      sellerProfileId,
+      sellerProfileVersion,
+      acquiringRouteId,
+      merchantId,
+      currency: 'RUB',
+      tariffId: uid(),
+      revision: 3,
+      approvalId: uid(),
+      validFrom: s.scope.day,
+      validUntil: '2030-07-13',
+      rateBps: 100,
+      rounding: 'half_up',
+      refundPolicy: 'reprice_net',
+      ...alter,
+    };
+    const record = { complete: true, nextCursor: null, tariffs: [structuredClone(approved)] };
+    const source = {
+      environment: 'test',
+      read: vi.fn((): Promise<unknown> => Promise.resolve(record)),
+      approved: vi.fn(
+        (scope, candidate) =>
+          isDeepStrictEqual(scope, s.scope) && isDeepStrictEqual(candidate, approved),
+      ),
+    } satisfies LocalFeeSource;
+    const reader = { environment: 'test' as const, read: s.read };
+    const verify = (port: LocalFeeSource | null = source) =>
+      reviewLocalStatementWithTariff(s.options, s.pool, reader, port);
+    function values(capture: number, returned: number, fee: number) {
+      s.ledger[0]!.amountMinor = s.packet.entries[1]!.amountMinor = returned;
+      s.ledger[1]!.amountMinor = s.packet.entries[0]!.amountMinor = capture;
+      for (const row of s.ledger) row.refundedMinor = returned;
+      s.packet.feeMinor = fee;
+      s.packet.payoutMinor = capture - returned - fee;
+    }
+    values(800000, 200000, 6000);
+    return { ...s, source, reader, record, approved, verify, values };
+  }
+  it('distinguishes a balanced statement from a confirmed tariff, with a single read of each source', async () => {
+    const s = priced();
+    expect(await s.verify()).toEqual({
+      ...matched,
+      state: 'tariff_matched',
+      basis: 'tariff',
+      feeMinor: 6000,
+      payoutMinor: 594000,
+    });
+    expect(s.source.read).toHaveBeenCalledOnce();
+    expect(s.read).toHaveBeenCalledOnce();
+    expect(s.connect).toHaveBeenCalledOnce();
+    expect(s.release.mock.invocationCallOrder[0]).toBeLessThan(
+      s.source.read.mock.invocationCallOrder[0]!,
+    );
+    s.packet.feeMinor++;
+    s.packet.payoutMinor--;
+    expect(await s.review()).toMatchObject({ state: 'matched', basis: 'arithmetic' });
+    expect(await s.verify()).toEqual(unknown);
+  });
+  it.each([
+    ['half_up', 149, 0],
+    ['half_up', 150, 1],
+    ['half_up', 151, 1],
+    ['half_even', 150, 0],
+    ['half_even', 250, 2],
+    ['floor', 199, 0],
+    ['floor', 200, 1],
+    ['half_up', 100, 0],
+  ] as const)('uses %s after returning 100 of %i', async (rounding, capture, fee) => {
+    const s = priced({ rounding });
+    s.values(capture, 100, fee);
+    expect(await s.verify()).toMatchObject({ state: 'tariff_matched', feeMinor: fee });
+  });
+  it('retains the original fee only with that explicit rule and accepts exact bounds', async () => {
+    const s = priced({ refundPolicy: 'retain_original' });
+    expect(await s.verify()).toEqual(unknown);
+    s.values(800000, 200000, 8000);
+    expect(await s.verify()).toMatchObject({ state: 'tariff_matched', feeMinor: 8000 });
+    for (const rateBps of [0, 10000]) {
+      const t = priced({ rateBps });
+      t.values(10000000, 1, rateBps ? 9999999 : 0);
+      expect(await t.verify()).toMatchObject({ state: 'tariff_matched' });
+    }
+  });
+  it('groups multiple returns by original order and never rounds the day total', async () => {
+    const s = priced();
+    s.values(150, 50, 2);
+    const fresh = { documentId: uid(), proofId: uid(), originalId: uid() };
+    const extra = { refundId: uid(), bankRefundId: uid() };
+    s.packet.entries.push({ ...s.packet.entries[1]!, ...extra });
+    s.ledger.push({ ...s.ledger[0]!, ...extra, ...fresh });
+    for (const row of s.ledger) row.refundedMinor = 100;
+    const second = { orderId: uid(), attemptId: uid(), bankId: uid(), amountMinor: 50 };
+    s.packet.entries.push({ ...s.packet.entries[0]!, ...second });
+    s.ledger.push({
+      ...s.ledger[1]!,
+      ...second,
+      refundedMinor: 0,
+      documentId: uid(),
+      proofId: uid(),
+      originalId: uid(),
+    });
+    s.packet.total = 4;
+    expect(await s.verify()).toMatchObject({
+      state: 'tariff_matched',
+      captures: 2,
+      refunds: 2,
+      feeMinor: 2,
+      payoutMinor: 98,
+    });
+    s.packet.feeMinor = 1;
+    s.packet.payoutMinor = 99;
+    expect(await s.verify()).toEqual(unknown);
+  });
+  it('requires an independent test source, a complete series, and a single applicable revision', async () => {
+    const s = priced();
+    expect(await s.verify(null)).toEqual(unknown);
+    expect(await s.verify(Object.assign(s.reader, { approved: s.source.approved }))).toEqual(
+      unknown,
+    );
+    expect(s.read).not.toHaveBeenCalled();
+    const prior = {
+      ...s.approved,
+      revision: 2,
+      approvalId: uid(),
+      validFrom: '2030-06-01',
+      validUntil: s.scope.day,
+    };
+    for (const delta of [
+      { tariffs: [] },
+      { complete: false },
+      { nextCursor: uid() },
+      { tariffs: [prior] },
+      { tariffs: [s.approved, { ...prior, validUntil: '2030-07-13' }] },
+      { tariffs: [s.approved, { ...prior, revision: s.approved.revision }] },
+      { tariffs: [s.approved, { ...prior, approvalId: s.approved.approvalId }] },
+    ]) {
+      s.source.read.mockResolvedValueOnce({ ...s.record, ...delta });
+      expect(await s.verify()).toEqual(unknown);
+    }
+    s.record.tariffs.push(prior);
+    expect(await s.verify()).toMatchObject({ state: 'tariff_matched' });
+  });
+  it('rejects invalid dates, binding drift and unknown policies even with a permissive attestor', async () => {
+    const s = priced();
+    s.source.approved.mockReturnValue(true);
+    for (const patch of [
+      { tenantId: uid() },
+      { sellerId: uid() },
+      { stationId: uid() },
+      { merchantId: uid() },
+      { acquiringRouteId: uid() },
+      { sellerProfileId: uid() },
+      { sellerProfileVersion: 4 },
+      { environment: 'production' },
+      { currency: 'USD' },
+      { validFrom: '2030-02-29' },
+      { validUntil: s.scope.day },
+      { validFrom: '2030-07-14' },
+      { rateBps: -1 },
+      { rateBps: 10001 },
+      { rateBps: 99.5 },
+      { rateBps: undefined },
+      { rateBps: '100' },
+      { revision: 0 },
+      { rounding: undefined },
+      { refundPolicy: 'guess' },
+      { approvalId: s.approved.tariffId },
+      { fixedMinor: 45 },
+    ]) {
+      s.source.read.mockResolvedValueOnce({ ...s.record, tariffs: [{ ...s.approved, ...patch }] });
+      expect(await s.verify()).toEqual(unknown);
+    }
+    expect(s.source.approved).not.toHaveBeenCalled();
+  });
+  it('rejects substituted approval, rate or revision even when arithmetic matches', async () => {
+    const s = priced();
+    for (const patch of [
+      { approvalId: uid() },
+      { rateBps: 50 },
+      { revision: 4 },
+      { tariffId: uid() },
+    ]) {
+      if ('rateBps' in patch) s.values(800000, 200000, 3000);
+      else s.values(800000, 200000, 6000);
+      s.source.read.mockResolvedValueOnce({ ...s.record, tariffs: [{ ...s.approved, ...patch }] });
+      expect(await s.verify()).toEqual(unknown);
+    }
+  });
+  it('discards late or revoked evidence, hides errors and never retries a reader', async () => {
+    const s = priced();
+    s.source.read.mockRejectedValueOnce(new Error('private'));
+    expect(await s.verify()).toEqual(unknown);
+    s.source.read.mockImplementationOnce(() => {
+      s.granted.mockReturnValue(false);
+      return Promise.resolve(s.record);
+    });
+    expect(await s.verify()).toEqual({ state: 'denied' });
+    expect(s.source.approved).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    const blocked = priced();
+    blocked.source.read.mockReturnValueOnce(new Promise(() => {}));
+    const job = blocked.verify();
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await job).toEqual(unknown);
+    expect(blocked.source.read).toHaveBeenCalledOnce();
   });
 });

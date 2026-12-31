@@ -3,6 +3,7 @@ import { queryOne } from '@phub/database';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import {
+  reviewLocalStatement,
   runPilotSteps,
   type Guard,
   type PilotOptions,
@@ -11,9 +12,21 @@ import {
 import { audit, claim, transaction } from './pilot-queue.js';
 import type { Work } from './pilot-queue-source.js';
 import { supervise } from './pilot-worker.js';
+import { TariffStatementReader, type LocalStatementReader } from './statement-review.js';
+import type { LocalFeeSource } from './fee-review.js';
 
-export { reviewLocalStatement } from './pilot-cycle.js';
+export { reviewLocalStatement };
 export type { LocalStatementReader } from './statement-review.js';
+export type { LocalFeeSource, FeeTariff } from './fee-review.js';
+
+export function reviewLocalStatementWithTariff(
+  options: PilotOptions,
+  pool: Pool,
+  reader: LocalStatementReader,
+  source: LocalFeeSource | null,
+) {
+  return reviewLocalStatement(options, pool, new TariffStatementReader(reader, source));
+}
 
 type Key = Readonly<{ tenantId: string; orderId: string; attemptId: string }>;
 type Target = Key & Readonly<{ refundId: string; amountMinor: number; refundVersion: number }>;
