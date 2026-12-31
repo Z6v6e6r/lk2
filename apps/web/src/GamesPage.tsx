@@ -334,6 +334,7 @@ function withJoinDeadline<T>(pending: Promise<T>): Promise<T> {
 }
 
 export interface GamesPageProps {
+  readonly onOpenGamePilot?: () => void;
   readonly gateway: AuthGateway;
   readonly gameId?: string;
   readonly eventId?: string;
@@ -363,6 +364,7 @@ export function GamesPage(props: GamesPageProps): React.JSX.Element {
 }
 
 function GamesPageContent({
+  onOpenGamePilot,
   gateway,
   gameId,
   eventId,
@@ -2580,6 +2582,11 @@ function GamesPageContent({
         <span className="games-header__spacer" aria-hidden="true" />
       </header>
 
+      {import.meta.env.DEV && !import.meta.env.PROD && onOpenGamePilot && (
+        <button className="games-open-pilot" type="button" onClick={onOpenGamePilot}>
+          Открытые игры · тестовый режим
+        </button>
+      )}
       <nav className="games-tabs" aria-label="Разделы игр">
         {(
           [

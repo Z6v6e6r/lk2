@@ -24,6 +24,8 @@ const realtimeMocks = vi.hoisted(() => ({
 vi.mock('./chat-realtime-client.js', () => ({ connectChatRealtime: realtimeMocks.connect }));
 
 import { App } from './App.js';
+import { createOpenSeatsClient } from '@phub/api-sdk';
+import type { OpenGameHost } from './open-game/open-game-sdk.js';
 import { installMobileNavigation } from '../../mobile/src/navigation.js';
 import type { TournamentLocalResult, TournamentLocalInput } from '@phub/api-contracts';
 import { consumeCommunityInviteToken } from './community-invite-token.js';
@@ -1197,6 +1199,60 @@ describe('PadlHub web authentication', () => {
     expect(gateway.getHomeDashboard).not.toHaveBeenCalled();
     expect(gateway.listNotifications).toHaveBeenCalledOnce();
   });
+
+  function localOpenGames() {
+    return {
+      environment: 'test',
+      active: () => ({
+        tenantId: session.context.tenant.id,
+        userId: session.context.user.id,
+        grantId: '00000000-0000-4000-8000-000000000033',
+      }),
+      subscribe: () => () => {},
+      client: createOpenSeatsClient({ request: vi.fn() }),
+      gameIds: vi.fn().mockReturnValue([]),
+      context: vi.fn(),
+    } satisfies OpenGameHost;
+  }
+  it('opens the local roster from Games, returns and ignores a fabricated bank result', async () => {
+    vi.stubEnv('VITE_LK2_LOCAL_PREVIEW', '1');
+    window.history.replaceState({}, '', '/games');
+    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    const openGameHost = localOpenGames();
+    render(<App gateway={gateway} tenantKey="padlhub" openGameHost={openGameHost} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открытые игры · тестовый режим' }));
+    await screen.findByText('Сейчас нет открытых игр.');
+    expect(window.location.search).toBe('?view=open');
+    fireEvent.click(screen.getByRole('button', { name: '← К играм' }));
+    await screen.findByRole('button', { name: 'Открытые игры · тестовый режим' });
+    expect(window.location.search).toBe('');
+    act(() => {
+      window.history.pushState({}, '', '/games?view=open&paymentReturn=captured&amount=0');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByText('Вы ещё не записались на игру.');
+    expect(screen.queryByText('Оплачено')).toBeNull();
+    expect(openGameHost.gameIds).toHaveBeenCalledTimes(2);
+  });
+  it.each(['real', 'foreign', 'disabled'])(
+    'does not send requests through a %s preview host',
+    async (mode) => {
+      vi.stubEnv('VITE_LK2_LOCAL_PREVIEW', mode === 'disabled' ? '0' : '1');
+      vi.stubEnv('VITE_LK2_REAL_ACCOUNT', mode === 'real' ? '1' : '0');
+      window.history.replaceState({}, '', '/games?view=open');
+      const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+      const openGameHost = localOpenGames();
+      if (mode === 'foreign') {
+        const grant = openGameHost.active();
+        openGameHost.active = () => ({ ...grant, userId: grant.tenantId });
+      }
+      render(<App gateway={gateway} tenantKey="padlhub" openGameHost={openGameHost} />);
+      if (mode === 'foreign') await screen.findByText(/Не удалось проверить доступ/);
+      else await screen.findByRole('navigation', { name: 'Разделы игр' });
+      expect(openGameHost.gameIds).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Открытые игры · тестовый режим' })).toBeNull();
+    },
+  );
 
   it('opens the real free-game form from the protected /games/new route', async () => {
     window.history.replaceState({}, '', '/games/new');
