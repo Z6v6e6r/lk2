@@ -31,7 +31,21 @@ tags:
     description: Short-lived one-time tickets for the PadlHub WebSocket gateway.
   - name: subscriptions
     description: Authenticated subscription checks and actor-bound original monthly purchase custody.
+  - name: game-sales
+    description: Contract-only preblocked game sales. No runtime routing is enabled.
 paths:
+  /{tenantKey}/game-sales/offers:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1offers
+  /{tenantKey}/game-sales/holds:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1holds
+  /{tenantKey}/game-sales/orders:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1orders
+  /{tenantKey}/game-sales/orders/{orderId}:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1orders~1{orderId}
+  /{tenantKey}/game-sales/orders/{orderId}/attempts:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1orders~1{orderId}~1attempts
+  /{tenantKey}/game-sales/orders/{orderId}/cancellations:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1orders~1{orderId}~1cancellations
   /{tenantKey}/customer-displays:
     parameters:
       - $ref: '../../common/components.yaml#/components/parameters/TenantKey'

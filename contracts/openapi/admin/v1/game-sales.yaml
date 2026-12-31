@@ -1,0 +1,804 @@
+paths:
+  /admin/api/v1/{tenantKey}/game-sales/schedules:
+    post:
+      tags:
+        - game-sales
+      operationId: publishGameSaleSchedule
+      summary: Publish a versioned set of sale intervals
+      description:
+        Requires game_sales.schedule.write and station scope. Resolve catalog references and
+        time zone server-side. A schedule is not evidence of channel isolation.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: publishGameSaleSchedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleSchedule'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleScheduleReceipt'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/holds:
+    post:
+      tags:
+        - game-sales
+      operationId: holdGameSaleAtDesk
+      summary: Hold a court for an authorized desk operation
+      description:
+        Requires game_sales.schedule.hold and station scope. Use the same capacity owner as
+        customer orders. No checkout at the desk.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: holdGameSaleAtDesk
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleDeskHoldRequest'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleHold
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/shifts:
+    get:
+      tags:
+        - game-sales
+      operationId: getGameSaleShift
+      summary: Read a station shift and discrepancies
+      description:
+        Requires game_sales.shift.read and the exact station grant. The date belongs to the
+        station. The cursor is bound to the tenant, day, station, actor and snapshot.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: stationId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: day
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleShift'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/orders/{orderId}/attendance:
+    post:
+      tags:
+        - game-sales
+      operationId: recordGameSaleAttendance
+      summary: Record attendance independently of service completion
+      description:
+        Requires game_sales.attendance.write and station scope. Corrections require a specific
+        grant and an audited reason.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: recordGameSaleAttendance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleAttendanceInput'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleAttendance'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/orders/{orderId}/refunds:
+    post:
+      tags:
+        - game-sales
+      operationId: requestGameSaleRefund
+      summary: Request a bounded full or partial refund
+      description:
+        Requires game_sales.refund.request and station scope. Reserve pending amounts against
+        the captured balance on the original merchant.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: requestGameSaleRefund
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleRefundRequest'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+    get:
+      tags:
+        - game-sales
+      operationId: listGameSaleRefunds
+      summary: Read the refund queue for a single order
+      description: Requires game_sales.refund.read and the exact station grant. Fetch authoritative
+        identifiers and revisions before recording or reviewing evidence.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized snapshot.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSaleRefundList'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/decisions:
+    post:
+      tags:
+        - game-sales
+      operationId: decideGameSaleRefund
+      summary: Approve or reject an outstanding refund request
+      description: Requires game_sales.refund.decide, station scope and an actor different from the
+        requester. Approval must not mark the bank result confirmed.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: refundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: decideGameSaleRefund
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleRefundDecision'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/evidence:
+    post:
+      tags:
+        - game-sales
+      operationId: recordGameSaleRefundEvidence
+      summary: Record evidence of a manual refund
+      description:
+        Requires game_sales.refund.record and station scope. Submit opaque evidence only. Keep
+        the operation pending for independent verification.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: refundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: recordGameSaleRefundEvidence
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleManualEvidence'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/verification:
+    post:
+      tags:
+        - game-sales
+      operationId: verifyGameSaleRefund
+      summary: Reconcile a manual refund against independent evidence
+      description:
+        Requires game_sales.refund.verify and station scope. Reject the recording operator.
+        Match seller, original payment, amount, evidence and required receipt before confirmation.
+      x-pilot-stage: contract-only
+      parameters:
+        - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+        - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+        - name: refundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: ../../common/game-sales.yaml#/components/parameters/GameSaleIdempotencyKey
+      x-audit-event: verifyGameSaleRefund
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSaleManualEvidence'
+      responses:
+        '200':
+          description: Current durable result, including an exact replay.
+          headers:
+            X-Correlation-ID:
+              $ref: ../../common/components.yaml#/components/headers/CorrelationId
+          content:
+            application/json:
+              schema:
+                $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../../common/components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ../../common/game-sales.yaml#/components/responses/GameSaleConflictResponse
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+components:
+  schemas:
+    GameSaleSchedule:
+      type: object
+      additionalProperties: false
+      required:
+        - stationId
+        - courtId
+        - serviceId
+        - serviceVersion
+        - categoryId
+        - directionId
+        - poolVersion
+        - expectedVersion
+        - timeZone
+        - slots
+        - mode
+      properties:
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        serviceVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        categoryId:
+          type: string
+          format: uuid
+        directionId:
+          type: string
+          format: uuid
+        poolVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        expectedVersion:
+          type: integer
+          minimum: 0
+        timeZone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        slots:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - startsAt
+              - endsAt
+              - amountMinor
+              - currency
+              - priceVersion
+            properties:
+              startsAt:
+                type: string
+                format: date-time
+              endsAt:
+                type: string
+                format: date-time
+              amountMinor:
+                type: integer
+                minimum: 1
+                maximum: 10000000
+              currency:
+                type: string
+                const: RUB
+              priceVersion:
+                type: integer
+                minimum: 1
+                maximum: 2147483647
+          maxItems: 250
+          minItems: 1
+        mode:
+          type: string
+          const: PREBLOCKED
+    GameSaleScheduleReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - stationId
+        - courtId
+        - version
+        - publishedAt
+      properties:
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        publishedAt:
+          type: string
+          format: date-time
+    GameSaleAttendanceInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - expectedVersion
+            - attendanceStatus
+            - reason
+          properties:
+            expectedVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            attendanceStatus:
+              type: string
+              enum:
+                - present
+                - absent
+                - not_marked
+            serviceStatus:
+              type: string
+              enum:
+                - not_provided
+                - provided
+            reason:
+              type: string
+              const: initial
+        - type: object
+          additionalProperties: false
+          required:
+            - expectedVersion
+            - attendanceStatus
+            - reason
+            - correctionEvidenceId
+          properties:
+            expectedVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            attendanceStatus:
+              type: string
+              enum:
+                - present
+                - absent
+                - not_marked
+            serviceStatus:
+              type: string
+              enum:
+                - not_provided
+                - provided
+            reason:
+              type: string
+              const: correction
+            correctionEvidenceId:
+              type: string
+              format: uuid
+    GameSaleAttendance:
+      type: object
+      additionalProperties: false
+      required:
+        - bookingId
+        - attendanceStatus
+        - serviceStatus
+        - version
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        attendanceStatus:
+          type: string
+          enum:
+            - present
+            - absent
+            - not_marked
+        serviceStatus:
+          type: string
+          enum:
+            - not_provided
+            - provided
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    GameSaleRefundRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - amountMinor
+        - currency
+        - reason
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          const: RUB
+        reason:
+          type: string
+          enum:
+            - cancellation
+            - overpayment
+            - service_adjustment
+    GameSaleRefundDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - decision
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        decision:
+          type: string
+          enum:
+            - approve
+            - reject
+    GameSaleManualEvidence:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - evidenceId
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        evidenceId:
+          type: string
+          format: uuid
+    GameSaleDifference:
+      type: object
+      additionalProperties: false
+      required:
+        - differenceId
+        - orderId
+        - reason
+        - dueAt
+        - assigneeRole
+        - blockNewSale
+      properties:
+        differenceId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum:
+            - CAPTURE_WITHOUT_CONFIRMED_SLOT
+            - UNKNOWN_ATTEMPT
+            - RECEIPT_OVERDUE
+            - REFUND_UNVERIFIED
+            - PAYOUT_MISMATCH
+            - PROTECTION_LOST
+        dueAt:
+          type: string
+          format: date-time
+        assigneeRole:
+          type: string
+          enum:
+            - finance
+            - operations
+        blockNewSale:
+          type: boolean
+    GameSaleShift:
+      type: object
+      additionalProperties: false
+      required:
+        - stationId
+        - day
+        - asOf
+        - orders
+        - differences
+        - nextCursor
+      properties:
+        stationId:
+          type: string
+          format: uuid
+        day:
+          type: string
+          format: date
+        asOf:
+          type: string
+          format: date-time
+        orders:
+          type: array
+          items:
+            $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleOrder
+          maxItems: 250
+        differences:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSaleDifference'
+          maxItems: 250
+        nextCursor:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+    GameSaleRefundList:
+      type: object
+      additionalProperties: false
+      required:
+        - refunds
+        - nextCursor
+      properties:
+        refunds:
+          type: array
+          items:
+            $ref: ../../common/game-sales.yaml#/components/schemas/GameSaleRefund
+          maxItems: 100
+        nextCursor:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+    GameSaleDeskHoldRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - stationId
+        - courtId
+        - startsAt
+        - endsAt
+        - poolVersion
+      properties:
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        poolVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647

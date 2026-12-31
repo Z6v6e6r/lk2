@@ -1,0 +1,191 @@
+{
+  "version": 1,
+  "profile": {
+    "sellerProfileId": "00000000-0000-4000-8000-000000000001",
+    "sellerProfileVersion": 3,
+    "tenantId": "00000000-0000-4000-8000-000000000002",
+    "stationId": "00000000-0000-4000-8000-000000000003",
+    "serviceVersion": 5,
+    "serviceId": "00000000-0000-4000-8000-000000000004",
+    "channel": "lk2_web",
+    "validFrom": "2030-01-01T00:00:00Z",
+    "validUntil": "2030-02-01T00:00:00Z",
+    "state": "published",
+    "environment": "test",
+    "sellerId": "00000000-0000-4000-8000-000000000005",
+    "sellerKind": "legal_entity",
+    "acquiringRouteId": "00000000-0000-4000-8000-000000000006",
+    "fiscalRouteId": "00000000-0000-4000-8000-000000000007",
+    "fiscalIssuer": "direct",
+    "fiscalPolicyVersion": 2
+  },
+  "protection": {
+    "tenantId": "00000000-0000-4000-8000-000000000002",
+    "stationId": "00000000-0000-4000-8000-000000000003",
+    "courtId": "00000000-0000-4000-8000-000000000013",
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "endsAt": "2030-01-16T19:30:00+03:00",
+    "protectionMode": "PREBLOCKED",
+    "poolVersion": 1,
+    "mappingVersion": 1,
+    "protectionState": "VERIFIED",
+    "verifiedAt": "2030-01-15T12:00:00+03:00",
+    "validUntil": "2030-01-15T12:05:00+03:00",
+    "evidenceId": "00000000-0000-4000-8000-000000000020",
+    "expectedVersion": 0
+  },
+  "schedule": {
+    "stationId": "00000000-0000-4000-8000-000000000003",
+    "courtId": "00000000-0000-4000-8000-000000000013",
+    "serviceId": "00000000-0000-4000-8000-000000000004",
+    "serviceVersion": 5,
+    "categoryId": "00000000-0000-4000-8000-000000000021",
+    "directionId": "00000000-0000-4000-8000-000000000022",
+    "poolVersion": 1,
+    "expectedVersion": 0,
+    "timeZone": "Europe/Moscow",
+    "slots": [
+      {
+        "startsAt": "2030-01-16T18:00:00+03:00",
+        "endsAt": "2030-01-16T19:30:00+03:00",
+        "amountMinor": 800000,
+        "currency": "RUB",
+        "priceVersion": 2
+      }
+    ],
+    "mode": "PREBLOCKED"
+  },
+  "offer": {
+    "quoteId": "00000000-0000-4000-8000-000000000011",
+    "stationId": "00000000-0000-4000-8000-000000000003",
+    "courtId": "00000000-0000-4000-8000-000000000013",
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "endsAt": "2030-01-16T19:30:00+03:00",
+    "timeZone": "Europe/Moscow",
+    "serviceId": "00000000-0000-4000-8000-000000000004",
+    "serviceVersion": 5,
+    "priceVersion": 2,
+    "sellerDisplayName": "Учебный продавец А",
+    "amountMinor": 800000,
+    "currency": "RUB",
+    "expiresAt": "2030-01-15T12:05:00+03:00",
+    "termsVersion": 1,
+    "saleScope": "NEW_SALE_PREBLOCKED"
+  },
+  "hold": {
+    "holdId": "00000000-0000-4000-8000-000000000010",
+    "quoteId": "00000000-0000-4000-8000-000000000011",
+    "expiresAt": "2030-01-15T12:10:00+03:00",
+    "version": 1
+  },
+  "create": {
+    "holdId": "00000000-0000-4000-8000-000000000010",
+    "quoteId": "00000000-0000-4000-8000-000000000011",
+    "termsVersion": 1,
+    "acceptedAmountMinor": 800000,
+    "receiptContactId": "00000000-0000-4000-8000-000000000023"
+  },
+  "unknown": {
+    "order": {
+      "orderId": "00000000-0000-4000-8000-000000000008",
+      "gameId": "00000000-0000-4000-8000-000000000012",
+      "bookingId": "00000000-0000-4000-8000-000000000014",
+      "version": 2,
+      "stationId": "00000000-0000-4000-8000-000000000003",
+      "courtId": "00000000-0000-4000-8000-000000000013",
+      "startsAt": "2030-01-16T18:00:00+03:00",
+      "endsAt": "2030-01-16T19:30:00+03:00",
+      "amountMinor": 800000,
+      "currency": "RUB",
+      "bookingStatus": "pending",
+      "paymentStatus": "registration_unknown",
+      "receiptStatus": "not_started",
+      "serviceStatus": "not_provided",
+      "refundStatus": "none",
+      "updatedAt": "2030-01-15T12:00:00+03:00",
+      "saleScope": "NEW_SALE_PREBLOCKED"
+    },
+    "nextAction": "wait",
+    "receipts": [],
+    "refunds": []
+  },
+  "attempt": {
+    "orderId": "00000000-0000-4000-8000-000000000008",
+    "attemptId": "00000000-0000-4000-8000-000000000009",
+    "nextAction": "wait"
+  },
+  "event": {
+    "eventId": "00000000-0000-4000-8000-000000000024",
+    "tenantId": "00000000-0000-4000-8000-000000000002",
+    "aggregateId": "00000000-0000-4000-8000-000000000008",
+    "aggregateVersion": 2,
+    "commandId": "00000000-0000-4000-8000-000000000025",
+    "occurredAt": "2030-01-15T12:00:00+03:00",
+    "type": "attempt.unknown",
+    "schemaVersion": 1
+  },
+  "paid": {
+    "orderId": "00000000-0000-4000-8000-000000000008",
+    "gameId": "00000000-0000-4000-8000-000000000012",
+    "bookingId": "00000000-0000-4000-8000-000000000014",
+    "version": 3,
+    "stationId": "00000000-0000-4000-8000-000000000003",
+    "courtId": "00000000-0000-4000-8000-000000000013",
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "endsAt": "2030-01-16T19:30:00+03:00",
+    "amountMinor": 800000,
+    "currency": "RUB",
+    "bookingStatus": "confirmed",
+    "paymentStatus": "captured",
+    "receiptStatus": "issued",
+    "serviceStatus": "not_provided",
+    "refundStatus": "none",
+    "updatedAt": "2030-01-15T12:02:00+03:00",
+    "saleScope": "NEW_SALE_PREBLOCKED"
+  },
+  "refund": {
+    "orderId": "00000000-0000-4000-8000-000000000008",
+    "refundId": "00000000-0000-4000-8000-000000000026",
+    "status": "pending",
+    "amountMinor": 200000,
+    "currency": "RUB",
+    "version": 3
+  },
+  "attendance": {
+    "bookingId": "00000000-0000-4000-8000-000000000014",
+    "attendanceStatus": "present",
+    "serviceStatus": "provided",
+    "version": 4
+  },
+  "difference": {
+    "orderId": "00000000-0000-4000-8000-000000000008",
+    "reason": "CAPTURE_WITHOUT_CONFIRMED_SLOT",
+    "assigneeRole": "finance",
+    "dueAt": "2030-01-15T12:30:00+03:00",
+    "blockNewSale": true,
+    "differenceId": "00000000-0000-4000-8000-000000000028"
+  },
+  "splitPreview": {
+    "exampleOnly": true,
+    "gameId": "00000000-0000-4000-8000-000000000030",
+    "bookingId": "00000000-0000-4000-8000-000000000031",
+    "startsAt": "2030-01-16T18:00:00+03:00",
+    "closesAt": "2030-01-16T16:00:00+03:00",
+    "expiresAt": "2030-01-16T16:15:00+03:00",
+    "rosterVersion": 4,
+    "paidSeatIds": [
+      "00000000-0000-4000-8000-000000000032",
+      "00000000-0000-4000-8000-000000000033",
+      "00000000-0000-4000-8000-000000000034"
+    ],
+    "uncoveredSeatIds": ["00000000-0000-4000-8000-000000000035"],
+    "offerId": "00000000-0000-4000-8000-000000000036",
+    "amountMinor": 200000,
+    "currency": "RUB",
+    "requiresExplicitConsent": true,
+    "twoOrThreePlayers": "cover_remaining",
+    "onePlayer": "convert_to_whole_court",
+    "withoutConfirmation": "cancel_and_refund",
+    "allowResaleAfterCoverage": false
+  }
+}

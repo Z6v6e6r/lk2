@@ -27,7 +27,25 @@ tags:
     description: Read-only operator view of CUP published policies, LK2 level policies and the LK1 rule inventory.
   - name: UserViva
     description: Read-only CUP view of a user's Viva card, subscriptions, bookings and transactions.
+  - name: game-sales
+    description: Contract-only preblocked game sales. No runtime routing is enabled.
 paths:
+  /admin/api/v1/{tenantKey}/game-sales/schedules:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1schedules
+  /admin/api/v1/{tenantKey}/game-sales/holds:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1holds
+  /admin/api/v1/{tenantKey}/game-sales/shifts:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1shifts
+  /admin/api/v1/{tenantKey}/game-sales/orders/{orderId}/attendance:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1orders~1{orderId}~1attendance
+  /admin/api/v1/{tenantKey}/game-sales/orders/{orderId}/refunds:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1orders~1{orderId}~1refunds
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/decisions:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1refunds~1{refundId}~1decisions
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/evidence:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1refunds~1{refundId}~1evidence
+  /admin/api/v1/{tenantKey}/game-sales/refunds/{refundId}/verification:
+    $ref: ./game-sales.yaml#/paths/~1admin~1api~1v1~1{tenantKey}~1game-sales~1refunds~1{refundId}~1verification
   /admin/api/v1/{tenantKey}/community-join-requests/pending:
     get:
       tags: [Communities]

@@ -7,6 +7,8 @@ import {
 } from './useHomeDateRecommendations.js';
 import { TrainingPeopleIcon } from './TrainingPeopleIcon.js';
 import { upcomingBookingDetailsRoute } from './upcoming-booking-route.js';
+import { UpcomingGameOrders } from './game-sales/GameOrderViews.js';
+import { useGameOrders, type GameOrders } from './game-sales/useGameOrders.js';
 
 import type {
   ActivityHistoryPage,
@@ -46,6 +48,15 @@ interface HomeDashboardPageProps {
   readonly viewer: HomeSectionEnvelope<UserProfile> | null;
   readonly viewerPadelLevel?: UserProfile['level'] | null;
   readonly upcoming: HomeSectionEnvelope<UserUpcomingBookings> | null;
+  readonly gameOrders?: GameOrders;
+  readonly onNewSale?: () => void;
+  readonly startWithMyBookings?: boolean;
+  /** L12 supplies only independently authorized legacy games, never a copy of a sale order. */
+  readonly legacyGameAccess?: {
+    readonly viewerUserId: string;
+    readonly upcomingVersion: string;
+    readonly bookingIds: readonly string[];
+  };
   readonly tenantName: string;
   readonly layoutVariant?: 'default' | 'v2' | 'v3';
   readonly recommendationDisplay?: 'CARDS' | 'ROWS';
@@ -1208,7 +1219,7 @@ export function UpcomingBookingCard({
       ) : (
         <span className={`fh-event__tag is-${item.status.replace('_', '-')}`}>
           <span className="fh-event__tag-label">
-            {upcomingKindLabel[item.kind]} · {upcomingStatusLabel[item.status]}
+            {upcomingKindLabel[item.kind]} · {upcomingStatusLabel[item.status] ?? 'Уточняем статус'}
           </span>
         </span>
       )}
@@ -1396,6 +1407,10 @@ export function HomeDashboardPage({
   viewer,
   viewerPadelLevel,
   upcoming,
+  gameOrders,
+  onNewSale,
+  startWithMyBookings,
+  legacyGameAccess,
   tenantName,
   layoutVariant = 'default',
   recommendationDisplay = 'CARDS',
@@ -1436,7 +1451,9 @@ export function HomeDashboardPage({
   const [selectedBookingKind, setSelectedBookingKind] = useState<'all' | HomeUpcomingItem['kind']>(
     'all',
   );
-  const [bookingTab, setBookingTab] = useState<'MY' | 'FOR_ME'>('FOR_ME');
+  const [bookingTab, setBookingTab] = useState<'MY' | 'FOR_ME'>(
+    startWithMyBookings ? 'MY' : 'FOR_ME',
+  );
   const [bookingRecommendations, setBookingRecommendations] =
     useState<BookingRecommendationPage | null>(null);
   const {
@@ -1498,11 +1515,53 @@ export function HomeDashboardPage({
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     });
   }
-  const upcomingItems =
-    upcoming && upcoming.state !== 'UNAVAILABLE' ? upcoming.value.items : ([] as const);
-  const datesWithBookings = new Set(
-    upcomingItems.map((item) => localDateKey(new Date(item.startsAt))),
+  const viewerMatches =
+    viewerFallback.id === dashboard.viewerUserId &&
+    (!viewer || viewer.state === 'UNAVAILABLE' || viewer.value.userId === dashboard.viewerUserId);
+  const orders = useGameOrders(gameOrders, viewerMatches ? dashboard.viewerUserId : null);
+  const owned = orders.state === 'visible' ? orders.entries : [];
+  // When local orders are enabled, absence from the payer feed does not grant
+  // access through an older game projection. Do not retain IDs after revocation.
+  const legacyGames =
+    gameOrders &&
+    gameOrders.state !== 'signed_out' &&
+    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
+    viewerMatches &&
+    upcoming?.state === 'READY' &&
+    upcoming.value.state === 'READY' &&
+    legacyGameAccess?.viewerUserId === dashboard.viewerUserId &&
+    legacyGameAccess.upcomingVersion === upcoming.value.version &&
+    Array.isArray(legacyGameAccess.bookingIds)
+      ? new Set(legacyGameAccess.bookingIds)
+      : null;
+  const upcomingItems = (
+    upcoming && upcoming.state !== 'UNAVAILABLE' ? upcoming.value.items : []
+  ).filter(
+    (item) =>
+      item.kind !== 'game' ||
+      gameOrders === undefined ||
+      (legacyGames?.has(item.id) &&
+        !owned.some(
+          ({ order }) =>
+            order.bookingId.toLowerCase() === item.id.toLowerCase() ||
+            order.gameId.toLowerCase() === item.gameId?.toLowerCase(),
+        )),
   );
+  const orderView =
+    orders.state === 'visible'
+      ? {
+          ...orders,
+          entries: owned.filter(
+            ({ dayKey }) =>
+              (!selectedDateKey || dayKey === selectedDateKey) &&
+              (selectedBookingKind === 'all' || selectedBookingKind === 'game'),
+          ),
+        }
+      : orders;
+  const datesWithBookings = new Set([
+    ...upcomingItems.map((item) => localDateKey(new Date(item.startsAt))),
+    ...owned.map(({ dayKey }) => dayKey),
+  ]);
   const visibleUpcoming = upcomingItems.filter(
     (item) =>
       (!selectedDateKey || localDateKey(new Date(item.startsAt)) === selectedDateKey) &&
@@ -1729,7 +1788,7 @@ export function HomeDashboardPage({
             >
               <span className="fh-tab-label">
                 Мои записи
-                {upcomingItems.length > 0 ? (
+                {upcomingItems.length > 0 || owned.length > 0 ? (
                   <i className="fh-booking-presence-dot" aria-hidden="true" />
                 ) : null}
               </span>
@@ -1753,6 +1812,16 @@ export function HomeDashboardPage({
             className="fh-bookings"
             aria-label={bookingTab === 'MY' ? 'Мои записи' : 'Для меня'}
           >
+            {bookingTab === 'MY' && orders.state === 'visible' && !orders.stale && onNewSale && (
+              <div className="closed-game-checkout">
+                <button type="button" onClick={onNewSale}>
+                  Оформить закрытую игру
+                </button>
+              </div>
+            )}
+            {bookingTab === 'MY' && (!upcoming || upcoming.state === 'UNAVAILABLE') && (
+              <UpcomingGameOrders view={orders} />
+            )}
             {bookingTab === 'MY' ? (
               upcoming === null ? (
                 <div className="fh-section-state" role="status">
@@ -1761,7 +1830,11 @@ export function HomeDashboardPage({
                 </div>
               ) : upcoming.state === 'UNAVAILABLE' ? (
                 <div className="fh-section-state is-unavailable" role="alert">
-                  <strong>Мои записи временно недоступны</strong>
+                  <strong>
+                    {owned.length
+                      ? 'Остальные записи временно недоступны'
+                      : 'Мои записи временно недоступны'}
+                  </strong>
                   <p>{upcoming.message}</p>
                   <button type="button" onClick={onRetryUpcoming}>
                     Повторить
@@ -1802,6 +1875,7 @@ export function HomeDashboardPage({
                     </div>
                   </div>
                   <div className="fh-divider" />
+                  <UpcomingGameOrders view={orderView} group="active" />
                   {visibleUpcoming.length > 0 ? (
                     <div className="fh-bookings-list">
                       {visibleUpcoming.map((item) => (
@@ -1810,7 +1884,7 @@ export function HomeDashboardPage({
                         </div>
                       ))}
                     </div>
-                  ) : (
+                  ) : orderView.state === 'visible' && orderView.entries.length > 0 ? null : (
                     <div className="fh-bookings-empty" role="status">
                       <strong>
                         {selectedDateKey || selectedBookingKind !== 'all'
@@ -1824,6 +1898,7 @@ export function HomeDashboardPage({
                       </p>
                     </div>
                   )}
+                  <UpcomingGameOrders view={orderView} group="history" />
                   <div className="fh-bookings-footer">
                     <div className="fh-divider" />
                     <div className="fh-bookings-footer-action">

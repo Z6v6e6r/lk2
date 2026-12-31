@@ -1,3 +1,5 @@
+import { pilotPath, useWebSalePilot, type WebSalePilot } from './game-sales/useWebSalePilot.js';
+import { WebSalePilotPage } from './game-sales/WebSalePilotPage.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
@@ -771,6 +773,7 @@ function BotLoginQr({ url }: { readonly url: string }) {
 }
 
 export interface AppProps {
+  readonly salePilot?: WebSalePilot;
   readonly botReturn?: { readonly attemptId: string; readonly returnToken: string } | null;
   readonly clientPlatform?: 'web' | 'android';
   /** @deprecated Viva OAuth Android login is retired; Android always uses phone login. */
@@ -1020,6 +1023,7 @@ function NativeCreatedGame({
 }
 
 export function App({
+  salePilot,
   clientPlatform = 'web',
   botReturn,
   gateway,
@@ -1379,6 +1383,13 @@ export function App({
     protectedRoute.kind === 'home-v2' ||
     protectedRoute.kind === 'home-v3';
   const session = state.session;
+  const salePath = pilotPath(typeof window === 'undefined' ? '' : window.location.pathname);
+  const sales = useWebSalePilot(
+    clientPlatform === 'web' && (isHomeRoute || salePath) ? salePilot : undefined,
+    state.view === 'home' && state.busy !== 'logout' ? session : null,
+    salePath ?? '/',
+    navigateToNotificationTarget,
+  );
   const viewerId = session?.context.user.id;
   const pushScope = JSON.stringify([tenantKey, viewerId]);
   const ownPadelLevelRoute =
@@ -3500,6 +3511,20 @@ export function App({
         <CupSupportHandoffPage draft={cupDraft} issue={gateway.issueCupSupportStagingHandoff} />
       );
     }
+    if (salePath && sales.source) {
+      return (
+        <WebSalePilotPage
+          loading={sales.loading}
+          grant={sales.grant}
+          source={sales.source}
+          path={salePath}
+          back={() => {
+            setHomeUpcomingRequested(true);
+            navigateToNotificationTarget('/');
+          }}
+        />
+      );
+    }
     if (protectedRoute.kind === 'profile-level-history') {
       return (
         <ProfileLevelHistoryPage
@@ -4202,6 +4227,8 @@ export function App({
           {...(devicePush ? { devicePush } : {})}
         />
         <HomeDashboardPage
+          {...sales.home}
+          startWithMyBookings={!!sales.source && homeUpcomingRequested}
           dashboard={homeBase}
           viewerFallback={context.user}
           viewer={homeViewer}

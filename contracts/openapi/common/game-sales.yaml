@@ -1,0 +1,272 @@
+components:
+  parameters:
+    GameSaleIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description:
+        Unique per operation, tenant and subject. An exact replay returns the durable result. A
+        changed payload conflicts.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$
+  responses:
+    GameSaleConflictResponse:
+      description: The command is not safe for the current sale state.
+      headers:
+        X-Correlation-ID:
+          $ref: ./components.yaml#/components/headers/CorrelationId
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameSaleConflict'
+  schemas:
+    GameSaleConflict:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - correlationId
+      properties:
+        code:
+          type: string
+          enum:
+            - SALE_SLOT_UNAVAILABLE
+            - SALE_QUOTE_EXPIRED
+            - SALE_PRICE_CHANGED
+            - SALE_OWNER_UNKNOWN
+            - SALE_PROFILE_INACTIVE
+            - SALE_PROTECTION_UNVERIFIED
+            - SALE_RIGHT_UNSUPPORTED
+            - SALE_HOLD_EXPIRED
+            - SALE_PAYMENT_UNRESOLVED
+            - SALE_VERSION_CONFLICT
+            - SALE_REFUND_LIMIT
+            - SALE_SEPARATION_REQUIRED
+            - IDEMPOTENCY_KEY_REUSED
+        message:
+          type: string
+          minLength: 1
+          maxLength: 240
+        correlationId:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$
+    GameSaleHoldRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - quoteId
+      properties:
+        quoteId:
+          type: string
+          format: uuid
+    GameSaleHold:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - quoteId
+        - expiresAt
+        - version
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        quoteId:
+          type: string
+          format: uuid
+        expiresAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    GameSaleOrder:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - gameId
+        - bookingId
+        - version
+        - stationId
+        - courtId
+        - startsAt
+        - endsAt
+        - amountMinor
+        - currency
+        - bookingStatus
+        - paymentStatus
+        - receiptStatus
+        - serviceStatus
+        - refundStatus
+        - updatedAt
+        - saleScope
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        gameId:
+          type: string
+          format: uuid
+        bookingId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        stationId:
+          type: string
+          format: uuid
+        courtId:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          const: RUB
+        bookingStatus:
+          type: string
+          enum:
+            - pending
+            - confirmed
+            - cancelled
+            - review
+            - completed
+        paymentStatus:
+          type: string
+          enum:
+            - not_started
+            - registered
+            - registration_unknown
+            - authorized
+            - captured
+            - declined
+            - unknown
+        receiptStatus:
+          type: string
+          enum:
+            - not_started
+            - pending
+            - issued
+            - failed
+            - unknown
+        serviceStatus:
+          type: string
+          enum:
+            - not_provided
+            - provided
+            - cancelled
+            - unknown
+        refundStatus:
+          type: string
+          enum:
+            - none
+            - review
+            - pending
+            - partial
+            - refunded
+            - failed
+            - unknown
+        updatedAt:
+          type: string
+          format: date-time
+        saleScope:
+          type: string
+          const: NEW_SALE_PREBLOCKED
+    GameSaleReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - documentId
+        - kind
+        - status
+        - amountMinor
+        - currency
+      properties:
+        documentId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - prepayment
+            - settlement
+            - refund
+        status:
+          type: string
+          enum:
+            - pending
+            - issued
+            - failed
+            - unknown
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          const: RUB
+    GameSaleRefund:
+      type: object
+      additionalProperties: false
+      required:
+        - refundId
+        - orderId
+        - version
+        - amountMinor
+        - currency
+        - status
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        amountMinor:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        currency:
+          type: string
+          const: RUB
+        status:
+          type: string
+          enum:
+            - requested
+            - approved
+            - pending
+            - unknown
+            - confirmed
+            - rejected
+    GameSaleCancellation:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - reason
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        reason:
+          type: string
+          const: customer_request
