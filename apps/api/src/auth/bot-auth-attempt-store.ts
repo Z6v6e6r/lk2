@@ -1,3 +1,4 @@
+import type { BotLoginBinding } from '@phub/database';
 import type Redis from 'ioredis';
 
 export type BotAuthProvider = 'MAX' | 'TELEGRAM';
@@ -24,6 +25,8 @@ export interface BotAuthAttempt {
   readonly providerChatId?: string;
   readonly providerDisplayName?: string;
   readonly phoneE164?: string;
+  readonly requestedPhone?: string;
+  readonly directLogin?: BotLoginBinding;
   readonly userId?: string;
   readonly proofNonce?: string;
   readonly returnExpiresAt?: string;
@@ -32,7 +35,11 @@ export interface BotAuthAttempt {
 }
 
 export interface BotAuthAttemptStore {
-  create(attempt: BotAuthAttempt, ttlSeconds: number): Promise<boolean>;
+  create(
+    attempt: BotAuthAttempt,
+    ttlSeconds: number,
+    phoneKey?: string,
+  ): Promise<boolean | 'limited'>;
   get(id: string): Promise<BotAuthAttempt | undefined>;
   /** Compare-and-set on revision; returns false when another request changed the attempt. */
   save(attempt: BotAuthAttempt, expectedRevision: number, ttlSeconds: number): Promise<boolean>;
@@ -85,7 +92,30 @@ function parseAttempt(raw: string | null): BotAuthAttempt | undefined {
 export class RedisBotAuthAttemptStore implements BotAuthAttemptStore {
   public constructor(private readonly redis: Redis) {}
 
-  public async create(attempt: BotAuthAttempt, ttlSeconds: number): Promise<boolean> {
+  public async create(
+    attempt: BotAuthAttempt,
+    ttlSeconds: number,
+    phoneKey?: string,
+  ): Promise<boolean | 'limited'> {
+    if (phoneKey) {
+      // Only a new attempt spends quota. Include unknown numbers to avoid an account oracle.
+      const key = 'phub:auth:bot:phone:' + phoneKey;
+      const result = await this.redis.eval(
+        `if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+         if redis.call('EXISTS', KEYS[2]) == 1 or tonumber(redis.call('GET', KEYS[3]) or '0') >= 6 then return -1 end
+         redis.call('SET', KEYS[2], '1', 'EX', 60)
+         if redis.call('INCR', KEYS[3]) == 1 then redis.call('EXPIRE', KEYS[3], 3600) end
+         redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+         return 1`,
+        3,
+        attemptKey(attempt.id),
+        key,
+        key + ':hour',
+        JSON.stringify(attempt),
+        ttlSeconds,
+      );
+      return result === -1 ? 'limited' : result === 1;
+    }
     const result = await this.redis.set(
       attemptKey(attempt.id),
       JSON.stringify(attempt),
@@ -129,8 +159,13 @@ export class RedisBotAuthAttemptStore implements BotAuthAttemptStore {
 export class MemoryBotAuthAttemptStore implements BotAuthAttemptStore {
   private readonly values = new Map<string, BotAuthAttempt>();
 
-  public create(attempt: BotAuthAttempt, ttlSeconds: number): Promise<boolean> {
+  public create(
+    attempt: BotAuthAttempt,
+    ttlSeconds: number,
+    phoneKey?: string,
+  ): Promise<boolean | 'limited'> {
     void ttlSeconds;
+    void phoneKey;
     if (this.values.has(attempt.id)) return Promise.resolve(false);
     this.values.set(attempt.id, { ...attempt });
     return Promise.resolve(true);

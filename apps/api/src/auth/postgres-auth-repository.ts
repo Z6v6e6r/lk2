@@ -1,4 +1,9 @@
-import { createIdentityAuthRepository, type IdentityAuthRepository } from '@phub/database';
+import {
+  createIdentityAuthRepository,
+  readBotLoginRecipient,
+  type BotLoginProof,
+  type IdentityAuthRepository,
+} from '@phub/database';
 import type { Pool, PoolClient } from 'pg';
 
 import type {
@@ -93,6 +98,7 @@ export class PostgresAuthRepository implements AuthRepository {
   }
 
   public resolveBotAuthUser(input: {
+    readonly phoneTag: string;
     readonly tenantId: string;
     readonly provider: 'MAX' | 'TELEGRAM';
     readonly issuer: string;
@@ -108,7 +114,15 @@ export class PostgresAuthRepository implements AuthRepository {
     return this.repository.resolveBotAuthUser(input);
   }
 
+  public getBotLoginBinding(tenantId: string, phone: string, phoneTag: string) {
+    return this.withTenant(
+      tenantId,
+      async (client) => (await readBotLoginRecipient(client, tenantId, phone, phoneTag))?.binding,
+    );
+  }
+
   public async createRefreshSession(input: {
+    readonly botLogin?: BotLoginProof;
     readonly sessionId: string;
     readonly tenantId: string;
     readonly userId: string;
@@ -117,6 +131,7 @@ export class PostgresAuthRepository implements AuthRepository {
     readonly correlationId: string;
   }): Promise<void> {
     await this.repository.createRefreshSession({
+      ...(input.botLogin ? { botLogin: input.botLogin } : {}),
       sessionId: input.sessionId,
       tenantId: input.tenantId,
       userId: input.userId,
