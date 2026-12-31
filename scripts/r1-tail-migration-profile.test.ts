@@ -69,6 +69,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0146_game_sales.sql',
       '0147_game_sale_delivery.sql',
       '0148_open_game_seats.sql',
+      '0149_open_game_commands.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(
