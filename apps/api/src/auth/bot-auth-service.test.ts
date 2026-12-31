@@ -362,10 +362,8 @@ describe('phone-first private bot login', () => {
       h.service.verifyBotAuthPresence({ ...params, provider: 'TELEGRAM' }),
     ).rejects.toMatchObject({ code: 'AUTH_CODE_INVALID' });
     await h.service.confirmBotAuthPhone({ ...params, provider: 'MAX', phoneE164: phone });
-    expect(h.resolutions[0]).toMatchObject({
-      provider: 'MAX',
-      phoneTag: expect.stringMatching(/^[\w-]{43}$/),
-    });
+    expect(h.resolutions[0]).toHaveProperty('provider', 'MAX');
+    expect(h.resolutions[0]).toHaveProperty('phoneTag', expect.stringMatching(/^[\w-]{43}$/));
   });
 
   it.each(['changed', 'expired', 'cancelled'])('rejects a %s direct proof', async (mode) => {
@@ -755,7 +753,7 @@ describe('bot-auth browser and CUP integration routes', () => {
     const response = await post(phone);
     expect(response.statusCode).toBe(200);
     expect(h.messages).toHaveLength(1);
-    expect(Object.keys(response.json() as object).sort()).toEqual([
+    expect(Object.keys(response.json<object>()).sort()).toEqual([
       'attemptId',
       'botUrl',
       'expiresAt',

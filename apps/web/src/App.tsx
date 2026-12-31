@@ -2476,7 +2476,7 @@ export function App({
 
   useEffect(() => {
     if (!botLoginOpen || botBusy) return;
-    if (botAuthFlow) botCodeInput.current?.focus();
+    if (botAuthFlow?.attemptId) botCodeInput.current?.focus();
     else botPhoneInput.current?.focus();
   }, [botLoginOpen, botBusy, botAuthFlow?.attemptId]);
 

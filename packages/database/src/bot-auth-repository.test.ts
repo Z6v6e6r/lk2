@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { attestBotLoginContact, readBotLoginRecipient } from './bot-login.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createIdentityAuthRepository } from './auth-repository.js';
@@ -230,3 +233,65 @@ describe('bot-auth identity resolution', () => {
     expect(statements).toContain('commit');
   });
 });
+
+// Exercise PostgreSQL constraints and row locks only in the migrated disposable CI database.
+const ciDatabase =
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.APP_ENV === 'ci' &&
+  !!process.env.DATABASE_URL;
+it.skipIf(!ciDatabase)(
+  'rechecks each private contact after a phone change on PostgreSQL',
+  async () => {
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+    const db = await pool.connect();
+    const tenant = randomUUID(),
+      user = randomUUID();
+    const changed = '+79990000002';
+    try {
+      await db.query('begin');
+      await db.query("select set_config('app.tenant_id',$1,true)", [tenant]);
+      await db.query(
+        "insert into identity.tenants(id,tenant_key,display_name) values ($1,$2,'Synthetic')",
+        [tenant, 'bot-' + tenant],
+      );
+      await db.query('insert into identity.users(tenant_id,id) values ($1,$2)', [tenant, user]);
+      await db.query(
+        "insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164) values ($1,$2,'Synthetic',$3)",
+        [tenant, user, phone],
+      );
+      await db.query(
+        `insert into integration.external_identity_map(tenant_id,user_id,provider,issuer,subject) values
+      ($1,$2,'TELEGRAM','padlhub-bot:telegram','123'),
+      ($1,$2,'MAX','padlhub-bot:max','456'),
+      ($1,$2,'VIVA','test-viva','synthetic')`,
+        [tenant, user],
+      );
+      const attest = (provider: 'TELEGRAM' | 'MAX', phoneTag: string) =>
+        attestBotLoginContact(db, user, {
+          tenantId: tenant,
+          provider,
+          subject: provider === 'TELEGRAM' ? '123' : '456',
+          issuer: 'padlhub-bot:' + provider.toLowerCase(),
+          phoneTag,
+        });
+      const lookup = (value: string, tag: string) =>
+        readBotLoginRecipient(db, tenant, value, tag, true);
+      expect(await lookup(phone, 'old')).toBeUndefined();
+      await attest('TELEGRAM', 'old');
+      await attest('MAX', 'old');
+      expect((await lookup(phone, 'old'))?.subjects).toEqual({ TELEGRAM: '123', MAX: '456' });
+      await db.query(
+        'update profile.user_summaries set phone_e164=$3 where tenant_id=$1 and user_id=$2',
+        [tenant, user, changed],
+      );
+      expect(await lookup(phone, 'old')).toBeUndefined();
+      expect(await lookup(changed, 'new')).toBeUndefined();
+      await attest('TELEGRAM', 'new');
+      expect((await lookup(changed, 'new'))?.subjects).toEqual({ TELEGRAM: '123' });
+    } finally {
+      await db.query('rollback');
+      db.release();
+      await pool.end();
+    }
+  },
+);

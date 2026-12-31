@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readBotLoginRecipient } from '@phub/database';
 import { botLoginEnvelope, type BotLoginMessage } from '@phub/notifications';
-import type Redis from 'ioredis';
 import type { Pool, PoolClient } from 'pg';
 import { deliverBotLogin } from './bot-login-delivery.js';
 
@@ -23,7 +22,7 @@ function setup(identities = rows) {
     ),
   } as unknown as PoolClient;
   const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
-  const redis = { eval: vi.fn().mockResolvedValue(1) } as unknown as Redis;
+  const redis = { eval: vi.fn().mockResolvedValue(1) };
   const fetcher = vi.fn<typeof fetch>();
   return { client, pool, redis, fetcher };
 }
@@ -66,13 +65,15 @@ describe('private phone login dispatch', () => {
     expect(await deliverBotLogin(pool, redis, max, message, fetcher)).toBe('UNKNOWN');
     expect(await deliverBotLogin(pool, redis, telegram, message, fetcher)).toBe('SENT');
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(String(fetcher.mock.calls[0]?.[0])).toContain('user_id=123');
+    expect(fetcher.mock.calls[0]?.[0]).toContain('user_id=123');
     for (const [, init] of fetcher.mock.calls) {
       expect(init?.body).toContain('Код входа 012345');
       expect(init?.body).not.toContain(phone);
       expect(init?.body).not.toContain('#bot-return');
     }
-    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({
+    const body = fetcher.mock.calls[1]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('Expected Telegram JSON body');
+    expect(JSON.parse(body)).toMatchObject({
       chat_id: '456',
       protect_content: true,
       reply_markup: {
@@ -95,7 +96,7 @@ describe('private phone login dispatch', () => {
       expect(fetcher).not.toHaveBeenCalled();
     }
     const { pool, redis, fetcher } = setup();
-    vi.mocked(redis.eval).mockResolvedValue(0);
+    redis.eval.mockResolvedValue(0);
     for (const input of [
       message,
       { ...message, tenantId: userId },
