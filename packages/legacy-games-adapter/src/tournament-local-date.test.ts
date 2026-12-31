@@ -13,6 +13,24 @@ const source = {
   waitlistCount: 0,
 };
 describe('original tournament dated feed association', () => {
+  it('previews only fresh CUP dates without starting or extending a read', async () => {
+    let now = 0;
+    const fetchImplementation = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(Response.json([source])));
+    const adapter = new LegacyTournamentSummaryAdapter({
+      fetchImplementation,
+      now: () => now,
+      freshTtlMs: 1_000,
+    });
+    expect(adapter.peekFreshDate('2026-11-01')).toBeUndefined();
+    const items = await adapter.readDate('2026-11-01');
+    now = 900;
+    expect(adapter.peekFreshDate('2026-11-01')).toEqual(items);
+    now = 1_001;
+    expect(adapter.peekFreshDate('2026-11-01')).toBeUndefined();
+    expect(fetchImplementation).toHaveBeenCalledOnce();
+  });
   it('pins feed query date rather than normalized UTC date', async () => {
     const fetchImplementation = vi
       .fn<typeof fetch>()

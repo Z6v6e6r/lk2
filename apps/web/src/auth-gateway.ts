@@ -484,6 +484,8 @@ export interface StationSupportSendResult {
 export type ActivityHistoryQuery = ActivityHistoryFilters;
 
 export type HomeBookingRecommendationPage = BookingRecommendationPage & {
+  /** No client-assisted expansion remains for this weekly snapshot. */
+  readonly homeComplete?: boolean;
   readonly incomplete?: boolean;
 };
 
@@ -1436,10 +1438,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     number,
     { readonly page: BookingRecommendationPage; readonly expiresAt: number }
   >();
-  const homeBookingRecommendationPromises = new Map<string, Promise<BookingRecommendationPage>>();
+  const homeBookingRecommendationPromises = new Map<
+    string,
+    Promise<HomeBookingRecommendationPage>
+  >();
   const homeBookingRecommendationCache = new Map<
     number,
-    { readonly page: BookingRecommendationPage; readonly expiresAt: number }
+    { readonly page: HomeBookingRecommendationPage; readonly expiresAt: number }
   >();
   const homeBookingRecommendationExpansions = new Map<
     number,
@@ -1448,6 +1453,20 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       readonly commands: readonly BookingScreenScheduleReadCommand[];
     }
   >();
+  let recommendationRevision = 0;
+  function invalidateRecommendations(): void {
+    recommendationRevision += 1;
+    bookingRecommendationPromises.clear();
+    bookingRecommendationCache.clear();
+    homeBookingRecommendationPromises.clear();
+    homeBookingRecommendationCache.clear();
+    homeBookingRecommendationExpansions.clear();
+  }
+
+  function requireCurrentRecommendations(revision: number): void {
+    if (revision !== recommendationRevision) throw new Error('AUTH_PRINCIPAL_CHANGED');
+  }
+
   let trainingSchedulePromise: Promise<TrainingSchedulePage> | undefined;
   let trainingScheduleCache:
     { readonly page: TrainingSchedulePage; readonly expiresAt: number } | undefined;
@@ -1697,6 +1716,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       vivaAccessPromise = undefined;
       homeDashboardPromise = undefined;
       upcomingBookingsPromise = undefined;
+      invalidateRecommendations();
       principalGeneration += 1;
     }
     currentUserId = session.context.userId;
@@ -2271,18 +2291,26 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return completeRecommendationJob(job, limit);
   }
 
-  async function loadInitialHomeRecommendations(limit: number): Promise<BookingRecommendationPage> {
-    if (!(await clientAssistedVivaReadsAvailable())) {
-      return client.listBookingRecommendations({ limit });
+  async function loadInitialHomeRecommendations(
+    limit: number,
+    revision: number,
+  ): Promise<HomeBookingRecommendationPage> {
+    const assisted = await clientAssistedVivaReadsAvailable();
+    requireCurrentRecommendations(revision);
+    if (!assisted) {
+      return { ...(await client.listBookingRecommendations({ limit })), homeComplete: true };
     }
     const job = await client.startBookingScreenReadJob('FOR_ME');
+    requireCurrentRecommendations(revision);
     const commands = job.commands.filter(
       (command): command is BookingScreenScheduleReadCommand =>
         command.operation === 'schedule.read',
     );
     const initialCommands = commands.slice(0, HOME_INITIAL_SCHEDULE_DAYS);
     await executeScheduleCommands(job, initialCommands);
+    requireCurrentRecommendations(revision);
     const page = await completeRecommendationJob(job, limit, 'HOME_INITIAL');
+    requireCurrentRecommendations(revision);
     const remainingCommands = commands.slice(HOME_INITIAL_SCHEDULE_DAYS);
     if (remainingCommands.length > 0) {
       homeBookingRecommendationExpansions.set(limit, { job, commands: remainingCommands });
@@ -2296,10 +2324,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     const expansion = homeBookingRecommendationExpansions.get(limit);
     if (!expansion) return loadClientAssistedRecommendations({ limit });
     try {
+      const revision = recommendationRevision;
       await executeScheduleCommands(expansion.job, expansion.commands);
+      requireCurrentRecommendations(revision);
       return await completeRecommendationJob(expansion.job, limit, 'FULL');
     } finally {
-      homeBookingRecommendationExpansions.delete(limit);
+      if (homeBookingRecommendationExpansions.get(limit) === expansion)
+        homeBookingRecommendationExpansions.delete(limit);
     }
   }
 
@@ -2881,6 +2912,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
         requireQuarterPrincipal(original.principal);
         if (client.getAccessToken() !== original.token) throw new Error('AUTH_PRINCIPAL_CHANGED');
       }
+      invalidateRecommendations();
       bookingPreferencesPromise = Promise.resolve(settings);
       return settings;
     },
@@ -2896,15 +2928,17 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     },
 
     listBookingRecommendations(input = {}) {
-      if (nativeClient) return client.listBookingRecommendations(input);
+      if (nativeClient || input.preview) return client.listBookingRecommendations(input);
       if (input.cursor) return loadClientAssistedRecommendations(input);
       const limit = input.limit ?? 6;
       const cached = bookingRecommendationCache.get(limit);
       if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.page);
       const pending = bookingRecommendationPromises.get(limit);
       if (pending) return pending;
+      const revision = recommendationRevision;
       const request = loadClientAssistedRecommendations({ ...input, limit })
         .then((page) => {
+          requireCurrentRecommendations(revision);
           const staleAt = Date.parse(page.staleAt);
           if (Number.isFinite(staleAt) && staleAt > Date.now()) {
             bookingRecommendationCache.set(limit, {
@@ -2925,28 +2959,36 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     listHomeBookingRecommendations(input = {}) {
       if (nativeClient) {
-        if (input.localDate) return nativeUnavailable();
-        return client.listBookingRecommendations(input);
+        if (input.localDate || input.preview) return nativeUnavailable();
+        return client
+          .listBookingRecommendations(input)
+          .then((page) => ({ ...page, homeComplete: true }));
       }
       if (input.cursor) return client.listBookingRecommendations(input);
       if (input.localDate) return loadClientAssistedRecommendations(input);
       const limit = input.limit ?? 6;
-      const phase = input.phase ?? 'INITIAL';
+      const revision = recommendationRevision;
+      const phase = input.preview ? 'PREVIEW' : (input.phase ?? 'INITIAL');
       const promiseKey = `${phase}:${limit}`;
-      if (phase === 'INITIAL') {
+      if (phase === 'INITIAL' || phase === 'PREVIEW') {
         const cached = homeBookingRecommendationCache.get(limit);
         if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.page);
       }
       const pending = homeBookingRecommendationPromises.get(promiseKey);
       if (pending) return pending;
       const request = (
-        phase === 'EXPANDED'
-          ? loadExpandedHomeRecommendations(limit)
-          : phase === 'TOURNAMENTS'
-            ? loadHomeTournamentRecommendations(limit)
-            : loadInitialHomeRecommendations(limit)
+        phase === 'PREVIEW'
+          ? client.listBookingRecommendations({ limit, preview: true })
+          : phase === 'EXPANDED'
+            ? loadExpandedHomeRecommendations(limit)
+            : phase === 'TOURNAMENTS'
+              ? loadHomeTournamentRecommendations(limit)
+              : loadInitialHomeRecommendations(limit, revision)
       )
-        .then((page) => {
+        .then((result) => {
+          requireCurrentRecommendations(revision);
+          if (phase === 'PREVIEW') return result;
+          const page = phase === 'INITIAL' ? result : { ...result, homeComplete: true };
           const staleAt = Date.parse(page.staleAt);
           if (Number.isFinite(staleAt) && staleAt > Date.now()) {
             homeBookingRecommendationCache.set(limit, {
@@ -2957,9 +2999,13 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
           return page;
         })
         .finally(() => {
-          if (homeBookingRecommendationPromises.get(promiseKey) === request) {
-            homeBookingRecommendationPromises.delete(promiseKey);
-          }
+          if (homeBookingRecommendationPromises.get(promiseKey) !== request) return;
+          // Suspense can remount Home after the quick response but before the full
+          // request settles. Share that preview only for the lifetime of this read.
+          if (phase === 'PREVIEW' && homeBookingRecommendationPromises.has(`INITIAL:${limit}`))
+            return;
+          homeBookingRecommendationPromises.delete(promiseKey);
+          if (phase === 'INITIAL') homeBookingRecommendationPromises.delete(`PREVIEW:${limit}`);
         });
       homeBookingRecommendationPromises.set(promiseKey, request);
       return request;
@@ -3984,11 +4030,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       profilePrivacyPromise = undefined;
       bookingPreferencesPromise = undefined;
       upcomingBookingsPromise = undefined;
-      bookingRecommendationPromises.clear();
-      bookingRecommendationCache.clear();
-      homeBookingRecommendationPromises.clear();
-      homeBookingRecommendationCache.clear();
-      homeBookingRecommendationExpansions.clear();
+      invalidateRecommendations();
       trainingSchedulePromise = undefined;
       trainingScheduleCache = undefined;
       notificationsCacheRevision += 1;

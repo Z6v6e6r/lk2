@@ -55,6 +55,10 @@ interface HomeDashboardPageProps {
     limit?: number,
   ) => Promise<CommunityMembershipPage>;
   readonly communityPageSize?: number;
+  readonly earlyRecommendations?: {
+    readonly preview: Promise<HomeBookingRecommendationPage | null>;
+    readonly initial: Promise<HomeBookingRecommendationPage | null>;
+  };
   readonly loadBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
@@ -1402,6 +1406,7 @@ export function HomeDashboardPage({
   notificationUnreadCount,
   loadCommunityPage,
   communityPageSize = 10,
+  earlyRecommendations,
   loadBookingRecommendations = () =>
     Promise.resolve({
       version: '0'.repeat(64),
@@ -1439,6 +1444,7 @@ export function HomeDashboardPage({
   const [bookingTab, setBookingTab] = useState<'MY' | 'FOR_ME'>('FOR_ME');
   const [bookingRecommendations, setBookingRecommendations] =
     useState<BookingRecommendationPage | null>(null);
+  const [preview, setPreview] = useState<BookingRecommendationPage | null>(null);
   const {
     page: visibleRecommendations,
     loading: dateSearchLoading,
@@ -1446,7 +1452,7 @@ export function HomeDashboardPage({
     loadMore: loadDateRecommendations,
   } = useHomeDateRecommendations(
     recommendationDateKey,
-    bookingRecommendations,
+    bookingRecommendations ?? preview,
     loadBookingRecommendations,
   );
   const [bookingRecommendationsLoading, setBookingRecommendationsLoading] = useState(true);
@@ -1456,11 +1462,11 @@ export function HomeDashboardPage({
   );
   const initialBookingRecommendationsLoader = useRef(loadBookingRecommendations);
   const initialBookingRecommendationLimit = useRef(layoutVariant === 'v3' ? 14 : 6);
-  const bookingRecommendationsRequestStarted = useRef(true);
+  const earlyRead = useRef(earlyRecommendations);
+  const [recommendationAttempt, setRecommendationAttempt] = useState(0);
   const bookingRecommendationsLoadMoreStarted = useRef(false);
   const bookingRecommendationsLoadMoreFailed = useRef(false);
   const [bookingRecommendationsMoreError, setBookingRecommendationsMoreError] = useState(false);
-  const bookingRecommendationsExpansionStarted = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const heroRef = useRef<HTMLElement>(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -1545,24 +1551,6 @@ export function HomeDashboardPage({
       <HomeHeroPromotionFallback />
     );
 
-  const requestBookingRecommendations = useCallback((): void => {
-    setBookingRecommendationsError(null);
-    if (bookingRecommendations || bookingRecommendationsRequestStarted.current) return;
-    bookingRecommendationsRequestStarted.current = true;
-    setBookingRecommendationsLoading(true);
-    void loadBookingRecommendations({ limit: layoutVariant === 'v3' ? 14 : 6 }).then(
-      (page) => {
-        setBookingRecommendations(page);
-        setBookingRecommendationsLoading(false);
-      },
-      () => {
-        bookingRecommendationsRequestStarted.current = false;
-        setBookingRecommendationsError('Не удалось загрузить рекомендации.');
-        setBookingRecommendationsLoading(false);
-      },
-    );
-  }, [bookingRecommendations, layoutVariant, loadBookingRecommendations]);
-
   const loadMoreBookingRecommendations = useCallback(
     (retry = false): void => {
       const cursor = bookingRecommendations?.nextCursor;
@@ -1597,54 +1585,67 @@ export function HomeDashboardPage({
 
   useEffect(() => {
     let active = true;
-    void initialBookingRecommendationsLoader
-      .current({ limit: initialBookingRecommendationLimit.current })
-      .then(
-        (page) => {
-          if (!active) return;
-          setBookingRecommendations(page);
-          setBookingRecommendationsLoading(false);
-        },
-        () => {
-          if (!active) return;
-          bookingRecommendationsRequestStarted.current = false;
-          setBookingRecommendationsError('Не удалось загрузить рекомендации.');
-          setBookingRecommendationsLoading(false);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (
-      !bookingRecommendations ||
-      bookingRecommendationsLoading ||
-      bookingRecommendationsExpansionStarted.current
-    ) {
-      return;
+    let showingCards = false;
+    const early = recommendationAttempt === 0 ? earlyRead.current : undefined;
+    const load = initialBookingRecommendationsLoader.current;
+    const limit = initialBookingRecommendationLimit.current;
+    // Keep the first useful slice until the final feed arrives. HOME_INITIAL
+    // omits tournaments, so swapping it in over a warm preview would flash cards.
+    function showFirst(page: BookingRecommendationPage | null) {
+      if (!active || showingCards || !page?.items.length) return;
+      showingCards = true;
+      setPreview({ ...page, nextCursor: null });
     }
-    bookingRecommendationsExpansionStarted.current = true;
-    let active = true;
-    void loadBookingRecommendations({
-      limit: initialBookingRecommendationLimit.current,
-      phase:
-        bookingRecommendations.items.length < HOME_RECOMMENDATION_EXPANSION_THRESHOLD
-          ? 'EXPANDED'
-          : 'TOURNAMENTS',
-    }).then(
-      (page) => {
-        if (active) setBookingRecommendations(page);
-      },
-      () => {
-        // The initial three-day recommendation slice remains usable.
-      },
-    );
+    void early?.preview.then(showFirst);
+
+    async function read(): Promise<void> {
+      const first = await (early ? early.initial : load({ limit }).catch(() => null));
+      if (!active) return;
+      if (!first) {
+        setBookingRecommendationsError('Не удалось загрузить рекомендации.');
+        setBookingRecommendationsLoading(false);
+        return;
+      }
+      let final = first;
+      if (!first.homeComplete) {
+        showFirst(first);
+        try {
+          final = await load({
+            limit,
+            phase:
+              first.items.length < HOME_RECOMMENDATION_EXPANSION_THRESHOLD
+                ? 'EXPANDED'
+                : 'TOURNAMENTS',
+          });
+        } catch {
+          // A failed refresh must not replace useful cards with a false empty state.
+          if (!first.items.length) {
+            if (active) {
+              setBookingRecommendationsError('Не удалось загрузить рекомендации.');
+              setBookingRecommendationsLoading(false);
+            }
+            return;
+          }
+        }
+      }
+      if (!active) return;
+      showingCards = true;
+      setBookingRecommendations(final);
+      setPreview(null);
+      setBookingRecommendationsLoading(false);
+    }
+    void read();
     return () => {
       active = false;
     };
-  }, [bookingRecommendations, bookingRecommendationsLoading, loadBookingRecommendations]);
+  }, [recommendationAttempt]);
+
+  function requestBookingRecommendations(): void {
+    if (!bookingRecommendationsError || bookingRecommendationsLoading) return;
+    setBookingRecommendationsError(null);
+    setBookingRecommendationsLoading(true);
+    setRecommendationAttempt((value) => value + 1);
+  }
 
   function showBookingRecommendations(): void {
     setBookingTab('FOR_ME');
@@ -1859,7 +1860,9 @@ export function HomeDashboardPage({
                 {(recommendationDateKey &&
                   dateSearchLoading &&
                   !visibleRecommendations?.items.length) ||
-                (bookingRecommendationsLoading && !bookingRecommendations) ? (
+                (!recommendationDateKey &&
+                  bookingRecommendationsLoading &&
+                  !visibleRecommendations) ? (
                   <div
                     className={`fh-for-me-loader${layoutVariant === 'v3' ? ' fh-for-me-loader--pulse' : ''}`}
                     role="status"
@@ -1880,8 +1883,15 @@ export function HomeDashboardPage({
                     )}
                   </div>
                 ) : null}
-                {bookingRecommendationsError ? (
-                  <p role="alert">{bookingRecommendationsError}</p>
+                {bookingRecommendationsError &&
+                !recommendationDateKey &&
+                !visibleRecommendations ? (
+                  <p role="alert">
+                    {bookingRecommendationsError}{' '}
+                    <button type="button" onClick={requestBookingRecommendations}>
+                      Повторить загрузку
+                    </button>
+                  </p>
                 ) : null}
                 {visibleRecommendations &&
                 (!recommendationDateKey || visibleRecommendations.items.length > 0) ? (

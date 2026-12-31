@@ -161,7 +161,46 @@ function samePrincipal(
   );
 }
 
+// Per API instance, for normalized server-managed recommendations only. Neither viewer
+// delegations nor client-supplied job results may enter this cache.
+class RecommendationScheduleCache {
+  private readonly days = new Map<
+    string,
+    {
+      expiresAt: number;
+      items?: readonly VivaExerciseRecommendation[];
+      read: Promise<readonly VivaExerciseRecommendation[]>;
+    }
+  >();
+
+  read(key: string, preview: boolean, load: () => Promise<readonly VivaExerciseRecommendation[]>) {
+    const cached = this.days.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return preview ? Promise.resolve(cached.items ?? []) : cached.read;
+    }
+    if (preview) return Promise.resolve([]);
+    this.days.delete(key);
+    if (this.days.size >= 32) this.days.delete(this.days.keys().next().value!);
+    const read = load().then(
+      (activities) => {
+        const items = activities.filter((activity) => activity.kind === 'TRAINING');
+        const entry = this.days.get(key);
+        if (entry?.read === read) entry.items = items;
+        return items;
+      },
+      (error: unknown) => {
+        if (this.days.get(key)?.read === read) this.days.delete(key);
+        throw error;
+      },
+    );
+    this.days.set(key, { expiresAt: Date.now() + 30_000, read });
+    return read;
+  }
+}
+
 async function readActivities(input: {
+  readonly cache: RecommendationScheduleCache;
+  readonly preview: boolean;
   readonly source?: ExerciseRecommendationSource;
   readonly getAccessToken?: (input: {
     readonly tenantKey: string;
@@ -183,7 +222,7 @@ async function readActivities(input: {
     const source = input.source;
     const serverManaged = source.serverManaged === true;
     if (serverManaged && input.tenantKey !== 'local-padel') return [];
-    if (!serverManaged && !input.getAccessToken) return [];
+    if (!serverManaged && (input.preview || !input.getAccessToken)) return [];
     const accessToken = serverManaged
       ? 'server-admin-schedule'
       : await input.getAccessToken!({
@@ -194,13 +233,13 @@ async function readActivities(input: {
           correlationId: input.correlationId,
         });
     const pages = await Promise.allSettled(
-      (input.dates ?? recommendationDates(input.now)).map((date) =>
-        source.readDate({
-          date,
-          accessToken,
-          correlationId: input.correlationId,
-        }),
-      ),
+      (input.dates ?? recommendationDates(input.now)).map((date) => {
+        const load = () =>
+          source.readDate({ date, accessToken, correlationId: input.correlationId });
+        return serverManaged
+          ? input.cache.read(`${input.tenantId}:${date}`, input.preview, load)
+          : load();
+      }),
     );
     return pages.flatMap((page) =>
       page.status === 'fulfilled'
@@ -213,11 +252,17 @@ async function readActivities(input: {
 }
 
 async function readTournaments(input: {
+  readonly preview?: boolean;
   readonly source?: TournamentSummarySource;
   readonly dates: readonly string[];
 }): Promise<{ readonly items: readonly PublicTournamentSummary[]; readonly complete: boolean }> {
   if (!input.source) return { items: [], complete: false };
-  const pages = await Promise.allSettled(input.dates.map((date) => input.source!.readDate(date)));
+  const source = input.source;
+  const pages = await Promise.allSettled(
+    input.dates.map((date) =>
+      input.preview ? Promise.resolve(source.peekFreshDate?.(date) ?? []) : source.readDate(date),
+    ),
+  );
   const byId = new Map<string, PublicTournamentSummary>();
   for (const tournament of pages.flatMap((page) =>
     page.status === 'fulfilled' ? page.value : [],
@@ -530,6 +575,7 @@ export function registerBookingRecommendationRoutes(
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  const scheduleCache = new RecommendationScheduleCache();
   async function directoryBinding(
     request: FastifyRequest,
     current: NonNullable<ReturnType<typeof principal>>,
@@ -1539,10 +1585,13 @@ export function registerBookingRecommendationRoutes(
           : typeof query.localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.localDate)
             ? query.localDate
             : null;
+      const preview = query.preview === 'true';
       if (
         Object.keys(query).some(
-          (key) => key !== 'limit' && key !== 'cursor' && key !== 'localDate',
+          (key) => key !== 'limit' && key !== 'cursor' && key !== 'localDate' && key !== 'preview',
         ) ||
+        (query.preview !== undefined && !preview && query.preview !== 'false') ||
+        (preview && (cursor !== undefined || localDate !== undefined)) ||
         limit === undefined ||
         cursor === null ||
         localDate === null
@@ -1580,6 +1629,8 @@ export function registerBookingRecommendationRoutes(
           cursor
             ? Promise.resolve([])
             : readActivities({
+                cache: scheduleCache,
+                preview,
                 ...(options.exerciseSource ? { source: options.exerciseSource } : {}),
                 ...(options.getExerciseAccessToken
                   ? { getAccessToken: options.getExerciseAccessToken }
@@ -1595,6 +1646,7 @@ export function registerBookingRecommendationRoutes(
           cursor
             ? Promise.resolve({ items: [], complete: true })
             : readTournaments({
+                preview,
                 ...(options.tournamentSource ? { source: options.tournamentSource } : {}),
                 dates,
               }),
@@ -1624,6 +1676,7 @@ export function registerBookingRecommendationRoutes(
             : {}),
         });
         return await listBookingRecommendations({
+          preview,
           repository: options.gameRepository,
           tenantKey,
           canonicalStationIds,

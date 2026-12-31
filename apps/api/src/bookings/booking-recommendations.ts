@@ -660,6 +660,7 @@ export async function listBookingRecommendations(input: {
   readonly tournaments?: readonly PublicTournamentSummary[];
   readonly now: string;
   readonly limit: number;
+  readonly preview?: boolean;
   readonly cursor?: string;
   readonly localDate?: string;
 }): Promise<BookingRecommendationPage> {
@@ -732,7 +733,9 @@ export async function listBookingRecommendations(input: {
     history,
   });
   const rankedRecommendations = [...rankedGames, ...rankedActivities];
-  const rankedItems = buildPaginatedRecommendationFeed(rankedRecommendations, input.limit);
+  const rankedItems = input.preview
+    ? selectDiverseRecommendations(rankedRecommendations, input.limit)
+    : buildPaginatedRecommendationFeed(rankedRecommendations, input.limit);
   const stationIds = rankedItems.flatMap((item) => {
     const id =
       item.kind === 'GAME'
@@ -813,6 +816,8 @@ export async function listBookingRecommendations(input: {
     items: feedItems,
     ...(input.localDate ? { localDate: input.localDate } : {}),
   };
+  // A provisional page must neither evict nor overwrite a paginated feed.
+  if (input.preview) return { ...pageFromFeed(feed, 0, input.limit), nextCursor: null };
   cacheRecommendationFeed(input.tenantId, input.userId, feed);
   return pageFromFeed(feed, cursor?.offset ?? 0, input.limit);
 }

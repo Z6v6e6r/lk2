@@ -108,11 +108,21 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   the current settings. Old clients and old profile commands remain compatible.
   A photo-settings read failure records `recommendation_photo_read_failed` without raw database
   errors and retains the legacy covers; public station directory reads do not depend on this table.
-- Home's client-assisted recommendation read is progressive: three Viva schedule dates produce the
-  first visible slice, and the remaining four dates run on the same job only when that slice has
-  fewer than six eligible items. The first visible slice does not wait for tournament I/O; a dense
-  slice is then recompleted with two tournament dates, while a sparse expansion uses the full
-  accepted tournament range.
+- Web Home starts weekly recommendations alongside the shell and saved layout. The optional
+  `preview=true` GET returns a provisional, cursorless first page from current local Games and
+  already fresh schedule days. It neither contacts external schedules nor waits for pending days.
+  The authenticated tenant, viewer, preferences, friends and ranking rules still apply. The
+  tournament adapter supplies fresh public CUP days. Only server-managed training reads for
+  `local-padel` share a per-process, tenant-and-date cache (30 seconds, at most 32 entries).
+  Concurrent misses share one read. Failed reads, delegated and client-supplied results cannot
+  populate it. No provider data is written to CUP by this read path.
+- The regular request runs in parallel. In client-assisted mode the first three dates determine
+  whether to expand the same job to seven dates (fewer than six items) or add two tournament
+  dates. Web keeps the first useful page until the final ranked snapshot. Only the final snapshot
+  supplies pagination. Server-only schedules need one full GET. The browser gateway reuses fresh
+  weekly pages for up to 60 seconds in memory and invalidates on account or preference changes.
+  The selected-day and cursor paths do not use preview. An older API rejecting the preview still
+  serves the ordinary request. Either component can be rolled back without a data migration.
 - Selecting a Home calendar day uses optional `localDate` on the `FOR_ME` read job. It is a
   Moscow date bounded to today through today + 14 days, matching the visible calendar. The job
   reads only that day's schedule and tournaments; game candidates are date-bounded before the

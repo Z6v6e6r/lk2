@@ -2973,6 +2973,63 @@ describe('browser auth gateway', () => {
     expect(vivaCalls).toBe(4);
   });
 
+  it('keeps preview and full reads separate and rejects late pages after account changes', async () => {
+    let session = profilePhotoSession();
+    const page = {
+      version: 'a'.repeat(64),
+      generatedAt: '2026-07-17T12:00:00Z',
+      staleAt: '2099-07-17T12:05:00Z',
+      personalization: 'BASIC',
+      items: [],
+      nextCursor: null,
+    };
+    const urls: string[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gateway = createBrowserAuthGateway({
+      baseUrl: 'https://api.padlhub.test/',
+      tenantKey: 'padlhub',
+      appVersion: 'test',
+      fetchImplementation: async (input) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/auth/session/refresh')) return Response.json(session);
+        if (url.includes('/recommendations/bookings')) {
+          urls.push(url);
+          if (url.includes('preview=true'))
+            return Response.json({ ...page, version: 'b'.repeat(64) });
+          await slow;
+          return Response.json(page);
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    await gateway.restoreSession();
+    const list = gateway.listHomeBookingRecommendations!;
+    const full = list({ limit: 6 });
+    const preview = list({ limit: 6, preview: true });
+    expect(list({ limit: 6, preview: true })).toBe(preview);
+    await expect(preview).resolves.toMatchObject({ version: 'b'.repeat(64) });
+    expect(list({ limit: 6, preview: true })).toBe(preview);
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    const id = '00000000-0000-4000-8000-000000000023';
+    session = {
+      ...session,
+      user: { ...session.user, id },
+      context: { ...session.context, userId: id },
+    };
+    await gateway.restoreSession();
+    release();
+    await expect(full).rejects.toThrow('AUTH_PRINCIPAL_CHANGED');
+    await expect(list({ limit: 6 })).resolves.toMatchObject({
+      homeComplete: true,
+      version: page.version,
+    });
+    await list({ limit: 6 });
+    expect(urls).toHaveLength(3);
+  });
+
   it('loads three Home dates first and expands the same job with the remaining four', async () => {
     const session = {
       accessToken: 'short-lived-padlhub-token',
@@ -3098,14 +3155,14 @@ describe('browser auth gateway', () => {
 
     await expect(
       gateway.listHomeBookingRecommendations?.({ limit: 14, phase: 'TOURNAMENTS' }),
-    ).resolves.toEqual(initialPage);
+    ).resolves.toEqual({ ...initialPage, homeComplete: true });
     urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
     expect(urls.filter((url) => url.startsWith('https://api.vivacrm.invalid/'))).toHaveLength(3);
     expect(completionPhases).toEqual(['HOME_INITIAL', 'HOME_TOURNAMENTS']);
 
     await expect(
       gateway.listHomeBookingRecommendations?.({ limit: 14, phase: 'EXPANDED' }),
-    ).resolves.toEqual(expandedPage);
+    ).resolves.toEqual({ ...expandedPage, homeComplete: true });
     urls = fetchImplementation.mock.calls.map(([input]) => requestUrl(input));
     expect(
       urls.filter((url) => url.endsWith('/user/api/v1/padlhub/booking-screen-read-jobs')),

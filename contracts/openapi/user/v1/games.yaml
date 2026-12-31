@@ -701,6 +701,16 @@ paths:
         station/time preferences and eligible completed activity history to Games, trainings and
         tournaments without exposing scores, provider identifiers or subscription state.
       parameters:
+        - name: preview
+          in: query
+          required: false
+          description: |
+            Return a provisional first weekly page with no cursor, without waiting for external
+            schedule reads. Follow with the regular request even when this page is empty.
+            A true value is incompatible with localDate and cursor.
+          schema:
+            type: boolean
+            default: false
         - name: limit
           in: query
           required: false

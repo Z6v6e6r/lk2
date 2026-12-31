@@ -2003,6 +2003,15 @@ export class LegacyTournamentSummaryAdapter {
     return this.registrationLevelRanges.has(id) ? this.registrationLevelRanges.get(id) : undefined;
   }
 
+  /** Home previews must never trigger I/O or wait for an in-flight CUP read. */
+  public peekFreshDate(date: string): readonly PublicTournamentSummary[] | undefined {
+    const cached = this.cache.get(date);
+    const now = this.options.now?.() ?? Date.now();
+    return cached && now - cached.fetchedAt <= (this.options.freshTtlMs ?? 60_000)
+      ? cached.items
+      : undefined;
+  }
+
   public readDate(date: string): Promise<readonly PublicTournamentSummary[]> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return Promise.reject(new Error('TOURNAMENT_SUMMARY_DATE_INVALID'));

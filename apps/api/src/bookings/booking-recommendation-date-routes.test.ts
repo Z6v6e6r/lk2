@@ -86,6 +86,160 @@ function setup(
   });
   return { app, store, readDate, snapshots, viewer };
 }
+describe('weekly Home preview', () => {
+  const url = '/user/api/v1/local-padel/recommendations/bookings?limit=6';
+  const training = {
+    id: '40000000-0000-4000-8000-000000000001',
+    kind: 'TRAINING',
+    title: 'Training',
+    startsAt: '2026-07-17T14:00:00Z',
+    endsAt: '2026-07-17T15:00:00Z',
+    station: { id: '50000000-0000-4000-8000-000000000001', name: 'Station', shortAddress: null },
+    capacity: { total: 4, open: 2 },
+    levelRange: null,
+    host: null,
+    timezone: 'Europe/Moscow',
+    route: '/trainings/test',
+  } as const;
+
+  it('does not wait for outstanding reads and reuses only fresh successful server days', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const schedule = vi.fn(async ({ date }: { date: string }) => {
+      await slow;
+      return date === '2026-07-17' ? [training] : [];
+    });
+    const { app, readDate } = setup(false, {
+      exerciseSource: { serverManaged: true, readDate: schedule },
+    });
+    const preview = () => app.inject({ url: url + '&preview=true' });
+    const cold = await preview();
+    expect(cold.statusCode).toBe(200);
+    expect(cold.json()).toMatchObject({ items: [], nextCursor: null });
+    expect(cold.headers['cache-control']).toContain('no-store');
+    expect(schedule).not.toHaveBeenCalled();
+    expect(readDate).not.toHaveBeenCalled();
+    const first = app.inject({ url }).then((r) => r.statusCode);
+    const second = app.inject({ url }).then((r) => r.statusCode);
+    await vi.waitFor(() => expect(readDate).toHaveBeenCalledTimes(14));
+    expect((await preview()).json<{ items: unknown[] }>().items).toEqual([]);
+    release();
+    expect(await Promise.all([first, second])).toEqual([200, 200]);
+    expect(schedule).toHaveBeenCalledTimes(7);
+    expect((await preview()).json<{ items: unknown[] }>().items).toMatchObject([
+      { kind: 'TRAINING' },
+    ]);
+    await app.inject({ url });
+    expect(schedule).toHaveBeenCalledTimes(7);
+    vi.setSystemTime(new Date('2026-07-17T12:01:01Z'));
+    expect((await preview()).json<{ items: unknown[] }>().items).toEqual([]);
+    schedule.mockRejectedValueOnce(new Error('offline'));
+    await app.inject({ url });
+    await app.inject({ url });
+    expect(schedule).toHaveBeenCalledTimes(15);
+  });
+
+  it('isolates cached schedule days by tenant and rechecks eligibility for each viewer', async () => {
+    let tenant = tenantId;
+    let level = 'C';
+    const schedule = vi
+      .fn()
+      .mockResolvedValue([{ ...training, levelRange: { from: 'C', to: 'C' } }]);
+    const { app } = setup(false, {
+      authenticatedTenantHandlers: [
+        (request) => {
+          request.tenantId = tenant;
+          request.padlHubClaims = {
+            sub: level === 'C' ? userId : '20000000-0000-4000-8000-000000000002',
+            tenants: [tenant],
+            sid: '30000000-0000-4000-8000-000000000001',
+            permissions: ['games.play'],
+            roles: ['client'],
+          };
+          return Promise.resolve();
+        },
+      ],
+      preferencesRepository: {
+        getRecommendationProfile: vi.fn().mockImplementation(() =>
+          Promise.resolve({
+            playerLevel: level,
+            preferences: {
+              favoriteStationIds: [],
+              preferredTimeWindows: [],
+              useHistory: false,
+              version: 0,
+              updatedAt: null,
+            },
+          }),
+        ),
+      } as never,
+      exerciseSource: { serverManaged: true, readDate: schedule },
+    });
+    const preview = () => app.inject({ url: url + '&preview=true' });
+    await app.inject({ url: url + '&localDate=2026-07-17' });
+    expect((await preview()).json()).toMatchObject({ items: [{ kind: 'TRAINING' }] });
+    level = 'A';
+    expect((await preview()).json()).toMatchObject({ items: [] });
+    level = 'C';
+    tenant = '10000000-0000-4000-8000-000000000002';
+    expect((await preview()).json()).toMatchObject({ items: [] });
+    expect(schedule).toHaveBeenCalledOnce();
+  });
+
+  it('uses the public CUP summary cache, excludes full events and never returns a preview cursor', async () => {
+    const readDate = vi.fn().mockRejectedValue(new Error('must not fetch'));
+    const peekFreshDate = vi.fn().mockReturnValue(
+      [0, 1, 2].map((n) => ({
+        id: '70000000-0000-4000-8000-00000000000' + n,
+        title: 'Cup ' + n,
+        startsAt: '2026-07-19T09:00:00Z',
+        endsAt: '2026-07-19T11:00:00Z',
+        venue: 'Station',
+        levelRange: null,
+        organizer: null,
+        trainerName: null,
+        capacity: { total: 4, open: n },
+        route: '/tournaments',
+      })),
+    );
+    const { app } = setup(false, { tournamentSource: { readDate, peekFreshDate } });
+    const preview = await app.inject({ url: url.replace('limit=6', 'limit=1') + '&preview=true' });
+    expect(preview.json()).toMatchObject({
+      items: [{ kind: 'TOURNAMENT', activity: { title: 'Cup 1' } }],
+      nextCursor: null,
+    });
+    expect(readDate).not.toHaveBeenCalled();
+    expect(peekFreshDate).toHaveBeenCalledTimes(7);
+  });
+
+  it('does not reuse delegated schedules or start a delegated read on preview', async () => {
+    const schedule = vi.fn().mockResolvedValue([training]);
+    const getExerciseAccessToken = vi.fn().mockResolvedValue('test');
+    const { app } = setup(false, {
+      exerciseSource: { readDate: schedule },
+      getExerciseAccessToken,
+    });
+    await app.inject({ url });
+    const response = await app.inject({ url: url + '&preview=true' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json<{ items: unknown[] }>().items).toEqual([]);
+    expect(schedule).toHaveBeenCalledTimes(7);
+    expect(getExerciseAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'preview=yes',
+    'preview=true&localDate=2026-07-18',
+    'preview=true&cursor=1234567890123456',
+  ])('rejects invalid preview combinations %s', async (query) => {
+    const { app, readDate } = setup();
+    expect((await app.inject({ url: url + '&' + query })).statusCode).toBe(400);
+    expect(readDate).not.toHaveBeenCalled();
+  });
+});
+
 describe('date-specific recommendation read jobs', () => {
   it('persists the last visible calendar day and issues exactly one schedule read; legacy reads keep seven days', async () => {
     const { app, store } = setup();

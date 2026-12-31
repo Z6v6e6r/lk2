@@ -411,6 +411,8 @@ export interface ActivityHistoryFilters {
 }
 
 export interface BookingRecommendationFilters {
+  /** First weekly slice only. An empty preview is provisional. */
+  readonly preview?: boolean;
   readonly limit?: number;
   readonly cursor?: string;
   /** Optional Moscow date for the server-managed recommendation view. */
@@ -1503,6 +1505,7 @@ export class PadlHubApiClient {
     input: BookingRecommendationFilters = {},
   ): Promise<BookingRecommendationPage> {
     const query = new URLSearchParams({ limit: String(input.limit ?? 6) });
+    if (input.preview) query.set('preview', 'true');
     if (input.cursor) query.set('cursor', input.cursor);
     if (input.localDate) query.set('localDate', input.localDate);
     return this.request<BookingRecommendationPage>(

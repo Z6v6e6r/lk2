@@ -1085,6 +1085,57 @@ describe('Home progressive navigation', () => {
     expect(loadBookingRecommendations).toHaveBeenCalledTimes(4);
     observer.restore();
   });
+  it('keeps an empty preview provisional and retries a failed full read', async () => {
+    const page = {
+      version: 'test',
+      generatedAt: '2026-07-18T09:00:00Z',
+      staleAt: '2099-07-18T09:05:00Z',
+      personalization: 'BASIC',
+      items: [],
+      nextCursor: null,
+    } as const;
+    let fail!: (result: null) => void;
+    const initial = new Promise<null>((resolve) => {
+      fail = resolve;
+    });
+    const load = vi.fn().mockResolvedValue({ ...page, homeComplete: true });
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={homeBase}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        earlyRecommendations={{ preview: Promise.resolve(page), initial }}
+        loadBookingRecommendations={load}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText('Подбираем игры')).toBeVisible();
+    expect(screen.queryByText(/Пока нет подходящих событий/)).toBeNull();
+    fail(null);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(/Пока нет подходящих событий/);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('does not request a second expansion for a complete server page', async () => {
+    const load = vi.fn().mockResolvedValue({ items: [], nextCursor: null, homeComplete: true });
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={homeBase}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        loadBookingRecommendations={load}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    await screen.findByText(/Пока нет подходящих событий/);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it('expands a sparse initial recommendation slice once and does not reload on the active tab', async () => {
     const loadBookingRecommendations = vi.fn().mockResolvedValue({
       version: 'a'.repeat(64),

@@ -60,6 +60,7 @@ import type {
   MessagingMediaAsset,
   MessagingMediaUploadGrant,
   HomeBase,
+  HomeBookingRecommendationPage,
   HomeDashboard,
   LocationDetail,
   LocationList,
@@ -1214,6 +1215,13 @@ export function App({
   const [profilePrivacyNotice, setProfilePrivacyNotice] = useState<string | null>(null);
   const [bookingPreferences, setBookingPreferences] = useState<BookingPreferences | null>(null);
   const [homeBookingPreferencesResolved, setHomeBookingPreferencesResolved] = useState(false);
+  const [homeRead, setHomeRead] = useState<{
+    session: AuthenticatedSession;
+    gateway: AuthGateway;
+    limit: number;
+    preview: Promise<HomeBookingRecommendationPage | null>;
+    initial: Promise<HomeBookingRecommendationPage | null>;
+  } | null>(null);
   const [bookingPreferencesBusy, setBookingPreferencesBusy] = useState(false);
   const [bookingPreferencesError, setBookingPreferencesError] = useState<string | null>(null);
   const [bookingPreferencesNotice, setBookingPreferencesNotice] = useState<string | null>(null);
@@ -1700,6 +1708,31 @@ export function App({
       active = false;
     };
   }, [gateway, homeViewerReloadToken, isHomeRoute, state.session, state.view]);
+
+  // Start alongside HomeBase and preferences. Neither read waits for the other. The
+  // dashboard may mount after both promises settle, or never mount after navigation.
+  const homeLimit = protectedRoute.kind === 'home-v3' ? 14 : 6;
+  useEffect(() => {
+    if (
+      state.view !== 'home' ||
+      !session ||
+      !isHomeRoute ||
+      clientPlatform !== 'web' ||
+      !gateway.listHomeBookingRecommendations
+    ) {
+      setHomeRead(null);
+      return;
+    }
+    setHomeRead({
+      session,
+      gateway,
+      limit: homeLimit,
+      preview: gateway
+        .listHomeBookingRecommendations({ limit: homeLimit, preview: true })
+        .catch(() => null),
+      initial: gateway.listHomeBookingRecommendations({ limit: homeLimit }).catch(() => null),
+    });
+  }, [gateway, isHomeRoute, homeLimit, session, state.view, clientPlatform]);
 
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
@@ -4156,7 +4189,23 @@ export function App({
         </main>
       );
     }
-    if (!homeBase || !homeBookingPreferencesResolved) {
+    const currentHomeRead =
+      homeRead &&
+      homeRead.session === session &&
+      homeRead.gateway === gateway &&
+      homeRead.limit === homeLimit
+        ? homeRead
+        : null;
+    // On history navigation the shell can already be warm. Mount with this visit's
+    // promises, without waiting for either network response.
+    if (
+      !homeBase ||
+      !homeBookingPreferencesResolved ||
+      (isHomeRoute &&
+        clientPlatform === 'web' &&
+        gateway.listHomeBookingRecommendations &&
+        !currentHomeRead)
+    ) {
       return (
         <main className="app-shell app-shell-loading" aria-labelledby="home-loading-title">
           <Brand />
@@ -4202,6 +4251,8 @@ export function App({
           {...(devicePush ? { devicePush } : {})}
         />
         <HomeDashboardPage
+          key={`${context.tenant.id}:${context.user.id}:${homeLimit}`}
+          {...(currentHomeRead ? { earlyRecommendations: currentHomeRead } : {})}
           dashboard={homeBase}
           viewerFallback={context.user}
           viewer={homeViewer}
