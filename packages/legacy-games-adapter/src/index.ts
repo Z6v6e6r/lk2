@@ -1766,7 +1766,7 @@ function tournamentRegistrationLevelRange(value: unknown): TournamentRegistratio
   return contiguous ? range : { ...range, dataQuality: 'INVALID' };
 }
 
-function publicTournamentSummary(value: unknown): PublicTournamentSummary | undefined {
+export function publicTournamentSummary(value: unknown): PublicTournamentSummary | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   const externalId = stringValue(item.id) ?? stringValue(item.exerciseId);
@@ -2001,6 +2001,15 @@ export class LegacyTournamentSummaryAdapter {
    */
   public registrationLevelRange(id: string): TournamentRegistrationLevelRange | null | undefined {
     return this.registrationLevelRanges.has(id) ? this.registrationLevelRanges.get(id) : undefined;
+  }
+
+  /** Home previews must never trigger I/O or wait for an in-flight CUP read. */
+  public peekFreshDate(date: string): readonly PublicTournamentSummary[] | undefined {
+    const cached = this.cache.get(date);
+    const now = this.options.now?.() ?? Date.now();
+    return cached && now - cached.fetchedAt <= (this.options.freshTtlMs ?? 60_000)
+      ? cached.items
+      : undefined;
   }
 
   public readDate(date: string): Promise<readonly PublicTournamentSummary[]> {

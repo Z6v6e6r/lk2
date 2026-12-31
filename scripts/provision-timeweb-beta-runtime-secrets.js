@@ -31,6 +31,7 @@ import {
 import { readTimewebCorsOrigins } from './timeweb-cors-origins.js';
 import {
   validateTimewebCupSupportHandoffEnvironment,
+  validateTimewebHomeEvents,
   validateTimewebPlayerLookup,
   validateTimewebFcmEnvironment,
 } from './verify-timeweb-deployment-contract.js';
@@ -332,6 +333,7 @@ function validateRuntimeEnvironments(environments, { host, tenantKey }, schedule
   }
 
   const { api, worker, realtime, migrator } = environments;
+  validateTimewebHomeEvents(environments);
   validateTimewebCupSupportHandoffEnvironment(api);
   validateTimewebPlayerLookup(environments);
   if (api.CUP_PLAYER_LOOKUP_SECRET !== undefined) assertPrivateKey(api, 'CUP_PLAYER_LOOKUP_SECRET');

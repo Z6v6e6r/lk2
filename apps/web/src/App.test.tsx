@@ -3281,6 +3281,93 @@ describe('PadlHub web authentication', () => {
     );
   });
 
+  it('starts both Home reads before saved settings resolve and keeps the preview during rerenders', async () => {
+    window.history.replaceState({}, '', '/home-v3');
+    let ready!: (value: BookingPreferences) => void;
+    let finish!: (value: BookingRecommendationPage) => void;
+    let expand!: (value: BookingRecommendationPage) => void;
+    const pending = new Promise<BookingRecommendationPage>((resolve) => {
+      finish = resolve;
+    });
+    const expansion = new Promise<BookingRecommendationPage>((resolve) => {
+      expand = resolve;
+    });
+    const card = (title: string): BookingRecommendationPage => ({
+      ...bookingRecommendations,
+      items: [
+        {
+          kind: 'TRAINING',
+          reasons: [],
+          activity: {
+            id: '55555555-5555-4555-8555-555555555555',
+            kind: 'TRAINING',
+            title,
+            startsAt: '2099-07-20T09:00:00Z',
+            endsAt: '2099-07-20T10:00:00Z',
+            timezone: 'Europe/Moscow',
+            station: {
+              id: '60000000-0000-4000-8000-000000000001',
+              name: 'Станция',
+              shortAddress: null,
+            },
+            levelRange: null,
+            capacity: { total: 4, open: 2 },
+            host: null,
+            route: '/trainings/test',
+          },
+        },
+      ],
+    });
+    const load = vi.fn<NonNullable<AuthGateway['listHomeBookingRecommendations']>>((input) =>
+      input?.preview
+        ? Promise.resolve(card('Событие из кэша'))
+        : input?.phase
+          ? expansion
+          : pending,
+    );
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getBookingPreferences: vi.fn().mockReturnValue(
+        new Promise<BookingPreferences>((resolve) => {
+          ready = resolve;
+        }),
+      ),
+      listHomeBookingRecommendations: load,
+    });
+    const { rerender } = render(<App gateway={gateway} tenantKey="padlhub" />);
+    await waitFor(() => expect(load).toHaveBeenCalledWith({ limit: 14, preview: true }));
+    expect(load).toHaveBeenCalledWith({ limit: 14 });
+    act(() => ready(bookingPreferences));
+    expect(await screen.findByText('Событие из кэша')).toBeVisible();
+    expect(screen.queryByLabelText('Подбираем игры')).not.toBeInTheDocument();
+    act(() => finish(card('Промежуточный ответ')));
+    expect(screen.queryByText('Промежуточный ответ')).not.toBeInTheDocument();
+    expect(screen.getByText('Событие из кэша')).toBeVisible();
+    await waitFor(() => expect(load).toHaveBeenLastCalledWith({ limit: 14, phase: 'EXPANDED' }));
+    rerender(<App gateway={gateway} tenantKey="padlhub" />);
+    act(() => expand(card('Обновлённое событие')));
+    expect(await screen.findByText('Обновлённое событие')).toBeVisible();
+    expect(screen.queryByText('Событие из кэша')).not.toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(3);
+    act(() => {
+      window.history.pushState({}, '', '/offers');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByRole('heading', { name: 'Предложения' });
+    load.mockImplementation((input) => {
+      if (input?.preview) return Promise.resolve(card('Событие после возврата'));
+      if (input?.phase) return Promise.reject(new Error('offline'));
+      return Promise.resolve(card('Промежуточный ответ'));
+    });
+    act(() => {
+      window.history.pushState({}, '', '/home-v3');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(6));
+    expect(screen.getByText('Событие после возврата')).toBeVisible();
+    expect(screen.queryByText('Промежуточный ответ')).not.toBeInTheDocument();
+  });
+
   it('waits for saved preferences before opening Home V3', async () => {
     window.history.replaceState({}, '', '/home-v3');
     let resolvePreferences: ((settings: BookingPreferences) => void) | undefined;

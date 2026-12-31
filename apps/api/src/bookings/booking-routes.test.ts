@@ -166,6 +166,14 @@ describe('booking preferences and recommendations routes', () => {
     expect(response.json()).toMatchObject({ personalization: 'BASIC', items: [] });
     expect(JSON.stringify(response.json())).not.toMatch(/score|provider|externalId/i);
     expect(listFriends).toHaveBeenCalledWith(tenantId, userId, 500);
+    const preview = '/user/api/v1/local-padel/recommendations/bookings?preview=true';
+    expect((await app.inject({ url: preview })).statusCode).toBe(401);
+    const denied = await app.inject({
+      url: preview,
+      headers: { authorization: `Bearer ${await accessToken(['profile.read'])}` },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(listFriends).toHaveBeenCalledOnce();
 
     const invalidCursor = await app.inject({
       method: 'GET',

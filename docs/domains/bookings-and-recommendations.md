@@ -108,21 +108,32 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   the current settings. Old clients and old profile commands remain compatible.
   A photo-settings read failure records `recommendation_photo_read_failed` without raw database
   errors and retains the legacy covers; public station directory reads do not depend on this table.
-- Home's client-assisted recommendation read is progressive: three Viva schedule dates produce the
-  first visible slice, and the remaining four dates run on the same job only when that slice has
-  fewer than six eligible items. The first visible slice does not wait for tournament I/O; a dense
-  slice is then recompleted with two tournament dates, while a sparse expansion uses the full
-  accepted tournament range.
-- Selecting a Home calendar day uses optional `localDate` on the `FOR_ME` read job. It is a
-  Moscow date bounded to today through today + 14 days, matching the visible calendar. The job
-  reads only that day's schedule and tournaments; game candidates are date-bounded before the
-  database candidate limit. Ranking and cursor pagination operate on this dated feed, whose
-  version includes the date. Omitted dates preserve the progressive weekly behavior.
-- The calendar immediately displays matching warm Home items without reusing their weekly cursor.
-  Per-date state isolates concurrent responses and reuses fresh visited days during the mounted Home
-  session; revisiting after `staleAt` refreshes that day while retaining visible cards. A dated partial read retains available cards and exposes retry instead of a final empty
-  state; retry restarts the same day. Backend support must precede the new Web client; older clients
-  remain supported. Rolling the Web client back restores weekly reads without a data migration.
+- Web Home requests a cursorless `preview=true` page together with the full
+  `surface=HOME` GET. A preview uses local Games and fresh CUP data already in the API
+  process. Only the authenticated tenant, viewer preferences, level, history and friends
+  determine the final ranking. The browser uses the local PadlHub profile for Home.
+  A selected calendar date is a Moscow day between today and today + 14 inclusive.
+  Native iOS and Android recommendation GETs retain their existing query allowlist.
+- The API reads one CUP range for `local-padel` at
+  `https://padlhub.su/api/internal/home-events`. No client receives the integration token.
+  Set a unique server-side `CUP_HOME_EVENTS_TOKEN` in CUP and the local-padel API only.
+  Timeweb requires a random 32-byte value encoded as unpadded base64url. Older releases
+  may omit it. Reject reuse across services. Before switching, verify a complete read
+  from the API host and retain the prior credential set for rollback. The request
+  uses the dedicated header, rejects redirects, and has a 2.5 s deadline and 5 MiB cap.
+  After three failures the circuit opens for 30 s. Cache only the normalized schedule by
+  tenant and date range for up to 15 s, or 5 s for partial coverage. Concurrent viewers
+  share an in-flight read. The user's ranked result stays private and separate.
+- A cold or unavailable CUP cannot start a provider read or a client-assisted job on Home.
+  Keep available cards and mark a missing day as `incomplete`. Web retries the same PadlHub
+  read after 6, 17 and 45 seconds. Leaving Home cancels pending retries. A complete weekly
+  result can be reused for 60 s in memory, invalidated on principal or preference changes.
+  The calendar does not reuse a weekly cursor. The My Bookings read requires tab activation.
+- Release order is CUP projection and credential, LK2 API, then Web. Verify day coverage,
+  `cup_home_events` outcomes, browser network calls and the absence of provider reads before
+  switching traffic. Keep Web and API on compatible versions. Roll back Web first if needed.
+  Other screens, explicit sign-in, availability checks and booking commands keep their own
+  provider policies. The read projection grants no booking rights.
 - Unconfigured or failed recommendation dependencies return
   `BOOKING_RECOMMENDATIONS_UNAVAILABLE`; Home keeps the upcoming tab usable.
 - Opening a recommendation performs a fresh viewer-aware Games detail read. Join commands still
