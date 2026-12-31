@@ -12,6 +12,9 @@ import { audit, claim, transaction } from './pilot-queue.js';
 import type { Work } from './pilot-queue-source.js';
 import { supervise } from './pilot-worker.js';
 
+export { reviewLocalStatement } from './pilot-cycle.js';
+export type { LocalStatementReader } from './statement-review.js';
+
 type Key = Readonly<{ tenantId: string; orderId: string; attemptId: string }>;
 type Target = Key & Readonly<{ refundId: string; amountMinor: number; refundVersion: number }>;
 type Instruction = Readonly<

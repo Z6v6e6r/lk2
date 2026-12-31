@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import type { Pool } from 'pg';
+import { inspectStatement, type LocalStatementReader } from './statement-review.js';
 
 import { recoverPilotSale, type PilotRecovery } from '../game-sale-pilot-recovery.js';
 import { reconcileGameSales, type GameSalesReviewOwner } from '../game-sales-reconciliation.js';
@@ -189,6 +191,29 @@ async function step<T>(
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+// Separate bounded read after the shift. A missing statement never authorizes
+// a financial transition or a second call to any owner.
+export async function reviewLocalStatement(
+  options: PilotOptions,
+  pool: Pool,
+  reader: LocalStatementReader,
+) {
+  const parsed = authority.safeParse(options.scope);
+  if (
+    !parsed.success ||
+    !local(options) ||
+    Date.parse(parsed.data.expiresAt) <= Date.now() ||
+    reader.environment !== 'test'
+  )
+    return { state: 'denied' as const };
+  const scope = Object.freeze(parsed.data);
+  const result = await step(options, scope, 'review', (guard) =>
+    inspectStatement(pool, scope, reader, guard),
+  );
+  if (result === 'denied') return { state: 'denied' as const };
+  return typeof result === 'string' ? { state: 'unknown' as const, review: true as const } : result;
 }
 
 async function resume(port: PilotProgress, s: PilotCycleScope, kind: Kind, guard: Guard) {
