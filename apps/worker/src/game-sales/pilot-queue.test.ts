@@ -1,3 +1,4 @@
+import { runPilotWorker } from './pilot-worker.js';
 import { randomUUID as uid } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Pool } from 'pg';
@@ -168,5 +169,67 @@ describe('postgres pilot owner fences', () => {
     expect(sql).toContain('force row level security');
     expect(sql.match(/current_setting\('app.tenant_id',true\)/g)).toHaveLength(2);
     expect(sql.match(/foreign key \(tenant_id,/g)).toHaveLength(3);
+  });
+});
+
+describe('test stand supervisor', () => {
+  function worker() {
+    const h = setup();
+    const ctrl = new AbortController();
+    const report = vi.fn();
+    const run = (intervalMs = 250) =>
+      runPilotWorker(
+        [h.options, { connect: h.connect } as unknown as Pool, h.owners],
+        ctrl.signal,
+        report,
+        intervalMs,
+      );
+    return { h, ctrl, report, run };
+  }
+  it('refuses real providers, invalid polling budgets and pre-aborted tasks before any connection', async () => {
+    const { h, ctrl, report, run } = worker();
+    await expect(run(0)).rejects.toThrow('INVALID_PILOT_INTERVAL');
+    h.options.config = { APP_ENV: 'production', VIVA_MODE: 'mock' };
+    await run();
+    h.options.config = { APP_ENV: 'local', VIVA_MODE: 'live' };
+    await run();
+    ctrl.abort();
+    await run();
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledWith({ state: 'denied' });
+    expect(h.connect).not.toHaveBeenCalled();
+  });
+  it('does not acknowledge in-flight work after a shutdown', async () => {
+    const { h, ctrl, report, run } = worker();
+    h.readOriginal.mockImplementationOnce((_scope, job) => {
+      ctrl.abort();
+      return Promise.resolve({ job, outcome: 'verified' as const, proofId: uid() });
+    });
+    await run();
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ payment: 'denied' }));
+    expect(h.ack).toEqual([]);
+  });
+  it('runs serially then stops polling when the immutable grant expires', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { h, report } = worker();
+      const until = new Date(Date.now() + 450).toISOString();
+      report.mockImplementationOnce(() => vi.setSystemTime(new Date(until)));
+      await runPilotWorker(
+        [
+          { ...h.options, scope: { ...h.scope, expiresAt: until } },
+          { connect: h.connect } as unknown as Pool,
+          h.owners,
+        ],
+        new AbortController().signal,
+        report,
+        250,
+      );
+      expect(report).toHaveBeenCalledTimes(2);
+      expect(report).toHaveBeenNthCalledWith(1, expect.objectContaining({ state: 'complete' }));
+      expect(report).toHaveBeenLastCalledWith({ state: 'denied' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

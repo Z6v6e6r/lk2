@@ -23,6 +23,7 @@ const id = randomUUID(),
   roomId = randomUUID();
 const binding = { ...w, studioId, roomId, proofIds: [id] };
 const single = { id, studioId, roomId, timeFrom: w.startsAt, timeTo: w.endsAt, canceled: false };
+const listing = { complete: true, nextCursor: null, total: 1, items: [single] };
 const request = {
   window: w,
   expectedVersion: 0,
@@ -100,7 +101,7 @@ it('does not trust an isolated Viva response or another tenant', async () => {
   expect(observe).not.toHaveBeenCalled();
 });
 it('bounds proof age, detects expiry while waiting and never writes to the provider', async () => {
-  const read = vi.fn(() => Promise.resolve([single]));
+  const read = vi.fn(() => Promise.resolve(listing));
   const source = new VivaProtectionReader(w.tenantId, read, vi.fn());
   expect(
     (
@@ -125,7 +126,7 @@ it('times out once, suppresses provider details, opens and recovers after cooldo
     .mockImplementationOnce(() => new Promise(() => {}))
     .mockRejectedValueOnce(Error('private'))
     .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce([single]);
+    .mockResolvedValueOnce(listing);
   const reader = new VivaProtectionReader(w.tenantId, read, metric);
   const pending = reader.observe(w, binding);
   await vi.advanceTimersByTimeAsync(3001);
@@ -210,4 +211,26 @@ it.each([
   { room: { id: roomId, hidden: true } },
 ])('refuses unknown flags before certifying %#', (extra) => {
   expect(verifyPreblockedWindow(w, binding, [{ ...single, ...extra }])).toBe('UNKNOWN');
+});
+
+it.each([{ timeFrom: '2099-01-02T17:59:00+03:00' }, { timeTo: '2099-01-02T19:31:00+03:00' }])(
+  'rejects a longer reservation touching a neighbouring interval %#',
+  async (delta) => {
+    const read = () => Promise.resolve({ ...listing, items: [{ ...single, ...delta }] });
+    const reader = new VivaProtectionReader(w.tenantId, read, vi.fn());
+    expect(await reader.observe(w, binding)).toBe('CONFLICT');
+  },
+);
+it.each(
+  [
+    [single],
+    { ...listing, complete: false },
+    { ...listing, nextCursor: 'next' },
+    { ...listing, total: 2 },
+    { ...listing, total: 0 },
+    { ...listing, total: 1, items: [] },
+  ].map((payload) => ({ payload })),
+)('requires independent evidence of a complete listing %#', async ({ payload }) => {
+  const reader = new VivaProtectionReader(w.tenantId, () => Promise.resolve(payload), vi.fn());
+  expect(await reader.observe(w, binding)).toBe('UNKNOWN');
 });

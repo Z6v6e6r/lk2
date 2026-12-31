@@ -113,14 +113,22 @@ export function verifyPreblockedWindow(
   for (const part of active.sort((x, y) => Date.parse(x.timeFrom) - Date.parse(y.timeFrom))) {
     const from = Date.parse(part.timeFrom);
     if (from > cursor) return 'LOST';
-    if (cursor !== start && from < cursor) return 'CONFLICT';
+    if (from < cursor) return 'CONFLICT';
     cursor = Date.parse(part.timeTo);
   }
-  return cursor >= end ? 'VERIFIED' : 'LOST';
+  if (cursor > end) return 'CONFLICT';
+  return cursor === end ? 'VERIFIED' : 'LOST';
 }
 
-// Isolated read port. A transport is bound to the tenant by the caller and must return the
-// complete raw GET /api/v1/breaks collection. No automatic retry or write capability.
+// The tenant-bound transport must attest the end of pagination and the original
+// server count. A raw array (including a seemingly correct first page) is not
+// evidence that all conflicts were observed. Never infer total from array length.
+const completeListing = z.strictObject({
+  complete: z.literal(true),
+  nextCursor: z.null(),
+  total: z.int().min(0).max(999),
+  items: z.array(z.unknown()).max(999),
+});
 export class VivaProtectionReader {
   private failures = 0;
   private until = 0;
@@ -154,7 +162,11 @@ export class VivaProtectionReader {
           }),
         ),
       ]);
-      finding = verifyPreblockedWindow(target, b.data, raw);
+      const listing = completeListing.safeParse(raw);
+      finding =
+        listing.success && listing.data.total === listing.data.items.length
+          ? verifyPreblockedWindow(target, b.data, listing.data.items)
+          : 'UNKNOWN';
     } catch {
       finding = 'UNKNOWN';
     } finally {
