@@ -4,7 +4,7 @@ import { id, requireSale } from '../local-orders/order.js';
 import { checkMode, principal, type OpenOptions } from '../open-seats/contract.js';
 import { inStore } from '../open-seats/store.js';
 
-const dayInput = z.iso.date().refine((day) => Number(day.slice(0, 4)) >= 2000);
+export const dayInput = z.iso.date().refine((day) => Number(day.slice(0, 4)) >= 2000);
 const access = principal.extend({
   grantId: id,
   permission: z.enum(['games.play', 'game_sales.roster.read']),
@@ -44,6 +44,17 @@ const listSql = `
  ))
  order by g.starts_at,g.court_id,r.game_id limit 101`;
 
+export async function currentGrant(current: OpenDaySession, permission: Access['permission']) {
+  const grant = access.safeParse(await current());
+  requireSale(
+    grant.success &&
+      grant.data.permission === permission &&
+      Date.parse(grant.data.expiresAt) > Date.now(),
+    'FORBIDDEN',
+  );
+  return grant.data;
+}
+
 async function list(
   options: OpenOptions,
   current: OpenDaySession,
@@ -54,14 +65,7 @@ async function list(
   dayInput.parse(day);
   const from = Date.parse(day + 'T00:00:00+03:00');
   const to = from + 86400000;
-  async function check() {
-    const a = access.safeParse(await current());
-    requireSale(
-      a.success && a.data.permission === permission && Date.parse(a.data.expiresAt) > Date.now(),
-      'FORBIDDEN',
-    );
-    return a.data;
-  }
+  const check = () => currentGrant(current, permission);
   const grant = await check();
   const { tenantId, actorId, tenantKey, stationId } = grant;
   const desk = permission === 'game_sales.roster.read';
