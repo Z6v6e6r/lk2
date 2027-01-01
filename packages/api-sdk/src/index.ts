@@ -41,6 +41,7 @@ import type {
   StationReadReceipt,
 } from './station-stream.js';
 export * from './station-stream.js';
+export { createGameSalesClient, createGameSalesDeskClient } from './game-sales.js';
 import { parseStationMessageReceipt } from './station-message.js';
 export { parseStationMessageReceipt } from './station-message.js';
 export type StationMessageRequest = components['schemas']['StationMessageRequest'];

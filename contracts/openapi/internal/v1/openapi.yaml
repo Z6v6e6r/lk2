@@ -17,7 +17,15 @@ tags:
     description: Service-only authoritative CUP level projection ingestion.
   - name: participation
     description: Service-only participation authorization and writer acknowledgement.
+  - name: game-sales
+    description: Contract-only preblocked game sales. No runtime routing is enabled.
 paths:
+  /{tenantKey}/game-sales/seller-profiles:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1seller-profiles
+  /{tenantKey}/game-sales/protection:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1protection
+  /{tenantKey}/game-sales/events/{eventId}:
+    $ref: ./game-sales.yaml#/paths/~1{tenantKey}~1game-sales~1events~1{eventId}
   /{tenantKey}/game-commands:
     $ref: ./games.yaml#/paths/~1{tenantKey}~1game-commands
   /{tenantKey}/legacy-games/{legacyGameId}/roster-commands:
