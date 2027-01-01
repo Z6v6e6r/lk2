@@ -90,7 +90,7 @@ export function createProfileCountersRepository(
                  ${local ? 'local_communities' : mode === 'legacy' ? 'legacy_communities' : 'null::int'} as communities`;
         const saved = await queryOne<ProfileCounters & Record<string, unknown>>(
           client,
-          `with guard as materialized (select ${historyOwnerAllowed} as allowed) select ${fields} from profile.player_counters cross join guard
+          `with guard as materialized (select ${historyOwnerAllowed()} as allowed) select ${fields} from profile.player_counters cross join guard
             where tenant_id=$1 and user_id=$2 and calculated_at is not null
               ${local ? 'and local_communities is not null' : ''}`,
           [tenantId, userId],
@@ -100,7 +100,7 @@ export function createProfileCountersRepository(
           client,
           `
           with due as (select id as user_id from identity.users where tenant_id=$1 and id=$2 and status='ACTIVE'),
-          totals as (${totals}),guard as materialized (select ${historyOwnerAllowed} as allowed)
+          totals as (${totals}),guard as materialized (select ${historyOwnerAllowed()} as allowed)
           select ${fields} from totals cross join guard
           left join (select user_id,legacy_communities from profile.player_counters
                      where tenant_id=$1 and user_id=$2) saved using (user_id)`,

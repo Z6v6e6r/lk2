@@ -112,20 +112,24 @@ const historyBinding = `
 const uniqueOwner = `not exists(select 1 from integration.external_entity_map x
    where x.tenant_id=m.tenant_id and x.external_system='VIVA' and x.entity_type='viva_profile'
      and x.id<>m.id and lower(x.external_id)=lower(m.external_id))`;
-const eligibleHistoryUser = `${historyBinding}
+function eligibleHistoryUser(): string {
+  return `${historyBinding}
  left join integration.user_activity_history_sync_state s on s.tenant_id=u.tenant_id and s.user_id=u.id
  where u.tenant_id=$1 and u.status='ACTIVE' and b.provider_tenant_key=$2 and ${uniqueOwner}`;
+}
 const ownerDigest = `encode(sha256(convert_to(b.provider_tenant_key||':'||m.external_id,'UTF8')),'hex')`;
 
 // Both reads take tenant/user as $1/$2. Check the owner even before the next refresh.
 // A browser revision is a SHA-256 hex string, never JSON.
-export const historyOwnerAllowed = `not exists (
+export function historyOwnerAllowed(): string {
+  return `not exists (
  select 1 from integration.user_activity_history_sync_state hs
  where hs.tenant_id=$1 and hs.user_id=$2 and hs.source_revision like 'admin1:%'
  and not exists(select 1 ${historyBinding} where u.tenant_id=$1 and u.id=$2 and u.status='ACTIVE'
    and ${uniqueOwner} and ${ownerDigest}=case when hs.source_revision like 'admin1:%'
       then substr(hs.source_revision,8)::jsonb->>'owner' end)
 )`;
+}
 
 const sameTournament = `excluded.kind='TOURNAMENT' and excluded.status='COMPLETED'
   and excluded.tournament_id is null and old.tournament_id is not null
@@ -150,7 +154,7 @@ export async function nextHistoryAdminTarget(
       client,
       `
      select u.tenant_id as "tenantId", u.id as "userId", m.external_id as "providerClientId",
-            b.provider_tenant_key as "providerTenantKey" ${eligibleHistoryUser}
+            b.provider_tenant_key as "providerTenantKey" ${eligibleHistoryUser()}
      and (s.last_error_code is null or s.updated_at < now()-interval '5 minutes')
      and (s.last_success_at is null or s.coverage_status='PARTIAL' or
           s.source_revision not like 'admin1:%' or s.stale_at<=now())
@@ -446,7 +450,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
              from booking.activity_history_projection
             where tenant_id = $1
               and user_id = $2
-              and (source_mapping_id is null or ${historyOwnerAllowed})
+              and (source_mapping_id is null or ${historyOwnerAllowed()})
               and not exists (
                 select 1 from games.games canonical
                 where canonical.tenant_id = booking.activity_history_projection.tenant_id
@@ -525,7 +529,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
             target.userId !== input.userId ||
             !(await queryOne(
               client,
-              `select 1 ${eligibleHistoryUser} and u.id=$3 and m.external_id=$4 for share of m,u`,
+              `select 1 ${eligibleHistoryUser()} and u.id=$3 and m.external_id=$4 for share of m,u`,
               [input.tenantId, target.providerTenantKey, input.userId, target.providerClientId],
             ))
           ) {
@@ -536,7 +540,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
         if (
           wasAdmin !== Boolean(input.adminTarget) ||
           (wasAdmin &&
-            !(await queryOne(client, `select 1 where ${historyOwnerAllowed}`, [
+            !(await queryOne(client, `select 1 where ${historyOwnerAllowed()}`, [
               input.tenantId,
               input.userId,
             ])))
