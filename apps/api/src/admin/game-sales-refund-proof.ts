@@ -12,7 +12,7 @@ left join audit.outbox_events ce on ce.tenant_id=rc.tenant_id and ce.id=rc.event
 left join games.sale_documents rd on rd.tenant_id=r.tenant_id and rd.order_id=o.id
   and rd.refund_id=r.id and rd.kind='refund'
 left join lateral (
-  select x.event_id, ev.payload->>'occurredAt' captured_at
+  select x.event_id, x.aggregate_version, ev.payload->>'occurredAt' captured_at
   from games.sale_attempts t
   join games.sale_commands x on x.tenant_id=t.tenant_id and x.aggregate_id=t.order_id
   join audit.audit_log ax on ax.tenant_id=x.tenant_id and ax.id=x.id
@@ -90,6 +90,8 @@ select jsonb_build_object(
     and (fiscal.payload->>'occurredAt')::timestamptz > (e.payload->>'occurredAt')::timestamptz
     and (fiscal.payload->>'occurredAt')::timestamptz >= cap.captured_at::timestamptz
     and (fiscal.payload->>'occurredAt')::timestamptz <= (ce.payload->>'occurredAt')::timestamptz
+    and (cc.id is null or d.kind<>'prepayment'
+      or (fiscal.payload->>'occurredAt')::timestamptz <= ca.occurred_at)
     and (d.kind='prepayment' or
       (fiscal.payload->>'occurredAt')::timestamptz >= (re.payload->>'occurredAt')::timestamptz)
     and not exists(select from integration.external_entity_map other
@@ -118,7 +120,9 @@ case when r.id is null then null else jsonb_build_object(
   'entryId',rv.event_id,'occurredAt',re.payload->>'occurredAt','closedAt',ce.payload->>'occurredAt',
   'captureId',cap.event_id,'capturedAt',cap.captured_at,
   'receipts',(${receipts}),
-  'valid', (r.state='confirmed' and r.revision=6 and r.reason in ('overpayment','service_adjustment')
+  'valid', (r.state='confirmed' and r.revision=6 and
+    ((cc.id is null and r.reason in ('overpayment','service_adjustment'))
+      or (cc.id is not null and b.state='released' and r.reason='cancellation'))
     and r.requested_by<>r.decided_by and r.recorded_by<>r.verified_by
     and r.recorded_evidence_id<>r.verified_evidence_id
     and cap.captured_at::timestamptz >= (e.payload->>'occurredAt')::timestamptz
@@ -127,8 +131,6 @@ case when r.id is null then null else jsonb_build_object(
       where r2.tenant_id=o.tenant_id and r2.id<>r.id and (r2.order_id=o.id
         or r2.recorded_evidence_id in (r.recorded_evidence_id,r.verified_evidence_id)
         or r2.verified_evidence_id in (r.recorded_evidence_id,r.verified_evidence_id)))
-    and not exists(select from games.sale_commands cancel
-      where cancel.tenant_id=o.tenant_id and cancel.aggregate_id=o.id and cancel.operation='cancelGameSale')
     and exists(select from integration.external_entity_map p
       join integration.external_entity_map b on b.tenant_id=p.tenant_id and b.external_system=p.external_system
       where p.tenant_id=r.tenant_id and p.external_system='ALFA_TEST'

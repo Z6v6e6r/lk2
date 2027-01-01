@@ -812,6 +812,7 @@ function dbOrder() {
     serviceId: null,
     serviceAt: null,
     refund: null,
+    cancellation: null,
     refundedMinor: 0,
     documents: [{ id: row.documents[0]!.documentId, kind: 'prepayment', state: 'issued' }],
     validBooking: true,
@@ -874,6 +875,13 @@ it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied
     expect(sql).toContain(`r2.${field} in (r.recorded_evidence_id,r.verified_evidence_id)`);
   }
   expect(sql).toContain('x.aggregate_version=6 or x.actor_id=');
+  expect(sql).toContain('cc.aggregate_version=cap.aggregate_version+1');
+  expect(sql).toContain("cq.key_digest=encode(sha256(convert_to(cc.id::text,'UTF8')),'hex')");
+  expect(sql).toContain("cb.id=cc.event_id and cb.event_type='booking.cancelled'");
+  expect(sql).toContain("cg.event_type='game.cancelled.v1'");
+  expect(sql).toContain('cb.occurred_at=ca.occurred_at');
+  expect(sql).toContain('cg.occurred_at=ca.occurred_at');
+  expect(sql).toContain("cg.occurred_at at time zone 'Europe/Moscow'");
   expect(db.release).toHaveBeenCalledOnce();
   for (const bad of [
     { complete: false },
@@ -1071,6 +1079,119 @@ it.each([200000, 800000])(
     await expect(run({}, {}, '2030-01-18')).rejects.toThrow('GAME_SALES_UNAVAILABLE');
   },
 );
+
+function cancelledFixture(amount = amountMinor) {
+  const { run, refund, ownerRow } = refundFixture(amount);
+  const posting = fact('cancellation', amountMinor, '2030-01-16T13:00:00.123Z');
+  const cancellation = {
+    entryId: posting.entryId,
+    occurredAt: posting.occurredAt,
+    amountMinor,
+    valid: true,
+    orderId,
+    bookingId: paid.bookingId,
+    gameId: paid.gameId,
+    refundId: refund.id,
+    version: paid.version + 1,
+  };
+  const revision = cancellation.version + 5;
+  const order = { ...ownerRow.order, version: revision, bookingStatus: 'cancelled' };
+  const facts = [...ownerRow.facts, posting];
+  const read = (pg: object = {}, owner: object = {}, day = '2030-01-16') =>
+    run(
+      { bookingStatus: 'released', revision, cancellation, ...pg },
+      { order, facts, ...owner },
+      day,
+    );
+  return { read, order, cancellation, refund, posting, facts, before: ownerRow.facts };
+}
+
+it('SC-27 posts the organizer cancellation once, separately from the bank refund', async () => {
+  const { read, posting, refund } = cancelledFixture();
+  const result = await read();
+  expect(result).toMatchObject({
+    report: {
+      status: 'matched',
+      day: '2030-01-16',
+      totals: { salesMinor: 0, capturedMinor: 0, cancelledMinor: amountMinor, refundedMinor: 0 },
+      rows: [
+        {
+          bookingStatus: 'cancelled',
+          serviceStatus: 'not_provided',
+          entries: [
+            { kind: 'cancellation', entryId: posting.entryId, occurredAt: posting.occurredAt },
+          ],
+        },
+      ],
+    },
+    verification: { status: 'verified', customerOrders: 1, salesFromTechnicalBlocks: 0 },
+  });
+  expect(JSON.stringify(result)).not.toContain(refund.id);
+  expect((await read({}, {}, query.day)).report.totals).toMatchObject({
+    salesMinor: amountMinor,
+    capturedMinor: amountMinor,
+    cancelledMinor: 0,
+    refundedMinor: 0,
+  });
+  expect((await read({}, {}, '2030-01-17')).report.totals).toMatchObject({
+    cancelledMinor: 0,
+    refundedMinor: amountMinor,
+  });
+});
+
+it('SC-27 requires one fully refunded release without service or stale protection', async () => {
+  const { read, cancellation, refund } = cancelledFixture();
+  await expect(cancelledFixture(200000).read()).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  for (const change of [
+    { cancellation: null },
+    { bookingStatus: 'confirmed' },
+    { refund: null },
+    { refund: { ...refund, valid: false } },
+    { validCapture: false },
+    { protectionState: 'UNKNOWN' },
+    { serviceAt: new Date(paid.endsAt), serviceId: randomUUID() },
+    ...[
+      { valid: false },
+      { valid: null },
+      { version: cancellation.version + 1 },
+      { orderId: randomUUID() },
+      { bookingId: randomUUID() },
+      { gameId: randomUUID() },
+      { refundId: randomUUID() },
+      { amountMinor: 1 },
+      { entryId: randomUUID() },
+      { occurredAt: '2030-01-16T13:00:00.124Z' },
+    ].map((delta) => ({ cancellation: { ...cancellation, ...delta } })),
+  ])
+    await expect(read(change)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+});
+
+it('SC-27 refuses an unbound, duplicate, mistimed or partial cancellation posting', async () => {
+  const { read, cancellation, before, order, posting, facts } = cancelledFixture();
+  for (const change of [
+    { order: { ...order, bookingStatus: 'review' } },
+    { attendanceStatus: 'not_marked' },
+    { facts: before },
+    { facts: [...facts, posting] },
+    { facts: [...facts, fact('service')] },
+    ...[
+      { entryId: randomUUID() },
+      { orderId: randomUUID() },
+      { tenantId: randomUUID() },
+      { amountMinor: 1 },
+      { occurredAt: '2030-01-16T13:00:00.124Z' },
+    ].map((delta) => ({ facts: [...before, { ...posting, ...delta }] })),
+  ])
+    await expect(read({}, change)).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  for (const occurredAt of [paid.updatedAt, paid.startsAt, '2030-01-16T21:16:00Z'])
+    await expect(
+      read(
+        { cancellation: { ...cancellation, occurredAt } },
+        { facts: [...before, { ...posting, occurredAt }] },
+        query.day,
+      ),
+    ).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+});
 
 it('SC-27 checks both receipt event times before reporting a closed refund', async () => {
   const { run, refund } = refundFixture();

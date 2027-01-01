@@ -1,6 +1,7 @@
 import { withTenantTransaction } from '@phub/database';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { cancellationJoins, cancellationProof } from './game-sales-cancellation-proof.js';
 import { refundJoins, refundProof } from './game-sales-refund-proof.js';
 import {
   gameSalesLedger,
@@ -32,7 +33,7 @@ select o.tenant_id "tenantId", q.station_id "stationId", p.seller_id "sellerId",
        h.evidence_id "evidenceId", h.mode, h.state "protectionState",
        c.event_id "saleId", (e.payload->>'occurredAt')::timestamptz "saleAt",
        k.event_id "serviceId", f.occurred_at "serviceAt",
-       o.refunded_minor "refundedMinor", ${refundProof} refund,
+       o.refunded_minor "refundedMinor", ${refundProof} refund, ${cancellationProof} cancellation,
        (select jsonb_agg(jsonb_build_object('id',d.id,'kind',d.kind,'state',d.state))
           from games.sale_documents d where d.tenant_id=o.tenant_id and d.order_id=o.id) documents,
        (b.payer_id=o.payer_id and b.quote_id=q.id and b.interval_id=i.id
@@ -111,9 +112,13 @@ left join games.sale_commands k on k.tenant_id=o.tenant_id and k.aggregate_id=o.
 left join audit.audit_log f on f.tenant_id=k.tenant_id and f.id=k.id
 left join audit.outbox_events s on s.tenant_id=k.tenant_id and s.id=k.event_id
 ${refundJoins}
+${cancellationJoins}
 where o.tenant_id=$1 and q.station_id=$2 and p.seller_id=$3 and p.environment='test'
   and ((coalesce((e.payload->>'occurredAt')::timestamptz,a.occurred_at) at time zone 'Europe/Moscow')::date=$4::date
     or (coalesce(f.occurred_at,s.occurred_at) at time zone 'Europe/Moscow')::date=$4::date
+    or (ca.occurred_at at time zone 'Europe/Moscow')::date=$4::date
+    or (cb.occurred_at at time zone 'Europe/Moscow')::date=$4::date
+    or (cg.occurred_at at time zone 'Europe/Moscow')::date=$4::date
     or (coalesce((re.payload->>'occurredAt')::timestamptz,ra.occurred_at,re.occurred_at)
       at time zone 'Europe/Moscow')::date=$4::date)
 order by o.id limit 5001`;
@@ -130,7 +135,7 @@ const origin = z.strictObject({
   revision: version,
   courtId: id,
   source: z.literal('customer'),
-  bookingStatus: z.enum(['confirmed', 'completed']),
+  bookingStatus: z.enum(['confirmed', 'completed', 'released']),
   startsAt: z.date(),
   endsAt: z.date(),
   amountMinor: money.positive(),
@@ -142,6 +147,19 @@ const origin = z.strictObject({
   serviceId: id.nullable(),
   serviceAt: z.date().nullable(),
   refundedMinor: money,
+  cancellation: z
+    .strictObject({
+      valid: z.literal(true),
+      entryId: id,
+      occurredAt: instant,
+      orderId: id,
+      bookingId: id,
+      gameId: id,
+      refundId: id,
+      amountMinor: money.positive(),
+      version,
+    })
+    .nullable(),
   refund: z
     .strictObject({
       id,
@@ -204,8 +222,40 @@ function reconcile(
     const profile = original.order.seller.profile;
     const saleAt = r.saleAt.toISOString();
     const serviceAt = r.serviceAt?.toISOString();
+    const cancellation = r.cancellation;
+    const cancellations = row.facts.filter((f) => f.kind === 'cancellation');
+    if (r.bookingStatus === 'released') {
+      consistent(
+        cancellation &&
+          r.refund &&
+          order.bookingStatus === 'cancelled' &&
+          r.serviceAt === null &&
+          row.attendanceStatus === null &&
+          r.documents.length === 2 &&
+          r.documents.some((d) => d.kind === 'prepayment') &&
+          cancellation.orderId === r.orderId &&
+          cancellation.bookingId === r.bookingId &&
+          cancellation.gameId === r.gameId &&
+          cancellation.version + 5 === r.revision &&
+          cancellation.refundId === r.refund.id &&
+          cancellation.amountMinor === r.amountMinor &&
+          r.refundedMinor === r.amountMinor &&
+          r.refund.receipts.prepaymentAt <= cancellation.occurredAt &&
+          cancellation.occurredAt < r.startsAt.toISOString() &&
+          cancellation.occurredAt <= r.refund.occurredAt &&
+          cancellations.length === 1 &&
+          cancellations[0]?.entryId === cancellation.entryId &&
+          cancellations[0].occurredAt === cancellation.occurredAt &&
+          cancellations[0].amountMinor === r.amountMinor,
+      );
+    } else {
+      consistent(
+        !cancellation && cancellations.length === 0 && order.bookingStatus === r.bookingStatus,
+      );
+    }
     consistent(
       (stationDay(saleAt) === target.day ||
+        (cancellation && stationDay(cancellation.occurredAt) === target.day) ||
         (serviceAt && stationDay(serviceAt) === target.day) ||
         (r.refund && stationDay(r.refund.occurredAt) === target.day)) &&
         r.saleAt < r.startsAt &&
@@ -214,7 +264,6 @@ function reconcile(
         profile.sellerProfileId === r.profileId &&
         profile.sellerProfileVersion === r.profileVersion &&
         r.revision === order.version &&
-        order.bookingStatus === r.bookingStatus &&
         order.paymentStatus === 'captured' &&
         order.receiptStatus === 'issued' &&
         row.protection === 'VERIFIED' &&
