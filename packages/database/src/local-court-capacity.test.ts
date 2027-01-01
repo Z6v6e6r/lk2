@@ -38,11 +38,16 @@ const worker: CourtScope = { ...scope, grant: 'capacity_worker' };
 const a = interval('18:00', '19:30'),
   b = interval('19:00', '20:00'),
   c = interval('19:30', '20:30');
+const earlier = interval('17:00', '18:00'),
+  later = interval('20:00', '21:00');
 const schedule = validateCourtPublication(scope, {
   ...examples.schedule,
   stationId,
   courtId,
-  slots: [a, b, c].map((v) => ({ ...examples.schedule.slots[0]!, ...v })),
+  slots: [earlier, a, b, c, later, interval('21:00', '22:00')].map((v) => ({
+    ...examples.schedule.slots[0]!,
+    ...v,
+  })),
 });
 const request = (range: typeof a) => ({ stationId, courtId, poolVersion: 1, ...range });
 const publisher: CourtScope = { ...scope, approvedSchedule: schedule };
@@ -62,7 +67,7 @@ describe('court command boundary', () => {
     }
   });
   it('permits alternatives in the schedule but never a duplicate start', () => {
-    expect(validateCourtPublication(scope, schedule).slots.length).toBe(3);
+    expect(validateCourtPublication(scope, schedule).slots.length).toBe(6);
     expect(() =>
       validateCourtPublication(scope, {
         ...schedule,
@@ -237,6 +242,20 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
           )
         ).rowCount,
       ).toBe(0);
+      // Verify this even when the customer wins the race below.
+      const probeRange = interval('21:00', '22:00');
+      const held = await holdCourt(left, staff, randomUUID(), request(probeRange));
+      await changeCourtHold(left, worker, randomUUID(), {
+        holdId: held.holdId,
+        expectedVersion: 1,
+        decision: 'release',
+      });
+      await expect(holdCourt(right, staff, randomUUID(), request(probeRange))).rejects.toThrow(
+        'SALE_PROTECTION_UNVERIFIED',
+      );
+      await expect(
+        holdCourt(right, { ...staff, bufferMinutes: 1 }, randomUUID(), request(later)),
+      ).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
       const ck = randomUUID(),
         dk = randomUUID();
       const race = await Promise.allSettled([
@@ -264,7 +283,23 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
           decision: 'release',
         });
       }
-      const first = customerWon ? again : await holdCourt(left, customer, ck, { quoteId });
+      const unaffected = randomUUID();
+      if (!customerWon) {
+        await expect(holdCourt(left, customer, ck, { quoteId })).rejects.toThrow(
+          'SALE_PROTECTION_UNVERIFIED',
+        );
+        await expect(holdCourt(left, staff, randomUUID(), request(c))).rejects.toThrow(
+          'SALE_PROTECTION_UNVERIFIED',
+        );
+        await left.query(
+          `insert into games.sale_quotes(tenant_id,id,payer_id,interval_id,protection_revision,station_id,service_id,service_version,profile_id,profile_version,amount_minor,currency,terms_version,expires_at)
+           select tenant_id,$2,$3,id,1,station_id,service_id,service_version,$4,1,amount_minor,'RUB',1,now()+interval '3 minutes' from games.sale_intervals where tenant_id=$1 and starts_at=$5`,
+          [tenantId, unaffected, actorId, profileId, earlier.startsAt],
+        );
+      }
+      const first = customerWon
+        ? again
+        : await holdCourt(left, customer, randomUUID(), { quoteId: unaffected });
       await expect(
         publishCourtSchedule(
           right,
@@ -277,7 +312,12 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
           },
         ),
       ).rejects.toThrow('SALE_SLOT_UNAVAILABLE');
-      const adjacent = await holdCourt(right, staff, randomUUID(), request(c));
+      const adjacent = await holdCourt(
+        right,
+        staff,
+        randomUUID(),
+        request(customerWon ? c : later),
+      );
       await expect(
         changeCourtHold(right, worker, randomUUID(), {
           holdId: first.holdId,

@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTenantTransaction } from './connection.js';
 
+import { releaseHistory, canReuseCourt } from './local-court-release.js';
+
 const id = z.uuid().refine((v) => !v.startsWith('00000000-0000-0000-0000-'));
 const version = z.int().min(1).max(2147483647);
 const key = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/);
@@ -172,7 +174,7 @@ async function command<T extends { version: number }>(
       }
       // A single lock also protects first publication where no resource row exists yet.
       await db.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [
-        s.tenantId + ':' + s.courtId,
+        (s.tenantId + ':' + s.courtId).toLowerCase(),
       ]);
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
       const { aggregateId, receipt, fact, beforeCommit } = await apply(db);
@@ -463,6 +465,7 @@ export async function holdCourt(
       );
       requireThat(interval.rowCount === 1, 'SALE_PROTECTION_UNVERIFIED');
       const selected = await db.query<{
+        busy: boolean;
         id: string;
         expires_at: Date;
         starts_at: Date;
@@ -470,15 +473,19 @@ export async function holdCourt(
         pool_version: number;
       }>(
         `select i.id,i.starts_at,i.ends_at,i.pool_version,
+ exists(select 1 from games.sale_bookings b where b.tenant_id=i.tenant_id and b.court_id=i.court_id
+ and b.state<>'released' and b.starts_at<i.ends_at+$9::int*interval '1 minute' and b.blocked_until>i.starts_at) as busy,
  least(clock_timestamp()+$8::int*interval '1 second',p.valid_until,i.starts_at${byQuote ? ',q.expires_at' : ''}) expires_at
  from games.sale_intervals i ${query}
  join games.sale_protection p on p.tenant_id=i.tenant_id and p.interval_id=i.id
+ ${releaseHistory}
  where i.tenant_id=$1 and i.court_id=$2 and i.station_id=$3 and i.mapping_version=$4
+ ${canReuseCourt}
  and i.starts_at>clock_timestamp() and i.archived_at is null and ${restriction}
  and p.state='VERIFIED' and p.mode='PREBLOCKED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
  and not exists(select 1 from games.sale_protection x where x.tenant_id=p.tenant_id and x.interval_id=p.interval_id and x.revision>p.revision)
  for update of i,p ${byQuote ? 'for share of q,f' : ''}`,
-        [...values, ...args, scope.holdSeconds],
+        [...values, ...args, scope.holdSeconds, scope.bufferMinutes],
       );
       const row = selected.rows[0];
       requireThat(row && selected.rowCount === 1, 'SALE_PROTECTION_UNVERIFIED');
@@ -486,6 +493,9 @@ export async function holdCourt(
         covered(scope, row.starts_at.getTime(), row.ends_at.getTime(), row.pool_version),
         'SALE_PROTECTION_UNVERIFIED',
       );
+      // A release between this snapshot and INSERT could otherwise make the
+      // exclusion constraint succeed against an already superseded proof.
+      requireThat(!row.busy, 'SALE_SLOT_UNAVAILABLE');
       const bookingId = randomUUID(),
         holdId = randomUUID();
       const inserted = await db.query(
