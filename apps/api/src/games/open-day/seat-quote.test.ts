@@ -2,6 +2,7 @@ import { randomUUID as uid } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
+import { command } from '../local-orders/order.js';
 import { close, scenario } from '../share-settlement/scenario.test-fixture.js';
 import type { OpenOptions } from '../open-seats/contract.js';
 import type { Application, Booking } from '../open-seats/store.js';
@@ -9,7 +10,7 @@ import { bindAuthenticatedPlayerDay } from './player-session.js';
 
 // D07 ledger and seller proofs are real. SQL transcripts verify the requested
 // scope, not PostgreSQL locks, which the separate synthetic stand exercises.
-function fixture() {
+function fixture(journalQuery?: (sql: string, args: unknown[]) => unknown[] | undefined) {
   const example = scenario();
   const sold = example.sell(1);
   // PostgreSQL returns UTC Date values for the same instants.
@@ -110,6 +111,8 @@ function fixture() {
     const rows = (...values: unknown[]) =>
       Promise.resolve({ rows: values, rowCount: values.length });
     if (sql === 'commit') access.afterCommit();
+    const records = journalQuery?.(sql, args);
+    if (records) return rows(...records);
     if (sql.includes('from games.sale_bookings b')) {
       expect(args).toEqual([tenantId, stationId, null, gameId]);
       return rows(b);
@@ -189,6 +192,8 @@ function fixture() {
     );
   return {
     bind,
+    day,
+    sessionId: claims.sid,
     subject,
     calls,
     gameId,
@@ -471,5 +476,305 @@ describe('personal open seat offers in an authenticated day', () => {
       player = await f.bind();
     change(f);
     await expect(player.seatQuote(f.gameId, f.contactId, f.selection)).rejects.toThrow(reason);
+  });
+});
+
+// Use the same authenticated host, grant and quote fixture for the journal.
+// Only SQL persistence is simulated. The PostgreSQL stand covers RLS and locks.
+async function journalFixture(invited = false) {
+  const store = {
+    inserts: [] as unknown[][],
+    intents: [] as unknown[],
+    receipts: [] as unknown[],
+    orders: [] as unknown[],
+    prior: [] as unknown[],
+    collision: false,
+  };
+  const f: ReturnType<typeof fixture> = fixture((sql, args) => {
+    const { gameId, b, day, r } = f;
+    const { tenantId, actorId, stationId } = f.subject;
+    const owner = [tenantId, actorId, stationId, day, gameId];
+    if (sql.includes('order by g.starts_at'))
+      return [{ gameId, courtId: b.courtId, startsAt: b.startsAt, rosterVersion: r.revision }];
+    if (sql.includes('from games.open_creation_intents')) return [];
+    if (sql.includes('select c.payload_digest digest')) return store.prior;
+    if (sql.includes('from games.open_seat_intents')) {
+      expect(args).toEqual(owner);
+      return store.intents;
+    }
+    if (sql.includes('insert into games.open_seat_intents')) {
+      expect(sql).toContain('on conflict do nothing');
+      expect(args.slice(0, 5)).toEqual(owner);
+      if (store.collision) return [];
+      store.inserts.push(args);
+      const [
+        operationKey,
+        intent,
+        expectedVersion,
+        seat,
+        interval,
+        quoteId,
+        receiptContactId,
+        termsVersion,
+        priceVersion,
+        amountMinor,
+        applicationId,
+        applicationVersion,
+      ] = args.slice(5);
+      expect(interval).toBe(b.intervalId);
+      store.intents.push({
+        original: {
+          operationKey,
+          intent,
+          expectedVersion,
+          seat,
+          quoteId,
+          receiptContactId,
+          termsVersion,
+          priceVersion,
+          amountMinor,
+          ...(applicationId ? { applicationId, applicationVersion } : {}),
+        },
+      });
+      return [{}];
+    }
+    if (sql.includes('from games.open_command_results')) {
+      expect(sql).toContain('c.key_digest=$7 and c.payload_digest=$8 and c.aggregate_id=r.game_id');
+      expect(sql).toContain("o.kind='seat' and o.seat=i.seat and o.offer_id=i.quote_id");
+      expect(sql).toContain('o.payer_id=i.actor_id');
+      expect(sql).toContain('c.aggregate_version=i.roster_version+1');
+      expect(args).toEqual([
+        tenantId,
+        actorId,
+        stationId,
+        gameId,
+        key,
+        proof.operation,
+        proof.keyDigest,
+        proof.payloadDigest,
+      ]);
+      return store.receipts;
+    }
+    if (sql.includes('from games.open_share_orders') && store.orders.length) return store.orders;
+  });
+  const player = await f.bind();
+  const { access } = await player.directory();
+  const { gameId, contactId: receiptContactId, quoteId, application, b } = f;
+  const { stationId, actorId } = f.subject;
+  const { termsVersion, priceVersion } = b;
+  const scope = { access, gameId, stationId };
+  const key = uid(),
+    amountMinor = 2377,
+    { seat, expectedVersion } = f.selection;
+  const op = invited ? 'acceptInvite' : 'apply';
+  const original = {
+    ...scope,
+    operationKey: key,
+    intent: op,
+    expectedVersion,
+    seat,
+    receiptContactId,
+    quoteId,
+    termsVersion,
+    priceVersion,
+    amountMinor,
+    ...(invited ? { applicationId: application.id, applicationVersion: application.revision } : {}),
+  };
+  const body = {
+    expectedVersion,
+    ...(invited ? { applicationId: application.id } : { action: 'hold', seat }),
+    quoteId,
+    receiptContactId,
+    termsVersion,
+    acceptedAmountMinor: amountMinor,
+  };
+  const proof = command('open.' + op, key, [JSON.stringify({ op, gameId, body })]);
+  if (invited) f.apps.push(application);
+  const { read, reserve } = player.seatJournal;
+  function record() {
+    const orderId = uid(),
+      receiptId = uid(),
+      applicationId = application.id;
+    const applicationVersion = invited ? application.revision + 1 : 1;
+    const app = {
+      ...application,
+      state: 'pending' as const,
+      revision: applicationVersion,
+      expiresAt: null,
+    };
+    f.apps.splice(1, 1, app);
+    ++f.r.revision;
+    const order = {
+      orderId,
+      orderVersion: 1,
+      kind: 'seat',
+      seats: [seat],
+      amountMinor,
+      currency: 'RUB',
+      paymentStatus: 'pending',
+    };
+    const receipt = {
+      receiptId,
+      orderId,
+      applicationId,
+      response: {
+        gameId,
+        stationId,
+        bookingId: b.bookingId,
+        courtId: b.courtId,
+        rosterVersion: f.r.revision,
+        myApplication: { applicationId, applicationVersion, seat, state: 'pending' },
+        myOrders: [order],
+      },
+    };
+    store.orders.push({ id: orderId, payerId: actorId, contactId: receiptContactId, amountMinor });
+    store.receipts.push(receipt);
+    return receipt;
+  }
+  return { f, scope, store, read, reserve, original, record, proof };
+}
+
+describe('authenticated personal seat intent', () => {
+  it.each([false, true])(
+    'reserves once and recovers after a new login (invited=%s)',
+    async (invited) => {
+      const { f, scope, store, read, reserve, original, record } = await journalFixture(invited);
+      const { gameId, operationKey, expectedVersion, seat, amountMinor } = original;
+      const ref = { ...scope, operationKey };
+      expect(await read(gameId)).toEqual({ ...scope, state: 'clear' });
+      expect(await reserve(original)).toEqual({ ...ref, state: 'inserted' });
+      expect(store.inserts[0]).toHaveLength(17);
+      expect(store.inserts[0]).not.toContain(scope.access.grantId);
+      expect(await read(gameId)).toEqual({ ...ref, state: 'unknown' });
+      expect(await reserve(original)).toEqual({ ...ref, state: 'existing' });
+      await expect(reserve({ ...original, amountMinor: amountMinor + 1 })).rejects.toThrow();
+      const next = await f.bind();
+      const { access } = await next.directory();
+      expect(access.grantId).not.toBe(scope.access.grantId);
+      await expect(next.seatJournal.reserve(original)).rejects.toThrow('FORBIDDEN');
+      expect(await next.seatJournal.reserve({ ...original, access, operationKey: uid() })).toEqual({
+        ...ref,
+        access,
+        state: 'existing',
+      });
+      expect(await next.seatJournal.read(gameId)).toEqual({ ...ref, access, state: 'unknown' });
+      const { receiptId, orderId, applicationId } = record();
+      f.r.revision++;
+      f.access.admit = false;
+      expect(await next.seatJournal.read(gameId)).toEqual({
+        ...ref,
+        access,
+        state: 'recorded',
+        receiptId,
+        orderId,
+        expectedVersion,
+        seat,
+        amountMinor,
+        ...(invited ? { applicationId } : {}),
+      });
+      expect(store.inserts).toHaveLength(1);
+      expect(
+        f.calls.filter((sql) => /insert into|update games|delete from/i.test(sql)),
+      ).toHaveLength(1);
+      expect(f.calls.findIndex((s) => s.includes('pg_advisory_xact_lock'))).toBeLessThan(
+        f.calls.findIndex((s) => s.includes('insert into games.open_seat_intents')),
+      );
+    },
+  );
+  it('rejects stale consent, application fields, the wrong owner and forged fields before insertion', async () => {
+    const { f, store, original: i, reserve } = await journalFixture(true);
+    for (const operationKey of [
+      f.sessionId,
+      i.access.userId,
+      i.access.grantId,
+      i.receiptContactId,
+      i.gameId,
+    ]) {
+      await expect(reserve({ ...i, operationKey })).rejects.toThrow('FORBIDDEN');
+    }
+    for (const delta of [
+      { access: { ...i.access, tenantId: uid() } },
+      { access: { ...i.access, userId: uid() } },
+      { stationId: uid() },
+      { operationKey: 'BAD' },
+      { intent: 'apply' },
+      { extra: 'value' },
+      { priceVersion: i.priceVersion + 1 },
+      { termsVersion: i.termsVersion + 1 },
+      { amountMinor: i.amountMinor + 1 },
+      { receiptContactId: uid() },
+      { expectedVersion: i.expectedVersion - 1 },
+      { quoteId: uid() },
+      { applicationVersion: 1 },
+      { applicationId: uid() },
+      { seat: 3 },
+    ])
+      await expect(reserve({ ...i, ...delta })).rejects.toThrow();
+    f.access.admit = false;
+    await expect(reserve(i)).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    f.access.admit = true;
+    f.application.expiresAt = new Date(f.access.now);
+    await expect(reserve(i)).rejects.toThrow('FORBIDDEN');
+    expect(store.inserts).toHaveLength(0);
+  });
+  it('does not turn a prior D07 receipt, foreign collision or a missing original into a permit', async () => {
+    const { store, original, proof, reserve, read, f } = await journalFixture();
+    store.prior.push({ digest: proof.payloadDigest, stationId: original.stationId, response: {} });
+    await expect(reserve(original)).rejects.toThrow();
+    store.prior = [];
+    store.collision = true;
+    await expect(reserve(original)).rejects.toThrow();
+    store.orders.push({ payerId: f.subject.actorId });
+    await expect(read(original.gameId)).rejects.toThrow();
+    expect(store.inserts).toHaveLength(0);
+  });
+  it('rejects a revoked session, including revocation at commit, and late expiry without replay', async () => {
+    for (const expired of [true, false]) {
+      const { f, store, original, reserve, read } = await journalFixture();
+      f.access.afterCommit = () => {
+        if (expired) f.access.now = f.row.expiresAt.getTime();
+        else f.access.live = false;
+      };
+      await expect(reserve(original)).rejects.toThrow(
+        expired ? 'SALE_QUOTE_EXPIRED' : 'AUTH_REQUIRED',
+      );
+      if (!expired) await expect(read(original.gameId)).rejects.toThrow('AUTH_REQUIRED');
+      else expect((await read(original.gameId)).state).toBe('unknown');
+      expect(store.inserts).toHaveLength(1);
+    }
+  });
+  it('never promotes an unbound D07 result, order, owner or application', async () => {
+    const { f, store, original, reserve, read, record } = await journalFixture(true);
+    await reserve(original);
+    const good = record();
+    const unknown = async () => expect((await read(original.gameId)).state).toBe('unknown');
+    const bad = structuredClone(good);
+    bad.response.myOrders[0]!.amountMinor++;
+    for (const row of [
+      {},
+      bad,
+      { ...good, receiptId: good.orderId },
+      { ...good, orderId: uid() },
+      { ...good, applicationId: uid() },
+      ...[
+        { stationId: uid() },
+        { gameId: uid() },
+        { bookingId: uid() },
+        { rosterVersion: f.r.revision + 1 },
+        { myApplication: { ...good.response.myApplication, applicationVersion: 8 } },
+        { myOrders: [...good.response.myOrders, ...good.response.myOrders] },
+      ].map((d) => ({ ...good, response: { ...good.response, ...d } })),
+    ]) {
+      store.receipts = [row];
+      await unknown();
+    }
+    store.receipts = [good, good];
+    await unknown();
+    store.receipts = [good];
+    f.apps[1]!.playerId = uid();
+    await unknown();
+    f.apps[1]!.playerId = f.subject.actorId;
+    store.orders = [];
+    await unknown();
   });
 });

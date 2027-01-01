@@ -26,7 +26,7 @@ type Creation = Extract<Mutation, { op: 'create' }>['body'];
 
 // This binding is server-only. An old request cannot survive a change of grant.
 // A reauthenticated owner must pass both current checks again on a fresh binding.
-async function journalOwner(
+export async function journalOwner(
   options: OpenOptions,
   request: FastifyRequest,
   session: Current,
@@ -68,7 +68,7 @@ async function journalOwner(
   return { subject, grantId, run, check };
 }
 
-function sameDay(b: Booking, day: string) {
+export function sameDay(b: Booking, day: string) {
   const from = Date.parse(day + 'T00:00:00+03:00');
   requireSale(
     b.timeZone === 'Europe/Moscow' &&

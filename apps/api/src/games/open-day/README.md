@@ -113,3 +113,30 @@ protection expiry. The organizer's old hold deadline does not apply to a confirm
 Reject stale, ambiguous or missing evidence. Read the current roster and request a new offer
 after a version change. Reading does not reserve capacity or start a payment. D07 checks
 the versions, eligibility and accepted amount again on `apply` or `acceptInvite`.
+
+### Recovering a seat after a lost response
+
+The authenticated test host exposes `player.seatJournal` from the same
+`bindAuthenticatedPlayerDay` result as `directory` and `seatQuote`. Use the current
+`directory().access` for this request. A new login must create a new binding. Migration
+`0152_open_seat_intents.sql` adds an append-only table scoped by tenant, player,
+station and Moscow day. The test role needs SELECT and INSERT on this table in
+addition to the existing D07 and day reader permissions. Keep row security enabled.
+
+Call `read(gameId)` before asking for a price and again before confirming. Only
+`clear` permits a new intent. Submit `reserve(intent)` with an independent operation
+UUID, the selected seat, accepted amount, personal quote and contact references,
+roster, terms and price versions. For an invitation also supply the original
+application ID and version. The server verifies the active session, locks the D07
+booking and roster and recomputes the offer before storing the typed fields.
+No grant, session or contact value is stored. Only `inserted` authorizes the host
+to dispatch the original D07 command once. An `existing` result supplies the
+winning key for read-only reconciliation, including races between different keys.
+
+An unconfirmed intent stays `unknown` across restarts. A `recorded` result requires
+the original D07 payload digest, command receipt, matching personal order and
+application. Read the current roster for payment status. Neither a notification
+nor a missing response authorizes a retry. The pilot allows one durable seat
+intent per player and game. A crash before dispatch also requires reconciliation
+with the owner. To suspend, disable new intake and keep the journal and D07
+receipts for investigation. The binding itself performs no payment or dispatch.

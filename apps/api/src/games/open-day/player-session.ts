@@ -7,6 +7,7 @@ import { requireSale } from '../local-orders/order.js';
 import { checkMode, principal, type OpenOptions } from '../open-seats/contract.js';
 import { bindPlayerDay, type Current } from './host.js';
 import { bindCreationJournal } from './journal.js';
+import { bindSeatJournal } from './seat-journal.js';
 
 type Identity = Parameters<typeof resolveLocalGameActor>;
 const lifetime = z.object({ exp: z.int().positive().max(8640000000000) });
@@ -67,5 +68,6 @@ export async function bindAuthenticatedPlayerDay(
     session,
   );
   const reader = await bindPlayerDay(options, request, day, session, journal);
-  return { ...reader, create, quote, seatQuote };
+  const seatJournal = await bindSeatJournal(options, request, day, session);
+  return { ...reader, create, quote, seatQuote, seatJournal };
 }
