@@ -53,10 +53,10 @@ import {
   createMessagingRepository,
   createMessagingMediaRepository,
   createParticipationCommandRepository,
-  createProfileCountersRepository,
   createProfileFriendshipRepository,
 } from '@phub/database';
 import { claimProfileEmail, recordProfileDelivery } from '@phub/database/profile-editor';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';

@@ -47,8 +47,8 @@ import {
   createCommunityMediaRepository,
   createLocalCommunityDirectoryRepository,
   createProfileSummaryRepository,
-  createProfileCountersRepository,
 } from '@phub/database';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import type { Logger } from 'pino';
 import type { Pool } from 'pg';
 

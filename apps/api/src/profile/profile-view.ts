@@ -1,4 +1,4 @@
-import type { ProfileCounters } from '@phub/database';
+import type { ProfileCounters } from '@phub/database/profile-counters';
 import { DEFAULT_PROFILE_PRIVACY_SETTINGS, type ProfilePrivacySettings } from '@phub/domain';
 
 import type { HomeDashboard } from '../home/home-dashboard-schema.js';

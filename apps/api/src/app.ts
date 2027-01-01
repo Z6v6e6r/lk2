@@ -1,5 +1,6 @@
 import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type { ProfileEditorRepository } from '@phub/database/profile-editor';
+import type { ProfileCountersRepository } from '@phub/database/profile-counters';
 import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
@@ -95,7 +96,6 @@ import type {
   NotificationInboxRepository,
   NotificationPreferenceRepository,
   ParticipationCommandRepository,
-  ProfileCountersRepository,
   ProfileFriendshipRepository,
   ProfileReachabilityRepository,
   ProfileLevelHistoryRepository,
