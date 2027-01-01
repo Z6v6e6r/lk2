@@ -353,7 +353,7 @@ describe('Home layout scroll contract', () => {
     const actionRule = ruleBody('.recommendation-grid-card__action');
     const actionIconRule = ruleBody('.recommendation-grid-card__action svg');
 
-    expect(gridRule).toMatch(/grid-auto-rows:\s*minmax\(242px,\s*auto\)\s*;/);
+    expect(gridRule).toMatch(/grid-auto-rows:\s*auto\s*;/);
     expect(gridRule).toMatch(/align-items:\s*stretch\s*;/);
     expect(gridRule).toMatch(/padding-right:\s*0\s*;/);
     expect(gridRule).toMatch(/margin-right:\s*0\s*;/);
@@ -386,7 +386,13 @@ describe('Home layout scroll contract', () => {
     expect(actionIconRule).toMatch(/width:\s*57px\s*;/);
     expect(actionIconRule).toMatch(/transform:\s*translate\(5px,\s*4px\)\s*;/);
     expect(styles).toMatch(
-      /@media \(min-width: 413px\)[\s\S]*?--sheet-padding-x:\s*16px[\s\S]*?\.booking-recommendations\.is-photo-grid\s*\{[\s\S]*?grid-auto-rows:\s*minmax\(242px,\s*auto\)[\s\S]*?gap:\s*12px[\s\S]*?\.recommendation-grid-card__hero\s*\{[\s\S]*?height:\s*76px/,
+      /@media \(min-width: 413px\)[\s\S]*?--sheet-padding-x:\s*16px[\s\S]*?\.booking-recommendations\.is-photo-grid\s*\{[^}]*gap:\s*12px[\s\S]*?\.recommendation-grid-card__hero\s*\{[\s\S]*?height:\s*76px/,
+    );
+  });
+
+  it('lets full-width ad strips size their own row at every photo-grid breakpoint', () => {
+    expect(styles).not.toMatch(
+      /\.booking-recommendations\.is-photo-grid\s*\{[^}]*grid-auto-rows:(?!\s*auto\s*;)/,
     );
   });
 

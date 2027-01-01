@@ -15156,7 +15156,7 @@ button.participant-avatar-stack__open-slot:focus-visible {
 
 .figma-home-shell .figma-home .fh-for-me .booking-recommendations.is-photo-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(242px, auto);
+  grid-auto-rows: auto;
   align-items: stretch;
   padding-right: 0;
   margin-right: 0;
@@ -15475,7 +15475,6 @@ button.participant-avatar-stack__open-slot:focus-visible {
   }
 
   .figma-home-shell .figma-home .fh-for-me .booking-recommendations.is-photo-grid {
-    grid-auto-rows: minmax(242px, auto);
     gap: 12px;
   }
 
@@ -15501,10 +15500,6 @@ button.participant-avatar-stack__open-slot:focus-visible {
   .recommendation-grid-card__body {
     padding-right: 8px;
     padding-left: 8px;
-  }
-
-  .figma-home-shell .figma-home .fh-for-me .booking-recommendations.is-photo-grid {
-    grid-auto-rows: minmax(238px, auto);
   }
 
   .recommendation-grid-card__action {
