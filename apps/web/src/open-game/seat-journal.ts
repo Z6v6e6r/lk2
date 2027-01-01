@@ -97,13 +97,35 @@ export async function readSeat(
     order.currency !== 'RUB' ||
     order.seats.length !== 1 ||
     order.seats[0] !== state.seat ||
-    order.amountMinor !== state.amountMinor ||
-    (state.applicationId !== undefined &&
-      (!isId(state.applicationId) ||
-        app?.applicationId !== state.applicationId ||
-        app.seat !== state.seat))
+    order.amountMinor !== state.amountMinor
   )
     return;
+  if (app?.state === 'invited') return;
+  if (state.applicationId !== undefined) {
+    if (
+      !isId(state.applicationId) ||
+      [state.orderId, state.receiptId, operationKey, gameId].includes(state.applicationId)
+    )
+      return;
+    // D07 omits expired/left applications. Only its original, fully matched
+    // seat order can close the invitation. The seat may now belong to someone else.
+    if (!app) {
+      if (
+        mine.myOrders?.length !== 1 ||
+        (order.paymentStatus !== 'declined' && order.paymentStatus !== 'refunded')
+      )
+        return;
+      return { state: 'recorded' as const, operationKey, closedInvitation: order.paymentStatus };
+    }
+    if (
+      app.applicationId !== state.applicationId ||
+      app.seat !== state.seat ||
+      (app.state !== 'pending' && app.state !== 'paid') ||
+      order.paymentStatus === 'declined' ||
+      order.paymentStatus === 'refunded'
+    )
+      return;
+  }
   return { state: 'recorded' as const, operationKey };
 }
 

@@ -68,6 +68,7 @@ export type OpenGame = {
     seatOffer?: Offer;
     seatPending?: boolean;
     seatRecorded?: boolean;
+    closedInvitation?: 'declined' | 'refunded';
     topUpOffer?: Offer;
     // Issued by the owner, stable across tabs, retries and devices.
     keys: Partial<Record<Intent, string>>;
@@ -254,6 +255,7 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     !isId(key) ||
     g.status === 'cancelled' ||
     m.seatPending ||
+    m.closedInvitation ||
     uncertain(g) ||
     (m.myOrders?.length &&
       (!app ||

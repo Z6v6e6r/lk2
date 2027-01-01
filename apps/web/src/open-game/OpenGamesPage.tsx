@@ -48,6 +48,14 @@ function remaining(ms: number) {
 function status(g: OpenGame, now: number) {
   const { myApplication: a, myOrder: o, organizer } = g.mine;
   if (g.status === 'cancelled') return 'Игра отменена';
+  if (g.mine.closedInvitation === 'declined') return 'Оплата не прошла';
+  if (g.mine.closedInvitation === 'refunded') return 'Деньги возвращены';
+  if (
+    !a &&
+    g.mine.seatPending &&
+    g.mine.myOrders?.some((q) => q.paymentStatus === 'declined' || q.paymentStatus === 'refunded')
+  )
+    return 'Проверяем заявку';
   if (g.status === 'reconciling' && a?.state === 'pending' && o?.paymentStatus === 'captured')
     return 'Проверяем возврат';
   if (!a && g.mine.myOrders?.length && g.mine.myOrders.every((q) => q.paymentStatus === 'refunded'))
@@ -80,6 +88,7 @@ function status(g: OpenGame, now: number) {
 
 function message(g: OpenGame) {
   const { myApplication: a, myOrder: o } = g.mine;
+  if (g.mine.closedInvitation) return null;
   if (g.status === 'cancelled') {
     if (g.mine.myOrders?.length) {
       if (g.mine.myOrders.every((q) => q.paymentStatus === 'refunded'))
@@ -248,7 +257,12 @@ const paymentLabel = {
 } satisfies Record<PersonalOrder['paymentStatus'], string>;
 
 function Order({ order: o }: { order: PersonalOrder }) {
-  const name = o.kind === 'seat' ? 'Ваше место' : 'Ваша доплата';
+  const name =
+    o.kind === 'topup'
+      ? 'Ваша доплата'
+      : o.paymentStatus === 'declined' || o.paymentStatus === 'refunded'
+        ? 'Заказ за место №' + o.seats[0]
+        : 'Ваше место';
   return (
     <section className="og-order" aria-label={name}>
       <div className="og-price">
@@ -320,7 +334,7 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         ))}
       </ol>
       {help && <p>{help}</p>}
-      {expires > now && !uncertain(g) && g.status !== 'cancelled' && (
+      {!m.closedInvitation && expires > now && !uncertain(g) && g.status !== 'cancelled' && (
         <p className="og-timer" role="timer">
           {g.status === 'topup'
             ? 'До конца предложения'
@@ -330,7 +344,13 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
           · {remaining(expires - now)}
         </p>
       )}
-      {m.seatRecorded && <p role="status">Нашли исходный заказ по вашей заявке.</p>}
+      {m.seatRecorded && (
+        <p role="status">
+          {m.closedInvitation
+            ? 'Приглашение закрыто. Вы не участвуете в игре.'
+            : 'Нашли исходный заказ по вашей заявке.'}
+        </p>
+      )}
       {m.myOrders?.map((q) => (
         <Order key={q.orderId} order={q} />
       ))}

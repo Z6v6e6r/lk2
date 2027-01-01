@@ -422,6 +422,7 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
             }
             if (result.state === 'recorded') {
               row.game.mine.seatRecorded = true;
+              if (result.closedInvitation) row.game.mine.closedInvitation = result.closedInvitation;
               return row;
             }
           } else if (previous && !r.myOrders.length) {

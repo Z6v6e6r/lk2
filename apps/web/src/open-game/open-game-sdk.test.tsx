@@ -954,6 +954,159 @@ function journalCase(intent: 'apply' | 'acceptInvite' = 'acceptInvite') {
   return { ...x, preview, read, reserve, scope, operationKey, reload, record, receipt };
 }
 
+function closedInvitation(paymentStatus: 'declined' | 'refunded') {
+  const x = journalCase();
+  x.record();
+  // D07 retains the personal order but omits expired/left applications.
+  delete x.r.myApplication;
+  const order = x.r.myOrders[0]!;
+  order.paymentStatus = paymentStatus;
+  order.orderVersion = paymentStatus === 'declined' ? 2 : 4;
+  order.documentIds = paymentStatus === 'declined' ? [] : [id(80), id(81)];
+  x.ctx.rosterVersion = x.index.games[0]!.rosterVersion = x.r.rosterVersion = 9;
+  x.r.seats[2]!.state = paymentStatus === 'declined' ? 'available' : 'paid';
+  x.ctx.keys = { acceptInvite: id(90), apply: id(91), queue: id(92), leave: id(93) };
+  return x;
+}
+
+it.each(['declined', 'refunded'] as const)(
+  'restores a closed invitation as history after %s without claiming the seat or resending',
+  async (paymentStatus) => {
+    const x = closedInvitation(paymentStatus);
+    const next = x.reload();
+    const game = (await next.read()).entries[0]!;
+    expect(game.mine.seatRecorded).toBe(true);
+    expect(game.mine.seatPending).toBeUndefined();
+    expect(game.mine.myApplication).toBeUndefined();
+    expect(game.mine.myOrder).toBeUndefined();
+    for (const action of ['apply', 'queue', 'leave', 'acceptInvite', 'pay'] as const)
+      expect(command(game, action, before)).toBeUndefined();
+    render(<OpenGamesPage preview={next} returning />);
+    await screen.findByText('Приглашение закрыто. Вы не участвуете в игре.');
+    expect(
+      screen.getByText(paymentStatus === 'declined' ? 'Оплата не прошла' : 'Деньги возвращены'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Сверяем заявку/)).toBeNull();
+    expect(screen.queryByText('Вы')).toBeNull();
+    const article = screen.getByRole('article');
+    expect(within(article).getByRole('region', { name: 'Заказ за место №3' })).toBeInTheDocument();
+    expect(within(article).queryByRole('button')).toBeNull();
+    expect(within(article).getByText('Заказ № ' + id(66))).toBeInTheDocument();
+    expect(
+      within(article).getByText('Заказ и чеки · ' + (paymentStatus === 'declined' ? 0 : 2)),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить статус' }));
+    await screen.findByText('Приглашение закрыто. Вы не участвуете в игре.');
+    expect(x.reserve).not.toHaveBeenCalled();
+    expect(x.prices).not.toHaveBeenCalled();
+    expect(x.writes()).toHaveLength(0);
+  },
+);
+
+it.each([
+  'unknown',
+  'user',
+  'station',
+  'grant',
+  'game',
+  'order',
+  'amount',
+  'key',
+  'receipt',
+  'application',
+  'version',
+  'activeInvite',
+  'differentApplication',
+  'pendingApplication',
+  'seat',
+  'multiple',
+  'partial',
+  'captured',
+  'pending',
+  'unknownPayment',
+] as const)('leaves a closed invitation under review for %s', async (field) => {
+  const x = closedInvitation('refunded');
+  const receipt = x.receipt();
+  const order = x.r.myOrders[0]!;
+  if (field === 'user') receipt.access.userId = id(87);
+  if (field === 'grant') receipt.access.grantId = id(87);
+  if (field === 'game') receipt.gameId = id(87);
+  if (field === 'station') receipt.stationId = id(87);
+  if (field === 'order') receipt.orderId = id(87);
+  if (field === 'amount') receipt.amountMinor++;
+  if (field === 'key') receipt.operationKey = '';
+  if (field === 'receipt') receipt.receiptId = receipt.orderId;
+  if (field === 'application') receipt.applicationId = receipt.orderId;
+  if (field === 'version') receipt.expectedVersion = x.r.rosterVersion;
+  if (field === 'seat') receipt.seat = 2;
+  if (field === 'multiple') x.r.myOrders.push({ ...order, orderId: id(87), documentIds: [] });
+  if (field === 'partial') order.paymentStatus = 'partially_refunded';
+  if (field === 'captured') order.paymentStatus = 'captured';
+  if (field === 'pending') order.paymentStatus = 'pending';
+  if (field === 'unknownPayment') order.paymentStatus = 'unknown';
+  if (field === 'activeInvite' || field === 'differentApplication') {
+    x.r.myApplication = {
+      applicationId: field === 'activeInvite' ? id(55) : id(87),
+      applicationVersion: 3,
+      seat: 3,
+      state: 'invited',
+      expiresAt: stamp(-16),
+    };
+    x.r.seats[2]!.state = 'invited';
+  }
+  if (field === 'pendingApplication') {
+    x.r.myApplication = { applicationId: id(55), applicationVersion: 4, seat: 3, state: 'pending' };
+    x.r.seats[2]!.state = 'pending';
+  }
+  x.read.mockResolvedValue(
+    field === 'unknown'
+      ? { ...x.scope(), operationKey: x.operationKey, state: 'unknown' }
+      : receipt,
+  );
+  const game = (await x.preview.read()).entries[0]!;
+  expect(game.mine.seatPending).toBe(true);
+  expect(game.mine.seatRecorded).toBeUndefined();
+  expect(game.mine.closedInvitation).toBeUndefined();
+  expect(command(game, 'acceptInvite', before)).toBeUndefined();
+  expect(command(game, 'apply', before)).toBeUndefined();
+  expect(x.prices).not.toHaveBeenCalled();
+  expect(x.reserve).not.toHaveBeenCalled();
+  expect(x.writes()).toHaveLength(0);
+});
+
+it.each(['declined', 'refunded'] as const)(
+  'hides the organizer top-up timer for a closed invitation after %s',
+  async (paymentStatus) => {
+    const x = closedInvitation(paymentStatus);
+    x.r.status = 'topup';
+    x.ctx.freshUntil = x.index.freshUntil = stamp(5);
+    vi.mocked(Date.now).mockReturnValue(close);
+    render(<OpenGamesPage preview={x.preview} returning />);
+    await screen.findByText(/Приглашение закрыто/);
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.queryByText(/До конца предложения/)).toBeNull();
+    expect(within(screen.getByRole('article')).queryByRole('button')).toBeNull();
+    expect(x.writes()).toHaveLength(0);
+  },
+);
+
+it('keeps an uncertain refund read-only until the verified receipt arrives and hides it on revocation', async () => {
+  const x = closedInvitation('refunded');
+  x.read.mockResolvedValueOnce({ ...x.scope(), state: 'unknown', operationKey: x.operationKey });
+  render(<OpenGamesPage preview={x.preview} returning />);
+  await screen.findByText(/Сверяем заявку/);
+  expect(screen.queryByText('Деньги возвращены')).toBeNull();
+  expect(screen.queryByText(/Приглашение закрыто/)).toBeNull();
+  act(() => x.notify());
+  await screen.findByText(/Приглашение закрыто/);
+  expect(screen.getByText('Деньги возвращены')).toBeInTheDocument();
+  x.host.active = () => null;
+  act(() => x.notify());
+  await screen.findByText(/Не удалось проверить доступ/);
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(x.writes()).toHaveLength(0);
+});
+
 it.each(['apply', 'acceptInvite'] as const)(
   'restores %s after lost response and login with only a bound receipt and the current original order',
   async (intent) => {
