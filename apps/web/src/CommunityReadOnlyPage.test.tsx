@@ -555,17 +555,15 @@ it('opens the shared chat explicitly without reading a second transcript', async
       chatEnabled
       ratingEnabled={false}
       openChat={openChat}
-      loadDetail={vi
-        .fn()
-        .mockResolvedValue({
-          id,
-          title: 'Синтетическое сообщество',
-          logoUrl: null,
-          isVerified: true,
-          description: null,
-          memberCount: 2,
-          readOnly: true,
-        })}
+      loadDetail={vi.fn().mockResolvedValue({
+        id,
+        title: 'Синтетическое сообщество',
+        logoUrl: null,
+        isVerified: true,
+        description: null,
+        memberCount: 2,
+        readOnly: true,
+      })}
       loadFeed={vi.fn().mockResolvedValue({ items: [] })}
       loadChat={loadChat}
       loadRating={vi.fn()}

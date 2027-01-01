@@ -20,13 +20,16 @@ afterEach(() => {
   window.history.replaceState({}, '', '/');
 });
 it.each([
-  ['android', 'UNADOPTED'],
-  ['web', 'UNADOPTED'],
-  ['android', 'AVAILABLE'],
-  ['web', 'AVAILABLE'],
+  ['android', 'UNADOPTED', 'directory'],
+  ['web', 'UNADOPTED', 'directory'],
+  ['android', 'AVAILABLE', 'directory'],
+  ['web', 'AVAILABLE', 'directory'],
+  ['web', 'AVAILABLE', 'deep-link'],
 ] as const)(
-  'actual App %s/%s uses its scoped station custody and real handlers',
-  async (platform, availability) => {
+  'actual App %s/%s/%s uses its scoped station custody and real handlers',
+  async (platform, availability, entry) => {
+    if (entry === 'deep-link')
+      window.history.replaceState({}, '', '/chats/communities/' + community);
     const gateway = createBrowserAuthGateway({
       baseUrl: 'https://api.example.test',
       tenantKey: 'test',
@@ -152,8 +155,10 @@ it.each([
       platform === 'android' ? localStorage : sessionStorage,
     ).original('original pending');
     render(<App gateway={gateway} tenantKey="test" clientPlatform={platform} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Сообщества/ }, { timeout: 5000 }));
-    fireEvent.click(await screen.findByRole('button', { name: /Station club/ }));
+    if (entry === 'directory') {
+      fireEvent.click(await screen.findByRole('button', { name: /Сообщества/ }, { timeout: 5000 }));
+      fireEvent.click(await screen.findByRole('button', { name: /Station club/ }));
+    }
     await within(
       await screen.findByRole('region', { name: 'Чат сообщества Station club' }),
     ).findByText('station history');
