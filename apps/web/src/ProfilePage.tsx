@@ -969,8 +969,7 @@ function ProfileDirectorySheet({
 }
 
 function activityTotal(count: number | null | undefined, complete: boolean | undefined): string {
-  if (count == null || (!complete && count === 0)) return '—';
-  return complete ? String(count) : `${count}+`;
+  return complete && count != null ? String(count) : '—';
 }
 
 function ProfileOverview({
@@ -990,36 +989,28 @@ function ProfileOverview({
   readonly onFriends: () => void;
   readonly onCommunities: () => void;
 }): React.JSX.Element {
-  const loadedFriends = friends?.items.length;
-  const loadedCommunities = communities?.items.length;
+  const describeCount = (value: string) => (value === '—' ? 'число пока недоступно' : value);
+  const activityLabel = (value: string) =>
+    counters?.historyComplete === false ? 'история пока неполная' : describeCount(value);
   const games = activityTotal(counters?.games, counters?.historyComplete);
-  const describeCount = (value: string) =>
-    value === '—'
-      ? 'число пока недоступно'
-      : value.endsWith('+')
-        ? `не менее ${value.slice(0, -1)}`
-        : value;
   const friendCount = !friendsAvailable
     ? '—'
-    : loadedFriends === undefined
-      ? String(counters?.friends ?? '—')
-      : String(friends?.totalCount ?? (loadedFriends ? `${loadedFriends}+` : 0));
-  const communityCount =
-    loadedCommunities === undefined
-      ? String(counters?.communities ?? '—')
-      : String(
-          communities?.totalCount ?? `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`,
-        );
+    : String(friends?.totalCount ?? counters?.friends ?? (friends?.items.length === 0 ? 0 : '—'));
+  const communityCount = String(
+    communities?.totalCount ??
+      counters?.communities ??
+      (communities && !communities.nextCursor ? communities.items.length : '—'),
+  );
   const leagues = activityTotal(counters?.tournaments, counters?.historyComplete);
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
+      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${activityLabel(games)}`}>
         <strong>{games}</strong>
         <span>Игры</span>
       </a>
       <button
         type="button"
-        aria-label={`Лиги: ${describeCount(leagues)}`}
+        aria-label={`Лиги: ${activityLabel(leagues)}`}
         aria-haspopup="dialog"
         onClick={onLeagues}
       >

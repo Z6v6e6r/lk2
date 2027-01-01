@@ -328,7 +328,7 @@ and reads the independent counters from the authenticated PadlHub profile with a
 
 Migration 0146 adds the tenant-scoped `profile.player_counters` read model. A warm read uses
 the primary key. Before the first worker pass the same indexed calculation is limited to one
-owner. The worker checks active sessions every ten seconds in batches of up to 128 per tenant,
+owner. The worker checks active sessions and newly invalidated history snapshots every ten seconds in batches of up to 128 per tenant,
 oldest first. Rows are eligible again after one minute. A transaction advisory lock avoids
 overlapping runs. Failed batches leave the previous totals intact and are retried on later ticks.
 Monitor `PROFILE_COUNTERS_REFRESH_FAILED`, `PROFILE_COUNTERS_TENANTS_FAILED` and
@@ -341,7 +341,11 @@ history count and that union to avoid counting the same game twice. Pending resu
 completed tournament participations across the full local history, independent of memberships.
 A complete history is the last synchronized snapshot, not a live provider query. A roster game
 missing from linked history or incomplete coverage yields positive lower bounds and unknown zeroes.
-Upstream coverage still depends on the existing authorized history sync. Neither the worker
+Only complete activity totals are displayed. Partial totals show a dash with an accessible
+explanation. The visible self profile rechecks its local counters until complete, without
+listing games. Admin history updates invalidate saved counters in the page transaction under
+the worker lock. The owner binding is rechecked on reads. See [history sync](bookings-and-recommendations.md)
+for coverage and recovery. Neither the worker
 nor the API fetches Viva End User history. Friends count accepted pairs. Local communities
 count active memberships of active communities. In legacy mode a successful complete
 directory refresh records its total before pagination, including the existing Home sync

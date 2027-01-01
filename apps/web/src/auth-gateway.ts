@@ -587,6 +587,7 @@ export interface AuthGateway {
   readonly getSelfProfile: () => Promise<UserProfile>;
   readonly getUserProfile: (userId: string) => Promise<UserProfile>;
   readonly getPlayerProfile: (userId: string) => Promise<PlayerProfileView>;
+  readonly refreshOwnCounters?: (userId: string) => Promise<PlayerProfileView['counters']>;
   readonly getProfilePrivacy: () => Promise<ProfilePrivacySettings>;
   readonly updateProfilePrivacy: (
     input: ProfilePrivacyUpdateRequest,
@@ -2783,6 +2784,19 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     getUserProfile(userId) {
       if (userId !== currentUserId) return Promise.reject(new Error('PROFILE_SELF_REQUIRED'));
       return loadSelfProfile();
+    },
+
+    async refreshOwnCounters(userId) {
+      if (userId !== currentUserId) throw new Error('PROFILE_SELF_REQUIRED');
+      const generation = principalGeneration;
+      const profile = await client.getUserProfile(AbortSignal.timeout(2500));
+      if (
+        generation !== principalGeneration ||
+        userId !== currentUserId ||
+        userId !== profile.userId
+      )
+        throw new Error('AUTH_PRINCIPAL_CHANGED');
+      return profile.counters;
     },
 
     getPlayerProfile(userId) {

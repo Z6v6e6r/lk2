@@ -1813,6 +1813,43 @@ export function App({
     state.view,
   ]);
 
+  // The initial profile already includes the counters. Re-read only the local self
+  // profile while an incomplete snapshot is visible. Never walk game lists here.
+  useEffect(() => {
+    const self = state.session?.context.user.id;
+    const refresh = gateway.refreshOwnCounters;
+    if (!refresh || !self || !showingOwnProfile || userProfile?.counters?.historyComplete !== false)
+      return;
+    let active = true;
+    let busy = false;
+    const check = () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      void refresh(self)
+        .then(
+          (counters) => {
+            if (active && counters?.historyComplete)
+              setUserProfile((previous) =>
+                previous?.profile.userId === self && previous.access.audience === 'SELF'
+                  ? { ...previous, counters }
+                  : previous,
+              );
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          busy = false;
+        });
+    };
+    const timer = window.setInterval(check, 30000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [gateway, state.session, showingOwnProfile, userProfile?.counters?.historyComplete]);
+
   useEffect(() => {
     if (state.view !== 'home' || !state.session) return;
     let active = true;

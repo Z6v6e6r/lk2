@@ -505,6 +505,7 @@ export interface BuildAppOptions {
   readonly activityHistoryRefresher?: ActivityHistoryRefreshService;
   readonly activityHistoryArchive?: ActivityHistoryArchive;
   readonly activityHistoryProjector?: ActivityHistoryProjectionService;
+  readonly historyAdminSync?: boolean;
   /**
    * Current viewer game cards for history entries. History rows store the card snapshot taken at
    * sync time, so a result submitted afterwards would otherwise stay invisible in the list.
@@ -2010,6 +2011,7 @@ export async function buildApp(options: BuildAppOptions) {
       ? { clientAssistedJobStore: options.bookingScreenReadJobStore }
       : {}),
     ...(options.activityHistoryArchive ? { readArchive: options.activityHistoryArchive } : {}),
+    adminSync: options.historyAdminSync === true,
     ...(options.activityHistoryProjector ? { projector: options.activityHistoryProjector } : {}),
     ...(options.activityHistoryGameCards
       ? { viewerGameCards: options.activityHistoryGameCards }
