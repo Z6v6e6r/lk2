@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import { GameOrderRepository } from './game-order-repository.js';
 import { describe, expect, it } from 'vitest';
 import examples from '../../api-contracts/src/fixtures/game-sales-v1.json';
 import {
@@ -158,9 +159,37 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
       );
       await left.query(
         `insert into games.sale_protection(tenant_id,interval_id,revision,evidence_id,mode,state,verified_at,valid_until)
- select tenant_id,id,1,gen_random_uuid(),'PREBLOCKED','VERIFIED',now(),now()+interval '10 minutes' from games.sale_intervals where tenant_id=$1`,
+ select tenant_id,id,1,gen_random_uuid(),'PREBLOCKED','VERIFIED',now(),now()+interval '5 minutes' from games.sale_intervals where tenant_id=$1`,
         [tenantId],
       );
+      // A newer but invalid revision must veto the previous valid row. Use a
+      // separate slot and check the same revision through the payment journal.
+      const last = interval('21:00', '22:00');
+      const actor = { tenantId, actorId, correlationId: randomUUID() };
+      const orders = new GameOrderRepository(left);
+      const appendProof = async (startsAt: string, revision: number, duration: string) => {
+        const result = await left.query<{ interval_id: string }>(
+          `insert into games.sale_protection(tenant_id,interval_id,revision,evidence_id,mode,state,verified_at,valid_until)
+           select tenant_id,id,$3,gen_random_uuid(),'PREBLOCKED','VERIFIED',now(),
+             case when $4::text='infinity' then 'infinity'::timestamptz else now()+($4::text)::interval end
+           from games.sale_intervals where tenant_id=$1 and starts_at=$2 returning interval_id`,
+          [tenantId, startsAt, revision, duration],
+        );
+        expect(result.rowCount).toBe(1);
+        return result.rows[0]!.interval_id;
+      };
+      let revision = 1;
+      for (const duration of ['300.000001 seconds', '15 minutes', 'infinity']) {
+        const ref = await appendProof(last.startsAt, ++revision, duration);
+        const { proof } = await orders.run(actor, (tx) => tx.coverage(ref));
+        expect(proof).toMatchObject({ revision, state: 'UNKNOWN' });
+        await expect(holdCourt(right, staff, randomUUID(), request(last))).rejects.toThrow(
+          'SALE_PROTECTION_UNVERIFIED',
+        );
+      }
+      const refreshed = await appendProof(last.startsAt, ++revision, '300 seconds');
+      const { proof } = await orders.run(actor, (tx) => tx.coverage(refreshed));
+      expect(proof).toMatchObject({ revision, state: 'VERIFIED' });
       const profileId = randomUUID(),
         quoteId = randomUUID();
       await left.query(
@@ -325,6 +354,16 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
           decision: 'confirm',
         }),
       ).rejects.toThrow('FORBIDDEN');
+      const adjacentStart = (customerWon ? c : later).startsAt;
+      await appendProof(adjacentStart, 2, '300.000001 seconds');
+      await expect(
+        changeCourtHold(right, worker, randomUUID(), {
+          holdId: adjacent.holdId,
+          expectedVersion: 1,
+          decision: 'confirm',
+        }),
+      ).rejects.toThrow('SALE_HOLD_EXPIRED');
+      await appendProof(adjacentStart, 3, '300 seconds');
       await expect(
         changeCourtHold(right, worker, randomUUID(), {
           holdId: adjacent.holdId,
@@ -361,7 +400,7 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
         await client.query('begin');
         await client.query(
           `insert into games.sale_protection(tenant_id,interval_id,revision,evidence_id,mode,state,verified_at,valid_until)
- select tenant_id,id,2,gen_random_uuid(),'PREBLOCKED','LOST',now(),now()+interval '10 minutes'
+ select tenant_id,id,2,gen_random_uuid(),'PREBLOCKED','LOST',now(),now()+interval '5 minutes'
  from games.sale_intervals where tenant_id=$1 and starts_at=$2`,
           [tenantId, b.startsAt],
         );

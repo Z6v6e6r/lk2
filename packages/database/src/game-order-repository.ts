@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
+import { currentSaleProof } from './sale-protection-sql.js';
 
 export type OrderActor = { tenantId: string; actorId: string; correlationId: string };
 export type OrderCommand = { operation: string; keyDigest: string; payloadDigest: string };
@@ -191,7 +192,9 @@ export class GameOrderTransaction {
     const proof = await queryOne<ProtectionRow>(
       this.client,
       `select revision, evidence_id "evidenceId",verified_at "verifiedAt",
-      valid_until "validUntil", state from games.sale_protection where tenant_id=$1 and interval_id=$2
+      valid_until "validUntil",
+      case when p.state='VERIFIED' and not ${currentSaleProof} then 'UNKNOWN' else p.state end as state
+      from games.sale_protection p where tenant_id=$1 and interval_id=$2
       order by revision desc limit 1 for share`,
       [this.tenant, intervalId],
     );

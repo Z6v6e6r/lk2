@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTenantTransaction } from './connection.js';
+import { currentSaleProof } from './sale-protection-sql.js';
 
 import { releaseHistory, canReuseCourt } from './local-court-release.js';
 
@@ -373,7 +374,7 @@ async function materialize(db: PoolClient, s: CourtScope, quoteId: string, q: Te
      where i.tenant_id=$1 and i.id=$6 and i.court_id=$7 and i.station_id=$8 and i.pool_version=$9 and i.mapping_version=$10
        and i.service_id=$11 and i.service_version=$12 and i.starts_at=$13 and i.ends_at=$14
        and i.amount_minor=$15 and i.price_version=$16 and i.archived_at is null
-       and p.evidence_id=$17 and p.revision=$18 and p.state='VERIFIED' and p.valid_until>=$5::timestamptz
+       and p.evidence_id=$17 and p.revision=$18 and p.state='VERIFIED' and ${currentSaleProof} and p.valid_until>=$5::timestamptz
        and f.profile_id=$19 and f.profile_version=$20 and f.seller_id=$21 and f.environment='test'
        and f.revoked_at is null and $5::timestamptz>clock_timestamp()
      on conflict (tenant_id,id) do nothing`,
@@ -483,7 +484,7 @@ export async function holdCourt(
  where i.tenant_id=$1 and i.court_id=$2 and i.station_id=$3 and i.mapping_version=$4
  ${canReuseCourt}
  and i.starts_at>clock_timestamp() and i.archived_at is null and ${restriction}
- and p.state='VERIFIED' and p.mode='PREBLOCKED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
+ and p.state='VERIFIED' and p.mode='PREBLOCKED' and ${currentSaleProof}
  and not exists(select 1 from games.sale_protection x where x.tenant_id=p.tenant_id and x.interval_id=p.interval_id and x.revision>p.revision)
  for update of i,p ${byQuote ? 'for share of q,f' : ''}`,
         [...values, ...args, scope.holdSeconds, scope.bufferMinutes],
@@ -605,7 +606,7 @@ export async function changeCourtHold(
  ${releaseHistory}
  where p.tenant_id=b.tenant_id and p.interval_id=b.interval_id and p.mode='PREBLOCKED' and i.archived_at is null
  ${canReuseCourt}
- and p.state='VERIFIED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
+ and p.state='VERIFIED' and ${currentSaleProof}
  and not exists(select 1 from games.sale_protection n where n.tenant_id=p.tenant_id and n.interval_id=p.interval_id and n.revision>p.revision))))`,
       [scope.tenantId, booking.id, next, input.expectedVersion, input.decision],
     );
