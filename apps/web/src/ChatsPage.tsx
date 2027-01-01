@@ -587,6 +587,8 @@ export function ChatsPage({
   /** Directory pages and chat pages are read independently, so they count generations separately. */
   const requestedCommunity = useRef(initialCommunityId);
   const communityListRequestRef = useRef(0);
+  // A thread denial invalidates older directory data, but a directory denial still applies.
+  const communityAccessVersion = useRef(0);
   const communityRequestRef = useRef(0);
   const communityHeadLoadingRef = useRef(false);
   /** One directory read at a time: the screen prefetch and the tab refresh must not both fire. */
@@ -606,6 +608,14 @@ export function ChatsPage({
     communityState.communities.find(
       (community) => community.id === communityState.selectedCommunityId,
     ) ?? null;
+
+  const streamSummary = communitySelected?.stationStream;
+  const selectedStream =
+    streamSummary?.availability === 'AVAILABLE'
+      ? streamSummary
+      : streamSummary?.availability === 'UNAVAILABLE'
+        ? streamSummary.retryPosition
+        : undefined;
 
   // Loading state is derived from the data, so the effect never sets state synchronously: `idle`
   // means "not loaded yet" and a dialog/messages id mismatch means "this thread is still loading".
@@ -1051,6 +1061,7 @@ export function ChatsPage({
   const loadCommunityChats = useCallback((): void => {
     if (!communitySource || communityListLoadingRef.current) return;
     communityListLoadingRef.current = true;
+    const accessVersion = communityAccessVersion.current;
     const generation = communityListRequestRef.current + 1;
     communityListRequestRef.current = generation;
     // The refresh owns the list while it runs: a stale failure notice would otherwise sit above rows
@@ -1066,8 +1077,12 @@ export function ChatsPage({
       requestedCommunity.current ?? communityStateRef.current.selectedCommunityId ?? undefined,
     ).then(
       (page) => {
-        communityListLoadingRef.current = false;
         if (communityListRequestRef.current !== generation) return;
+        communityListLoadingRef.current = false;
+        if (accessVersion !== communityAccessVersion.current) {
+          setCommunityState((current) => ({ ...current, loading: false, loadingMore: false }));
+          return;
+        }
         const communities = appendCommunityPage([], page.items);
         const requested = requestedCommunity.current;
         requestedCommunity.current = undefined;
@@ -1107,10 +1122,13 @@ export function ChatsPage({
         });
       },
       (error: unknown) => {
-        communityListLoadingRef.current = false;
         if (communityListRequestRef.current !== generation) return;
+        communityListLoadingRef.current = false;
         const denied = communityAccessLost(error);
-        if (denied) clearCommunityChatsCache(currentUserId);
+        if (denied) {
+          communityAccessVersion.current++;
+          clearCommunityChatsCache(currentUserId);
+        }
         setCommunityState((current) => ({
           ...(denied ? EMPTY_COMMUNITY_STATE : current),
           status: 'ready',
@@ -1283,19 +1301,19 @@ export function ChatsPage({
   function loadMoreCommunities(): void {
     const cursor = communityState.nextCursor;
     if (!communitySource || !cursor || communityState.loadingMore) return;
+    const accessVersion = communityAccessVersion.current;
     const generation = communityListRequestRef.current;
     setCommunityState((current) => ({ ...current, loadingMore: true }));
     const settle = (update: (current: CommunityChatsState) => CommunityChatsState): void =>
       setCommunityState((current) => {
-        if (communityListRequestRef.current !== generation) {
-          // A full refresh owns the list now; this page must not rewind its cursor.
-          return current.loadingMore ? { ...current, loadingMore: false } : current;
-        }
+        if (communityListRequestRef.current !== generation) return current;
         return update(current);
       });
     void loadCommunityDirectory(communitySource, cursor).then(
       (page) =>
         settle((current) => {
+          if (accessVersion !== communityAccessVersion.current)
+            return { ...current, loadingMore: false };
           const communities = appendCommunityPage(current.communities, page.items);
           const nextCursor = page.nextCursor ?? null;
           writeCommunityChatsCache(currentUserId, communities, nextCursor);
@@ -1310,8 +1328,10 @@ export function ChatsPage({
         }),
       (error: unknown) => {
         const denied = communityAccessLost(error);
-        if (denied && communityListRequestRef.current === generation)
+        if (denied && communityListRequestRef.current === generation) {
+          communityAccessVersion.current++;
           clearCommunityChatsCache(currentUserId);
+        }
         settle((current) => ({
           ...(denied ? EMPTY_COMMUNITY_STATE : current),
           loadingMore: false,
@@ -1701,21 +1721,26 @@ export function ChatsPage({
         ) : filter === 'COMMUNITY' &&
           communitySelected &&
           communitySource?.stream &&
-          communitySelected.stationStream?.availability === 'AVAILABLE' ? (
+          selectedStream ? (
           <StationStreamThread
-            key={`${communitySource.stream.principal}:${communitySelected.id}:${communitySelected.stationStream.streamId}:${communitySelected.stationStream.membershipEpoch}`}
+            key={`${communitySource.stream.principal}:${communitySelected.id}:${selectedStream.streamId}:${selectedStream.membershipEpoch}`}
             community={communitySelected}
-            summary={communitySelected.stationStream}
+            summary={selectedStream}
             source={communitySource.stream}
             chat={communitySource}
-            onPosition={(position) =>
+            onPosition={(position, state) => {
+              const cleared = state === 'cleared';
+              if (cleared) communityAccessVersion.current++;
+              const stationStream = cleared
+                ? { availability: 'UNAVAILABLE' as const, retryPosition: position }
+                : position;
               setCommunityState((current) => ({
                 ...current,
                 communities: current.communities.map((item) =>
-                  item.id === position.communityId ? { ...item, stationStream: position } : item,
+                  item.id === position.communityId ? { ...item, stationStream } : item,
                 ),
-              }))
-            }
+              }));
+            }}
           />
         ) : filter === 'COMMUNITY' &&
           communitySelected &&

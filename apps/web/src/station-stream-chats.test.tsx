@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, it, expect, vi } from 'vitest';
-import { cleanup, render, screen, fireEvent, within } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import { act, cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import { ChatsPage, type CommunityChatsSource } from './ChatsPage.js';
-import { writeCommunityChatsCache } from './chats-ui/community-chats-cache.js';
+import {
+  readCommunityChatsCache,
+  writeCommunityChatsCache,
+} from './chats-ui/community-chats-cache.js';
 const id = '11111111-1111-4111-8111-111111111111';
 const row = {
   id,
@@ -90,6 +94,7 @@ function source(
 }
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   sessionStorage.clear();
 });
 it.each(['AVAILABLE', 'UNADOPTED', 'NOT_STATION', 'ERROR'] as const)(
@@ -215,4 +220,166 @@ it('drops directory previews after revoked access on refresh', async () => {
   expect(screen.queryByText('Private preview')).toBeNull();
   expect(screen.queryByText(row.title)).toBeNull();
   expect(s.stream!.page).not.toHaveBeenCalled();
+});
+
+it('discards an older history response after the composer loses access', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const s = source('AVAILABLE');
+  const stream = s.stream!;
+  const page = await stream.page(id);
+  if (page.mode !== 'STREAM') throw new Error('Expected stream');
+  let deliver!: () => void;
+  vi.mocked(stream.page)
+    .mockClear()
+    .mockResolvedValueOnce(page)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deliver = () =>
+            resolve({
+              ...page,
+              items: [
+                {
+                  id,
+                  sequence: 1,
+                  body: 'Запоздалая история',
+                  sentAt: '2026-09-10T00:00:00.000Z',
+                  author: { displayName: 'Игрок' },
+                  isViewer: false,
+                },
+              ],
+              publishedThroughSequence: 1,
+              throughSequence: 1,
+              unreadCount: 1,
+            });
+        }),
+    );
+  const sendMessage = vi
+    .fn<NonNullable<CommunityChatsSource['sendMessage']>>()
+    .mockRejectedValue({ status: 403 });
+  const chat = { ...s, sendMessage, getMessageRequest: vi.fn() };
+  render(<ChatsPage {...props} initialCommunityId={id} communityChats={chat} />);
+  const region = within(
+    await screen.findByRole('region', { name: 'Чат сообщества Station stream' }),
+  );
+  const input = await region.findByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Синтетический тест' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+  expect(stream.page).toHaveBeenCalledTimes(2);
+  fireEvent.click(region.getByRole('button', { name: 'Отправить' }));
+  await screen.findByText('Доступ к чату не подтверждён.');
+  expect(sendMessage).toHaveBeenCalledOnce();
+  await act(() => Promise.resolve(deliver()));
+  expect(screen.queryAllByText('Запоздалая история')).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Отправить' })).toBeNull();
+  expect(screen.getByLabelText('Число непрочитанных сообщений недоступно')).toBeTruthy();
+  let retry!: () => void;
+  vi.mocked(stream.page).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        retry = () => resolve(page);
+      }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+  expect(screen.getByText('Непрочитанных сообщений: недоступно')).toBeTruthy();
+  await act(() => Promise.resolve(retry()));
+  await region.findByRole('textbox');
+  expect(stream.page).toHaveBeenNthCalledWith(3, id, undefined);
+  expect(sendMessage).toHaveBeenCalledOnce();
+});
+
+it.each(['preview', 'denial'] as const)(
+  'handles a delayed directory %s after the history denies access',
+  async (result) => {
+    const s = source('AVAILABLE');
+    const stream = s.stream!;
+    const summary = {
+      contractVersion: 1 as const,
+      contract: 'station-stream-summaries' as const,
+      items: [
+        {
+          communityId: id,
+          availability: 'AVAILABLE' as const,
+          ...position,
+          lastMessage: { body: 'Запоздалое превью', sentAt: '2026-09-10T00:00:00.000Z' },
+        },
+      ],
+    };
+    let deliver!: () => void;
+    vi.mocked(stream.summaries)
+      .mockResolvedValueOnce(summary)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            deliver = () =>
+              result === 'preview'
+                ? resolve(summary)
+                : reject(Object.assign(new Error('denied'), { status: 403 }));
+          }),
+      );
+    vi.mocked(stream.page).mockRejectedValueOnce({ status: 403 });
+    render(<ChatsPage {...props} communityChats={s} />);
+    await screen.findByText('Запоздалое превью');
+    fireEvent.click(screen.getByRole('button', { name: 'Сообщества' }));
+    await vi.waitFor(() => expect(stream.summaries).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByText('Station stream'));
+    await screen.findByText('Не удалось подтвердить доступ к истории. Повторите обновление.');
+    expect(screen.queryAllByText('Запоздалое превью')).toHaveLength(0);
+    await act(() => Promise.resolve(deliver()));
+    if (result === 'denial') {
+      await screen.findByText('Нет доступа к чату сообщества.');
+      expect(screen.queryByText(row.title)).toBeNull();
+      expect(readCommunityChatsCache(id)).toBeNull();
+      return;
+    }
+    expect(screen.queryAllByText('Запоздалое превью')).toHaveLength(0);
+    expect(screen.getByLabelText('Число непрочитанных сообщений недоступно')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+    await screen.findByText('Непрочитанных сообщений: 0');
+    expect(stream.page).toHaveBeenCalledTimes(2);
+    expect(s.loadMessages).not.toHaveBeenCalled();
+  },
+);
+
+it('does not reopen the thread on a late send receipt after history access is denied', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const s = source('AVAILABLE');
+  const stream = s.stream!;
+  let deliver!: () => void;
+  const sendMessage = vi.fn<NonNullable<CommunityChatsSource['sendMessage']>>(
+    (_communityId, request) =>
+      new Promise((resolve) => {
+        deliver = () =>
+          resolve({
+            contractVersion: 1,
+            contract: 'station-message',
+            requestId: request.requestId,
+            outcome: 'CONFIRMED',
+            message: {
+              id,
+              body: request.text,
+              sentAt: '2026-09-10T00:00:00.000Z',
+              author: { displayName: 'Игрок' },
+              isViewer: true,
+            },
+          });
+      }),
+  );
+  const chat = { ...s, sendMessage, getMessageRequest: vi.fn() };
+  render(<ChatsPage {...props} initialCommunityId={id} communityChats={chat} />);
+  const region = within(
+    await screen.findByRole('region', { name: 'Чат сообщества Station stream' }),
+  );
+  const input = await region.findByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Позднее подтверждение' } });
+  fireEvent.click(region.getByRole('button', { name: 'Отправить' }));
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  vi.mocked(stream.page).mockRejectedValueOnce({ status: 403 });
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+  await screen.findByText('Не удалось подтвердить доступ к истории. Повторите обновление.');
+  await act(() => Promise.resolve(deliver()));
+  await screen.findByText('Сообщение сохранено. Это не подтверждение прочтения.');
+  expect(screen.queryAllByText('Позднее подтверждение')).toHaveLength(0);
+  expect(stream.page).toHaveBeenCalledTimes(2);
+  expect(sendMessage).toHaveBeenCalledOnce();
 });

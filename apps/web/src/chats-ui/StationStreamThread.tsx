@@ -38,6 +38,9 @@ function initial(position: AvailableStationStream): StationStreamView {
     allowed: false,
   };
 }
+function lifetimeState() {
+  return { active: true, flight: null as 'read' | symbol | null };
+}
 export function StationStreamThread({
   community,
   summary,
@@ -49,7 +52,7 @@ export function StationStreamThread({
   readonly summary: AvailableStationStream;
   readonly source: StationStreamSource;
   readonly chat: CommunityChatsSource;
-  readonly onPosition: (value: AvailableStationStream) => void;
+  readonly onPosition: (value: AvailableStationStream, state: 'loaded' | 'cleared') => void;
 }): React.JSX.Element {
   const [view, setView] = useState(() => initial(summary));
   const viewRef = useRef(view);
@@ -58,15 +61,21 @@ export function StationStreamThread({
     [notice, setNotice] = useState<string | null>(null);
   const [overlay, setOverlay] = useState<readonly CommunityChatMessage[]>([]);
   const [pending, setPending] = useState<StationReadRequest | null>(null);
-  const life = useRef({ active: true, flight: false });
+  const life = useRef(lifetimeState());
   const clearPrivateView = () => {
+    // A denial can arrive from the composer while history is in flight.
+    // Invalidate that load without releasing a pending read receipt.
+    if (typeof life.current.flight === 'symbol') {
+      life.current.flight = null;
+      setBusy(false);
+    }
     const position = { ...viewRef.current.position };
     delete position.lastMessage;
     const empty = initial(position);
     viewRef.current = empty;
     setView(empty);
     setOverlay([]);
-    onPosition(position);
+    onPosition(position, 'cleared');
   };
   const displayed = useRef(0);
   const key = `lk2:station-read:v1:${source.scope}:${community.id}`;
@@ -94,7 +103,7 @@ export function StationStreamThread({
     const next = acceptStationStreamPage(viewRef.current, page, purpose);
     viewRef.current = next;
     setView(next);
-    onPosition(next.position);
+    onPosition(next.position, 'loaded');
     setOverlay((items) =>
       items.filter((item) => ![...next.rows, ...next.archive].some((row) => row.id === item.id)),
     );
@@ -102,8 +111,9 @@ export function StationStreamThread({
   async function load(purpose: 'initial' | 'forward' | 'older' | 'archive'): Promise<void> {
     if (!current() || life.current.flight) return;
     const lifetime = life.current;
-    const valid = () => life.current === lifetime && lifetime.active && source.isCurrent();
-    lifetime.flight = true;
+    const request = Symbol();
+    const valid = () => life.current === lifetime && lifetime.flight === request && current();
+    lifetime.flight = request;
     setBusy(true);
     setError(null);
     let cursor =
@@ -142,8 +152,10 @@ export function StationStreamThread({
         clearPrivateView();
       }
     } finally {
-      lifetime.flight = false;
-      if (valid()) setBusy(false);
+      if (valid()) {
+        lifetime.flight = null;
+        setBusy(false);
+      }
     }
   }
   async function readReceipt(request: StationReadRequest, dispatch: boolean): Promise<void> {
@@ -168,7 +180,7 @@ export function StationStreamThread({
     if (!current() || life.current.flight) return;
     const lifetime = life.current;
     const valid = () => life.current === lifetime && lifetime.active && source.isCurrent();
-    lifetime.flight = true;
+    lifetime.flight = 'read';
     setBusy(true);
     setNotice(null);
     let custodySaved = !dispatch;
@@ -225,12 +237,12 @@ export function StationStreamThread({
             : 'Запрос прочтения не отправлен: не удалось сохранить его идентификатор.',
         );
     } finally {
-      lifetime.flight = false;
+      lifetime.flight = null;
       if (valid()) setBusy(false);
     }
   }
   useEffect(() => {
-    const lifetime = { active: true, flight: false };
+    const lifetime = lifetimeState();
     life.current = lifetime;
     const wake = () => {
       if (document.visibilityState === 'visible' && navigator.onLine)
@@ -299,7 +311,8 @@ export function StationStreamThread({
     >
       <div>
         <p className={styles.refreshNotice} role="status">
-          Непрочитанных сообщений: {error ? 'недоступно' : view.position.unreadCount}
+          Непрочитанных сообщений:{' '}
+          {error || !view.forward ? 'недоступно' : view.position.unreadCount}
         </p>
         {notice ? (
           <p className={styles.refreshNotice} role="status">
@@ -356,7 +369,7 @@ export function StationStreamThread({
                 send: chat.sendMessage,
                 status: chat.getMessageRequest,
                 onConfirmed: (message) => {
-                  if (!current()) return;
+                  if (!current() || !viewRef.current.allowed) return;
                   const alreadyPublished = [
                     ...viewRef.current.rows,
                     ...viewRef.current.archive,
