@@ -63,8 +63,11 @@ function fixture(staff = false) {
     scheduled: true,
     closesAt: new Date(start - 7200000),
   };
+  const now = start - 14400000;
+  const inviteVerifiedAt = now - 1000;
   const state = {
-    now: start - 14400000,
+    now,
+    inviteProtectionUntil: inviteVerifiedAt + 300_000,
     read: true,
     write: true,
     contact: true,
@@ -155,8 +158,8 @@ function fixture(staff = false) {
       return rows({
         revision: 1,
         state: 'VERIFIED',
-        verifiedAt: new Date(state.now - 1000),
-        validUntil: new Date(state.validUntil),
+        verifiedAt: new Date(inviteVerifiedAt),
+        validUntil: new Date(state.inviteProtectionUntil),
       });
     if (sql.includes('from games.open_invite_intents')) {
       expect(args).toEqual([tenantId, actorId, stationId, day, gameId]);
@@ -452,10 +455,13 @@ describe('D10 server-only shift invitation journal', () => {
       { ...f.ref, extra: 1 },
     ])
       await expect(owner.reserveInvite(ref)).rejects.toThrow();
-    const until = f.state.validUntil;
-    f.state.validUntil = f.state.now;
+    const until = f.state.inviteProtectionUntil;
+    f.state.inviteProtectionUntil = f.state.now;
     await expect(owner.reserveInvite(f.ref)).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
-    f.state.validUntil = until;
+    f.state.inviteProtectionUntil = until + 1;
+    await expect(owner.reserveInvite(f.ref)).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(f.invites).toHaveLength(0);
+    f.state.inviteProtectionUntil = until;
     f.state.occupied = true;
     await expect(owner.reserveInvite(f.ref)).rejects.toThrow();
     f.state.occupied = false;
