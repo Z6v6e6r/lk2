@@ -19,6 +19,26 @@ export const giftCertificateLegacyBitrixWebhookBaseSchema = z
   .string()
   .regex(/^https:\/\/[a-z\d][a-z\d-]*\.bitrix24\.ru\/rest\/\d+\/[A-Za-z0-9_-]+\/$/i);
 
+// One tenant and group. Both formats keep the actor allowlist explicit and non-empty.
+const pilotId = z.string().uuid().toLowerCase();
+const pilotDigest = z.string().regex(/^[0-9a-f]{64}$/);
+const communityChatPilot = z
+  .string()
+  .max(180)
+  .transform((value) => value.split(':'))
+  .pipe(
+    z.union([
+      z.tuple([pilotId, pilotId, pilotDigest]),
+      z.tuple([pilotId, pilotId, pilotId, pilotDigest]),
+    ]),
+  )
+  .transform((parts) => ({
+    tenantId: parts[0],
+    userIds: parts.slice(1, -1),
+    groupDigest: parts.length === 3 ? parts[2] : parts[3],
+  }))
+  .refine(({ tenantId, userIds }) => new Set([tenantId, ...userIds]).size === userIds.length + 1);
+
 const approvedPublicGames = z
   .array(
     z.strictObject({
@@ -607,29 +627,7 @@ const environmentSchema = z.object({
     .default(120_000),
   PLATFORM_HOME_SYNC_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
   COMMUNITIES_READ_MODE: z.enum(['mock', 'legacy', 'local']).default('mock'),
-  // One explicit, tenant-scoped local pilot. Values are server-side only.
-  COMMUNITY_CHAT_PILOT: z
-    .string()
-    .max(180)
-    .transform((v) => v.split(':'))
-    .pipe(
-      z.tuple([
-        z.string().uuid(),
-        z.string().uuid(),
-        z.string().uuid(),
-        z.string().regex(/^[0-9a-f]{64}$/),
-      ]),
-    )
-    .refine(
-      ([tenant, first, second]) =>
-        new Set([tenant, first, second].map((v) => v.toLowerCase())).size === 3,
-    )
-    .transform(([tenantId, first, second, groupDigest]) => ({
-      tenantId: tenantId.toLowerCase(),
-      userIds: [first.toLowerCase(), second.toLowerCase()],
-      groupDigest,
-    }))
-    .optional(),
+  COMMUNITY_CHAT_PILOT: communityChatPilot.optional(),
   COMMUNITY_LEGACY_READ_DETAIL_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_FEED_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_CHAT_ENABLED: booleanFromEnvironment,
