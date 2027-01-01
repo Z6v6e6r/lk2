@@ -588,7 +588,7 @@ describe('ProfilePage', () => {
     expect(within(metrics).getByRole('button', { name: /Лиги/ })).toBeVisible();
     expect(within(metrics).getByRole('link', { name: /Игры/ })).toHaveAttribute(
       'href',
-      '/bookings?scope=history&kind=GAME',
+      '/profile/games',
     );
     expect(screen.getByRole('button', { name: 'О себе — пока недоступно' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Достижения — пока недоступно' })).toBeDisabled();

@@ -1,0 +1,266 @@
+.pg-page {
+  --lh-purple: var(--app-accent);
+}
+.pg-stats .lh-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--app-accent);
+}
+.pg-court {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  pointer-events: none;
+  z-index: -1;
+  overflow: hidden;
+  --position: 54%;
+}
+.pg-court > span,
+.pg-court > span:after {
+  background: url('./level-court.webp') center/100% 100% no-repeat;
+}
+.pg-court > span {
+  position: absolute;
+  top: 46%;
+  left: var(--position);
+  width: max(100%, 300cqh);
+  aspect-ratio: 3;
+  transform: translate(calc(-1 * var(--position)), -46%);
+  isolation: isolate;
+}
+.pg-court > span:before,
+.pg-court > span:after,
+.pg-court:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.pg-court > span:before {
+  background: var(--app-accent);
+  mix-blend-mode: color;
+}
+/* Preserve the ball in the original 3:1 court photo. */
+.pg-court > span:after {
+  mask-image: radial-gradient(ellipse 4.8% 14.3% at 77.8% 42.6%, black 92%, transparent 100%);
+}
+:root[data-accent='violet'] .pg-court > span:before {
+  opacity: 0.15;
+}
+.pg-court:after {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--app-accent) 45%, #13112b),
+    color-mix(in srgb, var(--app-accent) 48%, #151426) 20%,
+    transparent 74%
+  );
+  opacity: 0.73;
+}
+:root[data-skin='padlhub'] .pg-court > span {
+  filter: saturate(1.17) brightness(0.87);
+}
+:root[data-skin='padlhub'] .pg-court:after {
+  opacity: 0.94;
+}
+:root[data-skin='padlhub'] .pg-court > span:after {
+  filter: brightness(1.15);
+}
+.pg-head,
+.pg-best,
+.pg-dates,
+.pg-chart {
+  display: flex;
+  align-items: center;
+}
+.pg-head {
+  gap: 12px;
+  line-height: 1;
+}
+.pg-head b {
+  font-size: clamp(46px, 13cqi, 74px);
+  color: #e0ff62;
+  letter-spacing: -0.065em;
+}
+.pg-head strong,
+.pg-empty {
+  font-size: clamp(19px, 5cqi, 28px);
+  letter-spacing: -0.04em;
+  line-height: 1.04;
+}
+.pg-empty {
+  max-width: 60%;
+}
+.pg-best {
+  gap: 4px;
+  font-size: clamp(12px, 3.3cqi, 16px);
+}
+.pg-best svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: #e0ff62;
+  stroke-width: 1.8;
+}
+.pg-stats .lh-summary > b {
+  margin-left: auto;
+  color: #1d1d23;
+}
+.pg-stats .lh-summary {
+  padding-top: 10px;
+}
+.pg-chart {
+  position: relative;
+  margin: 10px 0 4px;
+  height: clamp(156px, 39cqi, 227px);
+  align-items: stretch;
+}
+.pg-chart:before {
+  content: '';
+  position: absolute;
+  inset: var(--base) 0 auto;
+  height: 1px;
+  background: #a5a6b0;
+  z-index: 2;
+  pointer-events: none;
+}
+.pg-chart button {
+  position: relative;
+  display: flex;
+  isolation: isolate;
+  flex-basis: 0;
+  align-items: stretch;
+}
+.pg-chart .pg-win {
+  color: #0a7d54;
+  --fill: #26ad7e;
+  --pale: #eaf8f1;
+}
+.pg-chart .pg-loss {
+  color: #c13e48;
+  --fill: #ee727b;
+  --pale: #ffeff1;
+}
+.pg-chart button[aria-pressed='true']:before {
+  content: '';
+  position: absolute;
+  inset: 0 1px;
+  border-radius: 9px;
+  z-index: -1;
+  background: var(--pale);
+}
+.pg-chart span {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.pg-chart i,
+.pg-chart b {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.pg-chart i {
+  background: var(--fill);
+  width: min(75%, 32px);
+  height: var(--h);
+  border-radius: 4px 4px 1px 1px;
+  bottom: calc(100% - var(--base) + 2px);
+}
+.pg-loss i {
+  top: calc(var(--base) + 3px);
+  bottom: auto;
+  border-radius: 1px 1px 4px 4px;
+}
+.pg-chart b {
+  font-size: 13px;
+  line-height: 18px;
+  bottom: calc(100% - var(--base) + var(--h) + 5px);
+}
+.pg-loss b {
+  top: calc(var(--base) + var(--h) + 6px);
+  bottom: auto;
+}
+.pg-dates,
+.pg-stats .pg-note {
+  color: var(--lh-muted);
+  font-size: 13px;
+  justify-content: space-between;
+}
+.pg-dates {
+  margin: 5px 0 12px;
+}
+.pg-stats .pg-note {
+  margin-top: 8px;
+}
+.pg-list.lh-panel {
+  padding: 18px var(--lh-pad);
+  background: #f8f8f9;
+}
+.pg-list .game-card.is-compact .game-card__history-meta {
+  font-family: Inter, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  white-space: normal;
+  overflow: visible;
+  color: #6b6972;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
+}
+.pg-list .game-card__history-meta time {
+  white-space: nowrap;
+}
+.pg-list .game-card.is-compact .game-card__date-badge span {
+  color: var(--app-accent);
+}
+.pg-list .game-card {
+  isolation: isolate;
+  cursor: pointer;
+}
+.pg-list .game-card .activity-card-title::after {
+  display: none;
+}
+.pg-list .game-card:has(.activity-card-title:focus-visible) {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.pg-list .game-card .game-card__footer :is(a, button) {
+  position: relative;
+  z-index: 6;
+}
+.pg-list .activity-history-kind-filters {
+  grid-template-columns: 0.84fr 0.9fr 1.24fr 1.02fr;
+}
+.pg-list .activity-history-kind-filters button {
+  font-size: clamp(11px, 3vw, 12px);
+  padding-inline: 1px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.pg-list .activity-history-status-filters button {
+  font-size: 13px;
+  font-weight: 500;
+}
+.pg-list .activity-history-kind-filters button[aria-pressed='true'],
+.pg-list .activity-history-status-filters button[aria-selected='true'] {
+  font-weight: 600;
+}
+@media (min-width: 871px) {
+  .pg-stats {
+    position: sticky;
+    top: 18px;
+  }
+}
+@media (max-width: 345px) {
+  .pg-court {
+    --position: 58%;
+  }
+  .pg-stats .lh-summary {
+    font-size: 12px;
+    gap: 7px;
+  }
+  .pg-stats .lh-summary b {
+    font-size: 17px;
+  }
+}
