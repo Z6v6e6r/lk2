@@ -49,6 +49,7 @@ import squashLevelDBackground from './assets/profile-sports/squash/squash-level-
 import squashLevelDPlusBackground from './assets/profile-sports/squash/squash-level-d-plus.webp';
 
 interface HistoryCounts {
+  readonly gamesFromHistory?: boolean;
   readonly games: string;
   readonly tournaments: string;
 }
@@ -1010,9 +1011,13 @@ function ProfileOverview({
   const leagues = String(communities?.leagueCount ?? '—');
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
+      <a
+        href="/bookings?scope=history&amp;kind=GAME"
+        aria-label={`Игры: ${describeCount(games)}${historyCounts?.gamesFromHistory ? ', по сохранённой истории' : ''}`}
+      >
         <strong>{games}</strong>
         <span>Игры</span>
+        {historyCounts?.gamesFromHistory && <span>Из истории</span>}
       </a>
       {/* Tournament history is not a league membership count. */}
       <button
