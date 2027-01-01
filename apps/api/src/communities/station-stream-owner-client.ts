@@ -11,7 +11,6 @@ import {
   type LegacyCommunityActor,
   type LegacyCommunityToken,
   type StationStreamPage,
-  type StationStreamSummaries,
   type StationReadRequest,
   type StationReadReceipt,
 } from '@phub/communities';
@@ -81,6 +80,9 @@ const privateSummary = z
       .max(50),
   })
   .strict();
+// The negotiated preview belongs to the API envelope only. Keep the stream
+// protocol shared with the offline inventory runtime byte-for-byte unchanged.
+type StationStreamSummaries = z.infer<typeof privateSummary>;
 const phone = (value: string | undefined) => {
   const digits = value?.replace(/\D/g, '');
   if (!digits) return undefined;
@@ -218,13 +220,25 @@ export class StationStreamOwnerClient implements StationStreamOwner {
           parsed.items.some((v) => !reverse.has(v.communityId))
         )
           throw new StationStreamOwnerError();
-        return stationStreamSummariesSchema.parse({
+        const summaries = stationStreamSummariesSchema.parse({
           ...parsed,
-          items: parsed.items.map((item) => ({
-            ...item,
-            communityId: reverse.get(item.communityId)!,
-          })),
+          items: parsed.items.map((item) => {
+            const mapped = { ...item, communityId: reverse.get(item.communityId)! };
+            if (mapped.availability === 'AVAILABLE') delete mapped.lastMessage;
+            return mapped;
+          }),
         });
+        return {
+          ...summaries,
+          items: summaries.items.map((item, index) => {
+            const owner = parsed.items[index];
+            return item.availability === 'AVAILABLE' &&
+              owner?.availability === 'AVAILABLE' &&
+              owner.lastMessage
+              ? { ...item, lastMessage: owner.lastMessage }
+              : item;
+          }),
+        };
       },
     );
   }

@@ -118,10 +118,6 @@ const summaryItem = z.discriminatedUnion('availability', [
     .object({
       communityId: stationStreamUuid,
       availability: z.literal('AVAILABLE'),
-      lastMessage: z
-        .object({ body: z.string().min(1).max(120), sentAt: z.string().datetime() })
-        .strict()
-        .optional(),
       ...stationStreamStateShape,
     })
     .strict()
