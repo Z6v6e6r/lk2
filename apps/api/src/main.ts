@@ -162,6 +162,7 @@ import { createGameJoinConditionsContextRepository } from '../../../packages/dat
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
 import { startHistorySync } from './bookings/history-background.js';
 import { recoverProfileWindow } from './bookings/profile-recovery.js';
+import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
@@ -1368,8 +1369,7 @@ const gameWholeCourt = (() => {
     }),
   });
 })();
-const scheduleIssuer = (() => {
-  if (gameCreateScheduleUrl !== 'https://padlhub.su') return;
+function lk1ReadIssuer() {
   const rawKeys = config.SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS;
   const keyId = config.SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID;
   const issuer = config.SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER;
@@ -1386,7 +1386,11 @@ const scheduleIssuer = (() => {
     privateKeyPem,
     ttlSeconds: config.SUBSCRIPTION_RUNTIME_DELEGATION_TTL_SECONDS,
   });
-})();
+}
+const scheduleIssuer = gameCreateScheduleUrl === 'https://padlhub.su' ? lk1ReadIssuer() : undefined;
+const recoveryCheck = config.VIVA_PROFILE_RECOVERY_ENABLED
+  ? createRecoveryCheck(scheduleIssuer ?? lk1ReadIssuer())
+  : undefined;
 const gameCreateScheduleRead = gameCreateScheduleUrl
   ? createGameCreateScheduleRead({
       baseUrl: gameCreateScheduleUrl,
@@ -1795,7 +1799,7 @@ if (historyAdminSource && activityHistoryRepository && activityHistoryProjector)
     projector: activityHistoryProjector,
     next: (recoveredUserId) =>
       nextHistoryAdminTarget(pool, config.VIVA_AUTH_TENANT_KEY, recoveredUserId),
-    ...(recoveryLookup && activityHistoryGameBackfillSource
+    ...(recoveryLookup && recoveryCheck
       ? {
           recover: (correlationId: string, renew: () => Promise<boolean>) =>
             recoverProfileWindow(
@@ -1804,11 +1808,15 @@ if (historyAdminSource && activityHistoryRepository && activityHistoryProjector)
                 renew,
                 next: (after) => nextRecoveryCandidate(pool, after),
                 lookup: (input) => recoveryLookup.lookupUniqueActive(input),
-                roster: (input) => activityHistoryGameBackfillSource.checkRecoveryRoster(input),
+                roster: recoveryCheck,
                 link: (input) => recoverVivaProfile({ pool, ...input }),
                 decline: (input) => recordRecoveryRefusal(pool, input),
                 report: (outcome) => {
-                  if (outcome === 'RECOVERY_AUTH_STOPPED' || outcome === 'RECOVERY_UNAVAILABLE')
+                  if (
+                    outcome === 'RECOVERY_AUTH_STOPPED' ||
+                    outcome === 'RECOVERY_UNAVAILABLE' ||
+                    outcome.startsWith('LK1_RECOVERY_')
+                  )
                     logger.error({ outcome }, 'Viva profile recovery failed');
                   else logger.info({ outcome }, 'Viva profile recovery');
                 },

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { VivaClientPhoneLookupError } from '@phub/viva-adapter';
 import { recoverProfileWindow } from './profile-recovery.js';
+import { RecoveryCheckError } from './lk1-recovery-check.js';
 
 const candidate = { tenantId: 'tenant', userId: 'viewer', phoneE164: '+79990001122' };
 const providerClientId = '11111111-1111-4111-8111-111111111111';
@@ -23,6 +24,11 @@ describe('background profile recovery', () => {
     const options = fixture();
     expect(await recoverProfileWindow(options, 'correlation')).toBe('viewer');
     expect(options.next).toHaveBeenCalledWith('previous');
+    expect(options.roster).toHaveBeenCalledWith({
+      phoneE164: candidate.phoneE164,
+      providerClientId,
+      correlationId: 'correlation',
+    });
     expect(options.link).toHaveBeenCalledWith({
       ...candidate,
       correlationId: 'correlation',
@@ -79,6 +85,16 @@ describe('background profile recovery', () => {
       'LK1_CONFLICT',
       'LK1_INCOMPLETE',
       'RECOVERY_UNAVAILABLE',
+    ]);
+  });
+  it.each([401, 403, 429, 503])('isolates LK1 failures from history at %i', async (status) => {
+    const options = fixture();
+    options.roster.mockRejectedValue(new RecoveryCheckError(status, 720));
+    await recoverProfileWindow(options, 'failure');
+    expect(options.link).not.toHaveBeenCalled();
+    expect(options.redis.set.mock.calls.at(-1)).toEqual([
+      'viva:profile-recovery:local-padel',
+      ...(status === 401 || status === 403 ? ['stopped'] : ['rest', 'EX', 720]),
     ]);
   });
   it.each([401, 403])('stops only the recovery gate on %i', async (status) => {

@@ -1359,21 +1359,40 @@ describe('loadConfig', () => {
     expect(loadConfig(admin).VIVA_PROFILE_RECOVERY_ENABLED).toBe(false);
     const recovery = {
       ...admin,
-      GAMES_READ_ENABLED: 'true',
+      APP_ENV: 'production',
+      JWT_ACCESS_SECRET: 'a'.repeat(48),
+      JWT_REFRESH_SECRET: 'b'.repeat(48),
+      AUTH_COOKIE_SECURE: 'true',
+      TRUSTED_PROXY_CIDRS: '10.0.0.0/24',
+      HOME_READ_MODE: 'projection',
+      COMMUNITIES_READ_MODE: 'local',
+      PROMOTIONS_READ_MODE: 'legacy',
+      PUBLIC_OFFER_VERSION: '2026-07-18',
+      PERSONAL_DATA_POLICY_VERSION: '2026-07-18',
+      VIVA_MODE: 'production',
+      VIVA_API_URL: 'https://api.vivacrm.ru',
+      SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS: '{}',
+      SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID: 'test-key',
+      SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER: 'test-api',
+      SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE: 'test-lk1',
       VIVA_PROFILE_PHONE_LINK_ENABLED: 'true',
       VIVA_PROFILE_RECOVERY_ENABLED: 'true',
-      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: 'true',
-      LEGACY_GAMES_ROSTER_SYNC_SOURCE: 'public',
-      LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'local-padel',
     };
-    expect(loadConfig(recovery).VIVA_PROFILE_RECOVERY_ENABLED).toBe(true);
+    expect(loadConfig(recovery)).toMatchObject({
+      VIVA_PROFILE_RECOVERY_ENABLED: true,
+      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
+      GAMES_READ_ENABLED: false,
+    });
     for (const delta of [
       { ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: 'false' },
       { VIVA_PROFILE_PHONE_LINK_ENABLED: 'false' },
-      { ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: 'false' },
-      { LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'other' },
-      { LEGACY_GAMES_PUBLIC_BASE_URL: 'https://other.invalid' },
-      { APP_ENV: 'production' },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE: undefined },
+      { VIVA_API_URL: 'https://other.invalid' },
+      { VIVA_MODE: 'sandbox' },
+      { APP_ENV: 'staging' },
       { VIVA_TIMEOUT_MS: '30000' },
     ]) {
       expect(() => loadConfig({ ...recovery, ...delta })).toThrow('VIVA_PROFILE_RECOVERY_ENABLED');
