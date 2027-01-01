@@ -2,6 +2,7 @@ import { randomUUID as uuid } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AdminApiComponents, components } from '@phub/api-contracts';
 import { queryOne } from '../../../../../packages/database/src/connection.js';
+import { currentSaleProtection } from '../local-offers/protection.js';
 import { requireSale, type Actor } from '../local-orders/order.js';
 import { profileSchema } from '../local-payments/seller-profile.js';
 import { assertPinnedRoute, assertSaleProfile } from '../local-payments/seller-profile.js';
@@ -236,7 +237,10 @@ export function view(db: Store, s: Loaded, tx: LockedBook, desk: boolean): User 
 
 // Verify the physical fence separately from permission to sell a new share.
 // Closing admission must not discard a journal observation for a prior order.
-export async function protection(db: Store, s: Loaded) {
+export async function protection(
+  db: Pick<Store, 'db' | 'tenant' | 'now'>,
+  s: { b: Pick<Loaded['b'], 'enabled' | 'intervalId' | 'protectionRevision'> },
+) {
   const { b } = s;
   const current = await queryOne<{
     revision: number;
@@ -247,7 +251,11 @@ export async function protection(db: Store, s: Loaded) {
   }>(
     db.db,
     `
- select revision,evidence_id "evidenceId",state,verified_at "verifiedAt",valid_until "validUntil"
+ select revision,evidence_id "evidenceId",
+ case when isfinite(verified_at) and isfinite(valid_until)
+   and extract(epoch from valid_until)-extract(epoch from verified_at) <= 300
+   then state else 'UNKNOWN' end as state,
+ verified_at "verifiedAt",valid_until "validUntil"
  from games.sale_protection where tenant_id=$1 and interval_id=$2 order by revision desc limit 1 for share`,
     [db.tenant, b.intervalId],
   );
@@ -256,8 +264,9 @@ export async function protection(db: Store, s: Loaded) {
     current &&
     current.state === 'VERIFIED' &&
     current.revision >= b.protectionRevision &&
-    current.verifiedAt.getTime() <= now &&
-    now < current.validUntil.getTime()
+    current.verifiedAt instanceof Date &&
+    current.validUntil instanceof Date &&
+    currentSaleProtection(current.verifiedAt.getTime(), current.validUntil.getTime(), now)
     ? { current, now }
     : null;
 }

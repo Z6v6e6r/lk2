@@ -273,6 +273,18 @@ export class GameOrderTransaction {
       );
     }
   }
+  // The parent order and booking were locked before saveAttempt recorded the
+  // money. Keep those locks through a late change from confirmation to review.
+  // An SQL error still aborts the entire transaction, including the capture.
+  async confirmOrReview(confirm: () => Promise<boolean>, review: () => Promise<void>) {
+    await this.client.query('savepoint sale_confirmation');
+    if (!(await confirm())) {
+      await this.client.query('rollback to savepoint sale_confirmation');
+      await review();
+    }
+    await this.client.query('release savepoint sale_confirmation');
+  }
+
   async move(booking: BookingContext, state: string) {
     if (booking.bookingState === state) return;
     await this.write(

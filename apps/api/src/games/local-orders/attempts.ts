@@ -170,48 +170,83 @@ function journal(services: OrderServices, actor: Actor, operation: Operation): A
           booking.endsAt.toISOString() === sale.order.endsAt;
         if (first)
           requireSale(capacity && booking.quoteExpiresAt > now, 'SALE_PROTECTION_UNVERIFIED');
-        const confirmed = capacity && ['payment_pending', 'unknown'].includes(booking.bookingState);
-        const review = state === 'captured' && !confirmed;
-        // Record the money even if the original court was released or protection
-        // lapsed. Never take a replacement hold and never move another booking.
+        const confirmation =
+          capacity && ['payment_pending', 'unknown'].includes(booking.bookingState);
+        // Keep the observed money and the prepayment document outside the
+        // booking savepoint. Never claim a different court or call the bank here.
         await tx.saveAttempt(row, attemptId, state, previous, save.bankId);
-        await tx.move(booking, move(booking, state, confirmed));
-        const cmd =
-          first?.cmd ??
-          command('observeGameSaleAttempt', attemptId + '.' + save.revision, [
+        const record = async (confirmed: boolean) => {
+          const review = state === 'captured' && !confirmed;
+          await tx.move(booking, move(booking, state, confirmed));
+          const cmd =
+            first?.cmd ??
+            command('observeGameSaleAttempt', attemptId + '.' + save.revision, [
+              row.orderId,
+              attemptId,
+              save.revision,
+              state,
+            ]);
+          const facts = events(
+            actor.tenantId,
             row.orderId,
+            row.version + 1,
+            now,
+            state === 'captured'
+              ? 'payment.captured'
+              : state === 'unknown' || state === 'registration_unknown'
+                ? 'attempt.unknown'
+                : 'reconciliation.required',
+            state === 'captured'
+              ? review
+                ? 'reconciliation.required'
+                : 'booking.confirmed'
+              : undefined,
+          );
+          await tx.record(
+            cmd,
+            {
+              attemptId,
+              revision: save.revision,
+              paymentStatus: state,
+              review,
+              finalDeclineEvidence: evidence,
+            },
+            facts,
             attemptId,
-            save.revision,
-            state,
-          ]);
-        const facts = events(
-          actor.tenantId,
-          row.orderId,
-          row.version + 1,
-          now,
-          state === 'captured'
-            ? 'payment.captured'
-            : state === 'unknown' || state === 'registration_unknown'
-              ? 'attempt.unknown'
-              : 'reconciliation.required',
-          state === 'captured'
-            ? review
-              ? 'reconciliation.required'
-              : 'booking.confirmed'
-            : undefined,
-        );
-        await tx.record(
-          cmd,
-          {
-            attemptId,
-            revision: save.revision,
-            paymentStatus: state,
-            review,
-            finalDeclineEvidence: evidence,
-          },
-          facts,
-          attemptId,
-        );
+          );
+        };
+        const finalCoverage = async () => {
+          // Audit and outbox writes may block past the original deadline.
+          const final = await tx.coverage(booking.intervalId);
+          const safe =
+            covered(booking, final.proof, final.now) &&
+            final.proof.revision === proof?.revision &&
+            final.proof.evidenceId === proof.evidenceId;
+          if (first) {
+            requireSale(booking.holdExpiresAt > final.now, 'SALE_HOLD_EXPIRED');
+            requireSale(booking.quoteExpiresAt > final.now, 'SALE_QUOTE_EXPIRED');
+            requireSale(
+              safe &&
+                gate &&
+                gate.protection.expectedVersion + 1 === final.proof?.revision &&
+                gate.protection.evidenceId === final.proof.evidenceId,
+              'SALE_PROTECTION_UNVERIFIED',
+            );
+          }
+          return safe;
+        };
+        if (state === 'captured' && confirmation) {
+          await tx.confirmOrReview(
+            async () => {
+              await record(true);
+              return finalCoverage();
+            },
+            () => record(false),
+          );
+        } else {
+          await record(false);
+          if (first) await finalCoverage();
+        }
         claimed = attemptId;
         return result;
       });

@@ -6,6 +6,7 @@ import {
   publishCourtSchedule,
   type CourtScope,
 } from '../../../../../packages/database/src/local-court-capacity.js';
+import { protection as openProtection } from '../open-seats/book.js';
 import { resolveLocalGameActor } from '../local-actor/local-actor.js';
 import { createSalePilot, type PilotSources } from './runtime.js';
 import { offers, holdQuoted, place, attempt, checkout } from './sale.js';
@@ -329,6 +330,35 @@ it.skipIf(!db)(
         'SALE_PAYMENT_UNRESOLVED',
       );
       expect(request).toHaveBeenCalledTimes(1);
+
+      // Verify the exact PostgreSQL duration before the pg driver drops microseconds.
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+        const read = () =>
+          openProtection(
+            {
+              db: client,
+              tenant: tenantId,
+              now: () => Promise.resolve(Date.parse(x.verifiedAt) + 1),
+            },
+            { b: { intervalId: row.intervalId, enabled: true, protectionRevision: 1 } },
+          );
+        for (const revision of [2, 3]) {
+          await client.query(
+            `insert into games.sale_protection
+            (tenant_id,interval_id,revision,evidence_id,mode,state,verified_at,valid_until)
+            values ($1,$2,$3,$4,'PREBLOCKED','VERIFIED',$5::timestamptz,
+            $5::timestamptz + interval '300 seconds' + $6::integer * interval '1 microsecond')`,
+            [tenantId, row.intervalId, revision, randomUUID(), x.verifiedAt, revision - 2],
+          );
+          if (revision === 2) expect((await read())?.current.revision).toBe(2);
+          else expect(await read()).toBeNull();
+        }
+      } finally {
+        await client.query('rollback');
+        client.release();
+      }
     } finally {
       await pool.end();
     }

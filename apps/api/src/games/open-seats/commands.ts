@@ -203,6 +203,19 @@ export async function execute(db: Store, c: Mutation, key: string, correlationId
     correlationId,
     c.op === 'invite' ? c.body : undefined,
   );
+  if (c.op === 'acceptTopUp') {
+    // The voluntary conversion is not accepted until its receipt and outbox
+    // have been staged. A delay there cannot extend the organizer's offer.
+    const topup = tx.book.orders.find((o) => o.assignment.kind === 'topup');
+    requireSale(topup && topup.paymentStatus === 'pending' && topup.payerId === actor.actorId);
+    const latest = await proof(db, s, tx);
+    const now = await db.now();
+    requireSale(
+      now < s.r.topupUntil.getTime() && now < Date.parse(topup.expiresAt),
+      'SALE_HOLD_EXPIRED',
+    );
+    requireSale(now < Date.parse(latest.validUntil), 'SALE_PROTECTION_UNVERIFIED');
+  }
   return result;
 }
 export async function readRoster(db: Store, gameId: string, desk: boolean, orderId?: string) {

@@ -275,6 +275,48 @@ describe('D07 serialized receipts, versions and privacy', () => {
     observe(order);
     expect(state(tx, s)).toBe(count === 1 ? 'converted' : 'confirmed');
   });
+  it.each([300000, 300001])(
+    'keeps the top-up but rejects oversized coverage at %i ms',
+    async (lifetime) => {
+      const { tx, sell, topup, options, actor } = setup();
+      sell(1);
+      sell(2);
+      tx.now = close;
+      const o = topup().begin();
+      options.testNow = () => new Date(tx.now);
+      const query = (q: string) =>
+        q.includes('from games.sale_protection')
+          ? {
+              rows: [
+                {
+                  state: 'VERIFIED',
+                  revision: 2,
+                  evidenceId: uid(),
+                  verifiedAt: new Date(tx.now - 1000),
+                  validUntil: new Date(tx.now - 1000 + lifetime),
+                },
+              ],
+            }
+          : { rowCount: 1 };
+      const db = new Store({ query } as never, actor, options);
+      const s = {
+        b: { enabled: true, state: 'confirmed', protectionRevision: 1, intervalId: uid() },
+        r: { gameId: tx.book.terms.gameId, state: 'reconciling' },
+      } as unknown as Loaded;
+      const source = {
+        order: o.payment,
+        revision: 1,
+        bankId: uid(),
+        paymentStatus: 'captured' as const,
+        requiresReconciliation: false,
+      };
+      expect(await recordObservation(db, s, tx, worker, o, source)).toBe(true);
+      expect(o.paymentStatus).toBe('captured');
+      expect(o.detached).toBe(lifetime === 300000 ? null : 'late');
+      expect(state(tx, s)).toBe(lifetime === 300000 ? 'confirmed' : 'reconciling');
+    },
+  );
+
   it('never restores an explicitly declined top-up after reading the roster again', () => {
     const { tx, sell } = setup();
     sell(1);

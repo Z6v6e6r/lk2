@@ -102,19 +102,31 @@ function fixture() {
       if (sql.includes('for update of r,g')) return rows(structuredClone(r));
       if (sql.includes('from games.open_applications where'))
         return rows(
-          ...book.orders.map((o) => {
+          ...book.orders.flatMap((o): object[] => {
             const a = o.assignment;
-            if (a.kind !== 'seat') throw Error('test only');
-            return {
-              id: a.applicationId,
-              seat: a.seat,
-              playerId: o.payerId,
-              state: o.detached || o.paymentStatus === 'pending' ? 'pending' : 'paid',
-              revision: 1,
-              position: null,
-              expiresAt: null,
-              coveredBy: null,
-            };
+            if (a.kind === 'topup')
+              return a.offer.seats.map((seat) => ({
+                id: uid(),
+                seat,
+                playerId: null,
+                state: 'covered',
+                revision: 1,
+                position: null,
+                expiresAt: null,
+                coveredBy: o.payment.orderId,
+              }));
+            return [
+              {
+                id: a.applicationId,
+                seat: a.seat,
+                playerId: o.payerId,
+                state: o.detached || o.paymentStatus === 'pending' ? 'pending' : 'paid',
+                revision: 1,
+                position: null,
+                expiresAt: null,
+                coveredBy: null,
+              },
+            ];
           }),
         );
       if (sql.includes('select t.snapshot') && sql.includes('from games.open_attempts t')) {
@@ -211,6 +223,43 @@ describe('D10 local cancellation ownership', () => {
     q.seat(4).begin();
     q.tx.now = expiry;
     expect(outcome(q.tx, q as unknown as Loaded)).toBe('review');
+  });
+  it('surfaces only the late top-up in review without issuing a cancellation or refund', async () => {
+    const f = fixture();
+    f.sell(1);
+    f.sell(2);
+    f.tx.now = close;
+    const topup = f.topup().begin();
+    f.observe(topup, 'unknown');
+    f.tx.now = expiry;
+    const check = () => runOpenCancellations(f.opts, f.p, { limit: 1 });
+    expect((await check()).cases[0]?.obligations).toEqual([]);
+    f.observe(topup, 'captured');
+    const before = structuredClone(f.tx.book);
+    const report = await check();
+    expect(report.cases[0]).toMatchObject({
+      status: 'review',
+      changed: false,
+      requiresReview: true,
+      obligations: [
+        { orderId: topup.payment.orderId, attemptId: topup.payment.attemptId, task: 'prepayment' },
+      ],
+    });
+    expect(await check()).toEqual(report);
+    expect(f.tx.book).toEqual(before);
+    expect(f.calls.some((c) => /insert into|update games/i.test(c.sql))).toBe(false);
+    expect(JSON.stringify(report)).not.toContain(topup.payerId);
+    f.opts.authorizeCancellation = () => Promise.resolve(false);
+    await expect(check()).rejects.toThrow('FORBIDDEN');
+  });
+  it('checks individual grants again before returning the completed page', async () => {
+    const f = fixture();
+    f.sell(1);
+    f.tx.now = close;
+    let calls = 0;
+    f.opts.authorizeCancellation = () => Promise.resolve(++calls <= 2);
+    await expect(runOpenCancellations(f.opts, f.p, { limit: 1 })).rejects.toThrow('FORBIDDEN');
+    expect(calls).toBe(3);
   });
   it('follows definitive decline and protects a converted court', () => {
     for (const result of ['captured', 'declined'] as const) {
