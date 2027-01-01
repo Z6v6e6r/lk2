@@ -106,6 +106,11 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   When sources or accounts change, the first committed page replaces the previous provider rows.
   A stale writer or revoked binding cannot commit a page. Watch PARTIAL/COMPLETE progression,
   HISTORY_SCAN_CHANGED and HISTORY_ADMIN_SYNC_FAILED. Failed pages retain the last checkpoint.
+- Completed personal games need an exact start and end for the viewer's archive lookup.
+  The Admin reader uses the booking's `exerciseDateTo` or, when absent, adds its elapsed
+  `exerciseDuration` to `exerciseDate`. If the interval cannot be established, the game
+  stays visible without an archive lookup. A subsequent head or older page refresh can
+  repair that same projection row. Scores and rosters remain in the archive.
 - A provider game is replaced by its canonical Games card only when the authenticated viewer can
   read that game and the server can correlate both sources. The primary correlation is the
   one-way Viva exercise association in integration storage; start time plus normalized station is

@@ -3,10 +3,14 @@ import type {
   ActivityHistorySyncState,
   PersistActivityHistoryItemInput,
 } from '@phub/database';
-import type { VivaBookingHistoryPage } from '@phub/viva-adapter';
+import { VivaClientAdminReadSource, type VivaBookingHistoryPage } from '@phub/viva-adapter';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ActivityHistoryRefreshCoordinator } from './activity-history-refresh.js';
+import {
+  ActivityHistoryProjectionCoordinator,
+  ActivityHistoryRefreshCoordinator,
+} from './activity-history-refresh.js';
+import { historyScan } from './history-scan.js';
 
 const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const userId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
@@ -59,6 +63,77 @@ function repository() {
 }
 
 describe('ActivityHistoryRefreshCoordinator', () => {
+  it('repairs the same personal game on the next Admin pass without storing the score', async () => {
+    const repo = repository();
+    const target = { tenantId, userId, providerClientId: userId, providerTenantKey: 'test' };
+    const booking = {
+      id: 'booking',
+      exerciseId: '21111111-1111-4111-8111-111111111111',
+      client: { id: userId },
+      exerciseDate: '2025-01-01T09:00:00+03:00',
+      exerciseType: { id: 1613, name: 'Игра' },
+      exerciseDirection: { id: 4588, name: 'Падел' },
+      studio: { name: 'Клуб' },
+      isCancelled: false,
+    };
+    const resolveMapping = vi.spyOn(repo.value, 'resolveSourceMapping');
+    const responses = [booking, { ...booking, exerciseDuration: 'PT1H' }];
+    const source = new VivaClientAdminReadSource({
+      mode: 'sandbox',
+      apiBaseUrl: 'https://viva.example.test',
+      apiKey: 'test',
+      timeoutMs: 1000,
+      fetchImplementation: () =>
+        Promise.resolve(
+          Response.json({
+            content: [responses.shift()],
+            number: 0,
+            totalPages: 1,
+            totalElements: 1,
+            last: true,
+          }),
+        ),
+    });
+    const projector = new ActivityHistoryProjectionCoordinator({
+      repository: repo.value,
+      adminSync: true,
+      freshSeconds: 300,
+    });
+    let state = unsynced();
+    repo.value.getSyncState = () => Promise.resolve(state);
+    async function sync() {
+      const scan = historyScan(target, state);
+      const input = { ...target, ...scan.request, correlationId: 'test' };
+      const page = await source.listPastActivities(input);
+      const admin = scan.advance(page);
+      await projector.project({ ...input, page, admin, reason: 'UNCOVERED' });
+      state = { ...state, sourceRevision: admin.revision, coverageStatus: 'COMPLETE' };
+      return repo.items()[0]!;
+    }
+
+    const before = await sync();
+    expect(before.endsAt).toBeUndefined();
+    const after = await sync();
+    expect(resolveMapping).toHaveBeenCalledTimes(2);
+    for (const [mapping] of resolveMapping.mock.calls) {
+      expect(mapping).toMatchObject({
+        tenantId,
+        externalSystem: 'VIVA',
+        entityType: 'booking_history',
+        externalId: booking.id,
+      });
+    }
+    expect(after).toMatchObject({
+      id: before.id,
+      kind: 'GAME',
+      startsAt: booking.exerciseDate,
+      endsAt: '2025-01-01T07:00:00.000Z',
+      venueName: 'Клуб',
+    });
+    expect(Object.keys(after.details)).toEqual(['occurrenceKey']);
+    expect(after.details.occurrenceKey).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it('persists a provider-neutral normalized page and complete empty coverage', async () => {
     const repo = repository();
     const sourcePage = page([
