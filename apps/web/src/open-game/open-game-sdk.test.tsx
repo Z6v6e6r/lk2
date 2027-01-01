@@ -1851,3 +1851,137 @@ it('does not continue a stale asynchronous day check after its timeout', async (
     vi.useRealTimers();
   }
 });
+
+function sharedDelivery() {
+  const x = deliveryCase();
+  const sender = x.delivery.notices;
+  const receivers = new Set<(message: unknown) => void>();
+  function deliver(message: unknown) {
+    for (const receive of receivers) receive(structuredClone(message));
+  }
+  const stop = sender.subscribe(deliver);
+  const claim = vi.fn(sender.claim);
+  x.host.seatJournal!.notices = {
+    subscribe(fn) {
+      receivers.add(fn);
+      return () => receivers.delete(fn);
+    },
+    resolve: sender.resolve,
+    claim,
+  };
+  function tab() {
+    const preview = x.reload();
+    const hints = vi.fn<(event: OrderNotice) => void>();
+    const detach = preview.subscribeOrderNotices!(hints);
+    return { hints, preview, detach };
+  }
+  return { ...x, stop, claim, tab, sender, deliver };
+}
+
+it('shares a single opening across two previews even when the signal is replayed after reload', async () => {
+  const x = sharedDelivery();
+  try {
+    const a = x.tab(),
+      b = x.tab();
+    expect(await x.publish()).toBe(true);
+    await waitFor(() => expect(b.hints).toHaveBeenCalledOnce());
+    const notice = a.hints.mock.calls[0]![0];
+    expect(b.hints.mock.calls[0]![0]).toEqual(notice);
+    expect(await x.sender.claim!(id(222))).toBeNull();
+    await expect(x.reload().openOrderNotice!(notice)).rejects.toThrow();
+    expect(x.claim).not.toHaveBeenCalled();
+    const results = await Promise.allSettled(
+      [a, b].map(({ preview }) => preview.openOrderNotice!(notice)),
+    );
+    expect(results.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(x.claim).toHaveBeenCalledTimes(2);
+    const winner = results[0]!.status === 'fulfilled' ? a : b;
+    expect(await winner.preview.recheckOrderNotice!()).toBe(true);
+    const fresh = x.tab();
+    x.deliver(notice);
+    await waitFor(() => expect(fresh.hints).toHaveBeenCalledOnce());
+    await expect(fresh.preview.openOrderNotice!(fresh.hints.mock.calls[0]![0])).rejects.toThrow();
+    expect(x.claim).toHaveBeenCalledTimes(3);
+    fresh.detach();
+    expect(await x.sender.claim!(notice.noticeId)).toBeNull();
+    expect(x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'))).toHaveLength(
+      1,
+    );
+    a.detach();
+    b.detach();
+    x.noWrite();
+  } finally {
+    x.stop();
+  }
+});
+
+it.each(['lost reply', 'detach', 'revoke', 'timeout', 'expired', 'different target'] as const)(
+  'never retries a consumed opening with %s in transit',
+  async (fault) => {
+    const x = sharedDelivery();
+    try {
+      const first = x.tab(),
+        second = x.tab();
+      await x.publish();
+      await waitFor(() => expect(second.hints).toHaveBeenCalledOnce());
+      const message = first.hints.mock.calls[0]![0];
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let resume!: () => void;
+      x.claim.mockImplementationOnce(async (id) => {
+        const accepted = await x.sender.claim!(id);
+        if (!accepted) throw Error('unavailable');
+        if (fault === 'lost reply') throw Error('reply lost');
+        if (fault === 'different target') return { ...accepted, orderId: message.noticeId };
+        await new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        return accepted;
+      });
+      const closed = expect(first.preview.openOrderNotice!(message)).rejects.toThrow(
+        'OPEN_GAME_NOTICE_UNAVAILABLE',
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(x.claim).toHaveBeenCalledOnce();
+      if (fault === 'detach') first.detach();
+      if (fault === 'revoke') x.host.active = () => null;
+      if (fault === 'timeout') await vi.advanceTimersByTimeAsync(4000);
+      if (fault === 'expired') vi.mocked(Date.now).mockReturnValue(before + 30000);
+      if (fault !== 'lost reply' && fault !== 'different target') resume();
+      await closed;
+      await expect(second.preview.openOrderNotice!(message)).rejects.toThrow();
+      expect(await x.sender.claim!(message.noticeId)).toBeNull();
+      expect(first.preview.orderNoticeActive!()).toBeNull();
+      expect(x.request).not.toHaveBeenCalled();
+      x.noWrite();
+    } finally {
+      vi.useRealTimers();
+      x.stop();
+    }
+  },
+);
+
+it.each(['missing claim', 'same reader', 'long validity'] as const)(
+  'rejects a revision-bound notice with %s before private lookup',
+  async (fault) => {
+    const x = noticeCase();
+    x.resolve.mockResolvedValue({
+      ...x.target,
+      issuedAt: new Date(before - 1).toISOString(),
+      expiresAt: new Date(before + (fault === 'long validity' ? 30000 : 9000)).toISOString(),
+      rosterVersion: 9,
+      orderVersion: 4,
+    });
+    if (fault !== 'missing claim')
+      x.host.seatJournal!.notices!.claim = fault === 'same reader' ? x.resolve : vi.fn(x.resolve);
+    const preview = x.reload();
+    const hint = vi.fn();
+    const stop = preview.subscribeOrderNotices!(hint);
+    x.emit();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(hint).not.toHaveBeenCalled();
+    await expect(preview.openOrderNotice!(x.event)).rejects.toThrow();
+    expect(x.request).not.toHaveBeenCalled();
+    x.noWrite();
+    stop();
+  },
+);

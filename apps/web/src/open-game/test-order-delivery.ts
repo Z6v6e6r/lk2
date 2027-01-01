@@ -41,6 +41,7 @@ export function createTestOrderDelivery(source: Source) {
   let record: { target: Ref; receiptId: string } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempted = false;
+  let claimed = false;
   let disposed = false;
   function dispose() {
     disposed = true;
@@ -147,6 +148,13 @@ export function createTestOrderDelivery(source: Source) {
         else listener = undefined;
       };
     },
+    async claim(noticeId) {
+      // The test sender, not a tab, owns this one attempt. Consume synchronously
+      // before any await. A lost answer must never grant a second opening.
+      if (claimed || !record || record.target.noticeId !== noticeId) return null;
+      claimed = true;
+      return notices.resolve(noticeId);
+    },
     async resolve(noticeId) {
       const entry = record;
       if (!entry || entry.target.noticeId !== noticeId) return null;
@@ -172,7 +180,7 @@ export function createTestOrderDelivery(source: Source) {
     },
   };
   return {
-    notices,
+    notices: Object.freeze(notices),
     dispose,
     async publish({ gameId, orderId, applicationId }: Invitation) {
       if (disposed || attempted || !listener) return false;

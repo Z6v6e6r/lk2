@@ -19,6 +19,9 @@ type Target = OrderNotice & {
 export type OrderNotices = {
   subscribe: (listener: (message: unknown) => void) => () => void;
   resolve: (noticeId: string) => Promise<Target | null>;
+  // Revision-bound deliveries share one opening across all attached previews.
+  // Read-only checks continue to use resolve. Legacy local hints have no revisions.
+  claim?: (noticeId: string) => Promise<Target | null>;
 };
 export type OriginalOrder = { access: Access; freshUntil: string; order: PersonalOrder };
 export interface NoticeActions {
@@ -73,7 +76,8 @@ export function orderNotices(
     verify: () => void,
   ) => Promise<{ order: PersonalOrder; expires: number; recheck: () => Promise<boolean> }>,
 ): NoticeActions {
-  const { resolve, subscribe } = source;
+  const { resolve, subscribe, claim } = source;
+  let disconnects = 0;
   const received = new Set<string>();
   const opened = new Set<string>();
   const handledOrders = new Set<string>();
@@ -87,13 +91,14 @@ export function orderNotices(
       live() &&
         generation === epoch() &&
         source.resolve === resolve &&
+        source.claim === claim &&
         source.subscribe === subscribe &&
         belongs(owner, current()),
     );
   }
-  async function recipient(id: string, owner: Access, verify: () => void) {
+  async function recipient(id: string, owner: Access, verify: () => void, take = false) {
     verify();
-    const ref = await resolve.call(source, id);
+    const ref = await (take && claim ? claim : resolve).call(source, id);
     verify();
     requireNotice(ref && ref.noticeId === id && belongs(owner, ref.access));
     const {
@@ -106,9 +111,12 @@ export function orderNotices(
       rosterVersion,
       orderVersion,
     } = ref;
-    if (rosterVersion !== undefined || orderVersion !== undefined) {
+    if (claim !== undefined || rosterVersion !== undefined || orderVersion !== undefined) {
       requireNotice(
-        Number.isSafeInteger(rosterVersion) &&
+        typeof claim === 'function' &&
+          claim !== resolve &&
+          saleTime(expiresAt) - saleTime(issuedAt) <= 30000 &&
+          Number.isSafeInteger(rosterVersion) &&
           rosterVersion &&
           rosterVersion > 0 &&
           Number.isSafeInteger(orderVersion) &&
@@ -191,6 +199,7 @@ export function orderNotices(
         requireNotice(typeof stop === 'function');
         return () => {
           listening = false;
+          ++disconnects;
           presented = undefined;
           displayed = undefined;
           ++sequence;
@@ -209,11 +218,12 @@ export function orderNotices(
       const id = noticeId(event);
       requireNotice(id && !opening && !opened.has(id) && opened.size < 1000);
       const original = presented;
-      requireNotice(!received.has(id) || original?.noticeId === id);
+      requireNotice((!claim && !received.has(id)) || original?.noticeId === id);
       opened.add(id);
       const owner = { ...current() };
       if (original) requireNotice(original.noticeId === id && belongs(original.access, owner));
-      const generation = epoch(true);
+      const generation = epoch(true),
+        connection = disconnects;
       presented = undefined;
       // A duplicate may be delivered with a new envelope ID while this
       // request is pending. It cannot revoke or replace the selected order.
@@ -221,8 +231,11 @@ export function orderNotices(
       opening = true;
       displayed = undefined;
       return boundedNoticeRead(async (live) => {
-        const verify = () => verifyScope(owner, generation, live);
-        const target = await recipient(id, owner, verify);
+        const verify = () => {
+          requireNotice(connection === disconnects);
+          verifyScope(owner, generation, live);
+        };
+        const target = await recipient(id, owner, verify, true);
         requireNotice(!original || JSON.stringify(target) === JSON.stringify(original));
         requireNotice(!handledOrders.has(target.orderId));
         handledOrders.add(target.orderId);
