@@ -256,20 +256,28 @@ describe('Home layout scroll contract', () => {
     expect(styles).not.toMatch(/^\.game-card::before\s*\{/m);
   });
 
-  it('keeps the recommendation loader visible at the top of the mobile sheet', () => {
-    const loaderRule = ruleBody('.fh-for-me-loader');
-
-    expect(loaderRule).toMatch(/display:\s*grid\s*;/);
-    expect(loaderRule).toMatch(/place-items:\s*start center\s*;/);
-    expect(loaderRule).toMatch(/padding:\s*16px 8px\s*;/);
+  it('centers the compact Rally indicator in the mobile sheet without a full-page height', () => {
+    const rally = readFileSync(new URL('./RallyLoader.css', import.meta.url), 'utf8');
+    expect(rally).toMatch(/\.rally-line\s*\{[^}]*align-items:\s*center;/);
+    expect(rally).toMatch(
+      /\.rally-line\s*\{[^}]*justify-content:\s*center;[^}]*min-height:\s*104px;/,
+    );
+    expect(rally).toMatch(
+      /\.rally-line \.rally-track\s*\{[^}]*width:\s*min\(144px, 85%\);[^}]*height:\s*auto;/,
+    );
   });
 
-  it('keeps the Home V3 pulse loader centered and respects reduced motion', () => {
-    expect(ruleBody('.fh-for-me-loader--pulse')).toMatch(/place-items:\s*center\s*;/);
-    expect(ruleBody('.fh-loader-pulse i')).toMatch(/animation:\s*fh-loader-pulse/);
-    expect(styles).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.fh-loader-pulse i\s*\{[\s\S]*?animation:\s*none\s*;/,
+  it('stops court and line motion and keeps the ball in view for reduced motion', () => {
+    const rally = readFileSync(new URL('./RallyLoader.css', import.meta.url), 'utf8');
+    expect(rally).toMatch(/\.rally-travel\s*\{[^}]*animation:\s*rally-travel/);
+    expect(rally).toMatch(/\.rally-slide\s*\{[^}]*animation:\s*rally-slide/);
+    const reduced = rally.split('@media (prefers-reduced-motion: reduce)')[1] ?? '';
+    expect(reduced).toMatch(
+      /\.rally-page \*,\s*\.rally-line,\s*\.rally-line \*\s*\{\s*animation:\s*none;/,
     );
+    expect(reduced).toMatch(/\.rally-travel\s*\{\s*transform:\s*translate\(/);
+    expect(reduced).toMatch(/\.rally-slide\s*\{\s*transform:\s*translateX\(/);
+    expect(reduced).toMatch(/\.rally-hop\s*\{\s*transform:\s*translateY\(/);
   });
 
   it('keeps the Home V3 recommendation grid isolated to two columns', () => {

@@ -1,3 +1,4 @@
+import { RallyPage } from './RallyLoader.js';
 import { StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -48,15 +49,7 @@ createRoot(mount).render(
       </p>
     ) : null}
     <Suspense
-      fallback={
-        <main className="app-shell app-shell-loading" aria-labelledby="chunk-loading-title">
-          <section className="loading-card" aria-busy="true">
-            <span className="loader" aria-hidden="true" />
-            <h1 id="chunk-loading-title">Открываем личный кабинет</h1>
-            <p role="status">Загружаем нужный раздел…</p>
-          </section>
-        </main>
-      }
+      fallback={<RallyPage id="chunk-loading-title" label="Открываем кабинет" variant="start" />}
     >
       <App
         gateway={gateway}
