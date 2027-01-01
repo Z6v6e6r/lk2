@@ -1,6 +1,6 @@
 // Stand-only one-shot sender for a single synthetic invitation. Never imported
 // by the app. All readers are bound to the same authenticated D07 principal.
-// No client-selected recipient, command port, persistent queue or external I/O.
+// No client-selected recipient, command port, persistent queue or external transport.
 import { isId, saleTime } from '../game-sales/order-status.js';
 import { belongs, type Access } from './open-game.js';
 import type { OpenGameHost } from './open-game-sdk.js';
@@ -18,11 +18,23 @@ type Source = {
 };
 type Ref = NonNullable<Awaited<ReturnType<OrderNotices['resolve']>>>;
 
+// Optional stand-owned slot. A restarted sender must reuse the original clock
+// and reference, and must never silently replace a failed slot with a local one.
+export type TestNoticeClock = Pick<Ref, 'noticeId' | 'issuedAt' | 'expiresAt'>;
+export type TestNoticeSlot = {
+  readonly original?: TestNoticeClock;
+  bind(clock: TestNoticeClock, proof: string): void;
+  verify(claimed: boolean): void;
+  take(): void;
+  revoke(): void;
+};
+
 function requireScope(valid: unknown): asserts valid {
   if (!valid) throw Error('TEST_DELIVERY_UNAVAILABLE');
 }
 
-export function createTestOrderDelivery(source: Source) {
+export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
+  requireScope(slot === undefined || (slot && Object.isFrozen(slot)));
   const { current, directory, roster, read } = source;
   const scope = current();
   requireScope(
@@ -38,10 +50,11 @@ export function createTestOrderDelivery(source: Source) {
   const midnight = saleTime(day + 'T00:00:00+03:00');
   requireScope(Number.isFinite(midnight));
   let listener: ((message: unknown) => void) | undefined;
-  let record: { target: Ref; receiptId: string } | undefined;
+  let record: { target: Ref; proof: string } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempted = false;
   let claimed = false;
+  let bound = false;
   let disposed = false;
   function dispose() {
     disposed = true;
@@ -49,8 +62,23 @@ export function createTestOrderDelivery(source: Source) {
     record = undefined;
     listener = undefined;
   }
+  // A sender may need to revoke after a local disconnect or lost race.
+  // Local disposal alone must still permit an ordinary restart.
+  function revoke() {
+    dispose();
+    if (!bound) return false;
+    try {
+      slot?.revoke();
+      return true;
+    } catch {
+      return false;
+    }
+  }
   function verify(live: () => boolean) {
     const now = current();
+    const authorized =
+      now && belongs(access, now.access) && stationId === now.stationId && day === now.day;
+    if (record && !authorized) revoke();
     requireScope(
       !disposed &&
         listener &&
@@ -60,11 +88,9 @@ export function createTestOrderDelivery(source: Source) {
         source.directory === directory &&
         source.roster === roster &&
         source.read === read &&
-        now &&
-        belongs(access, now.access) &&
-        stationId === now.stationId &&
-        day === now.day,
+        authorized,
     );
+    if (record) slot?.verify(claimed);
   }
   async function evidence(input: Invitation, live: () => boolean) {
     const { gameId, orderId, applicationId } = input;
@@ -134,7 +160,14 @@ export function createTestOrderDelivery(source: Source) {
       validUntil,
       rosterVersion,
       orderVersion,
-      receiptId: original.receiptId,
+      proof: JSON.stringify([
+        day,
+        original.receiptId,
+        original.operationKey,
+        original.closedInvitation,
+        order.seats[0],
+        order.amountMinor,
+      ]),
     };
   }
   const notices: OrderNotices = {
@@ -152,8 +185,14 @@ export function createTestOrderDelivery(source: Source) {
       // The test sender, not a tab, owns this one attempt. Consume synchronously
       // before any await. A lost answer must never grant a second opening.
       if (claimed || !record || record.target.noticeId !== noticeId) return null;
-      claimed = true;
-      return notices.resolve(noticeId);
+      try {
+        slot?.take();
+        claimed = true;
+        return notices.resolve(noticeId);
+      } catch {
+        dispose();
+        return null;
+      }
     },
     async resolve(noticeId) {
       const entry = record;
@@ -162,15 +201,15 @@ export function createTestOrderDelivery(source: Source) {
         const { target } = entry;
         const live = () =>
           Date.now() >= saleTime(target.issuedAt) && Date.now() < saleTime(target.expiresAt);
-        requireScope(live());
-        const proof = await boundedNoticeRead((alive) => evidence(target, () => alive() && live()));
+        verify(live);
+        const fresh = await boundedNoticeRead((alive) => evidence(target, () => alive() && live()));
         verify(live);
         requireScope(
           record === entry &&
             live() &&
-            proof.receiptId === entry.receiptId &&
-            proof.rosterVersion === target.rosterVersion &&
-            proof.orderVersion === target.orderVersion,
+            fresh.proof === entry.proof &&
+            fresh.rosterVersion === target.rosterVersion &&
+            fresh.orderVersion === target.orderVersion,
         );
         return { ...target, access: { ...access } };
       } catch {
@@ -182,18 +221,26 @@ export function createTestOrderDelivery(source: Source) {
   return {
     notices: Object.freeze(notices),
     dispose,
+    revoke,
     async publish({ gameId, orderId, applicationId }: Invitation) {
       if (disposed || attempted || !listener) return false;
       attempted = true;
       try {
         const input = { gameId, orderId, applicationId };
-        const { receiptId, validUntil, rosterVersion, orderVersion } = await boundedNoticeRead(
-          (live) => evidence(input, live),
+        const { proof, validUntil, rosterVersion, orderVersion } = await boundedNoticeRead((live) =>
+          evidence(input, live),
         );
         const start = Date.now();
-        const end = Math.min(start + 30000, validUntil);
-        verify(() => Date.now() < end);
-        const noticeId = crypto.randomUUID();
+        const clock = slot?.original ?? {
+          noticeId: crypto.randomUUID(),
+          issuedAt: new Date(start).toISOString(),
+          expiresAt: new Date(Math.min(start + 30000, validUntil)).toISOString(),
+        };
+        const { noticeId, issuedAt, expiresAt } = clock;
+        const end = saleTime(expiresAt);
+        const live = () => Date.now() >= saleTime(issuedAt) && Date.now() < end;
+        requireScope(isId(noticeId) && end <= validUntil && end - saleTime(issuedAt) <= 30000);
+        verify(live);
         const target = {
           ...input,
           access,
@@ -201,11 +248,14 @@ export function createTestOrderDelivery(source: Source) {
           noticeId,
           rosterVersion,
           orderVersion,
-          issuedAt: new Date(start).toISOString(),
-          expiresAt: new Date(end).toISOString(),
+          issuedAt,
+          expiresAt,
         };
-        record = { target, receiptId };
-        timer = setTimeout(dispose, end - start);
+        slot?.bind(clock, JSON.stringify([target, proof]));
+        bound = true;
+        record = { target, proof };
+        verify(live);
+        timer = setTimeout(dispose, end - Date.now());
         listener(Object.freeze({ noticeId }));
         return true;
       } catch {
