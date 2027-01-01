@@ -48,6 +48,7 @@ import {
   createLocalCommunityDirectoryRepository,
   createProfileSummaryRepository,
 } from '@phub/database';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import type { Logger } from 'pino';
 import type { Pool } from 'pg';
 
@@ -266,8 +267,19 @@ export function createCommunityDirectoryRuntime(input: {
         stableLogoDeliveryEnabled: input.config.COMMUNITY_LOGO_STABLE_DELIVERY_ENABLED,
       });
       break;
-    case 'legacy':
+    case 'legacy': {
+      const counters = createProfileCountersRepository(input.pool, 'legacy');
       repository = new LegacyCommunityReadRepository({
+        onMembershipTotal: (...args) => {
+          void counters
+            .observeLegacy(...args)
+            .catch(() =>
+              input.logger.warn(
+                { code: 'PROFILE_LEGACY_TOTAL_FAILED' },
+                'Membership total deferred',
+              ),
+            );
+        },
         ...(input.token ? { token: input.token } : {}),
         baseUrl: input.config.COMMUNITIES_LEGACY_BASE_URL,
         timeoutMs: input.config.COMMUNITIES_LEGACY_TIMEOUT_MS,
@@ -282,6 +294,7 @@ export function createCommunityDirectoryRuntime(input: {
         onMetric: (metric) => input.logger.info({ metric }, 'legacy community read'),
       });
       break;
+    }
     case 'mock':
       repository = mockRepository();
       break;

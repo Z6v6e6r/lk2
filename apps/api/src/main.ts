@@ -3,6 +3,7 @@ import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileEditorRepository } from '@phub/database/profile-editor';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
@@ -1665,6 +1666,7 @@ const app = await buildApp({
     config.PLAYER_IDENTITY_LINK_ENABLED,
   ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
+  profileCountersRepository: createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE),
   profileFriendshipRepository: createProfileFriendshipRepository(pool),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),
   profileLevelHistoryRepository: createProfileLevelHistoryRepository(pool),

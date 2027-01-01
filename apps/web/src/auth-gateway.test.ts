@@ -1026,6 +1026,7 @@ describe('browser auth gateway', () => {
       'schedule.read',
     ].map((operation) => ({ operation, transport: 'PADLHUB_API', fallback: 'PADLHUB_API' }));
     const profile = {
+      counters: { games: 10, tournaments: 2, friends: 3, communities: 5, historyComplete: true },
       userId,
       displayName: 'Анна Петрова',
       avatarUrl:
@@ -1059,6 +1060,9 @@ describe('browser auth gateway', () => {
     await gateway.getRoutingPlan();
     await expect(gateway.getSelfProfile()).resolves.toEqual(profile);
 
+    await expect(gateway.getPlayerProfile(userId)).resolves.toMatchObject({
+      counters: profile.counters,
+    });
     expect(fetchImplementation).toHaveBeenCalledTimes(3);
     expect(fetchImplementation.mock.calls[2]?.[0]).toBe(
       'https://api.padlhub.test/user/api/v1/padlhub/profile',
@@ -1695,6 +1699,13 @@ describe('browser auth gateway', () => {
       photo: 'https://cdn.vivacrm.invalid/profile/anna.jpg',
       customFields: [{ id: 'eabfe27b-3f72-4496-9185-1a2ec6e6465e', value: ['3,8'] }],
     };
+    const counters = {
+      games: 64,
+      tournaments: 8,
+      historyComplete: true,
+      friends: 7,
+      communities: 2,
+    };
     const profilePhoto = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
     const fetchImplementation = vi
       .fn<typeof fetch>()
@@ -1728,6 +1739,9 @@ describe('browser auth gateway', () => {
         ),
       )
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        Response.json({ userId, displayName: 'Локальный профиль', balanceMinor: 0, counters }),
+      )
       .mockResolvedValueOnce(
         Response.json({
           accessToken: 'second-short-lived-viva-token',
@@ -1764,6 +1778,7 @@ describe('browser auth gateway', () => {
         'https://api.padlhub.test/public/api/v1/media/profile-photos/00000000-0000-4000-8000-000000000002/44444444-4444-4444-8444-444444444444',
     });
     expect(profile).toMatchObject({
+      counters,
       profile: {
         userId,
         displayName: 'Анна Петрова',
@@ -1777,7 +1792,10 @@ describe('browser auth gateway', () => {
     });
     expect(selfProfile).not.toHaveProperty('level');
     expect(profile.profile).not.toHaveProperty('level');
-    expect(fetchImplementation).toHaveBeenCalledTimes(8);
+    expect(fetchImplementation).toHaveBeenCalledTimes(9);
+    expect(fetchImplementation.mock.calls[8]?.[0]).toBe(
+      'https://api.padlhub.test/user/api/v1/padlhub/profile',
+    );
     expect(fetchImplementation.mock.calls[2]?.[0]).toBe(
       'https://api.padlhub.test/user/api/v1/padlhub/auth/viva/access',
     );

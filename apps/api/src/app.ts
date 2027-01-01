@@ -1,5 +1,6 @@
 import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type { ProfileEditorRepository } from '@phub/database/profile-editor';
+import type { ProfileCountersRepository } from '@phub/database/profile-counters';
 import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
@@ -444,6 +445,7 @@ export interface BuildAppOptions {
   readonly profileEditorRepository?: ProfileEditorRepository;
   readonly profileOnboardingRepository?: ProfileOnboardingRepository;
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
+  readonly profileCountersRepository?: Pick<ProfileCountersRepository, 'get'>;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
   readonly profileReachabilityRepository?: ProfileReachabilityRepository;
   readonly levelChanges?: LevelChanges;
@@ -610,6 +612,33 @@ async function readCupProfileLevels(
   } catch (error) {
     if (error instanceof PlayerLevelProjectionConflictError) throw error;
     throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
+  }
+}
+
+// Never read or cache another player's private counts, even for an extended viewer.
+async function ownerCounters(
+  options: BuildAppOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  target: string,
+) {
+  const tenantId = request.tenantId;
+  const viewer = request.padlHubClaims;
+  if (
+    !tenantId ||
+    !viewer ||
+    target !== viewer.sub ||
+    !viewer.permissions.includes('profile.read') ||
+    !options.profileCountersRepository
+  )
+    return {};
+  reply.header('Cache-Control', 'private, no-store');
+  try {
+    const counters = await options.profileCountersRepository.get(tenantId, viewer.sub);
+    return counters ? { counters } : {};
+  } catch {
+    request.log.warn({ code: 'PROFILE_COUNTERS_UNAVAILABLE' }, 'Profile totals unavailable');
+    return {};
   }
 }
 
@@ -2449,14 +2478,17 @@ export async function buildApp(options: BuildAppOptions) {
 
       if (options.config.HOME_READ_MODE === 'mock') {
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return buildMockHomeDashboard({
-          tenantId,
-          userId,
-          displayName: user?.displayName ?? 'Игрок ПадлхАБ',
-          phoneLast4: user?.phoneLast4 ?? '0000',
-          roles: request.padlHubClaims?.roles ?? [],
-          permissions: request.padlHubClaims?.permissions ?? [],
-        }).profile;
+        return {
+          ...buildMockHomeDashboard({
+            tenantId,
+            userId,
+            displayName: user?.displayName ?? 'Игрок ПадлхАБ',
+            phoneLast4: user?.phoneLast4 ?? '0000',
+            roles: request.padlHubClaims?.roles ?? [],
+            permissions: request.padlHubClaims?.permissions ?? [],
+          }).profile,
+          ...(await ownerCounters(options, request, reply, userId)),
+        };
       }
 
       const projection = await options.homeDashboardRepository?.get(tenantId, userId);
@@ -2493,27 +2525,30 @@ export async function buildApp(options: BuildAppOptions) {
               )
             : undefined;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return withOwnCupLevel(
-          options,
-          request,
-          reply,
-          buildLocalHomeProfile({
-            userId,
-            displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
-            ...(summary
-              ? {
-                  avatarUrl: stableProfilePhotoUrl({
-                    tenantId,
-                    userId,
-                    currentUrl: summary.avatarUrl,
-                    deliveryIds,
-                  }),
-                }
-              : {}),
-            ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
-            ...(observation ? { observation } : {}),
-          }),
-        );
+        return {
+          ...(await withOwnCupLevel(
+            options,
+            request,
+            reply,
+            buildLocalHomeProfile({
+              userId,
+              displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
+              ...(summary
+                ? {
+                    avatarUrl: stableProfilePhotoUrl({
+                      tenantId,
+                      userId,
+                      currentUrl: summary.avatarUrl,
+                      deliveryIds,
+                    }),
+                  }
+                : {}),
+              ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
+              ...(observation ? { observation } : {}),
+            }),
+          )),
+          ...(await ownerCounters(options, request, reply, userId)),
+        };
       }
       const parsedDashboard = homeDashboardSchema.safeParse(
         await normalizeProjectedHomeDashboard({
@@ -2557,7 +2592,10 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return withOwnCupLevel(options, request, reply, parsedDashboard.data.profile);
+      return {
+        ...(await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile)),
+        ...(await ownerCounters(options, request, reply, userId)),
+      };
     },
   );
 
@@ -2628,6 +2666,7 @@ export async function buildApp(options: BuildAppOptions) {
         }).profile;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
         return buildPlayerProfileView({
+          ...(await ownerCounters(options, request, reply, targetUserId)),
           profile,
           viewerUserId,
           permissions,
@@ -2717,6 +2756,7 @@ export async function buildApp(options: BuildAppOptions) {
           : 'private, max-age=15, stale-while-revalidate=45',
       );
       return buildPlayerProfileView({
+        ...(await ownerCounters(options, request, reply, targetUserId)),
         profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
         viewerUserId,
         permissions,
