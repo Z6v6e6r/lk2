@@ -594,7 +594,7 @@ describe('Home progressive navigation', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('shows the booking recommendations GIF while the personalized feed loads', () => {
+  it('shows the rally line while the personalized feed loads', () => {
     const loadBookingRecommendations = vi.fn(
       () => new Promise<BookingRecommendationPage>(() => undefined),
     );
@@ -611,13 +611,11 @@ describe('Home progressive navigation', () => {
     );
 
     const loader = screen.getByRole('status', { name: 'Подбираем игры' });
-    expect(loader.querySelector('img')).toHaveAttribute(
-      'src',
-      expect.stringMatching(/booking-recommendations\.gif$/),
-    );
+    expect(loader).toHaveClass('rally-line');
+    expect(loader.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
-  it('uses the pulse preloader for Home V3 recommendations', () => {
+  it('uses the same rally line for Home V3 recommendations', () => {
     const loadBookingRecommendations = vi.fn(
       () => new Promise<BookingRecommendationPage>(() => undefined),
     );
@@ -635,9 +633,8 @@ describe('Home progressive navigation', () => {
     );
 
     const loader = screen.getByRole('status', { name: 'Подбираем игры' });
-    expect(loader).toHaveClass('fh-for-me-loader--pulse');
-    expect(loader.querySelector('.fh-loader-pulse')).toBeInTheDocument();
-    expect(loader.querySelectorAll('.fh-loader-pulse i')).toHaveLength(3);
+    expect(loader).toHaveClass('rally-line');
+    expect(loader.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(loader.querySelector('img')).not.toBeInTheDocument();
   });
 
@@ -851,7 +848,7 @@ describe('Home progressive navigation', () => {
       fireEvent.click(lastDay);
       expect(
         screen.getByRole('status', { name: 'Загружаем события на выбранную дату' }),
-      ).toHaveClass('fh-for-me-loader--pulse');
+      ).toHaveClass('rally-line');
       if (failOnce) {
         await screen.findByRole('button', { name: 'Повторить поиск' });
         expect(loader.mock.calls.filter(([input]) => input?.localDate)).toHaveLength(1);

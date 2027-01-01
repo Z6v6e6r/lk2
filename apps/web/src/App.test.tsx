@@ -1097,7 +1097,9 @@ describe('PadlHub web authentication', () => {
 
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
-    await screen.findByText('Загружаем один актуальный снимок…');
+    await waitFor(() => {
+      expect(document.getElementById('home-loading-title')).toHaveTextContent('Открываем кабинет');
+    });
     expect(screen.queryByRole('heading', { name: 'Главная недоступна' })).not.toBeInTheDocument();
 
     expect(
@@ -1172,7 +1174,7 @@ describe('PadlHub web authentication', () => {
 
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
-    expect(screen.getByRole('status')).toHaveTextContent('Проверяем сессию');
+    expect(screen.getByRole('status')).toHaveTextContent('Открываем кабинет');
     expect(await screen.findByRole('heading', { name: 'Анна Петрова' })).toBeVisible();
     expect(screen.getAllByText('ПадлхАБ').length).toBeGreaterThan(0);
     expect(screen.getByRole('region', { name: 'Сообщества' })).toBeVisible();
@@ -1250,6 +1252,27 @@ describe('PadlHub web authentication', () => {
     await vi.waitFor(() => expect(gateway.getUpcomingBookings).toHaveBeenCalledOnce());
     expect(gateway.getHomeDashboard).not.toHaveBeenCalled();
     expect(gateway.listNotifications).toHaveBeenCalledOnce();
+  });
+
+  it('replaces the club loader with an accessible error and a working way home', async () => {
+    window.history.replaceState({}, '', '/locations');
+    let fail!: (reason: Error) => void;
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listLocations: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+
+    const main = await screen.findByRole('main', { name: 'Загружаем клубы' });
+    expect(within(main).getByRole('status')).toHaveTextContent('Загружаем клубы');
+    expect(main.querySelector('svg.rally-court')).toHaveAttribute('aria-hidden', 'true');
+    act(() => fail(new Error('offline')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить локации');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'На Главную' })).toHaveAttribute('href', '/');
   });
 
   it('opens the real free-game form from the protected /games/new route', async () => {
@@ -3322,6 +3345,7 @@ describe('PadlHub web authentication', () => {
     expect(gateway.openHomeEventCache).not.toHaveBeenCalled();
     act(() => admit(session));
     const first = await screen.findByRole('link', { name: 'На устройстве' });
+    expect(screen.queryByRole('main', { name: 'Открываем кабинет' })).not.toBeInTheDocument();
     first.focus();
     expect(gateway.listHomeBookingRecommendations).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText('Подбираем игры')).not.toBeInTheDocument();

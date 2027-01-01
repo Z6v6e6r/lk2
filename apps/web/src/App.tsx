@@ -1,4 +1,5 @@
 import { clearHomeEvents, type HomeEventCache } from './home-event-cache.js';
+import { RallyPage } from './RallyLoader.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
@@ -3510,16 +3511,7 @@ export function App({
   }
 
   if (state.view === 'restoring') {
-    return (
-      <main className="app-shell app-shell-loading" aria-labelledby="restore-title">
-        <Brand />
-        <section className="loading-card" aria-busy="true">
-          <span className="loader" aria-hidden="true" />
-          <h1 id="restore-title">Открываем личный кабинет</h1>
-          <p role="status">Проверяем сессию…</p>
-        </section>
-      </main>
-    );
+    return <RallyPage id="restore-title" label="Открываем кабинет" variant="start" />;
   }
 
   if (state.view === 'home' && state.session) {
@@ -3544,21 +3536,19 @@ export function App({
     }
     if (protectedRoute.kind === 'profile') {
       if (!userProfile) {
+        if (!profileError) {
+          return (
+            <RallyPage id="profile-loading-title" label="Загружаем профиль" variant="profile" />
+          );
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="profile-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!profileError}>
-              {profileError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="profile-loading-title">
-                {profileError ? 'Профиль недоступен' : 'Загружаем профиль'}
-              </h1>
-              {profileError ? (
-                <p className="error-message" role="alert">
-                  {profileError}
-                </p>
-              ) : (
-                <p role="status">Проверяем серверную схему подключения…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="profile-loading-title">Профиль недоступен</h1>
+              <p className="error-message" role="alert">
+                {profileError}
+              </p>
             </section>
           </main>
         );
@@ -3756,16 +3746,7 @@ export function App({
     }
     if (protectedRoute.kind === 'push') {
       if (!webPushConfiguration) {
-        return (
-          <main className="app-shell app-shell-loading" aria-labelledby="push-loading-title">
-            <Brand />
-            <section className="loading-card" aria-busy="true">
-              <span className="loader" aria-hidden="true" />
-              <h1 id="push-loading-title">Настраиваем уведомления</h1>
-              <p role="status">Проверяем доступность уведомлений…</p>
-            </section>
-          </main>
-        );
+        return <RallyPage id="push-loading-title" label="Настраиваем уведомления" />;
       }
       return (
         <PushOptInPage
@@ -3781,24 +3762,20 @@ export function App({
     }
     if (protectedRoute.kind === 'notifications') {
       if (!notifications || !webPushConfiguration) {
+        if (!notificationsError) {
+          return <RallyPage id="notifications-loading-title" label="Загружаем оповещения" />;
+        }
         return (
           <main
             className="app-shell app-shell-loading"
             aria-labelledby="notifications-loading-title"
           >
             <Brand />
-            <section className="loading-card" aria-busy={!notificationsError}>
-              {notificationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="notifications-loading-title">
-                {notificationsError ? 'Оповещения недоступны' : 'Загружаем оповещения'}
-              </h1>
-              {notificationsError ? (
-                <p className="error-message" role="alert">
-                  {notificationsError}
-                </p>
-              ) : (
-                <p role="status">Проверяем ленту и уведомления…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="notifications-loading-title">Оповещения недоступны</h1>
+              <p className="error-message" role="alert">
+                {notificationsError}
+              </p>
             </section>
           </main>
         );
@@ -3919,22 +3896,20 @@ export function App({
     }
     if (protectedRoute.kind === 'locations') {
       if (!locations) {
+        if (!locationsError) {
+          return <RallyPage id="locations-loading-title" label="Загружаем клубы" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="locations-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="locations-loading-title">
-                {locationsError ? 'Локации недоступны' : 'Загружаем локации'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Собираем опубликованные карточки…'}
+            <section className="loading-card">
+              <h1 id="locations-loading-title">Локации недоступны</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/">
-                  На Главную
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/">
+                На Главную
+              </a>
             </section>
           </main>
         );
@@ -3943,22 +3918,20 @@ export function App({
     }
     if (protectedRoute.kind === 'location') {
       if (!locationDetail || locationDetail.id !== protectedRoute.locationId) {
+        if (!locationsError) {
+          return <RallyPage id="location-loading-title" label="Открываем клуб" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="location-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="location-loading-title">
-                {locationsError ? 'Карточка недоступна' : 'Открываем локацию'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Загружаем фотографии, график и адрес…'}
+            <section className="loading-card">
+              <h1 id="location-loading-title">Карточка недоступна</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/locations">
-                  К локациям
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/locations">
+                К локациям
+              </a>
             </section>
           </main>
         );
@@ -4203,37 +4176,44 @@ export function App({
         gateway.listHomeBookingRecommendations &&
         !currentHomeRead)
     ) {
+      const homeActions = (
+        <>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            onClick={() => {
+              setHomeError(null);
+              setHomeReloadToken((token) => token + 1);
+            }}
+          >
+            Обновить
+          </button>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            disabled={state.busy === 'logout'}
+            onClick={handleLogout}
+          >
+            {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
+          </button>
+        </>
+      );
+      if (!homeError) {
+        return (
+          <RallyPage id="home-loading-title" label="Открываем кабинет" variant="start">
+            {homeActions}
+          </RallyPage>
+        );
+      }
       return (
         <main className="app-shell app-shell-loading" aria-labelledby="home-loading-title">
           <Brand />
-          <section className="loading-card" aria-busy={!homeError}>
-            {homeError ? null : <span className="loader" aria-hidden="true" />}
-            <h1 id="home-loading-title">{homeError ? 'Главная недоступна' : 'Собираем Главную'}</h1>
-            {homeError ? (
-              <p className="error-message" role="alert">
-                {homeError}
-              </p>
-            ) : (
-              <p role="status">Загружаем один актуальный снимок…</p>
-            )}
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              onClick={() => {
-                setHomeError(null);
-                setHomeReloadToken((token) => token + 1);
-              }}
-            >
-              Обновить
-            </button>
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              disabled={state.busy === 'logout'}
-              onClick={handleLogout}
-            >
-              {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
-            </button>
+          <section className="loading-card">
+            <h1 id="home-loading-title">Главная недоступна</h1>
+            <p className="error-message" role="alert">
+              {homeError}
+            </p>
+            {homeActions}
           </section>
         </main>
       );

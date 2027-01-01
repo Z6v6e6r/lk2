@@ -29,7 +29,7 @@ import { useChatsUnreadCount } from './chats-unread.js';
 import { GameTypeBadge } from './GameTypeBadge.js';
 import locationSeligerUrl from './assets/home/location-seliger.png';
 import promotionHeroFallbackUrl from './assets/home/promotion-hero-fallback.png';
-import bookingRecommendationsLoaderUrl from './assets/loaders/booking-recommendations.gif';
+import { RallyLine } from './RallyLoader.js';
 import { locationCourtLabel } from './location-court-label.js';
 import promoUrl from './assets/home/promo.png';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
@@ -1858,10 +1858,7 @@ export function HomeDashboardPage({
           >
             {bookingTab === 'MY' ? (
               upcoming === null ? (
-                <div className="fh-section-state" role="status">
-                  <span className="loader" aria-hidden="true" />
-                  <strong>Загружаем мои записи…</strong>
-                </div>
+                <RallyLine label="Загружаем мои записи…" />
               ) : upcoming.state === 'UNAVAILABLE' ? (
                 <div className="fh-section-state is-unavailable" role="alert">
                   <strong>Мои записи временно недоступны</strong>
@@ -1966,25 +1963,13 @@ export function HomeDashboardPage({
                   bookingRecommendationsLoading &&
                   !saved.length &&
                   !visibleRecommendations) ? (
-                  <div
-                    className={`fh-for-me-loader${layoutVariant === 'v3' ? ' fh-for-me-loader--pulse' : ''}`}
-                    role="status"
-                    aria-label={
+                  <RallyLine
+                    label={
                       recommendationDateKey && dateSearchLoading
                         ? 'Загружаем события на выбранную дату'
                         : 'Подбираем игры'
                     }
-                  >
-                    {layoutVariant === 'v3' ? (
-                      <span className="fh-loader-pulse" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : (
-                      <img src={bookingRecommendationsLoaderUrl} alt="" />
-                    )}
-                  </div>
+                  />
                 ) : null}
                 {bookingRecommendationsError &&
                 !recommendationDateKey &&
