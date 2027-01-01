@@ -666,6 +666,49 @@ describe('health endpoints', () => {
     expect(response.headers.location).toBe('https://app.example.test/');
   });
 
+  it('only reads counts for the authenticated owner and isolates failures', async () => {
+    const counters = {
+      games: 12,
+      tournaments: 7,
+      historyComplete: true,
+      friends: 1,
+      communities: 15,
+    };
+    const get = vi.fn().mockResolvedValue(counters);
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      profileCountersRepository: { get },
+    });
+    apps.push(app);
+    const owner = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const read = async (route: string, permissions = ['profile.read']) =>
+      app.inject({
+        method: 'GET',
+        url: '/user/api/v1/local-padel/' + route,
+        headers: { authorization: `Bearer ${await accessToken([tenantId], permissions)}` },
+      });
+    const other = await read('profiles/6a81e965-c508-4321-812c-4be323606a70');
+    expect(other.statusCode).toBe(200);
+    expect(other.json()).not.toHaveProperty('counters');
+    expect((await read('profile', [])).json()).not.toHaveProperty('counters');
+    expect(get).not.toHaveBeenCalled();
+    for (const route of ['profile', 'profiles/' + owner]) {
+      const response = await read(route);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ counters });
+      expect(response.headers['cache-control']).toContain('no-store');
+    }
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledWith(tenantId, owner);
+    get.mockRejectedValueOnce(new Error('unavailable'));
+    const degraded = await read('profile');
+    expect(degraded.statusCode).toBe(200);
+    expect(degraded.json()).toMatchObject({ userId: owner });
+    expect(degraded.json()).not.toHaveProperty('counters');
+  });
+
   it('returns one normalized PadlHub profile aggregate', async () => {
     const app = await buildApp({
       config,

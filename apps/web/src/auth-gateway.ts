@@ -1059,6 +1059,7 @@ function isStaleProfilePhotoGrant(error: unknown): boolean {
 
 function buildSelfPlayerProfileView(profile: UserProfile): PlayerProfileView {
   return {
+    ...(profile.counters ? { counters: profile.counters } : {}),
     profile: {
       userId: profile.userId,
       displayName: profile.displayName,
@@ -1885,6 +1886,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
     return reread();
   }
 
+  // The direct transport supplies identity only. Keep its provenance in memory,
+  // outside the profile DTO and strictly scoped to this gateway instance.
+  const directProfiles = new WeakSet<UserProfile>();
   function loadSelfProfile(): Promise<UserProfile> {
     if (!currentUserId) return Promise.reject(new Error('AUTH_REQUIRED'));
     if (nativeClient) {
@@ -2187,6 +2191,7 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
             // A successful direct read is sufficient even when storage is unavailable.
           }
         }
+        if (directVivaRead) directProfiles.add(resolvedProfile);
         return resolvedProfile;
       })
       .catch((error: unknown) => {
@@ -2782,7 +2787,28 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     getPlayerProfile(userId) {
       if (userId === currentUserId) {
-        return loadSelfProfile().then(buildSelfPlayerProfileView);
+        const generation = principalGeneration;
+        return loadSelfProfile().then(async (profile) => {
+          if (
+            generation !== principalGeneration ||
+            currentUserId !== userId ||
+            profile.userId !== userId
+          )
+            throw new Error('AUTH_PRINCIPAL_CHANGED');
+          const view = buildSelfPlayerProfileView(profile);
+          if (!directProfiles.has(profile)) return view;
+          // A delegated identity read cannot supply the private LK2 aggregate.
+          // Preserve the routed identity wholesale. Only use the independent
+          // counters from the authenticated PadlHub profile, never Viva totals.
+          const local = await client
+            .getUserProfile(AbortSignal.timeout(1500))
+            .catch(() => undefined);
+          if (generation !== principalGeneration || currentUserId !== userId)
+            throw new Error('AUTH_PRINCIPAL_CHANGED');
+          return local?.userId === userId && local.counters
+            ? { ...view, counters: local.counters }
+            : view;
+        });
       }
       const cached = playerProfilePromises.get(userId);
       if (cached) return cached;

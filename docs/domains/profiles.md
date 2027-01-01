@@ -319,19 +319,34 @@ new user consent through the normal request flow, never automatic restoration.
 
 ## Own profile metrics
 
-The web profile reads optional totals from the existing authenticated pages. Friends count accepted
-relationships before the list limit. The legacy membership directory counts all matched memberships
-before pagination and reports the league subset only when every membership has a known type.
-The local directory provides a total on its first page and has no league classification. Only an
-empty directory proves zero leagues in that mode. Tournament history does not establish league
-membership. Failed reads leave the corresponding
-metrics unknown. Older responses without totals retain the page-based lower bounds.
+Authenticated `GET /profile` and self `GET /profiles/{userId}` can carry one optional
+`counters` object. The owner needs `profile.read`. Other viewers never receive it.
+A missing object or null field means unknown. A failed read leaves the profile usable.
+The web summary does not request history, Games cards, friends or memberships to count rows.
+On the delegated identity route only, the client retains the existing identity and photo flow
+and reads the independent counters from the authenticated PadlHub profile with a short timeout.
 
-The first completed activity page without a kind filter can include a game count over the same
-viewer projection. Fresh, complete coverage permits an exact total. Partial coverage only proves
-a positive lower bound. If that read provides no usable count, a single viewer history page can
-establish a lower bound from distinct completed games as organizer or participant. The client
-never adds the two sources or treats an empty fallback as proof of zero.
+Migration 0146 adds the tenant-scoped `profile.player_counters` read model. A warm read uses
+the primary key. Before the first worker pass the same indexed calculation is limited to one
+owner. The worker checks active sessions every ten seconds in batches of up to 128 per tenant,
+oldest first. Rows are eligible again after one minute. A transaction advisory lock avoids
+overlapping runs. Failed batches leave the previous totals intact and are retried on later ticks.
+Monitor `PROFILE_COUNTERS_REFRESH_FAILED`, `PROFILE_COUNTERS_TENANTS_FAILED` and
+`PROFILE_LEGACY_TOTAL_FAILED`. Roll back the readers and worker together or independently,
+leaving the additive table in place. No backfill command is needed.
+
+Games use the union of linked completed games and confirmed finished roster IDs. A history
+item without a known game ID might already be in the roster. Use the greater of the distinct
+history count and that union to avoid counting the same game twice. Pending results stay out during the twelve-hour review window. “Лиги” counts distinct
+completed tournament participations across the full local history, independent of memberships.
+A complete history is the last synchronized snapshot, not a live provider query. A roster game
+missing from linked history or incomplete coverage yields positive lower bounds and unknown zeroes.
+Upstream coverage still depends on the existing authorized history sync. Neither the worker
+nor the API fetches Viva End User history. Friends count accepted pairs. Local communities
+count active memberships of active communities. In legacy mode a successful complete
+directory refresh records its total before pagination, including the existing Home sync
+when enabled. Older or failed reads cannot overwrite a newer observation. Until the first
+successful read the legacy total is unknown. The mock directory supplies no durable count.
 
 ## Web profile editor
 
