@@ -246,7 +246,7 @@ export class LegacyCommunityExperienceRepository implements CommunityReadExperie
           body: requiredText(row.text),
           sentAt: row.createdAt,
           author: { displayName: requiredText(row.authorName, 120) },
-          isViewer: identityMatches(row, access.identity),
+          isViewer: identityMatches({ id: row.authorId, phone: row.authorPhone }, access.identity),
         })),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
         canRequestStationMessage: this.options.stationMessageRequests === true,
@@ -279,7 +279,7 @@ export class LegacyCommunityExperienceRepository implements CommunityReadExperie
           },
           isViewer: record(row.author)
             ? identityMatches(row.author, access.identity)
-            : identityMatches(row, access.identity),
+            : identityMatches({ id: row.authorId, phone: row.authorPhone }, access.identity),
         }),
       ),
       canRequestStationMessage:
@@ -641,7 +641,7 @@ export class LegacyCommunityExperienceRepository implements CommunityReadExperie
     const nextBeforeIso = oversendBeforeTs ?? nextBeforeDate?.toISOString();
     return {
       items: rows,
-      ...(nextBeforeIso
+      ...(nextBeforeIso && (oversendBeforeTs || !(record(payload) && payload.hasMore === false))
         ? {
             nextCursor: next(nextBeforeIso),
           }
@@ -675,6 +675,7 @@ function requiredPositive(value: unknown, diagnostic?: string): number {
 }
 function kind(value: unknown, diagnostic?: string): 'PHOTO' | 'GAME' | 'TOURNAMENT' | 'SYSTEM' {
   const v = requiredText(value, 32, diagnostic).toUpperCase();
+  if (v === 'TRAINING' || v === 'EVENT') return 'SYSTEM';
   return v === 'PHOTO' || v === 'GAME' || v === 'TOURNAMENT' || v === 'SYSTEM'
     ? v
     : invalid(diagnostic);

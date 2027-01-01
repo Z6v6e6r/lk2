@@ -218,7 +218,19 @@ function extractCandidates(
       continue;
     }
     const members: readonly unknown[] = value.members;
-    const viewerMember = members.find((member) => identityMatches(member, identity));
+    if (
+      value.archived === true ||
+      (Array.isArray(value.bannedMembers) &&
+        value.bannedMembers.some((member: unknown) => identityMatches(member, identity)))
+    )
+      continue;
+    const viewerMember = members.find(
+      (member) =>
+        isRecord(member) &&
+        stringValue(member.status ?? member.membershipStatus ?? 'ACTIVE')?.toUpperCase() ===
+          'ACTIVE' &&
+        identityMatches(member, identity),
+    );
     if (!isRecord(viewerMember)) continue;
     const externalId = stringValue(value.id ?? value.communityId ?? value.uuid);
     const title = stringValue(value.name ?? value.title);

@@ -180,6 +180,12 @@ export function StationMessageComposer(props: StationMessageComposerProps): Reac
               type="submit"
               className={styles.sendButton}
               aria-label="Отправить"
+              // Moving focus here hides the phone navigation and shifts the button before click.
+              // Keep native click/submit and keyboard activation as the only send paths.
+              onMouseDown={(event) => {
+                if (event.button === 0 && window.matchMedia?.('(max-width: 767px)').matches)
+                  event.preventDefault();
+              }}
               disabled={busy || !custody || !draft.trim()}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">

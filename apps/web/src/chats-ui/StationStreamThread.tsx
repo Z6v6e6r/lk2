@@ -38,6 +38,9 @@ function initial(position: AvailableStationStream): StationStreamView {
     allowed: false,
   };
 }
+function lifetimeState() {
+  return { active: true, flight: null as 'read' | symbol | null };
+}
 export function StationStreamThread({
   community,
   summary,
@@ -49,7 +52,7 @@ export function StationStreamThread({
   readonly summary: AvailableStationStream;
   readonly source: StationStreamSource;
   readonly chat: CommunityChatsSource;
-  readonly onPosition: (value: AvailableStationStream) => void;
+  readonly onPosition: (value: AvailableStationStream, state: 'loaded' | 'cleared') => void;
 }): React.JSX.Element {
   const [view, setView] = useState(() => initial(summary));
   const viewRef = useRef(view);
@@ -58,7 +61,22 @@ export function StationStreamThread({
     [notice, setNotice] = useState<string | null>(null);
   const [overlay, setOverlay] = useState<readonly CommunityChatMessage[]>([]);
   const [pending, setPending] = useState<StationReadRequest | null>(null);
-  const life = useRef({ active: true, flight: false });
+  const life = useRef(lifetimeState());
+  const clearPrivateView = () => {
+    // A denial can arrive from the composer while history is in flight.
+    // Invalidate that load without releasing a pending read receipt.
+    if (typeof life.current.flight === 'symbol') {
+      life.current.flight = null;
+      setBusy(false);
+    }
+    const position = { ...viewRef.current.position };
+    delete position.lastMessage;
+    const empty = initial(position);
+    viewRef.current = empty;
+    setView(empty);
+    setOverlay([]);
+    onPosition(position, 'cleared');
+  };
   const displayed = useRef(0);
   const key = `lk2:station-read:v1:${source.scope}:${community.id}`;
   const current = () => life.current.active && source.isCurrent();
@@ -85,7 +103,7 @@ export function StationStreamThread({
     const next = acceptStationStreamPage(viewRef.current, page, purpose);
     viewRef.current = next;
     setView(next);
-    onPosition(next.position);
+    onPosition(next.position, 'loaded');
     setOverlay((items) =>
       items.filter((item) => ![...next.rows, ...next.archive].some((row) => row.id === item.id)),
     );
@@ -93,8 +111,9 @@ export function StationStreamThread({
   async function load(purpose: 'initial' | 'forward' | 'older' | 'archive'): Promise<void> {
     if (!current() || life.current.flight) return;
     const lifetime = life.current;
-    const valid = () => life.current === lifetime && lifetime.active && source.isCurrent();
-    lifetime.flight = true;
+    const request = Symbol();
+    const valid = () => life.current === lifetime && lifetime.flight === request && current();
+    lifetime.flight = request;
     setBusy(true);
     setError(null);
     let cursor =
@@ -113,6 +132,15 @@ export function StationStreamThread({
         const page = await source.page(community.id, cursor ?? undefined);
         if (!valid()) return;
         accept(page, purpose);
+        if (
+          purpose === 'initial' &&
+          viewRef.current.rows.length === 0 &&
+          viewRef.current.archiveCursor
+        ) {
+          const archive = await source.page(community.id, viewRef.current.archiveCursor);
+          if (valid()) accept(archive, 'archive');
+          break;
+        }
         if (purpose !== 'forward' || !page.nextCursor) break;
         if (page.nextCursor === cursor) throw new Error('STATION_STREAM_CURSOR_STUCK');
         cursor = page.nextCursor;
@@ -121,14 +149,13 @@ export function StationStreamThread({
       if (valid()) {
         // An adopted stream never silently falls back or keeps private stale rows after denied/unproven reads.
         setError('Не удалось подтвердить доступ к истории. Повторите обновление.');
-        const held = initial(viewRef.current.position);
-        viewRef.current = held;
-        setView(held);
-        setOverlay([]);
+        clearPrivateView();
       }
     } finally {
-      lifetime.flight = false;
-      if (valid()) setBusy(false);
+      if (valid()) {
+        lifetime.flight = null;
+        setBusy(false);
+      }
     }
   }
   async function readReceipt(request: StationReadRequest, dispatch: boolean): Promise<void> {
@@ -153,7 +180,7 @@ export function StationStreamThread({
     if (!current() || life.current.flight) return;
     const lifetime = life.current;
     const valid = () => life.current === lifetime && lifetime.active && source.isCurrent();
-    lifetime.flight = true;
+    lifetime.flight = 'read';
     setBusy(true);
     setNotice(null);
     let custodySaved = !dispatch;
@@ -169,10 +196,7 @@ export function StationStreamThread({
       if (!valid()) return;
       if (receipt.outcome !== 'CONFIRMED') {
         if (receipt.code === 'READ_ACCESS_DENIED') {
-          const empty = initial(viewRef.current.position);
-          viewRef.current = empty;
-          setView(empty);
-          setOverlay([]);
+          clearPrivateView();
           setError('Доступ к чату не подтверждён.');
         }
         setNotice('Прочтение пока не подтверждено. Проверьте статус позже.');
@@ -203,10 +227,7 @@ export function StationStreamThread({
         'status' in error &&
         (error.status === 401 || error.status === 403)
       ) {
-        const empty = initial(viewRef.current.position);
-        viewRef.current = empty;
-        setView(empty);
-        setOverlay([]);
+        clearPrivateView();
         setError('Доступ к чату не подтверждён.');
       }
       if (valid())
@@ -216,12 +237,12 @@ export function StationStreamThread({
             : 'Запрос прочтения не отправлен: не удалось сохранить его идентификатор.',
         );
     } finally {
-      lifetime.flight = false;
+      lifetime.flight = null;
       if (valid()) setBusy(false);
     }
   }
   useEffect(() => {
-    const lifetime = { active: true, flight: false };
+    const lifetime = lifetimeState();
     life.current = lifetime;
     const wake = () => {
       if (document.visibilityState === 'visible' && navigator.onLine)
@@ -242,10 +263,12 @@ export function StationStreamThread({
       if (current()) await load('initial');
     };
     void begin();
+    const interval = window.setInterval(wake, 12000);
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     return () => {
+      window.clearInterval(interval);
       lifetime.active = false;
       window.removeEventListener('online', wake);
       window.removeEventListener('focus', wake);
@@ -288,7 +311,8 @@ export function StationStreamThread({
     >
       <div>
         <p className={styles.refreshNotice} role="status">
-          Непрочитанных сообщений: {error ? 'недоступно' : view.position.unreadCount}
+          Непрочитанных сообщений:{' '}
+          {error || !view.forward ? 'недоступно' : view.position.unreadCount}
         </p>
         {notice ? (
           <p className={styles.refreshNotice} role="status">
@@ -345,7 +369,7 @@ export function StationStreamThread({
                 send: chat.sendMessage,
                 status: chat.getMessageRequest,
                 onConfirmed: (message) => {
-                  if (!current()) return;
+                  if (!current() || !viewRef.current.allowed) return;
                   const alreadyPublished = [
                     ...viewRef.current.rows,
                     ...viewRef.current.archive,
@@ -360,10 +384,7 @@ export function StationStreamThread({
                 onAccessDenied: () => {
                   if (!current()) return;
                   setError('Доступ к чату не подтверждён.');
-                  const empty = initial(viewRef.current.position);
-                  viewRef.current = empty;
-                  setView(empty);
-                  setOverlay([]);
+                  clearPrivateView();
                 },
               }
             : undefined

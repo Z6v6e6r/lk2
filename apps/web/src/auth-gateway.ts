@@ -3624,7 +3624,16 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
 
     async listStationStreamSummaries(ids) {
       const principal = stationMessagePrincipal();
-      const result = await client.listStationStreamSummaries(ids);
+      const result = await client.listStationStreamSummaries(ids, true).catch((error: unknown) => {
+        if (
+          principal === stationMessagePrincipal() &&
+          error instanceof ApiClientError &&
+          error.status === 400 &&
+          error.code === 'STATION_STREAM_REQUEST_INVALID'
+        )
+          return client.listStationStreamSummaries(ids);
+        throw error;
+      });
       if (principal !== stationMessagePrincipal()) throw new Error('AUTH_PRINCIPAL_CHANGED');
       return result;
     },

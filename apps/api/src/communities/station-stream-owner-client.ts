@@ -11,7 +11,6 @@ import {
   type LegacyCommunityActor,
   type LegacyCommunityToken,
   type StationStreamPage,
-  type StationStreamSummaries,
   type StationReadRequest,
   type StationReadReceipt,
 } from '@phub/communities';
@@ -65,6 +64,10 @@ const privateSummary = z
             .object({
               communityId: privateId,
               availability: z.literal('AVAILABLE'),
+              lastMessage: z
+                .object({ body: z.string().min(1).max(120), sentAt: z.string().datetime() })
+                .strict()
+                .optional(),
               ...stationStreamStateShape,
             })
             .strict()
@@ -77,6 +80,9 @@ const privateSummary = z
       .max(50),
   })
   .strict();
+// The negotiated preview belongs to the API envelope only. Keep the stream
+// protocol shared with the offline inventory runtime byte-for-byte unchanged.
+type StationStreamSummaries = z.infer<typeof privateSummary>;
 const phone = (value: string | undefined) => {
   const digits = value?.replace(/\D/g, '');
   if (!digits) return undefined;
@@ -214,13 +220,25 @@ export class StationStreamOwnerClient implements StationStreamOwner {
           parsed.items.some((v) => !reverse.has(v.communityId))
         )
           throw new StationStreamOwnerError();
-        return stationStreamSummariesSchema.parse({
+        const summaries = stationStreamSummariesSchema.parse({
           ...parsed,
-          items: parsed.items.map((item) => ({
-            ...item,
-            communityId: reverse.get(item.communityId)!,
-          })),
+          items: parsed.items.map((item) => {
+            const mapped = { ...item, communityId: reverse.get(item.communityId)! };
+            if (mapped.availability === 'AVAILABLE') delete mapped.lastMessage;
+            return mapped;
+          }),
         });
+        return {
+          ...summaries,
+          items: summaries.items.map((item, index) => {
+            const owner = parsed.items[index];
+            return item.availability === 'AVAILABLE' &&
+              owner?.availability === 'AVAILABLE' &&
+              owner.lastMessage
+              ? { ...item, lastMessage: owner.lastMessage }
+              : item;
+          }),
+        };
       },
     );
   }
@@ -286,7 +304,10 @@ export class StationStreamOwnerClient implements StationStreamOwner {
           Authorization: `Bearer ${token}`,
           'X-Correlation-ID': actor.correlationId,
           ...(operation === 'summaries'
-            ? { 'X-PadlHub-Community-Stream-Contract': 'station-stream.v1' }
+            ? {
+                'X-PadlHub-Community-Stream-Contract': 'station-stream.v1',
+                'X-PadlHub-Community-Preview': 'v1',
+              }
             : {}),
           ...(operation === 'read' || operation === 'read-status'
             ? { 'X-PadlHub-Community-Read-Contract': 'station-read.v1' }

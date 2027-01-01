@@ -8,6 +8,12 @@
               { '$ref': '../../common/components.yaml#/components/parameters/TenantKey' },
               { '$ref': '../../common/components.yaml#/components/parameters/CorrelationId' },
               {
+                'name': 'preview',
+                'in': 'query',
+                'required': false,
+                'schema': { 'type': 'string', 'enum': ['1'] },
+              },
+              {
                 'name': 'communityIds',
                 'in': 'query',
                 'required': true,
@@ -498,6 +504,17 @@
                           { 'type': 'integer', 'minimum': 0, 'maximum': 9007199254740990 },
                         'publishedThroughSequence':
                           { 'type': 'integer', 'minimum': 0, 'maximum': 9007199254740990 },
+                        'lastMessage':
+                          {
+                            'type': 'object',
+                            'additionalProperties': false,
+                            'required': ['body', 'sentAt'],
+                            'properties':
+                              {
+                                'body': { 'type': 'string', 'minLength': 1, 'maxLength': 120 },
+                                'sentAt': { 'type': 'string', 'format': 'date-time' },
+                              },
+                          },
                         'unreadCount':
                           { 'type': 'integer', 'minimum': 0, 'maximum': 9007199254740990 },
                       },

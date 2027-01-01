@@ -196,6 +196,7 @@ type ProtectedRoute =
   | { readonly kind: 'bookings' }
   | {
       readonly kind: 'chats';
+      readonly communityId?: string;
       readonly mode: 'list' | 'new' | 'thread';
       readonly conversationId?: string;
     }
@@ -244,6 +245,11 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   if (tournamentChat?.[1]) return { kind: 'tournament-chat', tournamentId: tournamentChat[1] };
   if (normalizedPath === '/chats') return { kind: 'chats', mode: 'list' };
   if (normalizedPath === '/chats/new') return { kind: 'chats', mode: 'new' };
+  const communityChat = normalizedPath.match(
+    /^\/chats\/communities\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
+  );
+  if (communityChat?.[1])
+    return { kind: 'chats', mode: 'list', communityId: communityChat[1].toLowerCase() };
   const chatMatch = normalizedPath.match(
     /^\/chats\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
   );
@@ -3729,6 +3735,8 @@ export function App({
     if (protectedRoute.kind === 'chats') {
       return (
         <ChatsPage
+          key={JSON.stringify([tenantKey, context.user.id, protectedRoute.communityId])}
+          initialCommunityId={protectedRoute.communityId}
           page={conversations}
           messages={conversationMessages}
           mode={protectedRoute.mode}
@@ -3917,6 +3925,11 @@ export function App({
       if (context.runtimeCapabilities?.communityReadDetail === true) {
         return (
           <CommunityReadOnlyPage
+            openChat={
+              communityChatsSource?.loadMessages
+                ? (id) => window.location.assign('/chats/communities/' + encodeURIComponent(id))
+                : undefined
+            }
             key={protectedRoute.communityId}
             communityId={protectedRoute.communityId}
             feedEnabled={context.runtimeCapabilities?.communityReadFeed === true}
