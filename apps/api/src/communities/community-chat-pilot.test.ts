@@ -31,7 +31,7 @@ const actor = {
 const member = { id: clientId, status: 'ACTIVE' };
 const group = { id: external, name: 'Team', visibility: 'OPEN', members: [member] };
 const empty = { items: [], totalCount: 0, leagueCount: 0 };
-function fixture(rows: unknown[]) {
+function fixture(rows: unknown[], scope = pilot) {
   const inner = {
     getViewerIdentity: vi.fn(() => Promise.resolve({ clientId, phoneE164: 'discard' })),
     resolveCommunityIds: vi.fn(() => Promise.resolve(new Map([[external, id]]))),
@@ -42,14 +42,14 @@ function fixture(rows: unknown[]) {
       Promise.resolve(new Map(ids.map((key) => [key, key === id ? external : 'other']))),
     ),
   };
-  const bridge = pilotBridge(pilot, inner),
+  const bridge = pilotBridge(scope, inner),
     local = { listMemberships: vi.fn(() => Promise.resolve(empty)) },
     total = vi.fn(),
     token = vi.fn(() => Promise.resolve('delegated')),
     transport = vi.fn(() => Promise.resolve(Response.json({ communities: rows })));
   const repository = new LegacyCommunityReadRepository({
     bridge,
-    pilotGroup: (key) => pilotGroup(pilot, key),
+    pilotGroup: (key) => pilotGroup(scope, key),
     token,
     fetchImplementation: transport,
     baseUrl: 'https://owner.invalid',
@@ -64,7 +64,7 @@ function fixture(rows: unknown[]) {
   const service = createCommunityDirectoryService(repository);
   return {
     repository,
-    directory: pilotDirectory(pilot, local, service),
+    directory: pilotDirectory(scope, local, service),
     inner,
     bridge,
     local,
@@ -74,6 +74,58 @@ function fixture(rows: unknown[]) {
   };
 }
 describe('one community chat in local mode', () => {
+  it('keeps the previous second account out of a solo pilot even with a known group UUID', async () => {
+    const solo = { ...pilot, userIds: [userId] };
+    const f = fixture([group, { ...group, id: 'other' }], solo);
+    const transport = vi.fn();
+    const options = {
+      bridge: f.bridge,
+      allowActor: (who: { tenantId: string; userId: string }) => pilotActor(solo, who),
+      baseUrl: 'https://owner.invalid',
+      token: f.token,
+      timeoutMs: 1000,
+      fetchImplementation: transport,
+      hasOpenMembership: f.repository.hasOpenPilotMembership.bind(f.repository),
+    };
+    const messages = new StationMessageOwnerClient(options);
+    const stream = new StationStreamOwnerClient(options);
+    for (const input of [{ userId: second }, { tenantId: second }]) {
+      const other = { ...actor, communityId: id, ...input };
+      expect(await f.directory.listMemberships(other)).toEqual(empty);
+      expect(await f.bridge.getViewerIdentity(other.tenantId, other.userId)).toEqual({});
+      await expect(stream.history(other, 20)).rejects.toMatchObject({ status: 403 });
+      await expect(messages.send(other, { requestId: second, text: 'test' })).rejects.toMatchObject(
+        {
+          status: 403,
+        },
+      );
+    }
+    expect(f.inner.getViewerIdentity).not.toHaveBeenCalled();
+    expect(f.inner.getCommunityExternalId).not.toHaveBeenCalled();
+    expect(f.token).not.toHaveBeenCalled();
+    expect(f.transport).not.toHaveBeenCalled();
+    const request = { ...actor, communityId: id };
+    await expect(stream.summaries(actor, [id, second])).rejects.toMatchObject({ status: 403 });
+    await expect(
+      messages.status({ ...request, communityId: second }, second),
+    ).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(f.token).not.toHaveBeenCalled();
+    f.token.mockRejectedValueOnce(new Error('delegation unavailable'));
+    await expect(messages.send(request, { requestId: second, text: 'test' })).rejects.toMatchObject(
+      {
+        status: 503,
+      },
+    );
+    expect(transport).not.toHaveBeenCalled();
+    expect(f.transport).not.toHaveBeenCalled();
+    expect(await f.directory.listMemberships(actor)).toMatchObject({
+      totalCount: 1,
+      items: [{ id, route: '/chats/communities/' + id }],
+    });
+  });
+
   it('refuses direct owner requests after closure even when the previous mapping still exists', async () => {
     const f = fixture([{ ...group, visibility: 'CLOSED' }]);
     const transport = vi.fn(),

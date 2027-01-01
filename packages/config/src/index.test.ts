@@ -24,11 +24,12 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
-  it('only enables a single two-user pilot for a local directory with delegated LK1 access', () => {
+  it('limits a local pilot to one group and one or two distinct delegated users', () => {
     const tenantId = '11111111-1111-4111-8111-111111111111',
-      a = '22222222-2222-4222-8222-222222222222',
+      a = 'aaaaaaaa-2222-4222-8222-222222222222',
       b = '33333333-3333-4333-8333-333333333333';
     const groupDigest = 'a'.repeat(64),
+      solo = [tenantId, a.toUpperCase(), groupDigest].join(':'),
       value = [tenantId, a, b, groupDigest].join(':');
     const config = {
       ...validEnvironment,
@@ -46,8 +47,21 @@ describe('loadConfig', () => {
       userIds: [a, b],
       groupDigest,
     });
+    expect(loadConfig({ ...config, COMMUNITY_CHAT_PILOT: solo }).COMMUNITY_CHAT_PILOT).toEqual({
+      tenantId,
+      userIds: [a],
+      groupDigest,
+    });
     for (const invalid of [
       '',
+      tenantId + ':' + groupDigest,
+      solo.replace(a.toUpperCase(), tenantId),
+      solo.replace(a.toUpperCase(), ''),
+      solo.replace(a.toUpperCase(), '*'),
+      solo.replace(groupDigest, groupDigest.toUpperCase()),
+      solo.replace(groupDigest, 'group'),
+      solo.replace(groupDigest, ':' + groupDigest),
+      value.replace(b, a.toUpperCase()),
       value + ':extra',
       value.replace(b, a),
       value.replace(groupDigest, 'group'),
@@ -61,8 +75,12 @@ describe('loadConfig', () => {
       { COMMUNITY_HOME_SYNC_ENABLED: 'true' },
       { COMMUNITIES_LEGACY_BASE_URL: 'https://example.test' },
       { VIVA_MODE: 'mock' },
-    ])
-      expect(() => loadConfig({ ...config, ...override })).toThrow();
+    ]) {
+      for (const setting of [solo, value])
+        expect(() =>
+          loadConfig({ ...config, COMMUNITY_CHAT_PILOT: setting, ...override }),
+        ).toThrow();
+    }
   });
 
   it('keeps editor, avatar and mail off until rollout and refuses a mail worker without SMTP', () => {
