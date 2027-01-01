@@ -50,6 +50,7 @@ import { loadConfig, runtimeContourTargetFingerprint } from '@phub/config';
 import {
   createAdminNotificationRepository,
   createActivityHistoryRepository,
+  nextHistoryAdminTarget,
   createBookingPreferencesRepository,
   createBookingScreenMappingRepository,
   createClientRoutingPlanRepository,
@@ -156,6 +157,7 @@ import { createWholeCourtOwner } from './games/game-whole-court-owner.js';
 import { createWholeCourtCheckoutRepository, withTenantTransaction } from '@phub/database';
 import { createGameJoinConditionsContextRepository } from '../../../packages/database/src/game-join-conditions-context-repository.js';
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
+import { startHistorySync } from './bookings/history-background.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
@@ -609,7 +611,7 @@ const residencySource =
         onMetric: (metric) => logger.info({ metric }, 'Viva residency read'),
       })
     : undefined;
-const userVivaAdminSource =
+const createAdminSource = (maxAttempts: number) =>
   (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
   Boolean(config.VIVA_API_URL) &&
   Boolean(config.VIVA_API_KEY || vivaServiceToken)
@@ -619,12 +621,16 @@ const userVivaAdminSource =
         ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
         ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         timeoutMs: Math.max(config.VIVA_TIMEOUT_MS, 5_000),
-        maxAttempts: 2,
+        maxAttempts,
         circuitFailureThreshold: 5,
         circuitResetMs: 30_000,
         onMetric: (metric) => logger.info({ metric }, 'Viva client admin read'),
       })
     : undefined;
+const userVivaAdminSource = createAdminSource(2);
+const historyAdminSource = config.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED
+  ? createAdminSource(1)
+  : undefined;
 const clientResidencyService = new ClientResidencyService({
   productConfigured: Boolean(config.VIVA_RESIDENCY_PRODUCT_ID),
   ...(residencySource
@@ -855,6 +861,7 @@ const activityHistoryProjector =
   activityHistoryRepository && config.ACTIVITY_HISTORY_SYNC_ENABLED
     ? new ActivityHistoryProjectionCoordinator({
         repository: activityHistoryRepository,
+        adminSync: Boolean(historyAdminSource),
         freshSeconds: config.ACTIVITY_HISTORY_FRESH_SECONDS,
         ...(activityHistoryGameBackfill
           ? {
@@ -1720,6 +1727,7 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryProjector ? { activityHistoryProjector } : {}),
+  historyAdminSync: Boolean(historyAdminSource),
   ...(activityHistoryGameCards ? { activityHistoryGameCards } : {}),
   ...(gameReadRepository ? { gameReadRepository } : {}),
   ...(gameCommandRepository ? { gameCommandRepository } : {}),
@@ -1753,8 +1761,10 @@ const customerBridge = await startCustomerBridge(
   reportCustomerUnavailable();
   return undefined;
 });
+let historyBackground: ReturnType<typeof startHistorySync> | undefined;
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
+  await historyBackground?.close();
   await customerBridge?.close();
   await observation?.close();
   await app.close();
@@ -1768,3 +1778,18 @@ process.once('SIGTERM', () => void shutdown('SIGTERM'));
 process.once('SIGINT', () => void shutdown('SIGINT'));
 
 await app.listen({ host: config.API_HOST, port: config.API_PORT });
+
+if (historyAdminSource && activityHistoryRepository && activityHistoryProjector) {
+  historyBackground = startHistorySync({
+    redis,
+    source: historyAdminSource,
+    repository: activityHistoryRepository,
+    projector: activityHistoryProjector,
+    next: () => nextHistoryAdminTarget(pool, config.VIVA_AUTH_TENANT_KEY),
+    report: (outcome) => {
+      if (outcome === 'COMPLETE' || outcome === 'PARTIAL')
+        logger.info({ outcome }, 'Activity history');
+      else logger.error({ outcome }, 'Activity history sync failed');
+    },
+  });
+}

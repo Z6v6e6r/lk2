@@ -397,3 +397,70 @@ describe('VivaClientAdminReadSource', () => {
     );
   });
 });
+
+describe('server-only activity history', () => {
+  const row = {
+    id: 'booking',
+    exerciseId: 'event',
+    client: { id: CLIENT },
+    exerciseDate: '2026-10-10T09:00:00+03:00',
+    exerciseDirection: { id: 4588, name: 'Падел' },
+    exerciseType: { id: 1613, name: 'Игра' },
+    studio: { name: 'Клуб' },
+    isCancelled: false,
+  };
+  const query = { ...input, page: 0, size: 50 };
+  it('normalizes only personal bookings and includes cancellation keys in coverage', async () => {
+    const read = source((url, init) => {
+      expect(init?.method).toBe('GET');
+      const params = new URL(url instanceof Request ? url.url : url).searchParams;
+      expect(params.get('timeFilter')).toBe('PAST');
+      expect(params.get('includeCanceled')).toBe('true');
+      return json(
+        page([
+          row,
+          { ...row, id: 'cancel', cancelled: true },
+          { ...row, id: 'family', familyMember: {} },
+          {
+            ...row,
+            id: 'league',
+            exerciseDirection: { id: 2617, name: 'Турнир' },
+            exerciseType: { id: 839, name: 'Турнир' },
+          },
+        ]),
+      );
+    });
+    const result = await read.listPastActivities(query);
+    expect(result.bookingKeys).toEqual(['booking', 'cancel', 'family', 'league']);
+    expect(result.records.map((x) => [x.kind, x.status])).toEqual([
+      ['GAME', 'COMPLETED'],
+      ['GAME', 'CANCELLED'],
+      ['TOURNAMENT', 'COMPLETED'],
+    ]);
+    expect(result.records[0]?.sourceRef).toEqual({ bookingRef: 'booking', exerciseRef: 'event' });
+    expect(JSON.stringify(result.records)).not.toContain(CLIENT);
+  });
+  it.each([
+    page([{ ...row, client: { id: OTHER } }]),
+    page([{ ...row, client: null }]),
+    page([row, row]),
+    page([row], { last: false }),
+    page([row], { number: 1 }),
+    page([row], { totalElements: 20 }),
+    page([{ ...row, isCancelled: undefined }]),
+  ])('rejects invalid provider data', async (payload) => {
+    await expect(source(() => json(payload)).listPastActivities(query)).rejects.toBeInstanceOf(
+      VivaClientAdminReadError,
+    );
+  });
+  it('propagates the shared retry interval without another attempt', async () => {
+    const get = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { 'retry-after': '90' } }));
+    await expect(source(get, { maxAttempts: 1 }).listPastActivities(query)).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 90000,
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});

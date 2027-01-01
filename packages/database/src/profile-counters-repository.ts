@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { historyOwnerAllowed } from './activity-history-repository.js';
 import { GAME_TEST_COURT_PUBLIC_FILTER, GAME_TEST_COURT_SCOPE } from './game-repository.js';
 import { queryOne, withTenantTransaction } from './connection.js';
 
@@ -83,13 +84,13 @@ export function createProfileCountersRepository(
         // Normally just a primary-key lookup. On a first visit before the worker's first
         // pass, use the same local indexed calculation for this viewer only.
         await client.query("set local statement_timeout = '500ms'");
-        const fields = `case when history_complete or completed_games>0 then completed_games end as games,
-                 case when history_complete or tournament_participations>0 then tournament_participations end as tournaments,
-                 history_complete as "historyComplete",friends,
+        const fields = `case when (history_complete or completed_games>0) and allowed then completed_games end as games,
+                 case when (history_complete or tournament_participations>0) and allowed then tournament_participations end as tournaments,
+                 (history_complete and allowed) as "historyComplete",friends,
                  ${local ? 'local_communities' : mode === 'legacy' ? 'legacy_communities' : 'null::int'} as communities`;
         const saved = await queryOne<ProfileCounters & Record<string, unknown>>(
           client,
-          `select ${fields} from profile.player_counters
+          `with guard as materialized (select ${historyOwnerAllowed()} as allowed) select ${fields} from profile.player_counters cross join guard
             where tenant_id=$1 and user_id=$2 and calculated_at is not null
               ${local ? 'and local_communities is not null' : ''}`,
           [tenantId, userId],
@@ -99,8 +100,8 @@ export function createProfileCountersRepository(
           client,
           `
           with due as (select id as user_id from identity.users where tenant_id=$1 and id=$2 and status='ACTIVE'),
-          totals as (${totals})
-          select ${fields} from totals
+          totals as (${totals}),guard as materialized (select ${historyOwnerAllowed()} as allowed)
+          select ${fields} from totals cross join guard
           left join (select user_id,legacy_communities from profile.player_counters
                      where tenant_id=$1 and user_id=$2) saved using (user_id)`,
           [tenantId, userId],
@@ -121,10 +122,13 @@ export function createProfileCountersRepository(
           with due as materialized (
             select u.id as user_id from identity.users u
             left join profile.player_counters p on p.tenant_id=u.tenant_id and p.user_id=u.id
-            where u.tenant_id=$1 and u.status='ACTIVE' and exists (
+            left join integration.user_activity_history_sync_state s on s.tenant_id=u.tenant_id and s.user_id=u.id
+            where u.tenant_id=$1 and u.status='ACTIVE' and (
+              (s.last_success_at is not null and p.calculated_at is null)
+              or (exists (
               select 1 from identity.refresh_sessions r where r.tenant_id=u.tenant_id and r.user_id=u.id
                 and r.revoked_at is null and r.rotated_at is null and r.expires_at>now()
-            ) and (p.calculated_at is null or p.calculated_at < now() - interval '1 minute')
+            ) and (p.calculated_at is null or p.calculated_at < now() - interval '1 minute')))
             order by p.calculated_at nulls first,u.id limit 128
           ), totals as (${totals})
           insert into profile.player_counters

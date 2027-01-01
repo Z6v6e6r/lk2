@@ -93,6 +93,79 @@ export type PersistActivityHistorySyncInput =
       readonly nextProviderCursor?: never;
     });
 
+export interface HistoryAdminTarget {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly providerClientId: string;
+  readonly providerTenantKey: string;
+}
+
+// The unique indexes enforce one canonical internal mapping and one exact external ID.
+// Reject differently cased aliases of a provider UUID as well.
+const historyBinding = `
+ from identity.users u
+ join identity.tenants t on t.id=u.tenant_id and t.active and t.tenant_key='local-padel'
+ join integration.identity_provider_bindings b on b.tenant_id=u.tenant_id and b.provider='VIVA'
+ join integration.external_entity_map m on m.tenant_id=u.tenant_id and m.internal_id=u.id
+  and m.external_system='VIVA' and m.entity_type='viva_profile'
+  and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null`;
+const uniqueOwner = `not exists(select 1 from integration.external_entity_map x
+   where x.tenant_id=m.tenant_id and x.external_system='VIVA' and x.entity_type='viva_profile'
+     and x.id<>m.id and lower(x.external_id)=lower(m.external_id))`;
+function eligibleHistoryUser(): string {
+  return `${historyBinding}
+ left join integration.user_activity_history_sync_state s on s.tenant_id=u.tenant_id and s.user_id=u.id
+ where u.tenant_id=$1 and u.status='ACTIVE' and b.provider_tenant_key=$2 and ${uniqueOwner}`;
+}
+const ownerDigest = `encode(sha256(convert_to(b.provider_tenant_key||':'||m.external_id,'UTF8')),'hex')`;
+
+// Both reads take tenant/user as $1/$2. Check the owner even before the next refresh.
+// A browser revision is a SHA-256 hex string, never JSON.
+export function historyOwnerAllowed(): string {
+  return `not exists (
+ select 1 from integration.user_activity_history_sync_state hs
+ where hs.tenant_id=$1 and hs.user_id=$2 and hs.source_revision like 'admin1:%'
+ and not exists(select 1 ${historyBinding} where u.tenant_id=$1 and u.id=$2 and u.status='ACTIVE'
+   and ${uniqueOwner} and ${ownerDigest}=case when hs.source_revision like 'admin1:%'
+      then substr(hs.source_revision,8)::jsonb->>'owner' end)
+)`;
+}
+
+const sameTournament = `excluded.kind='TOURNAMENT' and excluded.status='COMPLETED'
+  and excluded.tournament_id is null and old.tournament_id is not null
+  and old.kind='TOURNAMENT' and old.status='COMPLETED' and old.starts_at=excluded.starts_at
+  and old.source_mapping_id=excluded.source_mapping_id
+  and old.details->>'tournamentKey'=excluded.details->>'tournamentKey'`;
+
+// One tenant is bound to this Admin origin. Never accept a client-selected tenant or client ID.
+export async function nextHistoryAdminTarget(
+  pool: Pool,
+  providerTenantKey: string,
+): Promise<HistoryAdminTarget | undefined> {
+  const tenant = (
+    await pool.query<{ id: string }>(
+      "select id from identity.tenants where active and tenant_key='local-padel'",
+    )
+  ).rows[0];
+  if (!tenant) return undefined;
+  return withTenantTransaction(pool, tenant.id, async (client) => {
+    await client.query("set local statement_timeout = '2s'");
+    return queryOne<HistoryAdminTarget & QueryResultRow>(
+      client,
+      `
+     select u.tenant_id as "tenantId", u.id as "userId", m.external_id as "providerClientId",
+            b.provider_tenant_key as "providerTenantKey" ${eligibleHistoryUser()}
+     and (s.last_error_code is null or s.updated_at < now()-interval '5 minutes')
+     and (s.last_success_at is null or s.coverage_status='PARTIAL' or
+          s.source_revision not like 'admin1:%' or s.stale_at<=now())
+     order by case when mod(floor(extract(epoch from statement_timestamp())/2),4)<>0
+       and s.coverage_status='PARTIAL' and s.source_revision like 'admin1:%' then 0 else 1 end,
+       s.updated_at nulls first,u.id limit 1`,
+      [tenant.id, providerTenantKey],
+    );
+  });
+}
+
 export interface ActivityHistoryRepository {
   resolveVivaExerciseGameAssociations(input: {
     readonly tenantId: string;
@@ -126,11 +199,16 @@ export interface ActivityHistoryRepository {
     /** Previous provider rows replaced by canonical PadlHub aggregates in this page. */
     readonly supersededItemIds?: readonly string[];
     readonly sync: PersistActivityHistorySyncInput;
+    readonly expectedRevision?: string | null;
+    readonly adminTarget?: HistoryAdminTarget;
+    /** Prune only after an authoritative, exhaustive pass, in the same commit as COMPLETE. */
+    readonly completedGeneration?: string;
   }): Promise<ActivityHistorySyncState>;
   recordSyncFailure(input: {
     readonly tenantId: string;
     readonly userId: string;
     readonly errorCode: string;
+    readonly expectedRevision?: string | null;
   }): Promise<ActivityHistorySyncState>;
 }
 
@@ -372,6 +450,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
              from booking.activity_history_projection
             where tenant_id = $1
               and user_id = $2
+              and (source_mapping_id is null or ${historyOwnerAllowed()})
               and not exists (
                 select 1 from games.games canonical
                 where canonical.tenant_id = booking.activity_history_projection.tenant_id
@@ -434,8 +513,48 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
         await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
           `activity-history-sync:${input.tenantId}:${input.userId}`,
         ]);
-        if (input.items.length > 0) {
+        if (input.expectedRevision !== undefined) {
+          const current = await queryOne<{ source_revision: string | null }>(
+            client,
+            'select source_revision from integration.user_activity_history_sync_state where tenant_id=$1 and user_id=$2 for update',
+            [input.tenantId, input.userId],
+          );
+          if ((current?.source_revision ?? null) !== input.expectedRevision)
+            throw new Error('ACTIVITY_HISTORY_SUPERSEDED');
+        }
+        if (input.adminTarget) {
+          const target = input.adminTarget;
+          if (
+            target.tenantId !== input.tenantId ||
+            target.userId !== input.userId ||
+            !(await queryOne(
+              client,
+              `select 1 ${eligibleHistoryUser()} and u.id=$3 and m.external_id=$4 for share of m,u`,
+              [input.tenantId, target.providerTenantKey, input.userId, target.providerClientId],
+            ))
+          ) {
+            throw new Error('ACTIVITY_HISTORY_BINDING_CHANGED');
+          }
+        }
+        const wasAdmin = input.expectedRevision?.startsWith('admin1:') === true;
+        if (
+          wasAdmin !== Boolean(input.adminTarget) ||
+          (wasAdmin &&
+            !(await queryOne(client, `select 1 where ${historyOwnerAllowed()}`, [
+              input.tenantId,
+              input.userId,
+            ])))
+        ) {
+          // A source or account change invalidates the old projection's owner proof.
+          // Keep canonical local games and replace provider rows with the new page atomically.
           await client.query(
+            `delete from booking.activity_history_projection
+           where tenant_id=$1 and user_id=$2 and source_mapping_id is not null`,
+            [input.tenantId, input.userId],
+          );
+        }
+        if (input.items.length > 0) {
+          const upsert = await client.query(
             `with source as (
                select *
                  from jsonb_to_recordset($3::jsonb) as item(
@@ -456,7 +575,7 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
                    "syncedAt" timestamptz
                  )
              )
-             insert into booking.activity_history_projection (
+             insert into booking.activity_history_projection as old (
                tenant_id, user_id, id, kind, status, occurred_at, starts_at, ends_at,
                title, venue_name, route, game_id, tournament_id, source_mapping_id,
                details, source_revision, synced_at
@@ -475,21 +594,36 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
                venue_name = excluded.venue_name,
                route = excluded.route,
                game_id = excluded.game_id,
-               tournament_id = excluded.tournament_id,
+               tournament_id = case when ${sameTournament} then old.tournament_id else excluded.tournament_id end,
                source_mapping_id = excluded.source_mapping_id,
-               details = excluded.details,
+               details = case when ${sameTournament} then excluded.details || jsonb_build_object('tournamentResult',old.details->'tournamentResult') else excluded.details end,
                source_revision = excluded.source_revision,
                synced_at = excluded.synced_at,
                updated_at = now()
-             where excluded.synced_at >= booking.activity_history_projection.synced_at`,
+             where excluded.synced_at >= old.synced_at`,
             [input.tenantId, input.userId, itemsJson],
           );
+          if (input.adminTarget && upsert.rowCount !== input.items.length)
+            throw new Error('ACTIVITY_HISTORY_STALE_PAGE');
         }
         if (supersededItemIds.length > 0) {
           await client.query(
             `delete from booking.activity_history_projection
               where tenant_id = $1 and user_id = $2 and id = any($3::uuid[])`,
             [input.tenantId, input.userId, supersededItemIds],
+          );
+        }
+        if (
+          input.completedGeneration &&
+          input.adminTarget &&
+          input.sync.coverageStatus === 'COMPLETE'
+        ) {
+          await client.query(
+            `delete from booking.activity_history_projection h using integration.external_entity_map m
+           where h.tenant_id=$1 and h.user_id=$2 and h.source_revision<>$3
+             and h.source_mapping_id=m.id and h.tenant_id=m.tenant_id
+             and m.external_system='VIVA' and m.entity_type='booking_history'`,
+            [input.tenantId, input.userId, input.completedGeneration],
           );
         }
         const row = await queryOne<ActivityHistorySyncRow>(
@@ -520,12 +654,37 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
           ],
         );
         if (!row) throw new Error('ACTIVITY_HISTORY_SYNC_STATE_WRITE_LOST');
+        if (input.adminTarget || input.expectedRevision?.startsWith('admin1:')) {
+          // Serialize invalidation with the worker's snapshot. Leave the legacy directory alone.
+          await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            'profile-counters:' + input.tenantId,
+          ]);
+          await client.query(
+            `update profile.player_counters set calculated_at=null,friends=null,
+             history_complete=false,completed_games=null,tournament_participations=null
+             where tenant_id=$1 and user_id=$2`,
+            [input.tenantId, input.userId],
+          );
+        }
         return mapSyncState(row, input.userId, input.sync.lastSuccessAt);
       });
     },
 
     recordSyncFailure(input) {
       return withTenantTransaction(pool, input.tenantId, async (client) => {
+        if (input.expectedRevision !== undefined) {
+          await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            `activity-history-sync:${input.tenantId}:${input.userId}`,
+          ]);
+          const current = await queryOne<ActivityHistorySyncRow>(
+            client,
+            `select ${SYNC_COLUMNS}
+            from integration.user_activity_history_sync_state where tenant_id=$1 and user_id=$2 for update`,
+            [input.tenantId, input.userId],
+          );
+          if ((current?.source_revision ?? null) !== input.expectedRevision)
+            return mapSyncState(current, input.userId, new Date().toISOString());
+        }
         const row = await queryOne<ActivityHistorySyncRow>(
           client,
           `insert into integration.user_activity_history_sync_state (

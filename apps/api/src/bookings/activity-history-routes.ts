@@ -370,6 +370,7 @@ export function registerActivityHistoryRoutes(
     readonly clientAssistedJobStore?: BookingScreenReadJobStore;
     readonly readArchive?: ActivityHistoryArchive;
     readonly projector?: ActivityHistoryProjectionService;
+    readonly adminSync?: boolean;
     readonly providerPageSize?: number;
     readonly photoRepository?: Pick<ProfileSummaryRepository, 'getPhotoDeliveryIds'>;
     /** Supplies the current viewer card for history games, replacing the sync-time snapshot. */
@@ -445,8 +446,11 @@ export function registerActivityHistoryRoutes(
           (cursor?.type === 'ITEM' &&
             !projectedPage?.next &&
             (projectedPage?.items.length ?? 0) < (limit as number)));
-      const reason =
-        state.freshness === 'UNSYNCED'
+      const reason = state.sourceRevision?.startsWith('admin1:')
+        ? options.adminSync
+          ? undefined
+          : ('UNCOVERED' as const)
+        : state.freshness === 'UNSYNCED'
           ? ('UNCOVERED' as const)
           : state.freshness === 'STALE'
             ? ('STALE' as const)
@@ -793,11 +797,13 @@ export function registerActivityHistoryRoutes(
         : new Map<string, string>();
       const nextCursor = page.next
         ? encodeCursor({ type: 'ITEM', ...page.next })
-        : state.coverageStatus === 'PARTIAL' && lastItem
-          ? encodeCursor({ type: 'ITEM', occurredAt: lastItem.occurredAt, id: lastItem.id })
-          : state.coverageStatus === 'PARTIAL'
-            ? encodeCursor({ type: 'COVERAGE' })
-            : null;
+        : options.adminSync && state.sourceRevision?.startsWith('admin1:')
+          ? null
+          : state.coverageStatus === 'PARTIAL' && lastItem
+            ? encodeCursor({ type: 'ITEM', occurredAt: lastItem.occurredAt, id: lastItem.id })
+            : state.coverageStatus === 'PARTIAL'
+              ? encodeCursor({ type: 'COVERAGE' })
+              : null;
       return {
         items: page.items.map((item) =>
           activityItem(

@@ -1348,6 +1348,23 @@ describe('loadConfig', () => {
       ACTIVITY_HISTORY_SYNC_ENABLED: 'true',
     };
     expect(loadConfig(env).ACTIVITY_HISTORY_LK1_RESULTS_ENABLED).toBe(false);
+    expect(loadConfig(env).ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED).toBe(false);
+    const admin = {
+      ...env,
+      ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: 'true',
+      VIVA_API_URL: 'https://admin.example.test',
+      VIVA_API_KEY: 'synthetic',
+    };
+    expect(loadConfig(admin).ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED).toBe(true);
+    for (const delta of [
+      { ACTIVITY_HISTORY_SYNC_ENABLED: 'false' },
+      { VIVA_AUTH_TENANT_KEY: 'other' },
+      { VIVA_API_KEY: '' },
+    ]) {
+      expect(() => loadConfig({ ...admin, ...delta })).toThrow(
+        'ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED',
+      );
+    }
     const active = { ...env, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: 'true' };
     expect(loadConfig(active)).toMatchObject({
       ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,

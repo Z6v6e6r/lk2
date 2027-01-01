@@ -85,6 +85,27 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   uncovered provider range. A short-lived `/activity-history-read-jobs` command lets the browser
   relay one bounded Viva page; PadlHub validates and persists it before serving the projection.
   API and worker processes never call Viva End User history routes.
+- The API owns the optional `ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED` reader (off by default).
+  Enable only after verifying Admin PAST pagination, credential scope, shared provider capacity
+  and staging on the bound tenant. Review the flag when retiring browser history relay.
+  Active users with a unique, synced Viva profile are eligible even without a session. Only
+  the server resolves the account. A Redis lease admits one history window across replicas
+  with a cooldown. A 429 defers the fleet for Retry-After plus jitter. On 401/403 the reader
+  stops and reports `HISTORY_ADMIN_AUTH_STOPPED`. After a separately authorized credential fix,
+  verify Admin reads and clear only the stopped marker `viva:history:admin1` under operations
+  approval. Disable the flag to return to the browser reader from page zero.
+- Each Admin window uses the existing history classifier. Past personal, non-cancelled game
+  and tournament bookings qualify, independent of check-in. Family bookings never count.
+  Training, other services and cancellations do not contribute to either metric. The
+  integration revision records the binding digest, generation, opaque booking digests,
+  boundaries with equal start times and the next request. Only a stable, complete set of
+  distinct bookings closes coverage. Repair boundary gaps with overlapping windows. A changed
+  total or unrecoverable gap restarts from the head. Alternate head updates with a rotating
+  older window for late cancellations. An exhaustive pass reconciles only mapped provider
+  history rows. Local game aggregates and rosters are not imported by the background reader.
+  When sources or accounts change, the first committed page replaces the previous provider rows.
+  A stale writer or revoked binding cannot commit a page. Watch PARTIAL/COMPLETE progression,
+  HISTORY_SCAN_CHANGED and HISTORY_ADMIN_SYNC_FAILED. Failed pages retain the last checkpoint.
 - A provider game is replaced by its canonical Games card only when the authenticated viewer can
   read that game and the server can correlate both sources. The primary correlation is the
   one-way Viva exercise association in integration storage; start time plus normalized station is

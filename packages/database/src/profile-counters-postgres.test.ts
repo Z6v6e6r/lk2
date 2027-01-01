@@ -1,6 +1,10 @@
-import { randomUUID, randomBytes } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
+import {
+  createActivityHistoryRepository,
+  nextHistoryAdminTarget,
+} from './activity-history-repository.js';
 import { createProfileCountersRepository } from './profile-counters-repository.js';
 
 function ciDatabase() {
@@ -27,6 +31,146 @@ const adminUrl = ciDatabase();
 const suite = adminUrl ? describe : describe.skip;
 
 suite('profile counters on the existing disposable CI database', () => {
+  it('commits bound history, removes obsolete provider rows and rejects a replaced account', async () => {
+    const db = new Pool({ connectionString: adminUrl, max: 1 });
+    const client = await db.connect();
+    const pool = {
+      query: client.query.bind(client),
+      connect: () =>
+        Promise.resolve({
+          query: (sql: string, params?: unknown[]) => {
+            const commands: Record<string, string> = {
+              begin: 'savepoint op',
+              commit: 'release savepoint op',
+              rollback: 'rollback to savepoint op',
+            };
+            return client.query(commands[sql] ?? sql, params);
+          },
+          release: () => undefined,
+        }),
+    } as unknown as Pool;
+    try {
+      await client.query('begin');
+      const tenantId = (
+        await client.query<{ id: string }>(
+          "select id from identity.tenants where tenant_key='local-padel'",
+        )
+      ).rows[0]!.id;
+      const userId = randomUUID(),
+        providerClientId = randomUUID(),
+        providerTenantKey = 'iSkq6G';
+      const target = { tenantId, userId, providerClientId, providerTenantKey };
+      await client.query("select set_config('app.tenant_id',$1,true)", [tenantId]);
+      await client.query('insert into identity.users(tenant_id,id) values($1,$2)', [
+        tenantId,
+        userId,
+      ]);
+      await client.query(
+        `insert into integration.external_entity_map(tenant_id,external_system,entity_type,internal_id,external_id,last_synced_at,sync_status)
+    values ($1,'VIVA','viva_profile',$2,$3,now(),'synced')`,
+        [tenantId, userId, providerClientId],
+      );
+      await nextHistoryAdminTarget(pool, providerTenantKey);
+      const repo = createActivityHistoryRepository(pool);
+      const profile = createProfileCountersRepository(pool, 'local');
+      const syncedAt = new Date().toISOString();
+      const mapped = await repo.resolveSourceMapping({
+        tenantId,
+        externalSystem: 'VIVA',
+        entityType: 'booking_history',
+        externalId: randomUUID(),
+        externalVersion: '1',
+        syncedAt,
+      });
+      const owner = createHash('sha256')
+        .update(providerTenantKey + ':' + providerClientId)
+        .digest('hex');
+      const revision = 'admin1:' + JSON.stringify({ owner });
+      const item = {
+        id: mapped.internalId,
+        integrationMappingId: mapped.mappingId,
+        title: 'test',
+        status: 'COMPLETED' as const,
+        kind: 'TOURNAMENT' as const,
+        occurredAt: syncedAt,
+        startsAt: syncedAt,
+        details: {},
+        sourceRevision: 'first',
+        syncedAt,
+      };
+      const sync = {
+        coverageStatus: 'COMPLETE' as const,
+        lastSuccessAt: syncedAt,
+        staleAt: new Date(Date.now() + 60000).toISOString(),
+        sourceRevision: revision,
+      };
+      const base = { tenantId, userId, adminTarget: target, sync };
+      await repo.persistPage({
+        ...base,
+        items: [item],
+        expectedRevision: null,
+        completedGeneration: 'first',
+      });
+      expect(await profile.get(tenantId, userId)).toMatchObject({
+        tournaments: 1,
+        games: 0,
+        historyComplete: true,
+      });
+      await repo.persistPage({
+        ...base,
+        items: [],
+        expectedRevision: revision,
+        completedGeneration: 'second',
+      });
+      expect(await profile.get(tenantId, userId)).toMatchObject({
+        tournaments: 0,
+        historyComplete: true,
+      });
+      await repo.persistPage({
+        ...base,
+        items: [item],
+        expectedRevision: revision,
+        completedGeneration: 'first',
+      });
+      await repo.persistPage({
+        tenantId,
+        userId,
+        items: [],
+        expectedRevision: revision,
+        sync: {
+          ...sync,
+          coverageStatus: 'PARTIAL',
+          nextProviderCursor: '1',
+          sourceRevision: 'browser',
+        },
+      });
+      expect((await repo.list({ tenantId, userId, limit: 10 })).items).toHaveLength(0);
+      await repo.persistPage({
+        ...base,
+        items: [item],
+        expectedRevision: 'browser',
+        completedGeneration: 'first',
+      });
+      await client.query(
+        "update integration.external_entity_map set external_id=$3 where tenant_id=$1 and internal_id=$2 and entity_type='viva_profile'",
+        [tenantId, userId, randomUUID()],
+      );
+      expect((await repo.list({ tenantId, userId, limit: 10 })).items).toHaveLength(0);
+      expect(await profile.get(tenantId, userId)).toMatchObject({
+        tournaments: null,
+        games: null,
+        historyComplete: false,
+      });
+      await expect(
+        repo.persistPage({ ...base, items: [], expectedRevision: revision }),
+      ).rejects.toThrow('BINDING_CHANGED');
+    } finally {
+      await client.query('rollback');
+      client.release();
+      await db.end();
+    }
+  });
+
   it('uses the owner snapshot, refreshes without a Home row and protects partial and private data', async () => {
     const db = new Pool({ connectionString: adminUrl, max: 2 });
     const client = await db.connect();
@@ -163,6 +307,27 @@ suite('profile counters on the existing disposable CI database', () => {
       await due();
       expect(await local.refreshBatch(tenant)).toBe(1);
       expect(await get()).toMatchObject({ tournaments: 0 });
+      await client.query(
+        'delete from identity.refresh_sessions where tenant_id=$1 and user_id=$2',
+        [tenant, owner],
+      );
+      await client.query(
+        'update profile.player_counters set calculated_at=null,friends=null where tenant_id=$1 and user_id=$2',
+        [tenant, owner],
+      );
+      expect(await local.refreshBatch(tenant)).toBe(1);
+      expect(await local.refreshBatch(tenant)).toBe(0);
+      expect(await get()).toMatchObject({ games: 1, tournaments: 0, historyComplete: true });
+      await client.query(
+        "update integration.user_activity_history_sync_state set source_revision='admin1:{}' where tenant_id=$1 and user_id=$2",
+        [tenant, owner],
+      );
+      expect(await get()).toMatchObject({
+        games: null,
+        tournaments: null,
+        historyComplete: false,
+        friends: 1,
+      });
       // This transaction still owns its advisory lock. A second connection skips the batch.
       const contender = await db.query<{ acquired: boolean }>(
         'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired',

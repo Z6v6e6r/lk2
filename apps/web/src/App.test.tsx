@@ -1846,11 +1846,10 @@ describe('PadlHub web authentication', () => {
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);
     expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
-    expect(await screen.findByRole('link', { name: 'Игры: не менее 1' })).toHaveAttribute(
-      'href',
-      '/bookings?scope=history&kind=GAME',
-    );
-    expect(screen.getByRole('button', { name: 'Лиги: число пока недоступно' })).toBeVisible();
+    expect(
+      await screen.findByRole('link', { name: 'Игры: история пока неполная' }),
+    ).toHaveAttribute('href', '/bookings?scope=history&kind=GAME');
+    expect(screen.getByRole('button', { name: 'Лиги: история пока неполная' })).toBeVisible();
     expect(gateway.getActivityHistory).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Обновить уровень' }));
     expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
@@ -1898,6 +1897,45 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByRole('link', { name: 'Padel Friends' })).toBeVisible();
     expect(gateway.listMyCommunities).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: 'Лиги: 7' })).toBeVisible();
+  });
+
+  it('replaces partial counts with exact totals while open without reading game lists', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const refreshOwnCounters = vi.fn().mockResolvedValue({
+      games: 31,
+      tournaments: 8,
+      historyComplete: true,
+      friends: 4,
+      communities: 2,
+    });
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      refreshOwnCounters,
+      getPlayerProfile: vi.fn().mockResolvedValue({
+        ...userProfile,
+        counters: {
+          games: 7,
+          tournaments: 1,
+          historyComplete: false,
+          friends: 4,
+          communities: 2,
+        },
+      }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    const metrics = await screen.findByRole('region', { name: 'Показатели игрока' });
+    expect(
+      within(metrics).getByRole('link', { name: 'Игры: история пока неполная' }),
+    ).toHaveTextContent('—');
+    expect(refreshOwnCounters).not.toHaveBeenCalled();
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(metrics).findByRole('link', { name: 'Игры: 31' })).toBeVisible();
+    expect(within(metrics).getByRole('button', { name: 'Лиги: 8' })).toBeVisible();
+    expect(metrics.textContent).not.toContain('+');
+    fireEvent(document, new Event('visibilitychange'));
+    expect(refreshOwnCounters).toHaveBeenCalledOnce();
+    expect(gateway.listMyGames).not.toHaveBeenCalled();
+    expect(gateway.getActivityHistory).not.toHaveBeenCalled();
   });
 
   it('supports older profiles without requesting list fallbacks', async () => {
