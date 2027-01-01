@@ -6,13 +6,14 @@ import type {
 import type { RecoveryRosterCheck, RecoveryRosterInput } from '@phub/legacy-games-adapter';
 import { VivaClientPhoneLookupError, type VivaClientPhoneLookupAdapter } from '@phub/viva-adapter';
 import type { Redis } from 'ioredis';
+import { RecoveryCheckError } from './lk1-recovery-check.js';
 
 interface RecoveryOptions {
   redis: Pick<Redis, 'get' | 'set'>;
   next: (after: string | null) => Promise<RecoveryCandidate | undefined>;
   lookup: VivaClientPhoneLookupAdapter['lookupUniqueActive'];
   renew: () => Promise<boolean>;
-  roster: (input: RecoveryRosterInput) => Promise<RecoveryRosterCheck>;
+  roster: (input: RecoveryRosterInput & { correlationId: string }) => Promise<RecoveryRosterCheck>;
   link: (
     input: RecoveryCandidate & { providerClientId: string; correlationId: string },
   ) => Promise<VivaProfilePhoneLinkOutcome>;
@@ -67,7 +68,11 @@ export async function recoverProfileWindow(
       return;
     }
     // LK1 is a veto, never an identity grant. No roster is normal for new players.
-    const check = await options.roster({ phoneE164, providerClientId: match.providerClientId });
+    const check = await options.roster({
+      phoneE164,
+      providerClientId: match.providerClientId,
+      correlationId,
+    });
     if (check !== 'CLEAR') {
       await decline(check === 'CONFLICT' ? 'LK1_CONFLICT' : 'LK1_INCOMPLETE');
       return;
@@ -81,6 +86,17 @@ export async function recoverProfileWindow(
     report(result);
     if (result === 'linked') return candidate.userId;
   } catch (error) {
+    if (error instanceof RecoveryCheckError) {
+      if (error.status === 401 || error.status === 403) {
+        await redis.set(gate, 'stopped');
+        report('RECOVERY_AUTH_STOPPED');
+      } else {
+        // Back off across replicas before another Viva lookup. Independent history continues.
+        await redis.set(gate, 'rest', 'EX', error.backoffSeconds);
+        report(error.status === 429 ? 'LK1_RECOVERY_RATE_LIMITED' : 'LK1_RECOVERY_UNAVAILABLE');
+      }
+      return;
+    }
     if (error instanceof VivaClientPhoneLookupError) {
       if (error.status === 429) throw error;
       if (error.status === 401 || error.status === 403) {

@@ -1596,19 +1596,19 @@ export function loadConfig(
     );
   if (
     parsed.data.VIVA_PROFILE_RECOVERY_ENABLED &&
-    ((parsed.data.APP_ENV === 'production' && parsed.data.VIVA_MODE !== 'production') ||
+    (parsed.data.APP_ENV !== 'production' ||
+      parsed.data.VIVA_MODE !== 'production' ||
       parsed.data.VIVA_TIMEOUT_MS > 5000 ||
       !parsed.data.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED ||
       !parsed.data.VIVA_PROFILE_PHONE_LINK_ENABLED ||
-      !parsed.data.ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED ||
-      parsed.data.LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY !== 'local-padel' ||
-      (parsed.data.LEGACY_GAMES_ROSTER_SYNC_SOURCE === 'public' &&
-        parsed.data.LEGACY_GAMES_PUBLIC_BASE_URL !== 'https://padlhub.su') ||
-      (parsed.data.VIVA_MODE === 'production' &&
-        parsed.data.VIVA_API_URL !== 'https://api.vivacrm.ru'))
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE ||
+      parsed.data.VIVA_API_URL !== 'https://api.vivacrm.ru')
   )
     throw new Error(
-      'VIVA_PROFILE_RECOVERY_ENABLED requires bound Viva Admin, verified phone linking and LK1 history',
+      'VIVA_PROFILE_RECOVERY_ENABLED requires production Viva Admin, verified phone linking and the LK1 signer',
     );
   if (
     parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&

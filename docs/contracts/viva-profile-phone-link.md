@@ -94,12 +94,13 @@ written mappings stay valid canonical rows and need no cleanup.
 
 The LK2 API team owns `VIVA_PROFILE_RECOVERY_ENABLED`. It defaults to off. Enable on the API
 only after reviewing the verified phone population, LK1 response completeness, Viva credential
-scope, URL redaction on both systems, provider capacity and a staging recovery. Review the flag
-after the initial backlog drains. The Admin history reader, phone linking and game backfill must
-all be enabled for local-padel with its existing Viva binding. Verify the API role can lock
+scope, body and header redaction on both systems, provider capacity and an isolated rehearsal
+with synthetic data and a substitute transport. Review the flag after the initial backlog drains.
+Require the Admin history reader, phone linking and existing LK1 service signer. The fixed
+production origin is allowed only with production API and Viva. Verify the API role can lock
 the user, tenant, provider binding and summary rows and write the mapping and audit together.
-For Mongo verify the indexed phone fields include normalized values for formatted numbers.
-A result over the scan limit needs operator review. No schema change is required.
+Install and verify the LK1 read handler first, including its source, latency, miss and refusal
+paths. Neither game backfill nor LK1 database credentials are required. No schema change is required.
 
 The server scans active users in UUID order without a session or last-login condition. It
 requires a verified login phone from migration 0091 and a supported external identity. A browser
@@ -109,9 +110,14 @@ player links. Cases without verified contact need verification through the exist
 The recycled-number risk described above also applies to previously verified phones.
 
 Recovery checks the complete first and last filtered Viva page and then the same active card,
-with an exact phone in both responses. It cross-checks the LK1 game mirror or the configured
-LK1 by-phone reader. Check all matching organizer and participant IDs before truncation or
-deduplication. A complete empty result permits the independent Viva proof. A conflict, unclear
+with an exact phone in both responses. Send one signed POST to
+`https://padlhub.su/lk/integrations/v1/viva-profile-recovery-checks` over TLS without redirects.
+The v1 body contains only contractVersion, fresh operationId, verified phoneE164 and providerClientId.
+Bind the exact body, correlation, tenant, method, path and operation in a separate RS256 service
+token (scope `viva.profile.recovery.check`, lifetime at most 30 seconds). No player session is used.
+The only accepted reply is compact JSON in order contractVersion, operationId, verdict. Require
+the current operation and CLEAR. LK1 checks all matching organizer and participant IDs locally
+before truncation or deduplication. A complete empty result permits the independent Viva proof. A conflict, unclear
 identity or incomplete response (including over 500 games) leaves the profile unlinked.
 No contacts or identifiers enter outcome logs. Recheck ownership, tenant, verified phone,
 LK1 bindings and active status in the canonical mapping transaction. Inspect
@@ -120,8 +126,11 @@ There is no merge, transfer of accounts, permission change or write to either pr
 
 The history lease admits at most one recovery candidate per minute across replicas. Read at
 most two Viva endpoints and one LK1 result per candidate. Failed candidates do not block
-later ones. After the last candidate the next pass waits an hour. On 429 share the history
-backoff. On 401/403 stop only recovery and report `RECOVERY_AUTH_STOPPED`. After an approved
+later ones. After the last candidate the next pass waits an hour. On Viva 429 share the history
+backoff. LK1 has a 3.5 s deadline without retries. Transport or protocol failure pauses recovery
+for five minutes across replicas (longer Retry-After up to 24 h). Track LK1_RECOVERY_UNAVAILABLE,
+LK1_RECOVERY_RATE_LIMITED, LK1_CONFLICT and LK1_INCOMPLETE. Ordinary history continues.
+On 401/403 stop only recovery and report `RECOVERY_AUTH_STOPPED`. After an approved
 credential repair, verify access and clear the stopped `viva:profile-recovery:local-padel`
 marker only with operations approval. Redis stores a disposable internal UUID cursor.
 On success the reader prioritizes page zero in the same window. Subsequent windows resume
