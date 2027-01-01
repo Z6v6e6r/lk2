@@ -9,13 +9,21 @@ import {
   receipt,
   reserve,
 } from '../share-settlement/scenario.test-fixture.js';
-import { cancelShares, leaveShare, type PersonalOrder } from '../share-settlement/ledger.js';
+import { startShare } from '../share-settlement/checkout.js';
+import {
+  cancelShares,
+  findOrder,
+  leaveShare,
+  type PersonalOrder,
+} from '../share-settlement/ledger.js';
 import { outcome } from './cancellations.js';
 import type { Loaded } from './store.js';
 import {
   readOpenTopUpReview,
   runOpenCancellations,
   refundOpenSeat,
+  refundLateInvite,
+  expireOpenInvites,
   observeOpenSeat,
   type OpenOptions,
 } from './routes.js';
@@ -67,6 +75,7 @@ function fixture() {
     declinedOffer: false,
   };
   const ids = [gameId];
+  const accepts: { inviteUntil: string; quoteUntil: Date }[] = [];
   const snapshot = (o: PersonalOrder) => ({
     // D07 persists the UTC instants read from PostgreSQL, D06's example uses +03:00.
     order: structuredClone({
@@ -88,6 +97,15 @@ function fixture() {
     query(sql: string, args: unknown[] = []) {
       calls.push({ sql, args });
       const rows = (...items: unknown[]) => ({ rows: items, rowCount: items.length });
+      if (sql.includes("c.operation='open.acceptInvite'")) {
+        expect(args.slice(0, 3)).toEqual([tenantId, gameId, stationId]);
+        expect(sql).toContain("t.snapshot->>'acceptedInviteUntil'");
+        expect(sql).not.toContain('open_command_results');
+        expect(sql).toContain('o.payer_id=$5');
+        expect(sql).toContain('t.attempt_id=$8');
+        expect(sql).toContain('t.payment_revision=$10');
+        return rows(...accepts);
+      }
       if (sql.includes('order by r.game_id limit')) {
         expect(args[0]).toBe(tenantId);
         expect(args[1]).toBe(stationId);
@@ -164,7 +182,7 @@ function fixture() {
     r.state = 'cancelled';
     b.state = 'review';
   }
-  return { ...x, p, opts, calls, ids, b, r, gameId, cancelled, replay };
+  return { ...x, p, opts, calls, ids, accepts, b, r, gameId, cancelled, replay };
 }
 
 describe('D10 local finance read for the shift', () => {
@@ -593,5 +611,179 @@ describe('D10 local cancellation ownership', () => {
     expect(
       f.calls.filter((c) => c.sql.includes('insert into games.open_share_documents')),
     ).toHaveLength(2);
+  });
+});
+
+describe('SC-11 accepted invitation with a pending attempt', () => {
+  function beginWithDeadline(f: ReturnType<typeof fixture>, deadline: number) {
+    const { source, who, key, body } = f.seat(2);
+    const attempt = startShare(f.tx, who, key, body, () => ({
+      ...source,
+      gate: { ...source.gate, holdExpiresAt: new Date(deadline).toISOString() },
+    }));
+    return findOrder(f.tx.book, attempt.orderId);
+  }
+  function lateFixture(quoteFirst = false) {
+    const f = fixture();
+    f.sell(1);
+    const invite = f.tx.now + 300000;
+    const quote = invite + (quoteFirst ? -10000 : 10000);
+    const deadline = Math.min(invite, quote);
+    const o = beginWithDeadline(f, deadline);
+    f.tx.now = invite + 500;
+    f.observe(o, 'captured');
+    expect(o.detached).toBe('late');
+    f.accepts.push({ inviteUntil: new Date(invite).toISOString(), quoteUntil: new Date(quote) });
+    const copy = structuredClone(f.tx.book);
+    const target = copy.orders[1]!;
+    const prepayment = receipt(target);
+    target.advanceId = prepayment.documentId;
+    const refund = reserve({ ...f.tx, book: copy }, target);
+    const source = {
+      prepayment,
+      refund,
+      receipt: receipt(target, 'refund'),
+      capture: {
+        attemptId: o.payment.attemptId,
+        bankId: o.bankId!,
+        revision: o.paymentRevision,
+        capturedAt: new Date(deadline).toISOString(),
+      },
+    };
+    const read = vi.fn(() => Promise.resolve(source));
+    const options = {
+      ...f.opts,
+      authorizeLateInviteRefund: (w: typeof f.p, g: string, id: string) =>
+        Promise.resolve(w.actorId === f.p.actorId && g === f.gameId && id === o.payment.orderId),
+    };
+    const finish = (opts: OpenOptions = options, key = uid()) =>
+      refundLateInvite(opts, f.p, f.gameId, o.payment.orderId, key, read);
+    return { ...f, source, options, read, deadline, finish, o };
+  }
+  it('does not expire an invitation with a payment attempt, or convert an unknown bank status into a sale', async () => {
+    const f = fixture();
+    f.sell(1);
+    const o = f.seat(2).begin();
+    f.tx.now = close;
+    const deadline = await expireOpenInvites(f.opts, f.p, f.gameId, uid());
+    expect(deadline).toMatchObject({ changed: false, expired: 0 });
+    const observed = await observeOpenSeat(
+      f.opts,
+      f.p,
+      f.gameId,
+      o.payment.orderId,
+      uid(),
+      (order) =>
+        Promise.resolve({
+          order,
+          revision: 1,
+          bankId: uid(),
+          paymentStatus: 'unknown' as const,
+          requiresReconciliation: true,
+        }),
+    );
+    expect(observed).toMatchObject({ paymentStatus: 'pending', requiresReview: true });
+    expect(f.calls.some((c) => c.sql.includes('insert into games.open_applications'))).toBe(false);
+  });
+  it('keeps a late capture pending, detached and signalled without assigning the seat', async () => {
+    const f = fixture();
+    f.sell(1);
+    const t = f.tx.now + 300000;
+    const o = beginWithDeadline(f, t);
+    f.tx.now = t;
+    const observed = await observeOpenSeat(
+      f.opts,
+      f.p,
+      f.gameId,
+      o.payment.orderId,
+      uid(),
+      (order) =>
+        Promise.resolve({
+          order,
+          revision: 1,
+          bankId: uid(),
+          paymentStatus: 'captured' as const,
+          requiresReconciliation: false,
+        }),
+    );
+    expect(observed).toMatchObject({ paymentStatus: 'captured', requiresReview: true });
+    expect(
+      f.calls.find((c) => c.sql.includes('insert into games.open_applications'))?.args[6],
+    ).toBe('pending');
+    expect(f.calls.find((c) => c.sql.includes('update games.open_attempts'))?.args[5]).toBe('late');
+    expect(
+      f.calls.find((c) => c.sql.includes('insert into audit.outbox_events'))?.args[4],
+    ).toMatchObject({ requiresReview: true });
+  });
+  it.each([true, false])(
+    'requires confirmed capture at or after payment expiry, quote first %s',
+    async (earlier) => {
+      const f = lateFixture(earlier);
+      const key = uid();
+      const res = await f.finish(f.options, key);
+      expect(res).toMatchObject({
+        paymentStatus: 'refunded',
+        requiresReview: false,
+        changed: true,
+      });
+      expect(
+        f.calls.find((c) => c.sql.includes('insert into games.open_applications'))?.args[6],
+      ).toBe('left');
+      expect(
+        f.calls.filter((c) => c.sql.includes('insert into games.open_share_documents')),
+      ).toHaveLength(2);
+      expect(
+        f.calls.some(
+          (c) =>
+            c.sql.includes('update games.sale_bookings') || c.sql.includes('update games.games'),
+        ),
+      ).toBe(false);
+      f.replay();
+      await expect(f.finish(f.options, key)).resolves.toEqual(res);
+      await expect(f.finish(f.opts, key)).rejects.toThrow('FORBIDDEN');
+      expect(f.read).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('requires a separate decision and rechecks before commit', async () => {
+    const f = lateFixture();
+    await expect(f.finish(f.opts)).rejects.toThrow('FORBIDDEN');
+    expect(f.read).not.toHaveBeenCalled();
+    const revoke = {
+      ...f.opts,
+      authorizeLateInviteRefund: () =>
+        Promise.resolve(!f.calls.some((c) => c.sql.includes('insert into audit.outbox_events'))),
+    };
+    await expect(f.finish(revoke)).rejects.toThrow('FORBIDDEN');
+    expect(f.read).toHaveBeenCalledTimes(1);
+    expect(f.calls.at(-1)?.sql).toBe('rollback');
+  });
+  it('rejects stale facts, on-time payment observed late, duplicate journals, unrelated claims and partial returns', async () => {
+    for (const mutate of [
+      (f: ReturnType<typeof lateFixture>) =>
+        (f.source.capture.capturedAt = new Date(f.deadline - 1).toISOString()),
+      (f: ReturnType<typeof lateFixture>) =>
+        (f.source.capture.capturedAt = new Date(f.tx.now + 1).toISOString()),
+      (f: ReturnType<typeof lateFixture>) => (f.source.capture.attemptId = uid()),
+      (f: ReturnType<typeof lateFixture>) => (f.source.capture.bankId = uid()),
+      (f: ReturnType<typeof lateFixture>) => f.source.capture.revision++,
+      (f: ReturnType<typeof lateFixture>) => (f.accepts.length = 0),
+      (f: ReturnType<typeof lateFixture>) => f.accepts.push(f.accepts[0]!),
+      (f: ReturnType<typeof lateFixture>) => (f.accepts[0]!.quoteUntil = new Date(f.deadline - 1)),
+      (f: ReturnType<typeof lateFixture>) => f.source.refund.amountMinor--,
+      (f: ReturnType<typeof lateFixture>) => (f.source.receipt.payerId = uid()),
+      (f: ReturnType<typeof lateFixture>) => (f.source.receipt.kind = 'prepayment'),
+      (f: ReturnType<typeof lateFixture>) => f.cancelled(),
+    ]) {
+      const f = lateFixture();
+      mutate(f);
+      await expect(f.finish()).rejects.toThrow();
+      expect(
+        f.calls.some(
+          (c) =>
+            c.sql.includes('insert into games.open_applications') ||
+            c.sql.includes('update games.open_attempts'),
+        ),
+      ).toBe(false);
+    }
   });
 });

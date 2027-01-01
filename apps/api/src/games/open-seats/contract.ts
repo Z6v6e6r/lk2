@@ -25,6 +25,8 @@ export type OpenOptions = {
   authorizeCancellation?(worker: Principal, gameId: string): Promise<boolean>;
   // A separate personal grant for this game, including roster, shift and finance read.
   canReadTopUpReview?(actor: Principal, gameId: string): Promise<boolean>;
+  // A separate L14 decision for one original payment. It cannot cancel an entire game.
+  authorizeLateInviteRefund?(worker: Principal, gameId: string, orderId: string): Promise<boolean>;
   canReadCreation(actor: Principal): Promise<boolean>;
   canReadInvite(actor: Principal): Promise<boolean>;
   verifiedContact: ResolveReceiptContact;

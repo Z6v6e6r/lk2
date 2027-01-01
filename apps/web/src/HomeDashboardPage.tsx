@@ -1579,6 +1579,7 @@ export function HomeDashboardPage({
     });
   }
   const viewerMatches =
+    dashboard !== null &&
     viewerFallback.id === dashboard.viewerUserId &&
     (!viewer || viewer.state === 'UNAVAILABLE' || viewer.value.userId === dashboard.viewerUserId);
   const orders = useGameOrders(gameOrders, viewerMatches ? dashboard.viewerUserId : null);
@@ -1588,8 +1589,8 @@ export function HomeDashboardPage({
   const legacyGames =
     gameOrders &&
     gameOrders.state !== 'signed_out' &&
-    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
     viewerMatches &&
+    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
     upcoming?.state === 'READY' &&
     upcoming.value.state === 'READY' &&
     legacyGameAccess?.viewerUserId === dashboard.viewerUserId &&

@@ -468,7 +468,15 @@ export async function charge(
       order.orderId,
       payerId,
       order.attemptId,
-      { order: o, offerId: book.offerId, documents: [] },
+      {
+        order: o,
+        offerId: book.offerId,
+        documents: [],
+        // Preserve the locked invitation's deadline before its pending projection clears it.
+        ...(application?.state === 'invited' && application.expiresAt
+          ? { acceptedInviteUntil: application.expiresAt.toISOString() }
+          : {}),
+      },
     ],
   );
   if (a.kind === 'topup')
