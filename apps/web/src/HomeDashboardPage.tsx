@@ -690,7 +690,7 @@ function DirectoryLink({ clubs }: { readonly clubs: boolean }): React.JSX.Elemen
           <rect x="14" y="14" width="7" height="7" rx="1.5" />
         </svg>
       </span>
-      <span>{clubs ? 'Все клубы' : 'Все'}</span>
+      {clubs && <span>Все клубы</span>}
     </a>
   );
 }

@@ -1820,7 +1820,7 @@ describe('PadlHub web authentication', () => {
     },
   );
 
-  it('refreshes a pending CUP level and counts only completed events for the viewer', async () => {
+  it('refreshes a pending CUP level and shows partial activity from the profile', async () => {
     window.history.replaceState({}, '', '/profile');
     const getOwnPlayerLevel = vi
       .fn()
@@ -1830,21 +1830,19 @@ describe('PadlHub web authentication', () => {
         currentLevel: null,
       })
       .mockResolvedValue(cupProjectedLevel);
-    const getActivityHistory = vi.fn().mockResolvedValue({
-      items: [
-        { kind: 'GAME', id: 'a', status: 'COMPLETED' },
-        { kind: 'GAME', id: 'a', status: 'COMPLETED' },
-        { kind: 'GAME', id: 'b', status: 'CANCELLED' },
-        { kind: 'TRAINING', id: 'c', status: 'COMPLETED' },
-      ],
-      coverage: 'PARTIAL',
-      freshness: 'FRESH',
-      nextCursor: 'more',
-    });
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
       getOwnPlayerLevel,
-      getActivityHistory,
+      getPlayerProfile: vi.fn().mockResolvedValue({
+        ...userProfile,
+        counters: {
+          games: 1,
+          tournaments: null,
+          historyComplete: false,
+          friends: 2,
+          communities: 0,
+        },
+      }),
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);
     expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
@@ -1853,25 +1851,27 @@ describe('PadlHub web authentication', () => {
       '/bookings?scope=history&kind=GAME',
     );
     expect(screen.getByRole('button', { name: 'Лиги: число пока недоступно' })).toBeVisible();
-    expect(getActivityHistory).toHaveBeenCalledOnce();
+    expect(gateway.getActivityHistory).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Обновить уровень' }));
     expect(await screen.findByRole('img', { name: /Анна Петрова, уровень B\+/ })).toBeVisible();
     expect(getOwnPlayerLevel).toHaveBeenCalledTimes(2);
     expect(screen.queryByText('Уровень ещё не получен')).toBeNull();
   });
 
-  it('uses the self-profile totals across pages and separates league memberships from tournaments', async () => {
+  it('renders all four totals in the owner profile response without reading lists', async () => {
     window.history.replaceState({}, '', '/profile');
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
-      getActivityHistory: vi.fn().mockResolvedValue({
-        items: [{ id: 'a', status: 'COMPLETED', kind: 'TOURNAMENT' }],
-        completedGameCount: 84,
-        coverage: 'COMPLETE',
-        freshness: 'FRESH',
-        nextCursor: 'more',
+      getPlayerProfile: vi.fn().mockResolvedValue({
+        ...userProfile,
+        counters: {
+          games: 84,
+          tournaments: 7,
+          friends: 13,
+          communities: 28,
+          historyComplete: true,
+        },
       }),
-      listProfileFriends: vi.fn().mockResolvedValue({ items: [{ userId: 'a' }], totalCount: 13 }),
       listMyCommunities: vi.fn().mockResolvedValue({
         ...communityMemberships,
         totalCount: 28,
@@ -1885,49 +1885,37 @@ describe('PadlHub web authentication', () => {
     expect(screen.getByRole('button', { name: 'Открыть мои сообщества: 28' })).toHaveTextContent(
       '28',
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Лиги: 2' }));
-    expect(screen.getByText('Лиг среди ваших сообществ: 2')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Лиги: 7' }));
+    expect(screen.getByText('Участий в турнирах: 7')).toBeVisible();
+    expect(gateway.getPlayerProfile).toHaveBeenCalledOnce();
     expect(gateway.listMyGames).not.toHaveBeenCalled();
+    expect(gateway.listPublicGames).not.toHaveBeenCalled();
+    expect(gateway.getActivityHistory).not.toHaveBeenCalled();
+    expect(gateway.listProfileFriends).not.toHaveBeenCalled();
+    expect(gateway.listMyCommunities).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть: Лиги' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть мои сообщества: 28' }));
+    expect(await screen.findByRole('link', { name: 'Padel Friends' })).toBeVisible();
+    expect(gateway.listMyCommunities).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'Лиги: 7' })).toBeVisible();
   });
 
-  it.each(['stale', 'unavailable', 'partial'])(
-    'recovers confirmed participation from my games when history is %s',
-    async (mode) => {
-      window.history.replaceState({}, '', '/profile');
-      const completed = { id: 'a', displayState: 'COMPLETED', viewerRelation: 'PARTICIPANT' };
-      const gateway = createGateway({
-        restoreSession: vi.fn().mockResolvedValue(session),
-        getActivityHistory:
-          mode === 'unavailable'
-            ? vi.fn().mockRejectedValue(new Error('offline'))
-            : vi.fn().mockResolvedValue({
-                items: [],
-                freshness: mode === 'stale' ? 'STALE' : 'FRESH',
-                coverage: 'PARTIAL',
-                completedGameCount: mode === 'stale' ? 100 : 0,
-              }),
-        listMyGames: vi.fn().mockResolvedValue({
-          items: [
-            completed,
-            completed,
-            { ...completed, id: 'b', viewerRelation: 'ORGANIZER' },
-            { ...completed, id: 'c', viewerRelation: 'WAITLISTED' },
-            { ...completed, id: 'd', displayState: 'CANCELLED' },
-          ],
-        }),
-        listProfileFriends: vi.fn().mockRejectedValue(new Error('offline')),
-        listMyCommunities: vi.fn().mockRejectedValue(new Error('offline')),
-      });
-      render(<App gateway={gateway} tenantKey="padlhub" />);
-      expect(await screen.findByRole('link', { name: 'Игры: не менее 2' })).toHaveTextContent('2+');
-      expect(gateway.listMyGames).toHaveBeenCalledWith({ scope: 'HISTORY', limit: 50 });
-      expect(
-        within(screen.getByRole('region', { name: 'Показатели игрока' })).getAllByText('—'),
-      ).toHaveLength(3);
-      fireEvent.click(screen.getByRole('button', { name: /Открыть друзей/ }));
-      expect(screen.getByText('Не удалось загрузить друзей.')).toBeVisible();
-    },
-  );
+  it('supports older profiles without requesting list fallbacks', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      listProfileFriends: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(
+      within(await screen.findByRole('region', { name: 'Показатели игрока' })).getAllByText('—'),
+    ).toHaveLength(4);
+    expect(gateway.getActivityHistory).not.toHaveBeenCalled();
+    expect(gateway.listMyGames).not.toHaveBeenCalled();
+    expect(gateway.listProfileFriends).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Открыть друзей/ }));
+    expect(await screen.findByText('Не удалось загрузить друзей.')).toBeVisible();
+  });
 
   it('refreshes the confirmed count when an incoming friend request is accepted', async () => {
     window.history.replaceState({}, '', '/profile');
@@ -1940,6 +1928,10 @@ describe('PadlHub web authentication', () => {
     };
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
+      getPlayerProfile: vi.fn().mockResolvedValue({
+        ...userProfile,
+        counters: { games: 0, tournaments: 0, friends: 0, communities: 0, historyComplete: true },
+      }),
       listProfileFriends: vi
         .fn()
         .mockResolvedValueOnce({ items: [], totalCount: 0 })
@@ -1961,6 +1953,10 @@ describe('PadlHub web authentication', () => {
     window.history.replaceState({}, '', '/profile');
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
+      getPlayerProfile: vi.fn().mockResolvedValue({
+        ...userProfile,
+        counters: { games: 0, tournaments: 0, friends: 0, communities: 0, historyComplete: true },
+      }),
       listMyCommunities: vi.fn().mockResolvedValue({ items: [], totalCount: 0, leagueCount: 0 }),
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);

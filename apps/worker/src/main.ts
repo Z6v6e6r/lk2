@@ -56,6 +56,7 @@ import {
   createProfileFriendshipRepository,
 } from '@phub/database';
 import { claimProfileEmail, recordProfileDelivery } from '@phub/database/profile-editor';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';
@@ -174,6 +175,7 @@ const gameRosterRepository = createGameRosterRepository(pool, {
 });
 const messagingRepository = createMessagingRepository(pool);
 const participationCommandRepository = createParticipationCommandRepository(pool);
+const profileCounters = createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE);
 const profileFriendshipRepository = createProfileFriendshipRepository(pool);
 const supportTicketRepository = createSupportTicketRepository(pool);
 const SUPPORT_TICKET_AUTOCLOSE_INTERVAL_MS = 60_000;
@@ -289,6 +291,13 @@ const communityHome = (() => {
     });
   } else {
     repository = new LegacyCommunityReadRepository({
+      onMembershipTotal: (...args) => {
+        void profileCounters
+          .observeLegacy(...args)
+          .catch(() =>
+            logger.warn({ code: 'PROFILE_LEGACY_TOTAL_FAILED' }, 'Membership total deferred'),
+          );
+      },
       baseUrl: config.COMMUNITIES_LEGACY_BASE_URL,
       timeoutMs: config.COMMUNITIES_LEGACY_TIMEOUT_MS,
       maxAttempts: config.COMMUNITIES_LEGACY_MAX_ATTEMPTS,
@@ -1005,6 +1014,31 @@ const runSupportTicketAutocloseCycle = async (): Promise<void> => {
       setTimeout(() => void runSupportTicketAutocloseCycle(), SUPPORT_TICKET_AUTOCLOSE_INTERVAL_MS);
   }
 };
+
+async function runProfileCounters(): Promise<void> {
+  if (shuttingDown) return;
+  try {
+    const tenants = await pool.query<{ id: string }>(
+      'select id from identity.tenants where active = true order by id',
+    );
+    for (const { id } of tenants.rows) {
+      if (shuttingDown) break;
+      try {
+        const updated = await profileCounters.refreshBatch(id);
+        if (updated) logger.info({ updated }, 'Profile counters refreshed');
+      } catch {
+        logger.warn(
+          { code: 'PROFILE_COUNTERS_REFRESH_FAILED' },
+          'Profile counters refresh deferred',
+        );
+      }
+    }
+  } catch {
+    logger.warn({ code: 'PROFILE_COUNTERS_TENANTS_FAILED' }, 'Profile counters cycle deferred');
+  } finally {
+    if (!shuttingDown) setTimeout(() => void runProfileCounters(), 10_000).unref();
+  }
+}
 
 const runDeferredFriendRequestDeliveryCycle = async (): Promise<void> => {
   if (shuttingDown) return;
@@ -1995,6 +2029,7 @@ void runGiftCertificateDeliveryCycle();
 void runCommunityDirectInviteExpiryCycle();
 void runParticipationCommandExpiryCycle();
 void runSupportTicketAutocloseCycle();
+void runProfileCounters();
 void runDeferredFriendRequestDeliveryCycle();
 if (canonicalCommunityWorkerEnabled) {
   void runCommunityMemberCountReconciliation();

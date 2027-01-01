@@ -49,7 +49,6 @@ import {
 } from './browser-auth-context.js';
 import type { HomeSectionEnvelope } from './HomeDashboardPage.js';
 import type {
-  ActivityHistoryPage,
   AuthGateway,
   AuthenticatedSession,
   BookingPreferences,
@@ -792,22 +791,6 @@ const HOME_REFRESH_INTERVAL_MS = 30_000;
 const NOTIFICATIONS_REFRESH_INTERVAL_MS = 15_000;
 const CHATS_REFRESH_INTERVAL_MS = 5_000;
 const CHAT_GAP_PAGE_LIMIT = 20;
-function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): string {
-  const count = new Set(
-    page.items
-      .filter((item) => item.kind === kind && item.status === 'COMPLETED')
-      .map((item) => item.id),
-  ).size;
-  if (page.freshness !== 'FRESH') return '—';
-  if (kind === 'GAME' && page.completedGameCount !== undefined) {
-    const total = page.completedGameCount;
-    if (page.coverage === 'COMPLETE') return String(total);
-    return total ? `${total}+` : '—';
-  }
-  if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
-  return count ? `${count}+` : '—';
-}
-
 const CHAT_HISTORY_PAGE_SIZE = 100;
 const HOME_INITIAL_RETRY_DELAYS_MS = [
   400, 1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000,
@@ -1465,12 +1448,6 @@ export function App({
     };
   }, [checked, session, gateway, currentLevelRead?.pending]);
 
-  const [profileHistory, setProfileHistory] = useState<{
-    readonly session: AuthenticatedSession;
-    readonly gateway: AuthGateway;
-    readonly games: string;
-    readonly tournaments: string;
-  } | null>(null);
   const showingOwnProfile =
     protectedRoute.kind === 'profile' &&
     state.view === 'home' &&
@@ -1478,51 +1455,64 @@ export function App({
     (requestedProfileUserId ?? viewerId) === viewerId &&
     userProfile?.access.audience === 'SELF' &&
     userProfile.profile.userId === viewerId;
+  // Opening the summary must not download game cards or directory pages for totals.
+  const [friendsRevision, setFriendsRevision] = useState(0);
+  const [communitiesRevision, setCommunitiesRevision] = useState(0);
+  const [stationsRequested, setStationsRequested] = useState(false);
+  const requestStations = useCallback(() => setStationsRequested(true), []);
   useEffect(() => {
-    if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
+    setFriendsRevision(0);
+    setCommunitiesRevision(0);
+    setStationsRequested(false);
+    setProfileFriends(null);
+    setProfileFriendsError(null);
+    setProfileCommunities(null);
+    setProfileCommunitiesError(null);
+    setBookingPreferenceStations([]);
+  }, [session, gateway, requestedProfileUserId]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !stationsRequested) return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const page = await gateway
-          .getActivityHistory({ status: 'COMPLETED', limit: 50 })
-          .catch(() => null);
+    void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
+      (page) => {
         if (!active) return;
-        let games = page ? historyCount(page, 'GAME') : '—';
-        if (games === '—') {
-          // A viewer card can prove participation even when the booking projection is unavailable.
-          // Never add the two counts or infer zero from an empty fallback.
-          const cards = await gateway
-            .listMyGames({ scope: 'HISTORY', limit: 50 })
-            .catch(() => null);
-          if (!active) return;
-          const played = new Set(
-            cards?.items
-              .filter(
-                (card) =>
-                  card.displayState === 'COMPLETED' &&
-                  (card.viewerRelation === 'ORGANIZER' || card.viewerRelation === 'PARTICIPANT'),
-              )
-              .map((card) => card.id),
-          );
-          if (played.size) games = `${played.size}+`;
-        }
-        setProfileHistory({
-          session,
-          gateway,
-          games,
-          tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
-        });
-      })();
-    }, 0);
+        const stations = new Map<string, string>();
+        page.items.forEach((game) => stations.set(game.station.id, game.station.name));
+        setBookingPreferenceStations(
+          [...stations]
+            .map(([id, name]) => ({ id, name }))
+            .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
+        );
+      },
+      () => {
+        if (active) setBookingPreferenceStations([]);
+      },
+    );
     return () => {
       active = false;
-      window.clearTimeout(timer);
     };
-  }, [session, gateway, showingOwnProfile, clientPlatform]);
-
-  const [friendsRevision, setFriendsRevision] = useState(0);
+  }, [session, showingOwnProfile, gateway, stationsRequested]);
   useEffect(() => {
-    if (!session || !showingOwnProfile) return;
+    if (!session || !showingOwnProfile || !communitiesRevision) return;
+    let active = true;
+    void gateway.listMyCommunities().then(
+      (page) => {
+        if (!active) return;
+        setProfileCommunities(page);
+        setProfileCommunitiesError(null);
+      },
+      () => {
+        if (!active) return;
+        setProfileCommunities(null);
+        setProfileCommunitiesError('Не удалось загрузить сообщества.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session, showingOwnProfile, gateway, communitiesRevision]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !friendsRevision) return;
     let active = true;
     void gateway.listProfileFriends(8).then(
       (page) => {
@@ -1859,33 +1849,6 @@ export function App({
               setBookingPreferencesError('Не удалось загрузить предпочтения для рекомендаций.');
               setBookingPreferencesNotice(null);
             }
-          },
-        );
-        void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
-          (page) => {
-            if (!active) return;
-            const stations = new Map<string, string>();
-            page.items.forEach((game) => stations.set(game.station.id, game.station.name));
-            setBookingPreferenceStations(
-              [...stations]
-                .map(([id, name]) => ({ id, name }))
-                .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
-            );
-          },
-          () => {
-            if (active) setBookingPreferenceStations([]);
-          },
-        );
-        void gateway.listMyCommunities().then(
-          (page) => {
-            if (!active) return;
-            setProfileCommunities(page);
-            setProfileCommunitiesError(null);
-          },
-          () => {
-            if (!active) return;
-            setProfileCommunities(null);
-            setProfileCommunitiesError('Не удалось загрузить сообщества.');
           },
         );
         void gateway.getHomeDashboard().then(
@@ -3633,11 +3596,9 @@ export function App({
             ? { preliminaryLevel: checked.preliminaryLevel }
             : {})}
           {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
-          {...(showingOwnProfile &&
-          profileHistory?.session === session &&
-          profileHistory?.gateway === gateway
-            ? { historyCounts: profileHistory }
-            : {})}
+          onOpenFriends={() => setFriendsRevision((r) => r + 1)}
+          onOpenCommunities={() => setCommunitiesRevision((r) => r + 1)}
+          onOpenPreferences={requestStations}
           {...(showingOwnProfile && currentLevelRead && !ownPadelLevel
             ? {
                 levelPending: currentLevelRead.pending,
