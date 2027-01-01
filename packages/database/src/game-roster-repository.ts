@@ -2344,8 +2344,16 @@ async function lockTestPrivateLeave(
         and owner.state='ACTIVE' and owner.payment_state='PAID')
       and exists(select from games.sale_commands c where c.tenant_id=g.tenant_id
         and c.aggregate_id=g.id and c.operation='localGame.confirm')
-      and not exists(select from games.participations prior where prior.tenant_id=g.tenant_id
-        and prior.game_id=g.id and prior.state<>'ACTIVE')
+      and (select count(*) filter(where prior.state='LEFT')<3
+          and g.revision=1+count(*)+count(*) filter(where prior.state='LEFT')
+          and bool_and(((prior.state='ACTIVE' and prior.left_at is null and (
+              (prior.role='ORGANIZER' and prior.user_id=o.payer_id and prior.payment_state='PAID')
+              or (prior.role='PLAYER' and prior.user_id<>o.payer_id and prior.payment_state='NOT_REQUIRED')))
+            or (prior.state='LEFT' and prior.role='PLAYER' and prior.user_id<>o.payer_id
+              and prior.payment_state='NOT_REQUIRED' and prior.left_at>=prior.joined_at
+              and prior.updated_at=prior.left_at
+              and (prior.user_id<>member.user_id or prior.left_at<=member.joined_at))) is true)
+        from games.participations prior where prior.tenant_id=g.tenant_id and prior.game_id=g.id)
       and not exists(select from games.sale_refunds r where r.tenant_id=o.tenant_id and r.order_id=o.id)
       and not exists(select from games.waitlist_entries w where w.tenant_id=g.tenant_id
         and w.game_id=g.id and w.state='ACTIVE')

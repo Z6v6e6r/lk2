@@ -1,5 +1,5 @@
-// The private sale is scheduled at revision 2. At most four distinct guests
-// may join across its history, with one unpaid guest departure. A transaction
+// The private test sale is scheduled at revision 2. Three guest places and
+// up to three departures give at most nine moves (revisions 3–11). A transaction
 // can start before another and acquire the game lock later: use the writers'
 // revisions for ordering. Within a membership the writer also checks the
 // join timestamp before accepting that player's exit.
@@ -26,7 +26,7 @@ with scheduled as (
   select count(*) filter(where m.state='ACTIVE') n,
     count(*) filter(where m.state='LEFT') exits,
     jsonb_agg(m.user_id order by m.id) filter(where m.state='ACTIVE') cancellation_users,
-    count(*)=count(distinct m.user_id) and count(*)=count(distinct m.id)
+    count(*)=count(distinct m.id)
     and count(*) filter(where m.role='ORGANIZER')=1
     and bool_and((m.updated_at<ca.occurred_at and m.joined_at<ca.occurred_at and (
       (m.role='ORGANIZER' and m.user_id=o.payer_id and m.payment_state='PAID'
@@ -60,7 +60,7 @@ with scheduled as (
   from members m
   join commands j on j.actor_user_id=m.user_id and j.state='COMPLETED'
     and j.completed_at=case when j.command_type='game.join.v1' then m.joined_at else m.left_at end
-  join generate_series(3,7) seq(revision) on j.result_payload->'revision'=to_jsonb(seq.revision)
+  join generate_series(3,11) seq(revision) on j.result_payload->'revision'=to_jsonb(seq.revision)
   join events ev on ev.event_type=j.event_type
     and ev.occurred_at=date_trunc('milliseconds',j.completed_at)
     and ev.payload=jsonb_build_object('gameId',g.id,'aggregateRevision',seq.revision::text,
@@ -74,7 +74,7 @@ with scheduled as (
       'participationId',m.id,'committedAt',
       to_char(j.completed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 ), lifetimes as (
-  select m.id,m.user_id,m.state,m.joined_at,
+  select m.id,m.user_id,m.state,m.joined_at,m.left_at,
     case when m.role='ORGANIZER' then 2 else j.revision end first_revision,
     l.revision exit_revision
   from members m
@@ -82,7 +82,7 @@ with scheduled as (
   left join moves l on l.id=m.id and l.command_type='game.leave.v1'
 ), frames as (
   select mv.revision,mv.command_id,mv.command_type,mv.user_id,mv.occurred_at,mv.correlation_id,
-    count(*) size,jsonb_agg(l.user_id order by l.joined_at,l.id) users
+    count(*) size,count(distinct l.user_id) people,jsonb_agg(l.user_id order by l.joined_at,l.id) users
   from moves mv join lifetimes l on l.first_revision<=mv.revision
     and (l.exit_revision is null or mv.revision<l.exit_revision)
   group by mv.revision,mv.command_id,mv.command_type,mv.user_id,mv.occurred_at,mv.correlation_id
@@ -93,7 +93,7 @@ with scheduled as (
     or (f.command_type='game.leave.v1' and f.size=3)
 )
 select jsonb_build_object('size',ro.n,'exits',ro.exits,'gameVersion',g.revision,'valid',(
-  g.capacity=4 and ro.n between 1 and 4 and ro.exits in (0,1) and ro.valid
+  g.capacity=4 and ro.n between 1 and 4 and ro.exits between 0 and 3 and ro.valid
   and g.revision=2+ro.n+2*ro.exits
   and cg.payload->'participantUserIds'=ro.cancellation_users
   and (select count(*)=1 from scheduled)
@@ -111,7 +111,12 @@ select jsonb_build_object('size',ro.n,'exits',ro.exits,'gameVersion',g.revision,
     and bool_and((first_revision is not null and (
       (state='ACTIVE' and exit_revision is null)
       or (state='LEFT' and exit_revision>first_revision))) is true) from lifetimes)
-  and (select count(*)=g.revision-3 and count(*) filter(where size not between 1 and 4)=0 from frames)
+  and not exists(select from lifetimes prior join lifetimes next
+    on prior.user_id=next.user_id and prior.first_revision<next.first_revision
+    where prior.exit_revision is null or prior.exit_revision>=next.first_revision
+      or prior.left_at>next.joined_at)
+  and (select count(*)=g.revision-3 and count(*) filter(where size not between 1 and 4)=0
+    and coalesce(bool_and(size=people),true) from frames)
   and (select count(*) from events where event_type in
     ('game.roster.completed.v1','game.roster.reopened.v1'))=(select count(*) from milestones)
   and not exists(select from milestones ms where 1<>(select count(*) from events ev

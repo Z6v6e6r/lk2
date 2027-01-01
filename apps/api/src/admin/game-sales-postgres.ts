@@ -159,7 +159,7 @@ const origin = z.strictObject({
       roster: z.strictObject({
         valid: z.literal(true),
         size: z.int().min(1).max(4),
-        exits: z.union([z.literal(0), z.literal(1)]),
+        exits: z.int().min(0).max(3),
         gameVersion: version,
       }),
       amountMinor: money.positive(),

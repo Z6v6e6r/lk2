@@ -158,10 +158,14 @@ describe('private test sale self-leave', () => {
     orderId: reservationId,
     participationId,
   };
-  function setup(overrides: Record<string, unknown> = {}, verified = true, affected = 1) {
+  function setup(
+    overrides: Record<string, unknown> = {},
+    verified = true,
+    affected = 1,
+    currentId = participationId,
+  ) {
     return poolWithHandler((sql) => {
-      if (sql.includes('current_database()'))
-        return { rows: verified ? [{ id: participationId }] : [] };
+      if (sql.includes('current_database()')) return { rows: verified ? [{ id: currentId }] : [] };
       if (sql.includes('from games.games') && sql.includes('for update'))
         return {
           rows: [
@@ -177,10 +181,12 @@ describe('private test sale self-leave', () => {
           ],
         };
       if (sql.includes('update games.participations')) return { rowCount: affected };
+      if (sql.includes('update games.games set revision') && overrides.revision)
+        return { rows: [{ revision: String(Number(overrides.revision) + 1) }] };
       return baseHandler(sql, {
         facts: {
           active_participant_count: 4,
-          participation_id: participationId,
+          participation_id: currentId,
           participation_role: 'PLAYER',
         },
       });
@@ -232,6 +238,37 @@ describe('private test sale self-leave', () => {
       );
       expect(query.mock.calls.some(([s]) => s.includes('update games.participations'))).toBe(false);
     }
+  });
+  it('cannot leave a fresh participation with the grant for the previous one', async () => {
+    const newId = 'c30d46ad-143d-4268-b065-b212df7c0894';
+    const { pool, query } = setup({ revision: '7' }, true, 1, newId);
+    const previous = createGameRosterRepository(pool as never, { testPrivateLeave: scope });
+    expect(await previous.leave(input({ expectedRevision: 7 }))).toMatchObject({
+      outcome: 'rejected',
+      code: 'GAME_PAYMENT_REQUIRED',
+    });
+    expect(query.mock.calls.some(([s]) => s.includes('update games.participations'))).toBe(false);
+    const current = createGameRosterRepository(pool as never, {
+      testPrivateLeave: { ...scope, participationId: newId },
+    });
+    const result = await current.leave(
+      input({ expectedRevision: 7, idempotencyKey: 'games-roster-command-0002' }),
+    );
+    expect(result).toMatchObject({ outcome: 'applied', participationId: newId, revision: 8 });
+    const checks = query.mock.calls.filter(([s]) => s.includes('current_database()'));
+    expect(checks).toHaveLength(1);
+    const sql = checks[0]?.[0].replace(/\s+/g, ' ');
+    expect(sql).toContain("count(*) filter(where prior.state='LEFT')<3");
+    expect(sql).toContain("prior.state='LEFT' and prior.role='PLAYER'");
+    expect(sql).toContain('prior.user_id<>member.user_id or prior.left_at<=member.joined_at');
+    expect(sql).toContain("prior.payment_state='NOT_REQUIRED'");
+    expect(sql).toContain('prior.left_at>=prior.joined_at');
+    expect(sql).toContain("g.revision=1+count(*)+count(*) filter(where prior.state='LEFT')");
+    expect(
+      query.mock.calls
+        .filter(([s]) => s.includes('update games.participations'))
+        .map(([, args]) => args),
+    ).toEqual([[tenantId, gameId, newId]]);
   });
   it('records a single player departure and reopens the roster without financial or promotion commands', async () => {
     const { pool, query } = setup();

@@ -897,7 +897,14 @@ it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied
   expect(sql).toContain('then m.joined_at else m.left_at end');
   expect(sql).toContain('a.action=j.action and a.correlation_id=ev.correlation_id');
   expect(sql).toContain("m.payment_state='NOT_REQUIRED'");
-  expect(sql).toContain('count(*)=count(distinct m.user_id)');
+  expect(sql).toContain('count(*)=count(distinct m.id)');
+  expect(sql).toContain('count(distinct l.user_id) people');
+  expect(sql).toContain('bool_and(size=people)');
+  expect(sql).toContain('ro.exits between 0 and 3');
+  expect(sql).toContain('generate_series(3,11)');
+  expect(sql).toContain('prior.user_id=next.user_id and prior.first_revision<next.first_revision');
+  expect(sql).toContain('prior.exit_revision>=next.first_revision');
+  expect(sql).toContain('prior.left_at>next.joined_at');
   expect(sql).toContain('count(*)=g.revision-3 and count(distinct revision)=count(*)');
   expect(sql).toContain('seq.revision<g.revision');
   expect(sql).toContain('exit_revision>first_revision');
@@ -1182,6 +1189,12 @@ it.each([
   [2, 1, 6],
   [3, 1, 7],
   [4, 1, 8],
+  [1, 2, 7],
+  [2, 2, 8],
+  [3, 2, 9],
+  [4, 2, 10],
+  [1, 3, 9],
+  [4, 3, 12],
 ] as const)(
   'SC-27 counts one refund for %i remaining players and %i exits at revision %i',
   async (size, exits, gameVersion) => {
@@ -1216,7 +1229,14 @@ it('SC-27 refuses an unproven roster, inconsistent revision, or leaked member fi
     { valid: true, size: 3, exits: 0, gameVersion: 6 },
     { valid: true, size: 3, exits: 1, gameVersion: 5 },
     { valid: true, size: 3, exits: 1, gameVersion: 8 },
-    { valid: true, size: 3, exits: 2, gameVersion: 9 },
+    { valid: false, size: 3, exits: 2, gameVersion: 9 },
+    { valid: true, size: 3, exits: 2, gameVersion: 8 },
+    { valid: true, size: 3, exits: 2, gameVersion: 10 },
+    { valid: true, size: 2, exits: 2.5, gameVersion: 9 },
+    { valid: true, size: 4, exits: -1, gameVersion: 4 },
+    { valid: true, size: 1, exits: 4, gameVersion: 11 },
+    { valid: true, size: 3, exits: '2', gameVersion: 9 },
+    { valid: true, size: 4, exits: 3, gameVersion: 12, participationId: randomUUID() },
     { valid: true, size: 3, gameVersion: 7 },
     {
       valid: true,
