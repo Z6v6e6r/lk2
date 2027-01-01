@@ -120,7 +120,12 @@ function journal() {
     events: [] as string[],
     receipt: new Map<string, Receipt>(),
   };
-  const flags = { onOutbox: () => {}, wrongStation: false, decision: null as unknown };
+  const flags = {
+    onOutbox: () => {},
+    wrongStation: false,
+    expired: false,
+    decision: null as unknown,
+  };
   const log: string[] = [];
   const connect = vi.fn(() => {
     const draft = structuredClone(committed);
@@ -234,6 +239,12 @@ function journal() {
         if (sql.startsWith('select id from locations.profiles')) return rows({ id: stationId });
         if (sql.startsWith('select court_id from games.sale_resources'))
           return rows({ court_id: courtId });
+        if (sql.startsWith('with locked_hold as materialized')) {
+          const saved = draft.receipt.get(commandKey);
+          if (!saved || saved.aggregateId !== args[1] || !draft.events.includes('hold.created'))
+            throw Error('hold not recorded before final check');
+          return flags.expired ? rows() : rows({});
+        }
         if (sql.startsWith('select 1 from games.sale_bookings')) return rows();
         if (
           sql.startsWith('insert into games.sale_resources') ||
@@ -770,6 +781,19 @@ describe('L18 CUP desk with verified admin sessions', () => {
     expect(rejected.statusCode).toBe(403);
     expect(h.db.log.at(-1)).toBe('rollback');
     expect(h.db.read().events).toEqual(['internal.capacity.schedule_published']);
+  });
+  it('rolls back the desk receipt and event when the deadline passes at the outbox', async () => {
+    vi.setSystemTime(new Date('2030-01-16T14:59:30Z'));
+    const h = await setup();
+    h.db.flags.onOutbox = () => {
+      h.db.flags.expired = true;
+    };
+    const input = { stationId, courtId, startsAt, endsAt, poolVersion: 1 };
+    const response = await h.send('/holds', input, uid());
+    expect(response.json()).toMatchObject({ code: 'SALE_HOLD_EXPIRED' });
+    expect(h.db.log.at(-1)).toBe('rollback');
+    expect(h.db.read().events).toEqual([]);
+    expect(h.db.read().receipt.size).toBe(0);
   });
   it('uses the real L06 desk path without a payable quote and rejects a substituted published price', async () => {
     vi.setSystemTime(new Date('2030-01-16T14:59:30Z'));

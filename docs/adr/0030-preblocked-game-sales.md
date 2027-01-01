@@ -25,3 +25,11 @@ Close recruitment two hours before start. Offer the organizer 15 minutes from th
 ## Rollout and recovery
 
 Keep handlers unavailable until audience, ownership, reconciliation, expiry and recovery checks are proven against the agreed build. Disabling new sales preserves original attempts, receipts, refunds and support. Never retry through another owner. Restore an external window only after reconciling all obligations and receiving separate authority. No data migration is part of this decision.
+
+## Reusing released capacity (2027-01-01)
+
+A cancellation, expiry or refund never restores the external window. Only an authorized local release changes capacity. A refund alone has no authority over a hold. After release, all overlapping intervals of the physical court, including the old turnover buffer, require a new, complete observation of the eight independent channel groups and a fresh Viva read. The oldest source observation must be strictly later than every relevant release. Keep the release fingerprint in the reconciliation audit and recheck it at acquisition. A concurrent release invalidates the observation. Neither a previous receipt, a new schedule, a summary nor an old quote can bypass the check. A new buffer beyond the verified span requires separately covered capacity. Missing release evidence blocks reuse. Existing receipts may be read without recreating a hold.
+
+## Turnover on protected inventory (2027-01-01)
+
+Only the server may request a turnover buffer. Keep the published service duration and price unchanged. Observe the entire half-open interval up to and including the turnover period, with the exclusive end expressed in UTC. Require detailed inventory for all eight channel groups and the matching external binding even on the first buffered hold. A summary or a proof for a shorter interval is insufficient. The audit binds the exact duration to the release history over the whole occupied span. Recheck that span from the stored reservation at desk confirmation. Expiry and release remain available without positive admission. The current player checkout only requests zero turnover. A payment return cannot substitute for a cancellation decision.

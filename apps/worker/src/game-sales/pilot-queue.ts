@@ -74,7 +74,7 @@ function envelope(s: PilotCycleScope, kind: Work, row: Source, lease: Lease) {
   };
 }
 
-async function audit(
+export async function audit(
   db: PoolClient,
   s: PilotCycleScope,
   kind: Work,
@@ -90,7 +90,7 @@ async function audit(
   );
 }
 
-function transaction<T>(
+export function transaction<T>(
   pool: Pool,
   s: PilotCycleScope,
   guard: Guard,
@@ -108,12 +108,18 @@ function transaction<T>(
   });
 }
 
-function claim(pool: Pool, s: PilotCycleScope, kind: Work, guard: Guard) {
+export function claim(
+  pool: Pool,
+  s: PilotCycleScope,
+  kind: Work,
+  guard: Guard,
+  localOwners = false,
+) {
   return transaction(pool, s, guard, async (db) => {
     // Re-read under a fresh statement snapshot after acquiring the order lock.
-    const candidate = await readSource(db, s, kind);
+    const candidate = await readSource(db, s, kind, undefined, localOwners);
     if (!candidate) return null;
-    const source = await readSource(db, s, kind, candidate.eventId);
+    const source = await readSource(db, s, kind, candidate.eventId, localOwners);
     if (!source || !isDeepStrictEqual(candidate, source)) return null;
     guard.assertCurrent();
     const lease = await queryOne<Lease>(
@@ -122,7 +128,7 @@ function claim(pool: Pool, s: PilotCycleScope, kind: Work, guard: Guard) {
     insert into games.sale_delivery as d
      (tenant_id,event_id,kind,order_id,attempt_id,refund_id,order_revision,
        lease_id,grant_id,actor_id,delivery,available_at,state)
-    select $1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),$8,$9,1,
+    select $1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),$8,$9,$11,
      least(clock_timestamp()+interval '15 seconds',$10::timestamptz),'leased'
      where clock_timestamp()<$10::timestamptz
     on conflict (tenant_id,event_id) do update set
@@ -143,11 +149,12 @@ function claim(pool: Pool, s: PilotCycleScope, kind: Work, guard: Guard) {
         s.grantId,
         s.actorId,
         s.expiresAt,
+        (source.priorDelivery ?? 0) + 1,
       ],
     );
     if (!lease) return null;
     await audit(db, s, kind, source.eventId, lease.delivery, 'leased');
-    return envelope(s, kind, source, lease);
+    return { job: envelope(s, kind, source, lease), source, until: lease.until };
   });
 }
 
@@ -250,7 +257,7 @@ export function runPostgresGameSalePilotCycle(
   return runGameSalePilotCycle({
     ...options,
     progress: {
-      claim: (s, kind, g) => claim(pool, s, kind, g),
+      claim: async (s, kind, g) => (await claim(pool, s, kind, g))?.job ?? null,
       readOriginal: (s, job, g) => owners.readOriginal(s, job, g),
       recordIfCurrent: (s, job, d, g) => finish(pool, s, job, g, d),
     },
@@ -258,7 +265,7 @@ export function runPostgresGameSalePilotCycle(
       environment: 'test',
       claim(scope, guard) {
         booking = { scope, guard };
-        return claim(pool, scope, 'booking', guard);
+        return claim(pool, scope, 'booking', guard).then((r) => r?.job ?? null);
       },
       readCapture(job) {
         return locked(job, (_db, row) => {

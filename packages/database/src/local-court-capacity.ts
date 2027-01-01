@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTenantTransaction } from './connection.js';
+import { currentSaleProof } from './sale-protection-sql.js';
+
+import { releaseHistory, canReuseCourt } from './local-court-release.js';
 
 const id = z.uuid().refine((v) => !v.startsWith('00000000-0000-0000-0000-'));
 const version = z.int().min(1).max(2147483647);
@@ -126,7 +129,7 @@ type Result<T> = {
   aggregateId: string;
   receipt: T & { version: number };
   fact: string;
-  beforeCommit?: () => void;
+  beforeCommit?: () => Promise<void>;
 };
 function covered(scope: CourtScope, start: number, end: number, poolVersion: number) {
   const until = end + scope.bufferMinutes * 60000;
@@ -137,6 +140,27 @@ function covered(scope: CourtScope, start: number, end: number, poolVersion: num
     !scope.exclusions.some((v) => Date.parse(v.startsAt) < until && Date.parse(v.endsAt) > start)
   );
 }
+// The interval is still locked. After waiting on the ledger, check both
+// deadlines on the database clock. A fresh observation cannot extend a hold.
+async function assertActiveHold(db: PoolClient, tenantId: string, bookingId: string) {
+  const active = await db.query(
+    // The proof row may itself be locked. Materialize the locked values
+    // before comparing either deadline so a scan cannot test expiry early.
+    `with locked_hold as materialized (
+ select b.expires_at,p.* from games.sale_bookings b
+ join lateral (
+   select state,mode,verified_at,valid_until from games.sale_protection
+   where tenant_id=b.tenant_id and interval_id=b.interval_id
+   order by revision desc limit 1 for share
+ ) p on true
+ where b.tenant_id=$1 and b.id=$2
+ ) select 1 from locked_hold p where isfinite(p.expires_at) and p.expires_at>clock_timestamp()
+ and p.state='VERIFIED' and p.mode='PREBLOCKED' and ${currentSaleProof}`,
+    [tenantId, bookingId],
+  );
+  requireThat(active.rowCount === 1, 'SALE_HOLD_EXPIRED');
+}
+
 async function command<T extends { version: number }>(
   pool: Pool,
   scope: CourtScope,
@@ -172,7 +196,7 @@ async function command<T extends { version: number }>(
       }
       // A single lock also protects first publication where no resource row exists yet.
       await db.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [
-        s.tenantId + ':' + s.courtId,
+        (s.tenantId + ':' + s.courtId).toLowerCase(),
       ]);
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
       const { aggregateId, receipt, fact, beforeCommit } = await apply(db);
@@ -214,7 +238,10 @@ async function command<T extends { version: number }>(
       // All three ledger writes can wait. A revoked grant must roll back the
       // receipt, outbox event and capacity together, even after the last INSERT.
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
-      beforeCommit?.();
+      if (beforeCommit) {
+        await beforeCommit();
+        requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
+      }
       return result;
     });
   } catch (error) {
@@ -371,7 +398,7 @@ async function materialize(db: PoolClient, s: CourtScope, quoteId: string, q: Te
      where i.tenant_id=$1 and i.id=$6 and i.court_id=$7 and i.station_id=$8 and i.pool_version=$9 and i.mapping_version=$10
        and i.service_id=$11 and i.service_version=$12 and i.starts_at=$13 and i.ends_at=$14
        and i.amount_minor=$15 and i.price_version=$16 and i.archived_at is null
-       and p.evidence_id=$17 and p.revision=$18 and p.state='VERIFIED' and p.valid_until>=$5::timestamptz
+       and p.evidence_id=$17 and p.revision=$18 and p.state='VERIFIED' and ${currentSaleProof} and p.valid_until>=$5::timestamptz
        and f.profile_id=$19 and f.profile_version=$20 and f.seller_id=$21 and f.environment='test'
        and f.revoked_at is null and $5::timestamptz>clock_timestamp()
      on conflict (tenant_id,id) do nothing`,
@@ -463,6 +490,7 @@ export async function holdCourt(
       );
       requireThat(interval.rowCount === 1, 'SALE_PROTECTION_UNVERIFIED');
       const selected = await db.query<{
+        busy: boolean;
         id: string;
         expires_at: Date;
         starts_at: Date;
@@ -470,15 +498,20 @@ export async function holdCourt(
         pool_version: number;
       }>(
         `select i.id,i.starts_at,i.ends_at,i.pool_version,
+ exists(select 1 from games.sale_bookings b where b.tenant_id=i.tenant_id and b.court_id=i.court_id
+ and b.state<>'released' and b.starts_at<i.ends_at+$9::int*interval '1 minute' and b.blocked_until>i.starts_at) as busy,
  least(clock_timestamp()+$8::int*interval '1 second',p.valid_until,i.starts_at${byQuote ? ',q.expires_at' : ''}) expires_at
  from games.sale_intervals i ${query}
  join games.sale_protection p on p.tenant_id=i.tenant_id and p.interval_id=i.id
+ cross join (select $9::int as minutes) span
+ ${releaseHistory}
  where i.tenant_id=$1 and i.court_id=$2 and i.station_id=$3 and i.mapping_version=$4
+ ${canReuseCourt}
  and i.starts_at>clock_timestamp() and i.archived_at is null and ${restriction}
- and p.state='VERIFIED' and p.mode='PREBLOCKED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
+ and p.state='VERIFIED' and p.mode='PREBLOCKED' and ${currentSaleProof}
  and not exists(select 1 from games.sale_protection x where x.tenant_id=p.tenant_id and x.interval_id=p.interval_id and x.revision>p.revision)
  for update of i,p ${byQuote ? 'for share of q,f' : ''}`,
-        [...values, ...args, scope.holdSeconds],
+        [...values, ...args, scope.holdSeconds, scope.bufferMinutes],
       );
       const row = selected.rows[0];
       requireThat(row && selected.rowCount === 1, 'SALE_PROTECTION_UNVERIFIED');
@@ -486,6 +519,9 @@ export async function holdCourt(
         covered(scope, row.starts_at.getTime(), row.ends_at.getTime(), row.pool_version),
         'SALE_PROTECTION_UNVERIFIED',
       );
+      // A release between this snapshot and INSERT could otherwise make the
+      // exclusion constraint succeed against an already superseded proof.
+      requireThat(!row.busy, 'SALE_SLOT_UNAVAILABLE');
       const bookingId = randomUUID(),
         holdId = randomUUID();
       const inserted = await db.query(
@@ -510,7 +546,8 @@ export async function holdCourt(
       return {
         aggregateId: bookingId,
         fact: 'hold.created',
-        beforeCommit() {
+        async beforeCommit() {
+          await assertActiveHold(db, scope.tenantId, bookingId);
           offer?.assertCurrent();
           requireThat(row.expires_at.getTime() > Date.now(), 'SALE_HOLD_EXPIRED');
         },
@@ -588,14 +625,20 @@ export async function changeCourtHold(
  and not exists(select 1 from games.sale_orders o where o.tenant_id=b.tenant_id and o.booking_id=b.id)
  and ($5<>'expire' or expires_at<=clock_timestamp())
  and ($5<>'confirm' or (expires_at>clock_timestamp() and exists(
- select 1 from games.sale_protection p where p.tenant_id=b.tenant_id and p.interval_id=b.interval_id
- and p.state='VERIFIED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
+ select 1 from games.sale_protection p
+ join games.sale_intervals i on i.tenant_id=p.tenant_id and i.id=p.interval_id
+ cross join lateral (select extract(epoch from (b.blocked_until-b.ends_at))/60 as minutes) span
+ ${releaseHistory}
+ where p.tenant_id=b.tenant_id and p.interval_id=b.interval_id and p.mode='PREBLOCKED' and i.archived_at is null
+ ${canReuseCourt}
+ and p.state='VERIFIED' and ${currentSaleProof}
  and not exists(select 1 from games.sale_protection n where n.tenant_id=p.tenant_id and n.interval_id=p.interval_id and n.revision>p.revision))))`,
       [scope.tenantId, booking.id, next, input.expectedVersion, input.decision],
     );
     requireThat(update.rowCount === 1, 'SALE_HOLD_EXPIRED');
     return {
       aggregateId: booking.id,
+      ...(confirm && { beforeCommit: () => assertActiveHold(db, scope.tenantId, booking.id) }),
       fact: confirm
         ? 'booking.confirmed'
         : input.decision === 'expire'

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import type { Pool } from 'pg';
+import { inspectStatement, type LocalStatementReader } from './statement-review.js';
 
 import { recoverPilotSale, type PilotRecovery } from '../game-sale-pilot-recovery.js';
 import { reconcileGameSales, type GameSalesReviewOwner } from '../game-sales-reconciliation.js';
@@ -69,7 +71,7 @@ type Decision = Readonly<
   | { disposition: 'observed'; proofId: string }
   | { disposition: 'deferred' | 'review'; proofId: null }
 >;
-type Guard = Readonly<{ signal: AbortSignal; assertCurrent(): void }>;
+export type Guard = Readonly<{ signal: AbortSignal; assertCurrent(): void }>;
 
 // An owner claims only existing work under this exact grant. It rechecks the
 // guard *inside* the transaction and locks the original L08/L15 rows. Only
@@ -112,7 +114,8 @@ export interface PilotCycle {
   readonly review: GameSalesReviewOwner;
 }
 
-function local(options: PilotCycle) {
+export type PilotOptions = Omit<PilotCycle, 'progress' | 'recovery'>;
+function local(options: PilotOptions) {
   return (
     (options.config.APP_ENV === 'local' || options.config.APP_ENV === 'ci') &&
     options.config.VIVA_MODE === 'mock' &&
@@ -149,7 +152,7 @@ function matches(
 // late, all subsequent steps see an aborted guard. Delayed commits are fenced
 // by the durable owner; a new tick may only read the original operation.
 async function step<T>(
-  options: PilotCycle,
+  options: PilotOptions,
   scope: PilotCycleScope,
   role: Role,
   work: (guard: Guard) => Promise<T>,
@@ -188,6 +191,29 @@ async function step<T>(
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+// Separate bounded read after the shift. A missing statement never authorizes
+// a financial transition or a second call to any owner.
+export async function reviewLocalStatement(
+  options: PilotOptions,
+  pool: Pool,
+  reader: LocalStatementReader,
+) {
+  const parsed = authority.safeParse(options.scope);
+  if (
+    !parsed.success ||
+    !local(options) ||
+    Date.parse(parsed.data.expiresAt) <= Date.now() ||
+    reader.environment !== 'test'
+  )
+    return { state: 'denied' as const };
+  const scope = Object.freeze(parsed.data);
+  const result = await step(options, scope, 'review', (guard) =>
+    inspectStatement(pool, scope, reader, guard),
+  );
+  if (result === 'denied') return { state: 'denied' as const };
+  return typeof result === 'string' ? { state: 'unknown' as const, review: true as const } : result;
 }
 
 async function resume(port: PilotProgress, s: PilotCycleScope, kind: Kind, guard: Guard) {
@@ -387,20 +413,28 @@ async function review(port: GameSalesReviewOwner, s: PilotCycleScope, guard: Gua
 // Explicit synthetic tick, no main registration, timer loop or payment write
 // client. Closing admissions leaves the five original-owner queues available.
 // Only finite counters and fixed outcomes are returned, never payloads or IDs.
-export async function runGameSalePilotCycle(options: PilotCycle) {
+export function runGameSalePilotCycle(options: PilotCycle) {
+  return runPilotSteps(options, {
+    payment: (s, g) => resume(options.progress, s, 'payment', g),
+    booking: (s, g) => booking(options.recovery, s, g),
+    refund: (s, g) => resume(options.progress, s, 'refund', g),
+  });
+}
+
+type Step<T> = (scope: PilotCycleScope, guard: Guard) => Promise<T>;
+export async function runPilotSteps<P, B, R>(
+  options: PilotOptions,
+  steps: { payment: Step<P>; booking: Step<B>; refund: Step<R> },
+) {
   const parsed = authority.safeParse(options.scope);
   if (!parsed.success || !local(options) || Date.parse(parsed.data.expiresAt) <= Date.now())
     return { state: 'denied' as const };
   const scope = Object.freeze(parsed.data);
   const newSalesEnabled = options.newSalesEnabled === true;
-  const payment = await step(options, scope, 'payment', (g) =>
-    resume(options.progress, scope, 'payment', g),
-  );
-  const game = await step(options, scope, 'booking', (g) => booking(options.recovery, scope, g));
+  const payment = await step(options, scope, 'payment', (g) => steps.payment(scope, g));
+  const game = await step(options, scope, 'booking', (g) => steps.booking(scope, g));
   const receipts = await step(options, scope, 'fiscal', (g) => fiscal(options.fiscal, scope, g));
-  const refund = await step(options, scope, 'refund', (g) =>
-    resume(options.progress, scope, 'refund', g),
-  );
+  const refund = await step(options, scope, 'refund', (g) => steps.refund(scope, g));
   const reconciliation = await step(options, scope, 'review', (g) =>
     review(options.review, scope, g),
   );

@@ -147,6 +147,167 @@ function baseHandler(
   return { rows: [] };
 }
 
+describe('private test sale self-leave', () => {
+  const scope = {
+    environment: 'test' as const,
+    database: 'test_' + 'a'.repeat(20),
+    tenantId,
+    actorUserId: playerId,
+    gameId,
+    stationId: testScope.stationId,
+    orderId: reservationId,
+    participationId,
+  };
+  function setup(
+    overrides: Record<string, unknown> = {},
+    verified = true,
+    affected = 1,
+    currentId = participationId,
+  ) {
+    return poolWithHandler((sql) => {
+      if (sql.includes('current_database()')) return { rows: verified ? [{ id: currentId }] : [] };
+      if (sql.includes('from games.games') && sql.includes('for update'))
+        return {
+          rows: [
+            {
+              ...lockedGame('ORGANIZER_PAYS'),
+              visibility: 'PRIVATE',
+              station_id: scope.stationId,
+              organizer_user_id: organizerId,
+              capacity: 4,
+              waitlist_enabled: false,
+              ...overrides,
+            },
+          ],
+        };
+      if (sql.includes('update games.participations')) return { rowCount: affected };
+      if (sql.includes('update games.games set revision') && overrides.revision)
+        return { rows: [{ revision: String(Number(overrides.revision) + 1) }] };
+      return baseHandler(sql, {
+        facts: {
+          active_participant_count: 4,
+          participation_id: currentId,
+          participation_role: 'PLAYER',
+        },
+      });
+    });
+  }
+  it.each([
+    undefined,
+    { ...scope, database: 'unbound' },
+    { ...scope, tenantId: gameId },
+    { ...scope, stationId: playerId },
+    { ...scope, actorUserId: organizerId },
+    { ...scope, gameId: playerId },
+    { ...scope, participationId: playerId },
+  ])('requires exact server binding %#', async (binding) => {
+    const { pool, query } = setup();
+    const result = await createGameRosterRepository(
+      pool as never,
+      binding ? { testPrivateLeave: binding } : {},
+    ).leave(input());
+    expect(result).toMatchObject({ outcome: 'rejected', code: 'GAME_PAYMENT_REQUIRED' });
+    expect(
+      query.mock.calls.some(
+        ([s]) => s.includes('current_database()') || s.includes('update games.participations'),
+      ),
+    ).toBe(false);
+  });
+  it.each([
+    { visibility: 'PUBLIC' },
+    { organizer_user_id: playerId },
+    { payment_mode: 'SUBSCRIPTION' },
+    { payment_mode: 'SPLIT' },
+    { waitlist_enabled: true },
+    { lifecycle_state: 'CANCELLED' },
+  ])('preserves exclusions %#', async (game) => {
+    const { pool, query } = setup(game);
+    expect(
+      await createGameRosterRepository(pool as never, { testPrivateLeave: scope }).leave(input()),
+    ).toMatchObject({ outcome: 'rejected' });
+    expect(query.mock.calls.some(([s]) => s.includes('update games.participations'))).toBe(false);
+  });
+  it('requires an exact revision and locked owner evidence', async () => {
+    for (const body of [input({ expectedRevision: undefined }), input()]) {
+      const { pool, query } = setup({}, false);
+      expect(
+        await createGameRosterRepository(pool as never, { testPrivateLeave: scope }).leave(body),
+      ).toMatchObject({ outcome: 'rejected', code: 'GAME_PAYMENT_REQUIRED' });
+      expect(query.mock.calls.some(([s]) => s.includes('current_database()'))).toBe(
+        body.expectedRevision !== undefined,
+      );
+      expect(query.mock.calls.some(([s]) => s.includes('update games.participations'))).toBe(false);
+    }
+  });
+  it('cannot leave a fresh participation with the grant for the previous one', async () => {
+    const newId = 'c30d46ad-143d-4268-b065-b212df7c0894';
+    const { pool, query } = setup({ revision: '7' }, true, 1, newId);
+    const previous = createGameRosterRepository(pool as never, { testPrivateLeave: scope });
+    expect(await previous.leave(input({ expectedRevision: 7 }))).toMatchObject({
+      outcome: 'rejected',
+      code: 'GAME_PAYMENT_REQUIRED',
+    });
+    expect(query.mock.calls.some(([s]) => s.includes('update games.participations'))).toBe(false);
+    const current = createGameRosterRepository(pool as never, {
+      testPrivateLeave: { ...scope, participationId: newId },
+    });
+    const result = await current.leave(
+      input({ expectedRevision: 7, idempotencyKey: 'games-roster-command-0002' }),
+    );
+    expect(result).toMatchObject({ outcome: 'applied', participationId: newId, revision: 8 });
+    const checks = query.mock.calls.filter(([s]) => s.includes('current_database()'));
+    expect(checks).toHaveLength(1);
+    const sql = checks[0]?.[0].replace(/\s+/g, ' ');
+    expect(sql).toContain("count(*) filter(where prior.state='LEFT')<3");
+    expect(sql).toContain("prior.state='LEFT' and prior.role='PLAYER'");
+    expect(sql).toContain('prior.user_id<>member.user_id or prior.left_at<=member.joined_at');
+    expect(sql).toContain("prior.payment_state='NOT_REQUIRED'");
+    expect(sql).toContain('prior.left_at>=prior.joined_at');
+    expect(sql).toContain("g.revision=1+count(*)+count(*) filter(where prior.state='LEFT')");
+    expect(
+      query.mock.calls
+        .filter(([s]) => s.includes('update games.participations'))
+        .map(([, args]) => args),
+    ).toEqual([[tenantId, gameId, newId]]);
+  });
+  it('records a single player departure and reopens the roster without financial or promotion commands', async () => {
+    const { pool, query } = setup();
+    const result = await createGameRosterRepository(pool as never, {
+      testPrivateLeave: scope,
+    }).leave(input());
+    expect(result).toMatchObject({
+      outcome: 'applied',
+      participationId,
+      revision: 2,
+      viewerRelation: 'NONE',
+    });
+    const lock = query.mock.calls.find(([sql]) => sql.includes('current_database()'));
+    expect(lock?.[1]).toEqual([
+      tenantId,
+      gameId,
+      scope.orderId,
+      playerId,
+      participationId,
+      scope.stationId,
+      scope.database,
+    ]);
+    const writes = query.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => /insert into|^update/i.test(sql.trim()));
+    expect(writes.filter((sql) => sql.includes('audit.outbox_events'))).toHaveLength(2);
+    expect(
+      writes.some((sql) => sql.includes('games.sale_') || sql.includes('games.scheduled_commands')),
+    ).toBe(false);
+  });
+  it('rolls back before publishing when the participation disappears', async () => {
+    const { pool, query } = setup({}, true, 0);
+    await expect(
+      createGameRosterRepository(pool as never, { testPrivateLeave: scope }).leave(input()),
+    ).rejects.toThrow('GAME_PARTICIPATION_WRITE_LOST');
+    expect(query.mock.calls.some(([s]) => s.includes('audit.outbox_events'))).toBe(false);
+    expect(query.mock.calls.some(([s]) => s.trim().toLowerCase() === 'rollback')).toBe(true);
+  });
+});
 describe('game roster repository', () => {
   it.each(['join', 'joinWaitlist'] as const)(
     'denies a known test game through %s without the stored grant',

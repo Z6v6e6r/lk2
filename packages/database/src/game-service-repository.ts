@@ -129,7 +129,7 @@ export class GameFactsTx {
     const { tenantId, stationId, courtId } = this.actor;
     const args = [tenantId, orderId];
     await this.db.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [
-      tenantId + ':' + courtId,
+      (tenantId + ':' + courtId).toLowerCase(),
     ]);
     const orders = (
       await this.db.query<SaleSource>(

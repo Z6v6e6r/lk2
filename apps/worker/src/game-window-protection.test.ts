@@ -234,3 +234,191 @@ it.each(
   const reader = new VivaProtectionReader(w.tenantId, () => Promise.resolve(payload), vi.fn());
   expect(await reader.observe(w, binding)).toBe('UNKNOWN');
 });
+
+it.each(['fresh', 'missing', 'predates-release', 'raced', 'incomplete'])(
+  'binds persisted coverage to the physical releases: %s',
+  async (mode) => {
+    const stamp = new Date(Date.now() - 1000).toISOString();
+    const channels = ['lk1', 'partners', 'cup', 'web', 'desk', 'events', 'queues', 'lk2'].map(
+      (channel) => ({
+        channel,
+        complete: true,
+        window: w,
+        evidenceId: request.evidenceId,
+        sourceRevision: '1',
+        nextCursor: null,
+        includesLunda: true,
+        includesCompoundBookings: true,
+        observedAt: stamp,
+        validUntil: new Date(Date.now() + 60000).toISOString(),
+        total: 1,
+        intervals: [{ startsAt: w.startsAt, endsAt: w.endsAt, state: 'blocked' }],
+      }),
+    );
+    if (mode === 'incomplete') channels.pop();
+    let snapshots = 0;
+    let audit: unknown;
+    const pool = {
+      connect: () =>
+        Promise.resolve({
+          release() {},
+          query(sql: string, params: unknown[]) {
+            if (sql.startsWith('select revision') || sql.startsWith('select c.aggregate_version'))
+              return { rows: [], rowCount: 0 };
+            if (sql.startsWith('select h.fingerprint')) {
+              expect(params[4]).toBe(stamp);
+              snapshots++;
+              if (mode === 'missing') return { rows: [], rowCount: 0 };
+              return {
+                rows: [
+                  {
+                    fingerprint: mode === 'raced' && snapshots > 1 ? 'second' : 'first',
+                    fresh: mode !== 'predates-release',
+                  },
+                ],
+                rowCount: 1,
+              };
+            }
+            if (sql.startsWith('insert into audit.audit_log')) audit = params[5];
+            return { rows: [{}], rowCount: 1 };
+          },
+        }),
+    } as unknown as Pool;
+    const observe = vi.fn<() => Promise<'VERIFIED'>>().mockResolvedValue('VERIFIED');
+    const pending = reconcileSaleWindow(pool, grant, request, binding, channels, { observe });
+    if (mode === 'raced') {
+      await expect(pending).rejects.toThrow('PROTECTION_STALE');
+      expect(audit).toBeUndefined();
+    } else {
+      await pending;
+      if (mode === 'fresh')
+        expect(audit).toMatchObject({
+          state: 'VERIFIED',
+          releaseFingerprint: 'first',
+          channelsFrom: stamp,
+        });
+      else {
+        expect(audit).toMatchObject({ state: 'UNKNOWN' });
+        expect(audit).not.toHaveProperty('releaseFingerprint');
+      }
+    }
+    expect(observe).toHaveBeenCalledTimes(mode === 'fresh' || mode === 'raced' ? 1 : 0);
+  },
+);
+
+it.each(['whole', 'one-second-gap', 'tail-offer', 'wrong-binding', 'summary', 'second-release'])(
+  'covers the full server turnover before persisting a proof: %s',
+  async (mode) => {
+    const at = new Date(Date.now() - 1000).toISOString();
+    const endsAt = new Date(Date.parse(w.endsAt) + 15 * 60000).toISOString();
+    const window = { ...w, endsAt };
+    const info = {
+      window,
+      evidenceId: request.evidenceId,
+      observedAt: at,
+      validUntil: new Date(Date.now() + 60000).toISOString(),
+    };
+    const channels = ['lk1', 'partners', 'cup', 'web', 'desk', 'events', 'queues', 'lk2'].map(
+      (channel) => {
+        const intervals = [
+          { startsAt: w.startsAt, endsAt: w.endsAt, state: 'blocked' },
+          {
+            startsAt:
+              mode === 'one-second-gap' && channel === 'lk2'
+                ? new Date(Date.parse(w.endsAt) + 1000).toISOString()
+                : w.endsAt,
+            endsAt,
+            state: mode === 'tail-offer' && channel === 'partners' ? 'offer' : 'blocked',
+          },
+        ];
+        return {
+          ...info,
+          channel,
+          complete: true,
+          sourceRevision: '2',
+          nextCursor: null,
+          total: 2,
+          includesLunda: true,
+          includesCompoundBookings: true,
+          intervals,
+        };
+      },
+    );
+    const input = mode === 'summary' ? { ...proof, ...info } : channels;
+    const bound = mode === 'wrong-binding' ? binding : { ...binding, endsAt };
+    let history = 0;
+    let audit: unknown, command: unknown;
+    const pool = {
+      connect: () =>
+        Promise.resolve({
+          release() {},
+          query(sql: string, params: unknown[]) {
+            if (sql.startsWith('select revision') || sql.startsWith('select c.aggregate_version'))
+              return { rows: [], rowCount: 0 };
+            if (sql.startsWith('select h.fingerprint')) {
+              expect(params[6]).toBe(w.endsAt);
+              expect(params[9]).toBe(15);
+              history++;
+              return {
+                rows: [
+                  {
+                    fingerprint: mode === 'second-release' && history === 2 ? 'changed' : null,
+                    fresh: true,
+                  },
+                ],
+                rowCount: 1,
+              };
+            }
+            if (sql.startsWith('insert into games.sale_commands')) command = params[5];
+            if (sql.startsWith('insert into audit.audit_log')) audit = params[5];
+            return { rows: [{}], rowCount: 1 };
+          },
+        }),
+    } as unknown as Pool;
+    const reader = new VivaProtectionReader(
+      w.tenantId,
+      () => Promise.resolve({ ...listing, items: [{ ...single, timeTo: endsAt }] }),
+      vi.fn(),
+    );
+    const observe = vi.spyOn(reader, 'observe');
+    const pending = reconcileSaleWindow(pool, grant, request, bound, input, reader, 15);
+    if (mode === 'second-release') {
+      await expect(pending).rejects.toThrow('PROTECTION_STALE');
+      expect(command).toBeUndefined();
+      expect(audit).toBeUndefined();
+      return;
+    }
+    await pending;
+    if (mode === 'whole') {
+      expect(observe).toHaveBeenCalledWith(window, bound);
+      expect(audit).toMatchObject({
+        state: 'VERIFIED',
+        bufferMinutes: 15,
+        channelsFrom: at,
+        releaseFingerprint: null,
+      });
+    } else {
+      if (mode !== 'wrong-binding') expect(observe).not.toHaveBeenCalled();
+      expect(audit).not.toMatchObject({ state: 'VERIFIED' });
+      expect(audit).not.toHaveProperty('bufferMinutes');
+    }
+  },
+);
+it.each([-1, 1.5, 1441, Number.NaN])(
+  'rejects invalid turnover before reading data: %s',
+  async (minutes) => {
+    const pool = { connect: vi.fn() };
+    await expect(
+      reconcileSaleWindow(
+        pool as unknown as Pool,
+        grant,
+        request,
+        binding,
+        proof,
+        { observe: vi.fn() },
+        minutes,
+      ),
+    ).rejects.toThrow();
+    expect(pool.connect).not.toHaveBeenCalled();
+  },
+);

@@ -12,6 +12,7 @@ export * from './client-phone-lookup.js';
 export * from './viva-service-token-client.js';
 export * from './client-subscription-mapping-source.js';
 export * from './game-window-protection.js';
+export * from './game-window-source.js';
 
 export interface InternalAvailableSlot {
   readonly id: string;

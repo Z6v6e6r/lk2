@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { gameDomainEventSchema } from '@phub/games';
 import type { Pool, PoolClient } from 'pg';
 import { queryOne, withTenantTransaction } from './connection.js';
+import { currentSaleProof } from './sale-protection-sql.js';
 import { lockGameFriendPair } from './game-repository.js';
 
 export type LocalGameScope = Readonly<{
@@ -117,7 +118,7 @@ export class LocalGameTx {
   async lock(holdId: string) {
     const { tenantId, stationId, courtId } = this.scope;
     await this.db.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [
-      tenantId + ':' + courtId,
+      (tenantId + ':' + courtId).toLowerCase(),
     ]);
     const order = await queryOne<Order>(
       this.db,
@@ -196,7 +197,7 @@ export class LocalGameTx {
       this.db,
       `select clock_timestamp() as now,
       coalesce((select p.mode='PREBLOCKED' and p.state='VERIFIED' and p.revision >= $3
-        and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
+        and ${currentSaleProof}
         from games.sale_protection p where p.tenant_id=$1 and p.interval_id=$2
         order by p.revision desc limit 1 for share),false) valid`,
       [this.scope.tenantId, booking.intervalId, booking.protectionRevision],

@@ -18,11 +18,17 @@ import {
   type FiscalTestPort,
   type Observation,
 } from './fiscal-adapter.js';
+import {
+  reviewCorrection,
+  type CorrectionRecords,
+  type ReviewChange,
+} from './fiscal-correction.js';
 
 export interface FiscalServices {
   store: GameFiscalStore;
   registry: FiscalRegistry;
   emulator: FiscalTestPort;
+  corrections?: CorrectionRecords;
   // Trusted worker identity and station/profile authorization. No HTTP entry.
   allows(scope: FiscalScope): boolean;
 }
@@ -144,6 +150,20 @@ export async function processGameReceipt(
   const claim = await services.store.transact<Claim | Result>(scope, task, (ctx) => {
     const d = read(ctx, scope, task);
     const prior = d.journal;
+    if (d.state === 'issued' && d.kind === 'settlement' && ctx.serviceStatus !== 'provided') {
+      if (!ctx.correction) return { result: { state: 'issued', review: true } };
+      const previous = ctx.correction.journal?.binding;
+      if (previous && ctx.attendanceRevision && previous.serviceRevision < ctx.attendanceRevision) {
+        assertWorker(services, scope);
+        return { result: { state: 'issued', review: true }, alert: true };
+      }
+      const { result, correction } = reviewCorrection(ctx, scope, services.registry);
+      assertWorker(services, scope);
+      return {
+        result: { state: 'issued', review: result.state !== 'closed' },
+        ...(correction ? { correction } : {}),
+      };
+    }
     if (d.state === 'issued' || (prior && Date.parse(prior.checkAfter) > ctx.now.getTime()))
       return { result: view(d) };
     let intent;
@@ -192,6 +212,34 @@ export async function processGameReceipt(
       ? { ...observedState, review: true, reason: 'source_changed' as const }
       : observedState;
     return { save, result: { state: save.state, review: save.review } };
+  });
+}
+
+// A financial reviewer supplies separately authorized reads. The ordinary
+// receipt batch may open a case but can never infer closure from an issued bill.
+export async function reconcileGameCorrection(
+  services: FiscalServices,
+  scope: FiscalScope,
+  orderId: string,
+): Promise<ReviewChange['result']> {
+  const records = services.corrections;
+  const authorize = () => {
+    assertWorker(services, scope);
+    if (
+      !scope.settlementRequired ||
+      records?.environment !== 'test' ||
+      records.allows(scope) !== true
+    )
+      throw new Error('FISCAL_CORRECTION_FORBIDDEN');
+  };
+  authorize();
+  const target = targetSchema.parse({ orderId, kind: 'settlement', refundId: null });
+  return services.store.transact(scope, target, (ctx) => {
+    authorize();
+    read(ctx, scope, target);
+    const change = reviewCorrection(ctx, scope, services.registry, records);
+    authorize();
+    return change;
   });
 }
 

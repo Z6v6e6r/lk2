@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 
 import { queryOne, withTenantTransaction } from './connection.js';
@@ -47,6 +48,50 @@ export type FiscalDocument = Links & {
   refundId: string | null;
   journal: FiscalState | null;
 };
+export type CorrectionBinding = Readonly<{
+  caseId: string;
+  tenantId: string;
+  stationId: string;
+  sellerId: string;
+  sellerProfileId: string;
+  sellerProfileVersion: number;
+  merchantId: string;
+  cashboxId: string;
+  registerId: string;
+  ofdId: string;
+  orderId: string;
+  attemptId: string;
+  amountMinor: number;
+  currency: 'RUB';
+  evidenceId: string;
+  recordedBy: string;
+  serviceRevision: number;
+  prepaymentDocumentId: string;
+  prepaymentOriginalId: string;
+  prepaymentProofId: string;
+  settlementDocumentId: string;
+  settlementOriginalId: string;
+  settlementProofId: string;
+}>;
+export type CorrectionProof = Readonly<{
+  correctionId: string;
+  shift: number;
+  number: number;
+  kktProofId: string;
+  ofdProofId: string;
+  approvalId: string;
+  approvedBy: string;
+}>;
+export type CorrectionJournal = Readonly<
+  {
+    binding: CorrectionBinding;
+  } & ({ state: 'open'; proof: null } | { state: 'closed'; proof: CorrectionProof })
+>;
+type CorrectionSource = Readonly<{
+  evidenceId: string;
+  recordedBy: string;
+  journal: CorrectionJournal | null;
+}>;
 export type FiscalContext = Readonly<{
   tenantId: string;
   orderId: string;
@@ -61,6 +106,7 @@ export type FiscalContext = Readonly<{
   attemptId: string;
   serviceStatus: 'provided' | 'not_provided';
   attendanceRevision: number | null;
+  correction?: CorrectionSource | null;
   confirmedRefunds: number;
   refund: { refundId: string; attemptId: string; amountMinor: number; proofId: string } | null;
   prepayment: FiscalDocument | null;
@@ -68,7 +114,20 @@ export type FiscalContext = Readonly<{
   document: FiscalDocument;
   now: Date;
 }>;
-type Change<T> = { result: T; save?: FiscalState & Links };
+type RevisionAlert = {
+  state: 'review';
+  caseId: string;
+  previousRevision: number;
+  serviceRevision: number;
+  evidenceId: string;
+  recordedBy: string;
+};
+type Change<T> = {
+  result: T;
+  save?: FiscalState & Links;
+  correction?: CorrectionJournal;
+  alert?: true;
+};
 export interface GameFiscalStore {
   transact<T>(
     scope: FiscalScope,
@@ -129,8 +188,19 @@ export class GameFiscalRepository implements GameFiscalStore {
         join audit.audit_log a on a.tenant_id=k.tenant_id and a.id=k.id
         where k.tenant_id=d.tenant_id and k.aggregate_id=d.id and k.operation='gameFiscalTransition'
         order by k.aggregate_version desc limit 1) latest on true
-      where ${allowed} and (d.id is null or d.state<>'issued') and
-       (latest.journal is null or (latest.journal->>'checkAfter')::timestamptz<=clock_timestamp())
+      where ${allowed} and (
+       ((d.id is null or d.state<>'issued') and
+        (latest.journal is null or (latest.journal->>'checkAfter')::timestamptz<=clock_timestamp()))
+       or (d.kind='settlement' and d.state='issued' and
+           (select v.service_status='not_provided' and v.correction_evidence_id is not null
+              and not exists(select from games.sale_commands k
+                join audit.audit_log a on a.tenant_id=k.tenant_id and a.id=k.id
+                where k.tenant_id=d.tenant_id and k.aggregate_id=d.id and k.operation='gameFiscalCorrection'
+                  and a.new_value #>> '{binding,serviceRevision}'=v.revision::text)
+              and not exists(select from games.sale_commands k where k.tenant_id=d.tenant_id
+                and k.aggregate_id=d.id and k.operation='gameFiscalRevisionAlert' and k.aggregate_version=v.revision)
+            from games.sale_attendance v where v.tenant_id=o.tenant_id and v.order_id=o.id
+            order by revision desc limit 1)))
       order by latest.occurred_at nulls first,o.id,need.kind,need.refund_id limit $6`,
             [...params(scope), limit, scope.settlementRequired],
           )
@@ -154,6 +224,7 @@ export class GameFiscalRepository implements GameFiscalStore {
           | 'now'
           | 'serviceStatus'
           | 'attendanceRevision'
+          | 'correction'
           | 'confirmedRefunds'
         >
       >(
@@ -223,8 +294,13 @@ export class GameFiscalRepository implements GameFiscalStore {
       };
       const time = await queryOne<{ now: Date }>(db, 'select clock_timestamp() as now');
       guard(time);
-      const { result, save } = transition({
+      const source =
+        target.kind === 'settlement' && document.state === 'issued' && service
+          ? await correctionSource(db, scope, target, document, service.attendanceRevision)
+          : null;
+      const { result, save, correction, alert } = transition({
         ...order,
+        correction: source,
         serviceStatus: service?.serviceStatus ?? 'not_provided',
         attendanceRevision: service?.attendanceRevision ?? null,
         confirmedRefunds: refunds.reduce((sum, f) => sum + f.amountMinor, 0),
@@ -234,10 +310,179 @@ export class GameFiscalRepository implements GameFiscalStore {
         document,
         now: time.now,
       });
+      if (alert) {
+        // Another service reversal cannot reuse the original decision. The order
+        // lock serializes even two workers with different actor IDs.
+        const b = source?.journal?.binding;
+        guard(
+          !save &&
+            !correction &&
+            source &&
+            b &&
+            service?.serviceStatus === 'not_provided' &&
+            b.tenantId === scope.tenantId &&
+            b.stationId === scope.stationId &&
+            b.orderId === target.orderId &&
+            b.settlementDocumentId === document.documentId &&
+            b.settlementOriginalId === document.originalId &&
+            b.settlementProofId === document.journal?.proofId &&
+            b.serviceRevision > 1 &&
+            b.serviceRevision < service.attendanceRevision,
+        );
+        const revision = service.attendanceRevision;
+        const seen = await queryOne(
+          db,
+          `select id from games.sale_commands where tenant_id=$1 and aggregate_id=$2
+           and operation='gameFiscalRevisionAlert' and aggregate_version=$3`,
+          [scope.tenantId, document.documentId, revision],
+        );
+        if (!seen)
+          await appendJournal(
+            db,
+            scope,
+            document.documentId,
+            revision,
+            {
+              state: 'review',
+              caseId: b.caseId,
+              previousRevision: b.serviceRevision,
+              serviceRevision: revision,
+              evidenceId: source.evidenceId,
+              recordedBy: source.recordedBy,
+            },
+            time.now,
+            'gameFiscalRevisionAlert',
+            'game_settlement_revision_alert',
+            'reconciliation.required',
+            b.caseId,
+          );
+      }
+      if (correction) {
+        guard(!save && source && service && service.serviceStatus === 'not_provided');
+        await persistCorrection(
+          db,
+          scope,
+          target,
+          document,
+          source,
+          service.attendanceRevision,
+          correction,
+          time.now,
+        );
+      }
       if (save) await persist(db, scope, target, document, !!current, save, time.now);
       return result;
     });
   }
+}
+
+// The L14 correction is a service fact, never a mark for an individual visitor.
+// The outer transaction holds the order lock shared by both writers.
+async function correctionSource(
+  db: PoolClient,
+  s: FiscalScope,
+  t: FiscalTarget,
+  d: FiscalDocument,
+  revision: number,
+): Promise<CorrectionSource | null> {
+  const rows = await db.query<{ revision: number; journal: CorrectionJournal | null }>(
+    `select c.aggregate_version revision,a.new_value journal from games.sale_commands c
+     left join audit.audit_log a on a.tenant_id=c.tenant_id and a.id=c.id
+       and a.action=c.operation and a.actor_id=c.actor_id and a.resource_type='game_settlement_correction'
+       and a.resource_id=c.aggregate_id and a.result=a.new_value->>'state'
+     where c.tenant_id=$1 and c.aggregate_id=$2 and c.operation='gameFiscalCorrection'
+     order by c.aggregate_version`,
+    [s.tenantId, d.documentId],
+  );
+  guard(
+    rows.rows.length <= 2 &&
+      rows.rows.every(
+        ({ revision, journal }, i) =>
+          revision === i + 1 && journal?.state === (i === 0 ? 'open' : 'closed'),
+      ),
+  );
+  const first = rows.rows[0]?.journal;
+  const journal = rows.rows.at(-1)?.journal ?? null;
+  if (first && journal) guard(isDeepStrictEqual(first.binding, journal.binding));
+  if (revision === 1 && !journal) return null;
+  const source = await queryOne<Omit<CorrectionSource, 'journal'>>(
+    db,
+    `select v.correction_evidence_id "evidenceId",v.recorded_by "recordedBy"
+      from games.sale_attendance v
+      join games.sale_attendance prior on prior.tenant_id=v.tenant_id and prior.order_id=v.order_id
+        and prior.revision=v.revision-1 and prior.service_status='provided'
+      join games.sale_commands c on c.tenant_id=v.tenant_id and c.aggregate_id=v.order_id
+        and c.actor_id=v.recorded_by and c.operation='recordGameSaleAttendance'
+      join audit.audit_log a on a.tenant_id=c.tenant_id and a.id=c.id and a.actor_id=c.actor_id
+        and a.action=c.operation and a.result='success' and a.resource_type='game_service_fact'
+        and a.resource_id=v.order_id and a.new_value->>'axis'='service'
+        and a.new_value->>'version'=c.aggregate_version::text
+        and a.new_value->>'orderId'=v.order_id::text and a.new_value->>'actorId'=v.recorded_by::text
+        and a.new_value->>'serviceStatus'=v.service_status
+        and a.new_value->>'correctionEvidenceId'=v.correction_evidence_id::text
+      where v.tenant_id=$1 and v.order_id=$2 and v.revision=$3 and v.service_status='not_provided'`,
+    [s.tenantId, t.orderId, revision],
+  );
+  // Never apply an old closure to a subsequent service revision.
+  guard(!journal || source);
+  return source ? { ...source, journal } : null;
+}
+
+async function persistCorrection(
+  db: PoolClient,
+  s: FiscalScope,
+  t: FiscalTarget,
+  d: FiscalDocument,
+  source: CorrectionSource,
+  revision: number,
+  change: CorrectionJournal,
+  now: Date,
+) {
+  const { binding: b, proof } = change;
+  guard(
+    b.tenantId === s.tenantId &&
+      b.stationId === s.stationId &&
+      b.orderId === t.orderId &&
+      d.state === 'issued' &&
+      d.kind === 'settlement' &&
+      b.settlementDocumentId === d.documentId &&
+      b.settlementOriginalId === d.originalId &&
+      b.settlementProofId === d.journal?.proofId &&
+      b.evidenceId === source.evidenceId &&
+      b.recordedBy === source.recordedBy &&
+      b.serviceRevision === revision,
+  );
+  if (proof) {
+    guard(source.journal?.state === 'open' && isDeepStrictEqual(source.journal.binding, b));
+    // Existing tenant-scoped unique keys prevent attaching one original or
+    // either attestation to multiple cases, including across simultaneous orders.
+    for (const [type, value] of [
+      ['receipt_original', proof.correctionId],
+      ['correction_kkt', proof.kktProofId],
+      ['correction_ofd', proof.ofdProofId],
+      ['correction_approval', proof.approvalId],
+    ]) {
+      const link = await db.query(
+        `insert into integration.external_entity_map
+        (tenant_id,external_system,entity_type,internal_id,external_id,last_synced_at,sync_status)
+        values ($1,'GAME_KKT_TEST',$2,$3,$4,clock_timestamp(),'synced') on conflict do nothing`,
+        [s.tenantId, type, b.caseId, value],
+      );
+      guard(link.rowCount === 1);
+    }
+  } else guard(!source.journal);
+  await appendJournal(
+    db,
+    s,
+    d.documentId,
+    proof ? 2 : 1,
+    change,
+    now,
+    'gameFiscalCorrection',
+    'game_settlement_correction',
+    proof ? 'receipt.updated' : 'reconciliation.required',
+    b.caseId,
+  );
 }
 
 async function persist(
@@ -279,35 +524,72 @@ async function persist(
       guard(linked.rowCount === 1);
     }
   }
+  const type = journal.review && !d.journal?.review ? 'reconciliation.required' : 'receipt.updated';
+  await appendJournal(
+    db,
+    s,
+    d.documentId,
+    journal.revision,
+    journal,
+    now,
+    'gameFiscalTransition',
+    'game_sale_document',
+    type,
+    d.documentId,
+  );
+}
+
+async function appendJournal(
+  db: PoolClient,
+  s: FiscalScope,
+  documentId: string,
+  revision: number,
+  journal: FiscalState | CorrectionJournal | RevisionAlert,
+  now: Date,
+  operation: 'gameFiscalTransition' | 'gameFiscalCorrection' | 'gameFiscalRevisionAlert',
+  resource: string,
+  type: 'reconciliation.required' | 'receipt.updated',
+  aggregateId: string,
+) {
   const commandId = randomUUID(),
     eventId = randomUUID();
   await db.query(
     `insert into games.sale_commands
     (tenant_id,id,actor_id,operation,key_digest,payload_digest,aggregate_id,aggregate_version,event_id)
-    values ($1,$2,$3,'gameFiscalTransition',$4,$5,$6,$7,$8)`,
+    values ($1,$2,$3,$9,$4,$5,$6,$7,$8)`,
     [
       s.tenantId,
       commandId,
       s.actorId,
-      digest([d.documentId, journal.revision]),
+      digest([documentId, revision]),
       digest(journal),
-      d.documentId,
-      journal.revision,
+      documentId,
+      revision,
       eventId,
+      operation,
     ],
   );
   await db.query(
     `insert into audit.audit_log
     (tenant_id,id,actor_id,action,resource_type,resource_id,result,correlation_id,new_value)
-    values($1,$2,$3,'gameFiscalTransition','game_sale_document',$4,$5,$6,$7)`,
-    [s.tenantId, commandId, s.actorId, d.documentId, journal.state, s.correlationId, journal],
+    values($1,$2,$3,$8,$9,$4,$5,$6,$7)`,
+    [
+      s.tenantId,
+      commandId,
+      s.actorId,
+      documentId,
+      journal.state,
+      s.correlationId,
+      journal,
+      operation,
+      resource,
+    ],
   );
-  const type = journal.review && !d.journal?.review ? 'reconciliation.required' : 'receipt.updated';
   const event = {
     eventId,
     tenantId: s.tenantId,
-    aggregateId: d.documentId,
-    aggregateVersion: journal.revision,
+    aggregateId,
+    aggregateVersion: revision,
     schemaVersion: 1,
     commandId,
     occurredAt: now.toISOString(),
@@ -316,6 +598,6 @@ async function persist(
   await db.query(
     `insert into audit.outbox_events(tenant_id,id,event_type,aggregate_id,correlation_id,payload)
     values($1,$2,$3,$4,$5,$6)`,
-    [s.tenantId, eventId, type, d.documentId, s.correlationId, event],
+    [s.tenantId, eventId, type, aggregateId, s.correlationId, event],
   );
 }
