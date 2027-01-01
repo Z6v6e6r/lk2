@@ -6,7 +6,12 @@ import type { CommunityRow } from './community-chat-rows.js';
  * `sessionStorage` next to the other per-tab chat view state: it survives a route change or a reload
  * inside one browser tab, and it never outlives the session that produced it.
  */
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
+function directoryOnly(item: CommunityRow): CommunityRow {
+  const row = { ...item };
+  delete row.stationStream;
+  return row;
+}
 const MAX_CACHED_COMMUNITIES = 50;
 /** A directory entry is small; anything larger means unusable bytes, not a long member list. */
 const MAX_CACHED_BYTES = 32_768;
@@ -70,7 +75,7 @@ export function readCommunityChatsCache(
     const nextCursor = candidate.nextCursor;
     if (nextCursor !== null && (typeof nextCursor !== 'string' || nextCursor.length === 0))
       return null;
-    return { communities: items, nextCursor };
+    return { communities: items.map(directoryOnly), nextCursor };
   } catch {
     // A corrupted or unreadable cache is absent, not fatal.
     return null;
@@ -86,7 +91,7 @@ export function writeCommunityChatsCache(
   if (!storage) return;
   try {
     const payload = JSON.stringify({
-      communities: communities.slice(0, MAX_CACHED_COMMUNITIES),
+      communities: communities.slice(0, MAX_CACHED_COMMUNITIES).map(directoryOnly),
       nextCursor,
     });
     if (payload.length > MAX_CACHED_BYTES) {

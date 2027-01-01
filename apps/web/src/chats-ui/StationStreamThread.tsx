@@ -59,6 +59,15 @@ export function StationStreamThread({
   const [overlay, setOverlay] = useState<readonly CommunityChatMessage[]>([]);
   const [pending, setPending] = useState<StationReadRequest | null>(null);
   const life = useRef({ active: true, flight: false });
+  const clearPrivateView = () => {
+    const position = { ...viewRef.current.position };
+    delete position.lastMessage;
+    const empty = initial(position);
+    viewRef.current = empty;
+    setView(empty);
+    setOverlay([]);
+    onPosition(position);
+  };
   const displayed = useRef(0);
   const key = `lk2:station-read:v1:${source.scope}:${community.id}`;
   const current = () => life.current.active && source.isCurrent();
@@ -113,6 +122,15 @@ export function StationStreamThread({
         const page = await source.page(community.id, cursor ?? undefined);
         if (!valid()) return;
         accept(page, purpose);
+        if (
+          purpose === 'initial' &&
+          viewRef.current.rows.length === 0 &&
+          viewRef.current.archiveCursor
+        ) {
+          const archive = await source.page(community.id, viewRef.current.archiveCursor);
+          if (valid()) accept(archive, 'archive');
+          break;
+        }
         if (purpose !== 'forward' || !page.nextCursor) break;
         if (page.nextCursor === cursor) throw new Error('STATION_STREAM_CURSOR_STUCK');
         cursor = page.nextCursor;
@@ -121,10 +139,7 @@ export function StationStreamThread({
       if (valid()) {
         // An adopted stream never silently falls back or keeps private stale rows after denied/unproven reads.
         setError('Не удалось подтвердить доступ к истории. Повторите обновление.');
-        const held = initial(viewRef.current.position);
-        viewRef.current = held;
-        setView(held);
-        setOverlay([]);
+        clearPrivateView();
       }
     } finally {
       lifetime.flight = false;
@@ -169,10 +184,7 @@ export function StationStreamThread({
       if (!valid()) return;
       if (receipt.outcome !== 'CONFIRMED') {
         if (receipt.code === 'READ_ACCESS_DENIED') {
-          const empty = initial(viewRef.current.position);
-          viewRef.current = empty;
-          setView(empty);
-          setOverlay([]);
+          clearPrivateView();
           setError('Доступ к чату не подтверждён.');
         }
         setNotice('Прочтение пока не подтверждено. Проверьте статус позже.');
@@ -203,10 +215,7 @@ export function StationStreamThread({
         'status' in error &&
         (error.status === 401 || error.status === 403)
       ) {
-        const empty = initial(viewRef.current.position);
-        viewRef.current = empty;
-        setView(empty);
-        setOverlay([]);
+        clearPrivateView();
         setError('Доступ к чату не подтверждён.');
       }
       if (valid())
@@ -242,10 +251,12 @@ export function StationStreamThread({
       if (current()) await load('initial');
     };
     void begin();
+    const interval = window.setInterval(wake, 12000);
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     return () => {
+      window.clearInterval(interval);
       lifetime.active = false;
       window.removeEventListener('online', wake);
       window.removeEventListener('focus', wake);
@@ -360,10 +371,7 @@ export function StationStreamThread({
                 onAccessDenied: () => {
                   if (!current()) return;
                   setError('Доступ к чату не подтверждён.');
-                  const empty = initial(viewRef.current.position);
-                  viewRef.current = empty;
-                  setView(empty);
-                  setOverlay([]);
+                  clearPrivateView();
                 },
               }
             : undefined

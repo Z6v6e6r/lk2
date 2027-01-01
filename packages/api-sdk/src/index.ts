@@ -3156,6 +3156,7 @@ export class PadlHubApiClient {
 
   public async listStationStreamSummaries(
     communityIds: readonly string[],
+    preview = false,
   ): Promise<StationStreamSummaries> {
     if (
       communityIds.length < 1 ||
@@ -3168,6 +3169,7 @@ export class PadlHubApiClient {
     )
       throw new Error('STATION_STREAM_REQUEST_INVALID');
     const query = new URLSearchParams({ communityIds: communityIds.join(',') });
+    if (preview) query.set('preview', '1');
     return parseStationStreamSummaries(
       await this.request<unknown>(`/community-views/station-stream-summaries?${query}`, {
         cache: 'no-store',

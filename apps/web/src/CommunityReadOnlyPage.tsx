@@ -16,6 +16,7 @@ import styles from './communities-ui/CommunitiesReadOnly.module.css';
 interface CommunityReadOnlyPageProps {
   readonly communityId: string;
   readonly feedEnabled: boolean;
+  readonly openChat?: ((communityId: string) => void) | undefined;
   readonly chatEnabled: boolean;
   readonly ratingEnabled: boolean;
   readonly loadDetail: (communityId: string) => Promise<CommunityReadExperienceDetail>;
@@ -43,6 +44,7 @@ function CommunityReadOnlyPageContent({
   communityId,
   feedEnabled,
   chatEnabled,
+  openChat,
   ratingEnabled,
   loadDetail,
   loadFeed,
@@ -56,7 +58,7 @@ function CommunityReadOnlyPageContent({
   const [detailAttempt, setDetailAttempt] = useState(0);
   const firstTab: CommunityReadOnlyTab | null = feedEnabled
     ? 'feed'
-    : chatEnabled
+    : chatEnabled && !openChat
       ? 'chat'
       : ratingEnabled
         ? 'ranking'
@@ -149,6 +151,10 @@ function CommunityReadOnlyPageContent({
   }, [chatEnabled, feedEnabled, ratingEnabled]);
 
   const loadTab = (tab: CommunityReadOnlyTab, forceRetry = false) => {
+    if (tab === 'chat' && openChat) {
+      openChat(communityId);
+      return;
+    }
     setActiveTab(tab);
     if (!forceRetry && tabErrors[tab] !== undefined) return;
     if (pendingTabs.current.has(tab)) return;
@@ -306,9 +312,10 @@ function CommunityReadOnlyPageContent({
     <main className="community-directory-page">
       <CommunityDetailShell
         model={model}
-        initialTab={availableTabs[0] ?? 'feed'}
+        initialTab={firstTab ?? availableTabs[0] ?? 'feed'}
         availableTabs={availableTabs}
         onTabChange={loadTab}
+        externalChat={Boolean(openChat)}
         status={
           tabErrors[activeTab]
             ? {

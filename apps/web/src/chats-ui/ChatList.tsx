@@ -3,6 +3,8 @@ import { useEffect, useRef } from 'react';
 import type { ConversationPage } from '../auth-gateway.js';
 import { ChatCategoryIcon } from './ChatCategoryIcon.js';
 import type { ChatFilter } from './ChatFilters.js';
+import { communityRows, type CommunityRow } from './community-chat-rows.js';
+import { CommunityChatRow } from './CommunityChats.js';
 import { ChatListItem } from './ChatListItem.js';
 import { StationChatRowItem } from './StationChatRowItem.js';
 import { conversationTitle } from './chat-format.js';
@@ -19,6 +21,8 @@ interface ChatListProps {
    * Station dialogs that already carry correspondence. They belong to the unfiltered tab, because a
    * waiting station answer is a chat like any other; the station block still owns their thread.
    */
+  readonly communityHistory?: readonly CommunityRow[];
+  readonly onOpenCommunity?: (id: string) => void;
   readonly stationRows: readonly StationHistoryRow[];
   readonly onOpenStation: (dialogId: string) => void;
   readonly selectedConversationId?: string;
@@ -36,6 +40,8 @@ export function ChatList({
   filter,
   query,
   unreadOnly,
+  communityHistory = [],
+  onOpenCommunity,
   stationRows,
   onOpenStation,
   selectedConversationId,
@@ -71,7 +77,15 @@ export function ChatList({
     }
   };
 
-  if (!page && !error) {
+  const activeCommunities =
+    filter === 'ALL' && onOpenCommunity
+      ? communityRows({ communities: communityHistory, query, unreadOnly }).filter(
+          (row) =>
+            row.stationStream?.availability === 'AVAILABLE' &&
+            (row.stationStream.lastMessage || row.stationStream.publishedThroughSequence > 0),
+        )
+      : [];
+  if (!page && !error && !activeCommunities.length) {
     return (
       <div className={styles.skeletonList} role="status" aria-label="Загружаем диалоги">
         {Array.from({ length: 5 }, (_, index) => (
@@ -81,7 +95,7 @@ export function ChatList({
     );
   }
 
-  if (!page || error) return <div className={styles.listSpacer} />;
+  if ((!page || error) && !activeCommunities.length) return <div className={styles.listSpacer} />;
 
   // A tournament chat is a planned UI destination, not a conversation kind the API accepts. The
   // station and community destinations are provider-backed and own their own lists instead.
@@ -97,7 +111,7 @@ export function ChatList({
     );
   }
 
-  const conversations = page.items.filter((conversation) => {
+  const conversations = (page?.items ?? []).filter((conversation) => {
     if (unreadOnly && conversation.unreadCount <= 0) return false;
     if (filter !== 'ALL' && conversation.kind !== filter) return false;
     if (!normalizedQuery) return true;
@@ -108,8 +122,8 @@ export function ChatList({
   // A station dialog carries no unread marker of its own, so a read-state filter cannot judge it.
   const stationHistory = filter === 'ALL' && !unreadOnly ? stationRows : [];
 
-  if (conversations.length === 0 && stationHistory.length === 0) {
-    if (page.items.length === 0) {
+  if (conversations.length === 0 && stationHistory.length === 0 && activeCommunities.length === 0) {
+    if (page?.items.length === 0) {
       return (
         <div className={styles.emptyState} role="status">
           <strong>У вас пока нет чатов</strong>
@@ -143,7 +157,8 @@ export function ChatList({
 
   // A brand-new account has no dialogs yet, so the explanation is the first row of the same list
   // instead of replacing it.
-  const showNoChatsNotice = conversations.length === 0 && page.items.length === 0;
+  const showNoChatsNotice =
+    !activeCommunities.length && conversations.length === 0 && page?.items.length === 0;
 
   // One list, one reading order: a station answer that arrived five minutes ago belongs above a
   // conversation from yesterday. Ties keep the LK2 order the server already decided.
@@ -155,6 +170,21 @@ export function ChatList({
           key={conversation.id}
           conversation={conversation}
           selected={conversation.id === selectedConversationId}
+        />
+      ),
+    })),
+    ...activeCommunities.map((community) => ({
+      sortAt: recency(
+        community.stationStream?.availability === 'AVAILABLE'
+          ? community.stationStream.lastMessage?.sentAt
+          : undefined,
+      ),
+      node: (
+        <CommunityChatRow
+          key={'community:' + community.id}
+          community={community}
+          selected={false}
+          onOpen={() => onOpenCommunity?.(community.id)}
         />
       ),
     })),

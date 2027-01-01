@@ -65,6 +65,10 @@ const privateSummary = z
             .object({
               communityId: privateId,
               availability: z.literal('AVAILABLE'),
+              lastMessage: z
+                .object({ body: z.string().min(1).max(120), sentAt: z.string().datetime() })
+                .strict()
+                .optional(),
               ...stationStreamStateShape,
             })
             .strict()
@@ -286,7 +290,10 @@ export class StationStreamOwnerClient implements StationStreamOwner {
           Authorization: `Bearer ${token}`,
           'X-Correlation-ID': actor.correlationId,
           ...(operation === 'summaries'
-            ? { 'X-PadlHub-Community-Stream-Contract': 'station-stream.v1' }
+            ? {
+                'X-PadlHub-Community-Stream-Contract': 'station-stream.v1',
+                'X-PadlHub-Community-Preview': 'v1',
+              }
             : {}),
           ...(operation === 'read' || operation === 'read-status'
             ? { 'X-PadlHub-Community-Read-Contract': 'station-read.v1' }

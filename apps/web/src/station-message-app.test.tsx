@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { webcrypto } from 'node:crypto';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App.js';
 import { createBrowserAuthGateway } from './auth-gateway.js';
@@ -154,7 +154,9 @@ it.each([
     render(<App gateway={gateway} tenantKey="test" clientPlatform={platform} />);
     fireEvent.click(await screen.findByRole('button', { name: /Сообщества/ }, { timeout: 5000 }));
     fireEvent.click(await screen.findByRole('button', { name: /Station club/ }));
-    await screen.findByText('station history');
+    await within(
+      await screen.findByRole('region', { name: 'Чат сообщества Station club' }),
+    ).findByText('station history');
     if (availability === 'AVAILABLE') {
       expect(history).not.toHaveBeenCalled();
       expect(screen.getByText('Непрочитанных сообщений: 1')).toBeTruthy();

@@ -54,6 +54,23 @@ function payload(options: { readonly embeddedRank?: boolean } = {}) {
         ],
       },
       {
+        id: 'community_left',
+        name: 'Вышел',
+        members: [{ id: 'legacy-client-1', status: 'LEFT' }],
+      },
+      {
+        id: 'community_banned',
+        name: 'Заблокирован',
+        members: [{ id: 'legacy-client-1' }],
+        bannedMembers: [{ id: 'legacy-client-1' }],
+      },
+      {
+        id: 'community_archived',
+        name: 'Архив',
+        archived: true,
+        members: [{ id: 'legacy-client-1' }],
+      },
+      {
         id: 'community_open_catalog',
         name: 'Только каталог',
         members: [],

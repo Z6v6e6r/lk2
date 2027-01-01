@@ -543,3 +543,38 @@ describe('CommunityReadOnlyPage', () => {
     expect(loadChat).toHaveBeenCalledTimes(2);
   });
 });
+
+it('opens the shared chat explicitly without reading a second transcript', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const openChat = vi.fn(),
+    loadChat = vi.fn();
+  render(
+    <CommunityReadOnlyPage
+      communityId={id}
+      feedEnabled
+      chatEnabled
+      ratingEnabled={false}
+      openChat={openChat}
+      loadDetail={vi
+        .fn()
+        .mockResolvedValue({
+          id,
+          title: 'Синтетическое сообщество',
+          logoUrl: null,
+          isVerified: true,
+          description: null,
+          memberCount: 2,
+          readOnly: true,
+        })}
+      loadFeed={vi.fn().mockResolvedValue({ items: [] })}
+      loadChat={loadChat}
+      loadRating={vi.fn()}
+    />,
+  );
+  const tab = await screen.findByRole('tab', { name: 'Чат' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'Лента' }), { key: 'ArrowRight' });
+  expect(openChat).not.toHaveBeenCalled();
+  fireEvent.click(tab);
+  expect(openChat).toHaveBeenCalledWith(id);
+  expect(loadChat).not.toHaveBeenCalled();
+});

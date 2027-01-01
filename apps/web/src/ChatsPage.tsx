@@ -36,6 +36,7 @@ import {
 } from './chats-ui/community-chat-rows.js';
 import { StationDialogList, StationThread } from './chats-ui/StationChats.js';
 import {
+  clearCommunityChatsCache,
   readCommunityChatsCache,
   writeCommunityChatsCache,
 } from './chats-ui/community-chats-cache.js';
@@ -106,6 +107,12 @@ export interface CommunityChatsSource {
     | undefined;
 }
 
+function communityAccessLost(error: unknown) {
+  return (
+    (error instanceof Error && error.message === 'AUTH_PRINCIPAL_CHANGED') ||
+    ['AUTH', 'FORBIDDEN'].includes(communityChatsError(error, 'list').kind)
+  );
+}
 async function loadCommunityDirectory(
   source: CommunityChatsSource,
   cursor?: string,
@@ -123,14 +130,27 @@ async function loadCommunityDirectory(
       ...item,
       stationStream: map.get(item.id) ?? { availability: 'UNAVAILABLE' as const },
     }));
-  } catch {
-    if (!source.stream.isCurrent()) throw new Error('AUTH_PRINCIPAL_CHANGED');
+  } catch (error) {
+    if (communityAccessLost(error)) throw error;
+    if (!source.stream.isCurrent()) throw new Error('AUTH_PRINCIPAL_CHANGED', { cause: error });
     items = page.items.map((item) => ({
       ...item,
       stationStream: { availability: 'UNAVAILABLE' as const },
     }));
   }
   return { ...page, items };
+}
+async function loadCommunitySelection(source: CommunityChatsSource, target?: string) {
+  let page = await loadCommunityDirectory(source);
+  const seen = new Set<string>();
+  while (target && page.nextCursor && !page.items.some((item) => item.id === target)) {
+    if (seen.has(page.nextCursor) || seen.size >= 19)
+      throw new Error('COMMUNITY_DIRECTORY_INCOMPLETE');
+    seen.add(page.nextCursor);
+    const next = await loadCommunityDirectory(source, page.nextCursor);
+    page = { ...next, items: appendCommunityPage(page.items, next.items) };
+  }
+  return page;
 }
 export type ChatRouteMode = 'list' | 'new' | 'thread';
 
@@ -231,6 +251,7 @@ interface ChatsPageProps {
   /** Absent means the station tab is not wired in this runtime and keeps its "not connected" copy. */
   readonly stationSupport?: StationSupportSource | null | undefined;
   /** Absent means the communities tab is not wired in this runtime and keeps its "not connected" copy. */
+  readonly initialCommunityId?: string | undefined;
   readonly communityChats?: CommunityChatsSource | null | undefined;
 }
 
@@ -540,11 +561,12 @@ export function ChatsPage({
   onSetNotificationPolicy,
   stationSupport,
   communityChats,
+  initialCommunityId,
   cupSupport,
 }: ChatsPageProps): React.JSX.Element {
   const [cupOpen, setCupOpen] = useState(false);
-  const [filter, setFilter] = useState<ChatFilter>(
-    () => readChatViewState(currentUserId).filter ?? 'ALL',
+  const [filter, setFilter] = useState<ChatFilter>(() =>
+    initialCommunityId ? 'COMMUNITY' : (readChatViewState(currentUserId).filter ?? 'ALL'),
   );
   const [query, setQuery] = useState(() => readChatViewState(currentUserId).query ?? '');
   const [unreadOnly, setUnreadOnly] = useState(
@@ -563,6 +585,7 @@ export function ChatsPage({
   );
   const [communityReloadToken, setCommunityReloadToken] = useState(0);
   /** Directory pages and chat pages are read independently, so they count generations separately. */
+  const requestedCommunity = useRef(initialCommunityId);
   const communityListRequestRef = useRef(0);
   const communityRequestRef = useRef(0);
   const communityHeadLoadingRef = useRef(false);
@@ -1038,11 +1061,17 @@ export function ChatsPage({
       listError: null,
       listRetry: null,
     }));
-    void loadCommunityDirectory(communitySource).then(
+    void loadCommunitySelection(
+      communitySource,
+      requestedCommunity.current ?? communityStateRef.current.selectedCommunityId ?? undefined,
+    ).then(
       (page) => {
         communityListLoadingRef.current = false;
         if (communityListRequestRef.current !== generation) return;
         const communities = appendCommunityPage([], page.items);
+        const requested = requestedCommunity.current;
+        requestedCommunity.current = undefined;
+        const chosen = requested && communities.find((item) => item.id === requested);
         const nextCursor = page.nextCursor ?? null;
         writeCommunityChatsCache(currentUserId, communities, nextCursor);
         setCommunityState((current) => {
@@ -1060,6 +1089,10 @@ export function ChatsPage({
             loadingMore: false,
             listError: null,
             listRetry: null,
+            ...(chosen ? { selectedCommunityId: chosen.id } : {}),
+            ...(requested && !chosen
+              ? { listError: communityChatsError({ status: 404 }, 'thread') }
+              : {}),
             ...(selectionSurvives
               ? {}
               : {
@@ -1076,8 +1109,10 @@ export function ChatsPage({
       (error: unknown) => {
         communityListLoadingRef.current = false;
         if (communityListRequestRef.current !== generation) return;
+        const denied = communityAccessLost(error);
+        if (denied) clearCommunityChatsCache(currentUserId);
         setCommunityState((current) => ({
-          ...current,
+          ...(denied ? EMPTY_COMMUNITY_STATE : current),
           status: 'ready',
           loading: false,
           loadingMore: false,
@@ -1113,6 +1148,31 @@ export function ChatsPage({
     const current = communityStateRef.current;
     if (current.listError !== null || current.loading) return;
     loadCommunityChats();
+  }, [filter, communitySource, loadCommunityChats]);
+
+  // The legacy source has no realtime directory events. Keep one request in flight
+  // and do not collapse already paged lists or disturb the active thread.
+  useEffect(() => {
+    if (!communitySource?.stream || (filter !== 'ALL' && filter !== 'COMMUNITY')) return;
+    const refresh = () => {
+      const state = communityStateRef.current;
+      if (
+        document.visibilityState !== 'visible' ||
+        !navigator.onLine ||
+        state.listError ||
+        state.loadingMore ||
+        state.communities.length > 50 ||
+        (filter === 'COMMUNITY' && state.selectedCommunityId)
+      )
+        return;
+      loadCommunityChats();
+    };
+    const timer = window.setInterval(refresh, 45000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
   }, [filter, communitySource, loadCommunityChats]);
 
   // The thread belongs to the selected community: `messagesCommunityId` is what makes a thread that
@@ -1248,13 +1308,17 @@ export function ChatsPage({
             listRetry: null,
           };
         }),
-      (error: unknown) =>
+      (error: unknown) => {
+        const denied = communityAccessLost(error);
+        if (denied && communityListRequestRef.current === generation)
+          clearCommunityChatsCache(currentUserId);
         settle((current) => ({
-          ...current,
+          ...(denied ? EMPTY_COMMUNITY_STATE : current),
           loadingMore: false,
           listError: communityChatsError(error, 'list'),
-          listRetry: 'more',
-        })),
+          listRetry: denied ? 'first' : 'more',
+        }));
+      },
     );
   }
 
@@ -1345,6 +1409,8 @@ export function ChatsPage({
    * refresh button. The row is `aria-current` anyway, so the tap is a no-op.
    */
   function selectCommunity(communityId: string): void {
+    requestedCommunity.current = undefined;
+    setFilter('COMMUNITY');
     const buffered = communitySource?.stream
       ? null
       : communityThreadCache.read(communitySource?.custodyScope ?? currentUserId, communityId);
@@ -1554,6 +1620,8 @@ export function ChatsPage({
               query={query}
               stationRows={stationHistoryRows({ dialogs: stationDialogs, query })}
               onOpenStation={openStationDialogFromList}
+              communityHistory={communityMessagesEnabled ? communityState.communities : []}
+              onOpenCommunity={selectCommunity}
               {...(selectedConversationId ? { selectedConversationId } : {})}
             />
           )}

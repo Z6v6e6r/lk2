@@ -9,6 +9,7 @@ import type { CommunityReadOnlyModel, CommunityReadOnlyTab } from './types.js';
 export interface CommunityDetailShellProps {
   readonly model: CommunityReadOnlyModel;
   readonly initialTab?: CommunityReadOnlyTab;
+  readonly externalChat?: boolean;
   readonly onTabChange?: (tab: CommunityReadOnlyTab) => void;
   readonly availableTabs?: readonly CommunityReadOnlyTab[];
   readonly backHref?: string;
@@ -50,6 +51,7 @@ export function CommunityDetailShell({
   model,
   initialTab = 'feed',
   onTabChange,
+  externalChat,
   availableTabs = ['feed', 'chat', 'ranking'],
   backHref = '/communities',
   status = null,
@@ -58,6 +60,10 @@ export function CommunityDetailShell({
   const tabId = useId();
   const { community } = model;
   const selectTab = (tab: CommunityReadOnlyTab) => {
+    if (tab === 'chat' && externalChat) {
+      onTabChange?.(tab);
+      return;
+    }
     setActiveTab(tab);
     onTabChange?.(tab);
   };
@@ -73,7 +79,7 @@ export function CommunityDetailShell({
     event.preventDefault();
     const nextTab = visibleTabs[nextIndex];
     if (!nextTab) return;
-    selectTab(nextTab.id);
+    if (!(externalChat && nextTab.id === 'chat')) selectTab(nextTab.id);
     document.getElementById(`${tabId}-${nextTab.id}-tab`)?.focus();
   };
 
