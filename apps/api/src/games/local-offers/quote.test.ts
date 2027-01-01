@@ -185,3 +185,70 @@ describe('server-side preblocked court offer', () => {
     expect(run({ schedule: { ...sample.schedule, timeZone: 'Not/AZone' } }).ok).toBe(false);
   });
 });
+
+describe('approved Yasenevo tariff for a single Moscow day', () => {
+  const plan = {
+    confirmed: true as const,
+    tenantId: sample.tenantId,
+    stationId: sample.schedule.stationId,
+    serviceId: sample.schedule.serviceId,
+    serviceVersion: sample.schedule.serviceVersion,
+    termsVersion: sample.termsVersion,
+    priceVersion: slot.priceVersion,
+    day,
+    confirmedAt: new Date(now).toISOString(),
+    validUntil: at('23:00'),
+    rates: [...sample.rates],
+  };
+  const entry = { ...slot, currency: 'RUB' as const, amountMinor: 750000 };
+  const matched = { ...sample, schedule: { ...sample.schedule, slots: [entry] } };
+  it('charges only the starting rate, but still verifies the entire interval and published amount', () => {
+    const quote = quoteLocalGame(matched, day, entry, now, plan);
+    expect(quote).toMatchObject({
+      ok: true,
+      offer: { amountMinor: 750000 },
+      lines: [{ minutes: 90, hourlyMinor: 500000 }],
+    });
+    expect(quoteLocalGame(matched, day, entry, now)).toEqual({
+      ok: false,
+      code: 'SALE_PRICE_CHANGED',
+    });
+    expect(quoteLocalGame(sample, day, entry, now, plan)).toEqual({
+      ok: false,
+      code: 'SALE_PRICE_CHANGED',
+    });
+    const lower = plan.rates.map((row, i) => (i === 1 ? { ...row, hourlyMinor: 300000 } : row));
+    expect(
+      quoteLocalGame({ ...matched, rates: lower }, day, entry, now, { ...plan, rates: lower }),
+    ).toMatchObject({ ok: true, offer: { amountMinor: 750000 } });
+    for (const rates of [
+      lower.slice(0, 1),
+      [...lower, lower[1]!],
+      lower.map((v, i) => (i === 1 ? { ...v, priceVersion: 3 } : v)),
+    ]) {
+      expect(quoteLocalGame({ ...matched, rates }, day, entry, now, { ...plan, rates })).toEqual({
+        ok: false,
+        code: 'SALE_PRICE_CHANGED',
+      });
+    }
+  });
+  it('rejects a stale approval or substituted grid even for the same amount', () => {
+    for (const patch of [
+      { tenantId: slot.startsAt },
+      { stationId: sample.schedule.courtId },
+      { serviceId: sample.schedule.directionId },
+      { serviceVersion: plan.serviceVersion + 1 },
+      { termsVersion: plan.termsVersion + 1 },
+      { priceVersion: plan.priceVersion + 1 },
+      { day: '2030-01-17' },
+      { confirmedAt: new Date(now + 1).toISOString() },
+      { validUntil: at('19:29') },
+      { rates: plan.rates.map((r, i) => (i === 1 ? { ...r, hourlyMinor: 600001 } : r)) },
+    ]) {
+      expect(quoteLocalGame(matched, day, entry, now, { ...plan, ...patch })).toEqual({
+        ok: false,
+        code: 'SALE_PRICE_CHANGED',
+      });
+    }
+  });
+});

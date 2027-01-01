@@ -10,7 +10,7 @@ import {
   prepareLocalGamePayment,
   type LocalGameServices,
 } from '../local-game-lifecycle.js';
-import { quoteLocalGame, type OfferSnapshot } from '../local-offers/quote.js';
+import { quoteLocalGame, yasenevoStation, type OfferSnapshot } from '../local-offers/quote.js';
 import { createGameOrder, requireSale, type OrderServices } from '../local-orders/order.js';
 import { startGameSaleAttempt } from '../local-orders/attempts.js';
 import { profileSchema } from '../local-payments/seller-profile.js';
@@ -25,6 +25,8 @@ type Pricing = Pick<
 >;
 export interface PilotSources {
   pool: Pool;
+  // Pinned by the server, not by the price publication being checked.
+  yasenevoStation?: Readonly<{ tenantId: string; stationId: string }>;
   binding: SalePilot['binding'];
   readRights: SalePilot['readRights'];
   // One immutable server view, scoped to this payer. The original quote UUID
@@ -43,6 +45,7 @@ export interface PilotSources {
 
 export function createSalePilot(source: PilotSources): SalePilot {
   const { pool } = source;
+  const yasenevo = yasenevoStation.optional().parse(source.yasenevoStation);
   const store = new GameOrderRepository(pool);
   function active(actor: LocalGameActor) {
     assertLocalGameActor(actor);
@@ -173,12 +176,18 @@ export function createSalePilot(source: PilotSources): SalePilot {
     assertActive: active,
     binding: () => source.binding(),
     readRights: (scope) => source.readRights(scope),
-    async snapshot(actor, target) {
+    async snapshot(actor, target, tariff) {
       active(actor);
       const { row, pricing } = await source.catalog(actor, target);
       active(actor);
       const s = snapshot.parse(row),
         q = s.offer;
+      const atYasenevo = yasenevo?.stationId === q.stationId;
+      if (
+        atYasenevo !== (tariff !== undefined) ||
+        (atYasenevo && yasenevo.tenantId !== actor.tenantId)
+      )
+        throw new PilotError('SALE_PRICE_CHANGED');
       const day = new Intl.DateTimeFormat('sv-SE', { timeZone: q.timeZone }).format(
         new Date(q.startsAt),
       );
@@ -199,6 +208,7 @@ export function createSalePilot(source: PilotSources): SalePilot {
         day,
         q,
         Date.now(),
+        tariff,
       );
       if (!quote.ok) throw new PilotError(quote.code);
       if (

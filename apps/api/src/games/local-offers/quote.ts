@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import type { AdminApiComponents, InternalApiComponents, components } from '@phub/api-contracts';
 import { currentSaleProtection } from './protection.js';
 
@@ -13,6 +15,40 @@ type Rate = {
   hourlyMinor: number;
   priceVersion: number;
 };
+
+// Supplied only by the approved test window, independently of the catalog.
+// Never infer a station or a pricing rule from the displayed amount or name.
+const revision = z.int().positive().max(2147483647);
+const registryId = z
+  .uuid()
+  .toLowerCase()
+  .refine((value) => !value.startsWith('00000000-0000-0000-0000-'));
+export const yasenevoStation = z.strictObject({
+  tenantId: registryId,
+  stationId: registryId,
+});
+export const yasenevoTariff = yasenevoStation.extend({
+  confirmed: z.literal(true),
+  serviceId: registryId,
+  serviceVersion: revision,
+  termsVersion: revision,
+  priceVersion: revision,
+  day: z.iso.date(),
+  confirmedAt: z.iso.datetime({ offset: true }),
+  validUntil: z.iso.datetime({ offset: true }),
+  rates: z
+    .array(
+      z.strictObject({
+        dayType: z.enum(['weekday', 'weekend']),
+        fromMinute: z.int().min(0).max(1439),
+        untilMinute: z.int().min(1).max(1440),
+        hourlyMinor: z.int().min(1).max(10_000_000),
+        priceVersion: revision,
+      }),
+    )
+    .min(1)
+    .max(2880),
+});
 
 /** A single server-owned version for one court. Do not mix in cached prices or client times. */
 export interface OfferSnapshot {
@@ -136,6 +172,7 @@ export function quoteLocalGame(
   day: string,
   requested: Range,
   now: number,
+  approved?: z.infer<typeof yasenevoTariff>,
 ): LocalOfferResult {
   const { schedule: s, protection: p, buffer } = snapshot;
   const closed = { ok: false, code: 'SALE_SLOT_UNAVAILABLE' } as const;
@@ -228,6 +265,33 @@ export function quoteLocalGame(
     begin.minute + duration,
     slot.priceVersion,
   );
+  if (approved !== undefined) {
+    const checked = yasenevoTariff.safeParse(approved);
+    if (!checked.success || !result) return { ok: false, code: 'SALE_PRICE_CHANGED' };
+    const plan = checked.data;
+    const startRate = result.lines[0];
+    if (
+      !startRate ||
+      plan.tenantId !== snapshot.tenantId ||
+      plan.stationId !== s.stationId ||
+      plan.serviceId !== s.serviceId ||
+      plan.serviceVersion !== s.serviceVersion ||
+      plan.termsVersion !== snapshot.termsVersion ||
+      plan.priceVersion !== slot.priceVersion ||
+      plan.day !== day ||
+      s.timeZone !== 'Europe/Moscow' ||
+      !(epoch(plan.confirmedAt) <= now && epoch(plan.validUntil) >= to) ||
+      !plan.rates.every(
+        (r) => r.priceVersion === plan.priceVersion && r.fromMinute < r.untilMinute,
+      ) ||
+      !isDeepStrictEqual(plan.rates, snapshot.rates)
+    )
+      return { ok: false, code: 'SALE_PRICE_CHANGED' };
+    // price() must first prove continuous, unambiguous coverage for every
+    // minute. Only the billing basis changes, including at a lower next rate.
+    result.lines = [{ minutes: duration, hourlyMinor: startRate.hourlyMinor }];
+    result.amountMinor = Math.round((startRate.hourlyMinor * duration) / 60);
+  }
   if (
     !result ||
     !version(slot.priceVersion) ||

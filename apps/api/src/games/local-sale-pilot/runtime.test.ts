@@ -335,3 +335,84 @@ it.skipIf(!db)(
   },
   20000,
 );
+
+it('pins the start rate to the registered Yasenevo station, independent of the catalog', async () => {
+  const connect = vi.fn();
+  const { source, search, row, rates, request } = setup({ connect } as unknown as Pool);
+  const a = await actor();
+  const base = source.binding() as Record<string, unknown>;
+  const approval = {
+    confirmed: true,
+    tenantId,
+    stationId,
+    serviceId: row.offer.serviceId,
+    serviceVersion: row.offer.serviceVersion,
+    termsVersion: row.offer.termsVersion,
+    priceVersion: row.offer.priceVersion,
+    day: search.day,
+    confirmedAt: row.protection.verifiedAt,
+    validUntil: row.offer.endsAt,
+    rates: structuredClone(rates),
+  };
+  const configured = {
+    ...source,
+    yasenevoStation: {
+      tenantId: tenantId.toUpperCase(),
+      stationId: stationId.toUpperCase(),
+    },
+  };
+  expect(() =>
+    createSalePilot({ ...source, yasenevoStation: { tenantId, stationId: 'invalid' } }),
+  ).toThrow();
+  await expect(offers(createSalePilot(configured), a, search)).rejects.toThrow(
+    'SALE_PRICE_CHANGED',
+  );
+  const bound = {
+    ...configured,
+    binding: () => ({
+      ...base,
+      yasenevoTariff: {
+        ...approval,
+        tenantId: tenantId.toUpperCase(),
+        stationId: stationId.toUpperCase(),
+      },
+    }),
+  };
+  await expect(offers(createSalePilot(bound), a, search)).rejects.toThrow('SALE_PRICE_CHANGED');
+  row.schedule.slots[0]!.amountMinor = row.offer.amountMinor = 750000;
+  expect(await offers(createSalePilot(bound), a, search)).toEqual({ offers: [row.offer] });
+  await expect(
+    offers(
+      createSalePilot({ ...bound, yasenevoStation: { tenantId, stationId: randomUUID() } }),
+      a,
+      search,
+    ),
+  ).rejects.toThrow('SALE_PRICE_CHANGED');
+  await expect(
+    offers(
+      createSalePilot({ ...bound, yasenevoStation: { tenantId: randomUUID(), stationId } }),
+      a,
+      search,
+    ),
+  ).rejects.toThrow('SALE_PRICE_CHANGED');
+  const unapproved = {
+    ...bound,
+    binding: () => ({ ...base, yasenevoTariff: { ...approval, confirmed: false } }),
+  };
+  await expect(offers(createSalePilot(unapproved), a, search)).rejects.toThrow(
+    'SALE_PROFILE_INACTIVE',
+  );
+  const swapped = {
+    ...bound,
+    async readRights(...args: Parameters<typeof source.readRights>) {
+      const rights = await source.readRights(...args);
+      approval.priceVersion++;
+      return rights;
+    },
+  };
+  await expect(offers(createSalePilot(swapped), a, search)).rejects.toThrow(
+    'SALE_PROFILE_INACTIVE',
+  );
+  expect(connect).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});

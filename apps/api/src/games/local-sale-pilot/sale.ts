@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { components } from '@phub/api-contracts';
 import { z } from 'zod';
-import { acceptsOffer } from '../local-offers/quote.js';
+import { acceptsOffer, yasenevoTariff } from '../local-offers/quote.js';
 import { assertLocalGameActor, type LocalGameActor } from '../local-actor/local-actor.js';
 import { readSaleRights, type ReadLegacyRights } from '../local-actor/legacy-rights.js';
 import { currentSaleProtection } from '../local-offers/protection.js';
@@ -78,6 +78,7 @@ const proof = z.strictObject({
   expectedVersion: z.int().nonnegative(),
 });
 const binding = z.strictObject({
+  yasenevoTariff: yasenevoTariff.optional(),
   tenantId: id,
   stationId: id,
   courtId: id,
@@ -188,7 +189,11 @@ export interface SalePilot {
   readonly environment: 'test';
   readonly readRights: ReadLegacyRights;
   binding(): unknown;
-  snapshot(actor: LocalGameActor, target: Target): Promise<unknown>;
+  snapshot(
+    actor: LocalGameActor,
+    target: Target,
+    tariff?: WindowBinding['yasenevoTariff'],
+  ): Promise<unknown>;
   replay(command: Command): Promise<Replay | null>;
   hold(command: Command, fence: Fence): Promise<Sale['GameSaleHold']>;
   // L11 resolves the authenticated hold and uses its own deterministic draft key.
@@ -272,7 +277,7 @@ async function resolve(
   )
     return null;
   requireThat(actor.tenantId === b.tenantId);
-  const snap = snapshot.safeParse(await port.snapshot(actor, target));
+  const snap = snapshot.safeParse(await port.snapshot(actor, target, b.yasenevoTariff));
   requireThat(snap.success, 'SALE_PROTECTION_UNVERIFIED');
   const {
     profile: p,
