@@ -1004,7 +1004,7 @@ function ProfileOverview({
   const leagues = activityTotal(counters?.tournaments, counters?.historyComplete);
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${activityLabel(games)}`}>
+      <a href="/profile/games" aria-label={`Игры: ${activityLabel(games)}`}>
         <strong>{games}</strong>
         <span>Игры</span>
       </a>

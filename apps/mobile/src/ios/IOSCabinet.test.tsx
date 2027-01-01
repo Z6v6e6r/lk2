@@ -76,6 +76,11 @@ describe('iOS cabinet with the real shared screens and one native session', () =
     fireEvent.click(
       screen.getByRole('link', { name: kind === 'Игры' ? /^Игры:/ : /^История турниров/ }),
     );
+    if (kind === 'Игры') {
+      expect(await screen.findByRole('heading', { name: 'Игры' })).toBeVisible();
+      expect(window.location.pathname).toBe('/profile/games');
+      expect(screen.queryByText('Предстоящие')).toBeNull();
+    }
     expect(await screen.findByRole('button', { name: kind })).toHaveAttribute(
       'aria-pressed',
       'true',

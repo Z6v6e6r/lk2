@@ -9565,6 +9565,11 @@ components:
       additionalProperties: false
       required: [kind, players, sets]
       properties:
+        viewerSlot:
+          description: Zero-based position of the authenticated player in this confirmed scorecard only. Omitted if unavailable.
+          type: integer
+          minimum: 0
+          maximum: 3
         kind:
           type: string
           enum: [FRIENDLY, RATING]

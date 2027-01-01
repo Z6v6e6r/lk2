@@ -42,6 +42,8 @@ it('accepts a complete score sheet only for this viewer and otherwise preserves 
       Promise.resolve(JSON.stringify([{ ...score, card: sheet }])),
     ).then((map) => map.get('viewer-item'));
   expect((await lookup(card))?.card?.sets).toEqual([{ teamA: 6, teamB: 4, slots: [0, 1, 2, 3] }]);
+  expect((await lookup(card))?.card?.viewerSlot).toBe(0);
+  expect((await lookup({ ...card, players: [...players].reverse() }))?.card?.viewerSlot).toBe(3);
   for (const invalid of [
     { ...card, slots: [[0, 1, 2, 2]] },
     { ...card, slots: [] },
