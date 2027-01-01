@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { GameOrderRepository } from './game-order-repository.js';
 import { describe, expect, it } from 'vitest';
 import examples from '../../api-contracts/src/fixtures/game-sales-v1.json';
@@ -219,19 +219,23 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
         [tenantId, profileId, a.startsAt],
       );
       let written = false;
-      const intercepted = {
-        async connect() {
-          const client = await left.connect();
-          return {
-            release: () => client.release(),
-            async query(sql: string, params: unknown[]) {
-              const response = await client.query(sql, params);
-              if (sql.includes('insert into audit.outbox_events')) written = true;
-              return response;
-            },
-          };
-        },
-      } as unknown as Pool;
+      const afterOutbox = (inject: (client: PoolClient) => void | Promise<void>) =>
+        ({
+          async connect() {
+            const client = await left.connect();
+            return {
+              release: () => client.release(),
+              async query(sql: string, params: unknown[]) {
+                const response = await client.query(sql, params);
+                if (sql.includes('insert into audit.outbox_events')) await inject(client);
+                return response;
+              },
+            };
+          },
+        }) as unknown as Pool;
+      const intercepted = afterOutbox(() => {
+        written = true;
+      });
       const staleId = randomUUID();
       await expect(
         holdCourt(
@@ -273,7 +277,95 @@ describe.skipIf(!dbUrl)('disposable PostgreSQL 16 capacity', () => {
       ).toBe(0);
       // Verify this even when the customer wins the race below.
       const probeRange = interval('21:00', '22:00');
-      const held = await holdCourt(left, staff, randomUUID(), request(probeRange));
+      // Even if the desk requests fifteen minutes, proof refresh and retries
+      // must not move the original hold deadline. Simulate expiry at the last
+      // ledger write on this transaction only, without sleeps or clock skew.
+      const deskKey = randomUUID();
+      const longDesk = { ...staff, holdSeconds: 900 };
+      const expireAtOutbox = afterOutbox(async (db) => {
+        const expired = await db.query(
+          'update games.sale_bookings set expires_at=clock_timestamp() where tenant_id=$1 and interval_id=$2',
+          [tenantId, refreshed],
+        );
+        expect(expired.rowCount).toBe(1);
+      });
+      await expect(
+        holdCourt(expireAtOutbox, longDesk, deskKey, request(probeRange)),
+      ).rejects.toThrow('SALE_HOLD_EXPIRED');
+      const held = await holdCourt(left, longDesk, deskKey, request(probeRange));
+      expect(held.expiresAt).toBe(proof!.validUntil.toISOString());
+      await appendProof(last.startsAt, ++revision, '300 seconds');
+      expect(await holdCourt(right, longDesk, deskKey, request(probeRange))).toEqual(held);
+      const confirmBody = { holdId: held.holdId, expectedVersion: 1, decision: 'confirm' };
+      const confirmKey = randomUUID();
+      await expect(
+        changeCourtHold(expireAtOutbox, worker, confirmKey, confirmBody),
+      ).rejects.toThrow('SALE_HOLD_EXPIRED');
+      const staleAtOutbox = afterOutbox(async (db) => {
+        await db.query(
+          `insert into games.sale_protection(tenant_id,interval_id,revision,evidence_id,mode,state,verified_at,valid_until)
+           values ($1,$2,$3,gen_random_uuid(),'PREBLOCKED','VERIFIED',now()-interval '2 minutes',now()-interval '1 minute')`,
+          [tenantId, refreshed, revision + 1],
+        );
+      });
+      await expect(changeCourtHold(staleAtOutbox, worker, confirmKey, confirmBody)).rejects.toThrow(
+        'SALE_HOLD_EXPIRED',
+      );
+      // Wait on a real proof lock past a short hold deadline. If the
+      // booking scan checked its clock before locking p, this would commit.
+      const blocker = await right.connect();
+      try {
+        await blocker.query('begin');
+        const locked = await blocker.query(
+          'select 1 from games.sale_protection where tenant_id=$1 and interval_id=$2 and revision=$3 for update',
+          [tenantId, refreshed, revision],
+        );
+        expect(locked.rowCount).toBe(1);
+        let shortened = false;
+        const waiting = afterOutbox(async (db) => {
+          const result = await db.query(
+            "update games.sale_bookings set expires_at=clock_timestamp()+interval '600 milliseconds' where tenant_id=$1 and interval_id=$2",
+            [tenantId, refreshed],
+          );
+          shortened = result.rowCount === 1;
+        });
+        const attempt = Promise.allSettled([
+          changeCourtHold(waiting, worker, confirmKey, confirmBody),
+        ]);
+        let blocked = false;
+        for (let n = 0; n < 100 && !blocked; n++) {
+          const result = await blocker.query(
+            'select 1 from pg_stat_activity where pg_backend_pid()=any(pg_blocking_pids(pid))',
+          );
+          blocked = shortened && result.rowCount === 1;
+          if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        if (blocked) await blocker.query('select pg_sleep(0.7)');
+        await blocker.query('commit');
+        expect(await attempt).toMatchObject([
+          { status: 'rejected', reason: { code: 'SALE_HOLD_EXPIRED' } },
+        ]);
+        expect(blocked).toBe(true);
+      } finally {
+        await blocker.query('rollback');
+        blocker.release();
+      }
+      const unchanged = await right.query(
+        `select b.state,b.revision,b.expires_at,
+          (select count(*)::int from games.sale_commands c where c.tenant_id=b.tenant_id and c.aggregate_id=b.id) as commands,
+          (select count(*)::int from audit.outbox_events e where e.tenant_id=b.tenant_id and e.aggregate_id=b.id) as events
+         from games.sale_bookings b where b.tenant_id=$1 and b.interval_id=$2`,
+        [tenantId, refreshed],
+      );
+      expect(unchanged.rows).toEqual([
+        {
+          state: 'held',
+          revision: 1,
+          expires_at: new Date(held.expiresAt),
+          commands: 1,
+          events: 1,
+        },
+      ]);
       await changeCourtHold(left, worker, randomUUID(), {
         holdId: held.holdId,
         expectedVersion: 1,

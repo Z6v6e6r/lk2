@@ -129,7 +129,7 @@ type Result<T> = {
   aggregateId: string;
   receipt: T & { version: number };
   fact: string;
-  beforeCommit?: () => void;
+  beforeCommit?: () => Promise<void>;
 };
 function covered(scope: CourtScope, start: number, end: number, poolVersion: number) {
   const until = end + scope.bufferMinutes * 60000;
@@ -140,6 +140,27 @@ function covered(scope: CourtScope, start: number, end: number, poolVersion: num
     !scope.exclusions.some((v) => Date.parse(v.startsAt) < until && Date.parse(v.endsAt) > start)
   );
 }
+// The interval is still locked. After waiting on the ledger, check both
+// deadlines on the database clock. A fresh observation cannot extend a hold.
+async function assertActiveHold(db: PoolClient, tenantId: string, bookingId: string) {
+  const active = await db.query(
+    // The proof row may itself be locked. Materialize the locked values
+    // before comparing either deadline so a scan cannot test expiry early.
+    `with locked_hold as materialized (
+ select b.expires_at,p.* from games.sale_bookings b
+ join lateral (
+   select state,mode,verified_at,valid_until from games.sale_protection
+   where tenant_id=b.tenant_id and interval_id=b.interval_id
+   order by revision desc limit 1 for share
+ ) p on true
+ where b.tenant_id=$1 and b.id=$2
+ ) select 1 from locked_hold p where isfinite(p.expires_at) and p.expires_at>clock_timestamp()
+ and p.state='VERIFIED' and p.mode='PREBLOCKED' and ${currentSaleProof}`,
+    [tenantId, bookingId],
+  );
+  requireThat(active.rowCount === 1, 'SALE_HOLD_EXPIRED');
+}
+
 async function command<T extends { version: number }>(
   pool: Pool,
   scope: CourtScope,
@@ -217,7 +238,10 @@ async function command<T extends { version: number }>(
       // All three ledger writes can wait. A revoked grant must roll back the
       // receipt, outbox event and capacity together, even after the last INSERT.
       requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
-      beforeCommit?.();
+      if (beforeCommit) {
+        await beforeCommit();
+        requireThat(Date.parse(s.validUntil) > Date.now(), 'FORBIDDEN');
+      }
       return result;
     });
   } catch (error) {
@@ -522,7 +546,8 @@ export async function holdCourt(
       return {
         aggregateId: bookingId,
         fact: 'hold.created',
-        beforeCommit() {
+        async beforeCommit() {
+          await assertActiveHold(db, scope.tenantId, bookingId);
           offer?.assertCurrent();
           requireThat(row.expires_at.getTime() > Date.now(), 'SALE_HOLD_EXPIRED');
         },
@@ -613,6 +638,7 @@ export async function changeCourtHold(
     requireThat(update.rowCount === 1, 'SALE_HOLD_EXPIRED');
     return {
       aggregateId: booking.id,
+      ...(confirm && { beforeCommit: () => assertActiveHold(db, scope.tenantId, booking.id) }),
       fact: confirm
         ? 'booking.confirmed'
         : input.decision === 'expire'
