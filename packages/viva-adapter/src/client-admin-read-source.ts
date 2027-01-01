@@ -449,6 +449,29 @@ function name(value: z.infer<typeof namedRef> | undefined): string | null {
   return value?.name?.trim() || null;
 }
 
+const gameEnd = z.string().datetime({ offset: true });
+
+// Archive lookup requires an exact interval. Viva Admin returns either the end
+// or an elapsed duration. Never guess a court length from the activity type.
+function pastGameEnd(row: z.infer<typeof bookingSchema>): string | undefined {
+  const start = Date.parse(row.exerciseDate);
+  if (row.exerciseDateTo != null) {
+    const explicit = gameEnd.safeParse(row.exerciseDateTo);
+    if (!explicit.success || !(Date.parse(explicit.data) > start)) return;
+    return explicit.data;
+  }
+  const duration = row.exerciseDuration?.trim();
+  if (!duration) return;
+  const parts =
+    /^PT(?:(\d{1,2})H)?(?:(\d{1,4})M)?(?:(\d{1,5})S)?$/u.exec(duration) ??
+    /^(\d{1,2}):([0-5]\d):([0-5]\d)$/u.exec(duration);
+  if (!parts) return;
+  const [, hours = '0', minutes = '0', seconds = '0'] = parts;
+  const elapsed = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+  if (elapsed <= 0 || elapsed > 86400) return;
+  return new Date(start + elapsed * 1000).toISOString();
+}
+
 function consent(accepted: boolean | null | undefined, at: string | null | undefined) {
   return { accepted: accepted === true, acceptedAt: at ?? null };
 }
@@ -650,6 +673,8 @@ export class VivaClientAdminReadSource {
   public async listPastActivities(input: VivaClientAdminPageInput): Promise<VivaAdminHistoryPage> {
     const body = await this.bookingsPage({ ...input, period: 'PAST', includeCancelled: true });
     const { totalElements, totalPages, number, last, content } = body;
+    // The shared history parser trims references and omits unrelated bookings.
+    const byBooking = new Map(content.map((row) => [row.id.trim(), row]));
     if (
       totalElements === undefined ||
       totalPages !== Math.ceil(totalElements / input.size) ||
@@ -657,7 +682,7 @@ export class VivaClientAdminReadSource {
       last !== number + 1 >= totalPages ||
       (body.size !== undefined && body.size !== input.size) ||
       content.length !== Math.min(input.size, totalElements - number * input.size) ||
-      new Set(content.map((row) => row.id)).size !== content.length
+      byBooking.size !== content.length
     ) {
       throw new VivaClientAdminReadError('CLIENT_ADMIN_READ_RESPONSE_INVALID');
     }
@@ -687,18 +712,25 @@ export class VivaClientAdminReadSource {
           },
         ];
       });
+      const history = normalizeVivaBookingHistoryPayload({
+        content: bookings,
+        totalElements,
+        totalPages,
+        number,
+        last,
+        numberOfElements: content.length,
+        size: input.size,
+        empty: content.length === 0,
+      });
       return {
-        ...normalizeVivaBookingHistoryPayload({
-          content: bookings,
-          totalElements,
-          totalPages,
-          number,
-          last,
-          numberOfElements: content.length,
-          size: input.size,
-          empty: content.length === 0,
+        ...history,
+        records: history.records.map((record) => {
+          if (record.kind !== 'GAME' || record.status !== 'COMPLETED') return record;
+          const row = byBooking.get(record.sourceRef.bookingRef);
+          const endsAt = row && pastGameEnd(row);
+          return endsAt ? { ...record, endsAt } : record;
         }),
-        bookingKeys: content.map((row) => row.id),
+        bookingKeys: [...byBooking.keys()],
         ...(times.length ? { firstTime: times[0]!, lastTime: times.at(-1)! } : {}),
       };
     } catch {
