@@ -27,6 +27,47 @@ function phoneGameDocument(organizer: Record<string, unknown>) {
 }
 
 describe('legacy games adapter', () => {
+  it('checks even the second participant and late matches, rejects partial and malformed LK1 data', async () => {
+    const input = {
+      phoneE164: '+79990000001',
+      providerClientId: '11111111-1111-4111-8111-111111111111',
+    };
+    const person = { phone: input.phoneE164, id: input.providerClientId };
+    const game = { organizer: person, participants: [] };
+    const check = (games: unknown[], more: Record<string, unknown> = {}) =>
+      new LegacyGamesPublicAdapter({
+        fetchImplementation: () =>
+          Promise.resolve(
+            Response.json({
+              identityFiltered: true,
+              offset: 0,
+              hasMore: false,
+              total: games.length,
+              games,
+              ...more,
+            }),
+          ),
+      }).checkRecoveryRoster(input);
+    expect(await check([])).toBe('CLEAR');
+    expect(await check([game])).toBe('CLEAR');
+    expect(await check([{ ...game, participants: [{ ...person, id: 'other' }] }])).toBe('CONFLICT');
+    expect(
+      await check([
+        ...Array.from({ length: 100 }, () => game),
+        { ...game, organizer: { ...person, id: 'other' } },
+      ]),
+    ).toBe('CONFLICT');
+    for (const delta of [
+      { hasMore: true },
+      { total: 2 },
+      { offset: 1 },
+      { identityFiltered: false },
+    ]) {
+      expect(await check([game], delta)).toBe('INCOMPLETE');
+    }
+    expect(await check([{ ...game, organizer: { phone: input.phoneE164 } }])).toBe('INCOMPLETE');
+    expect(await check([null])).toBe('INCOMPLETE');
+  });
   it('retains organizer and participant photos in the bounded Mongo projection', () => {
     expect(testing.legacyGameProjection).toMatchObject({
       'organizer.photo': 1,
@@ -634,6 +675,10 @@ describe('legacy games adapter', () => {
       fetchImplementation,
     }).readByViewerPhone({ phoneE164: '+7 (999) 000-00-01', limit: 5 });
 
+    expect(fetchImplementation).toHaveBeenCalledWith(
+      expect.any(URL),
+      expect.objectContaining({ redirect: 'error' }),
+    );
     expect(result).toHaveLength(1);
     expect(result[0]?.viewerParticipantExternalId).toBe(
       localVivaProfileAssociationId('viewer-profile'),

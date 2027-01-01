@@ -108,6 +108,7 @@ const historyBinding = `
  join integration.identity_provider_bindings b on b.tenant_id=u.tenant_id and b.provider='VIVA'
  join integration.external_entity_map m on m.tenant_id=u.tenant_id and m.internal_id=u.id
   and m.external_system='VIVA' and m.entity_type='viva_profile'
+  and m.external_version is distinct from 'level-only-v1'
   and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null`;
 const uniqueOwner = `not exists(select 1 from integration.external_entity_map x
    where x.tenant_id=m.tenant_id and x.external_system='VIVA' and x.entity_type='viva_profile'
@@ -141,6 +142,7 @@ const sameTournament = `excluded.kind='TOURNAMENT' and excluded.status='COMPLETE
 export async function nextHistoryAdminTarget(
   pool: Pool,
   providerTenantKey: string,
+  recoveredUserId?: string,
 ): Promise<HistoryAdminTarget | undefined> {
   const tenant = (
     await pool.query<{ id: string }>(
@@ -155,13 +157,13 @@ export async function nextHistoryAdminTarget(
       `
      select u.tenant_id as "tenantId", u.id as "userId", m.external_id as "providerClientId",
             b.provider_tenant_key as "providerTenantKey" ${eligibleHistoryUser()}
-     and (s.last_error_code is null or s.updated_at < now()-interval '5 minutes')
+     and (u.id=$3 or ((s.last_error_code is null or s.updated_at < now()-interval '5 minutes')
      and (s.last_success_at is null or s.coverage_status='PARTIAL' or
-          s.source_revision not like 'admin1:%' or s.stale_at<=now())
-     order by case when mod(floor(extract(epoch from statement_timestamp())/2),4)<>0
+          s.source_revision not like 'admin1:%' or s.stale_at<=now())))
+     order by case when u.id=$3 then -1 when mod(floor(extract(epoch from statement_timestamp())/2),4)<>0
        and s.coverage_status='PARTIAL' and s.source_revision like 'admin1:%' then 0 else 1 end,
        s.updated_at nulls first,u.id limit 1`,
-      [tenant.id, providerTenantKey],
+      [tenant.id, providerTenantKey, recoveredUserId ?? null],
     );
   });
 }

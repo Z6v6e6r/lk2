@@ -546,6 +546,33 @@ function gameQuarterRange(value: unknown, minGrade: unknown, maxGrade: unknown) 
   return { from: low.score, until: high.score === 700000 ? 700001 : high.score };
 }
 
+export interface RecoveryRosterInput {
+  readonly phoneE164: string;
+  readonly providerClientId: string;
+}
+
+export type RecoveryRosterCheck = 'CLEAR' | 'CONFLICT' | 'INCOMPLETE';
+
+// Inspect every matching raw participant before normal roster deduplication,
+// display filtering or truncation. An unrelated waitlist row cannot prove ownership.
+function recoveryRow(raw: RawLegacyGame, input: RecoveryRosterInput): RecoveryRosterCheck {
+  const phone = normalizedPhoneKey(input.phoneE164);
+  if (!phone || !raw || typeof raw !== 'object' || !Array.isArray(raw.participants))
+    return 'INCOMPLETE';
+  let found = false;
+  const participants: readonly RawParticipant[] = raw.participants;
+  for (const person of [raw.organizer, ...participants]) {
+    if (!person || typeof person !== 'object') return 'INCOMPLETE';
+    const numbers = [normalizedPhoneKey(person.phoneNorm), normalizedPhoneKey(person.phone)];
+    if (!numbers.includes(phone)) continue;
+    if (numbers.some((n) => n !== undefined && n !== phone)) return 'CONFLICT';
+    if (typeof person.id !== 'string' || !person.id) return 'INCOMPLETE';
+    if (person.id.toLowerCase() !== input.providerClientId.toLowerCase()) return 'CONFLICT';
+    found = true;
+  }
+  return found ? 'CLEAR' : 'INCOMPLETE';
+}
+
 function mapLegacyGame(
   raw: RawLegacyGame,
   viewerPhoneE164?: string,
@@ -1237,7 +1264,33 @@ export class LegacyGamesMongoAdapter {
       .map(normalizeMongoSnapshot);
   }
 
+  public async checkRecoveryRoster(input: RecoveryRosterInput): Promise<RecoveryRosterCheck> {
+    if (!/^\+7\d{10}$/.test(input.phoneE164) || !uuidValue(input.providerClientId))
+      return 'INCOMPLETE';
+    const forms = phoneCandidateForms(input.phoneE164.slice(1));
+    const checks = await this.readMatching<RecoveryRosterCheck>({
+      filter: {
+        archived: { $ne: true },
+        status: { $in: ['PAID', 'CANCELLED'] },
+        $or: [
+          { 'organizer.phoneNorm': { $in: forms } },
+          { 'organizer.phone': { $in: forms } },
+          { 'participants.phoneNorm': { $in: forms } },
+          { 'participants.phone': { $in: forms } },
+        ],
+      },
+      sort: { _id: 1 },
+      limit: 501,
+      strict: true,
+      primary: true,
+      mapper: (raw) => recoveryRow(raw, input),
+    });
+    if (checks.length > 500 || checks.includes('INCOMPLETE')) return 'INCOMPLETE';
+    return checks.includes('CONFLICT') ? 'CONFLICT' : 'CLEAR';
+  }
+
   private async readMatching<T = LegacyGameSourceSnapshot>(input: {
+    readonly primary?: boolean;
     readonly filter: Filter<RawLegacyGame>;
     readonly limit: number;
     readonly sort: Document;
@@ -1247,7 +1300,8 @@ export class LegacyGamesMongoAdapter {
     readonly exactPaidRoster?: boolean;
     readonly mapper?: (raw: RawLegacyGame) => T | undefined;
   }): Promise<readonly T[]> {
-    const attempts = this.options.maxAttempts ?? 2;
+    const primary = input.primary || this.options.consistency === 'reminder-primary';
+    const attempts = input.primary ? 1 : (this.options.maxAttempts ?? 2);
     const sleep = this.options.sleep ?? defaultSleep;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       const startedAt = Date.now();
@@ -1256,12 +1310,9 @@ export class LegacyGamesMongoAdapter {
         connectTimeoutMS: this.options.timeoutMs ?? 5_000,
         socketTimeoutMS: this.options.timeoutMs ?? 5_000,
         maxPoolSize: 2,
-        retryReads: this.options.consistency !== 'reminder-primary',
-        readPreference:
-          this.options.consistency === 'reminder-primary' ? 'primary' : 'secondaryPreferred',
-        ...(this.options.consistency === 'reminder-primary'
-          ? { readConcern: { level: 'majority' as const } }
-          : {}),
+        retryReads: !primary,
+        readPreference: primary ? 'primary' : 'secondaryPreferred',
+        ...(primary ? { readConcern: { level: 'majority' as const } } : {}),
       });
       try {
         await client.connect();
@@ -2219,15 +2270,7 @@ export class LegacyGamesPublicAdapter {
     }
   }
 
-  private async readMappedPage(
-    url: URL,
-    viewerPhoneE164?: string,
-  ): Promise<{
-    readonly snapshots: readonly LegacyGameSourceSnapshot[];
-    readonly rawCount: number;
-    readonly total?: number;
-    readonly hasMore?: boolean;
-  }> {
+  private async readRawPage(url: URL, privateRead: boolean) {
     const baseUrl = new URL(this.options.baseUrl ?? 'https://padlhub.su');
     if (baseUrl.protocol !== 'https:' && baseUrl.hostname !== 'localhost') {
       throw new Error('LEGACY_GAMES_PUBLIC_BASE_URL_INVALID');
@@ -2236,6 +2279,7 @@ export class LegacyGamesPublicAdapter {
     let response: Response;
     try {
       response = await fetchImplementation(url, {
+        ...(privateRead ? ({ redirect: 'error' } as const) : {}),
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
       });
@@ -2263,7 +2307,42 @@ export class LegacyGamesPublicAdapter {
         ? (body as { readonly games?: unknown }).games
         : undefined;
     if (!Array.isArray(games)) throw new Error('LEGACY_GAMES_PUBLIC_RESPONSE_INVALID');
-    const record = body as { readonly total?: unknown; readonly hasMore?: unknown };
+    const record = body as {
+      readonly total?: unknown;
+      readonly hasMore?: unknown;
+      readonly identityFiltered?: unknown;
+      readonly offset?: unknown;
+    };
+    return { games: games as unknown[], record };
+  }
+
+  public async checkRecoveryRoster(input: RecoveryRosterInput): Promise<RecoveryRosterCheck> {
+    if (!/^\+7\d{10}$/.test(input.phoneE164) || !uuidValue(input.providerClientId))
+      return 'INCOMPLETE';
+    const url = new URL('/lk/games/by-phone', this.options.baseUrl ?? 'https://padlhub.su');
+    if (url.origin !== 'https://padlhub.su') return 'INCOMPLETE';
+    url.searchParams.set('phone', input.phoneE164.slice(1));
+    url.searchParams.set('includePast', 'true');
+    url.searchParams.set('limit', '500');
+    url.searchParams.set('offset', '0');
+    const { games, record } = await this.readRawPage(url, true);
+    if (
+      record.identityFiltered !== true ||
+      record.offset !== 0 ||
+      record.hasMore !== false ||
+      record.total !== games.length ||
+      games.length > 500
+    )
+      return 'INCOMPLETE';
+    for (const raw of games) {
+      const check = recoveryRow(raw as RawLegacyGame, input);
+      if (check !== 'CLEAR') return check;
+    }
+    return 'CLEAR';
+  }
+
+  private async readMappedPage(url: URL, viewerPhoneE164?: string) {
+    const { games, record } = await this.readRawPage(url, !!viewerPhoneE164);
     const total =
       typeof record.total === 'number' && Number.isInteger(record.total) && record.total >= 0
         ? record.total
@@ -2272,7 +2351,7 @@ export class LegacyGamesPublicAdapter {
     return {
       snapshots: games.flatMap((raw) => {
         if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
-        const mapped = mapLegacyGame(raw as RawLegacyGame, viewerPhoneE164);
+        const mapped = mapLegacyGame(raw, viewerPhoneE164);
         return mapped ? [mapped] : [];
       }),
       rawCount: games.length,

@@ -1356,6 +1356,28 @@ describe('loadConfig', () => {
       VIVA_API_KEY: 'synthetic',
     };
     expect(loadConfig(admin).ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED).toBe(true);
+    expect(loadConfig(admin).VIVA_PROFILE_RECOVERY_ENABLED).toBe(false);
+    const recovery = {
+      ...admin,
+      GAMES_READ_ENABLED: 'true',
+      VIVA_PROFILE_PHONE_LINK_ENABLED: 'true',
+      VIVA_PROFILE_RECOVERY_ENABLED: 'true',
+      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: 'true',
+      LEGACY_GAMES_ROSTER_SYNC_SOURCE: 'public',
+      LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'local-padel',
+    };
+    expect(loadConfig(recovery).VIVA_PROFILE_RECOVERY_ENABLED).toBe(true);
+    for (const delta of [
+      { ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: 'false' },
+      { VIVA_PROFILE_PHONE_LINK_ENABLED: 'false' },
+      { ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: 'false' },
+      { LEGACY_GAMES_ROSTER_SYNC_TENANT_KEY: 'other' },
+      { LEGACY_GAMES_PUBLIC_BASE_URL: 'https://other.invalid' },
+      { APP_ENV: 'production' },
+      { VIVA_TIMEOUT_MS: '30000' },
+    ]) {
+      expect(() => loadConfig({ ...recovery, ...delta })).toThrow('VIVA_PROFILE_RECOVERY_ENABLED');
+    }
     for (const delta of [
       { ACTIVITY_HISTORY_SYNC_ENABLED: 'false' },
       { VIVA_AUTH_TENANT_KEY: 'other' },

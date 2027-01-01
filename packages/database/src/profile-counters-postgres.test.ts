@@ -5,6 +5,7 @@ import {
   createActivityHistoryRepository,
   nextHistoryAdminTarget,
 } from './activity-history-repository.js';
+import { nextRecoveryCandidate, recoverVivaProfile } from './viva-profile-phone-link-repository.js';
 import { createProfileCountersRepository } from './profile-counters-repository.js';
 
 function ciDatabase() {
@@ -65,12 +66,84 @@ suite('profile counters on the existing disposable CI database', () => {
         tenantId,
         userId,
       ]);
+      const phoneE164 = '+7999' + String(randomBytes(4).readUInt32BE() % 10000000).padStart(7, '0');
+      const recovery = {
+        pool,
+        tenantId,
+        userId,
+        phoneE164,
+        providerClientId,
+        correlationId: randomUUID(),
+      };
       await client.query(
-        `insert into integration.external_entity_map(tenant_id,external_system,entity_type,internal_id,external_id,last_synced_at,sync_status)
-    values ($1,'VIVA','viva_profile',$2,$3,now(),'synced')`,
-        [tenantId, userId, providerClientId],
+        "insert into profile.user_summaries(tenant_id,user_id,display_name) values ($1,$2,'test')",
+        [tenantId, userId],
       );
-      await nextHistoryAdminTarget(pool, providerTenantKey);
+      await client.query(
+        `insert into integration.external_identity_map(tenant_id,user_id,provider,issuer,subject,last_seen_at)
+       values ($1,$2,'VIVA','https://kc.vivacrm.ru/realms/clients',$3,now()-interval '2 years')`,
+        [tenantId, userId, randomUUID()],
+      );
+      expect(await recoverVivaProfile(recovery)).toBe('user_conflict');
+      await client.query(
+        'update profile.user_summaries set phone_e164=$3 where tenant_id=$1 and user_id=$2',
+        [tenantId, userId, phoneE164],
+      );
+      expect(await recoverVivaProfile({ ...recovery, phoneE164: '+70000000000' })).toBe(
+        'user_conflict',
+      );
+      await client.query(
+        "update identity.users set status='DISABLED' where tenant_id=$1 and id=$2",
+        [tenantId, userId],
+      );
+      expect(await recoverVivaProfile(recovery)).toBe('user_conflict');
+      await client.query("update identity.users set status='ACTIVE' where tenant_id=$1 and id=$2", [
+        tenantId,
+        userId,
+      ]);
+      // Start immediately before this UUID regardless of the number of other CI fixtures.
+      const previous = await client.query<{ id: string }>(
+        'select id from identity.users where tenant_id=$1 and id<$2 order by id desc limit 1',
+        [tenantId, userId],
+      );
+      expect((await nextRecoveryCandidate(pool, previous.rows[0]?.id ?? null))?.userId).toBe(
+        userId,
+      );
+      await client.query(
+        `insert into integration.legacy_game_player_bindings(tenant_id,user_id,proof_kind,source_player_association_id)
+        values ($1,$2,'VIVA_PROFILE',repeat('a',64))`,
+        [tenantId, userId],
+      );
+      expect(await recoverVivaProfile(recovery)).toBe('user_conflict');
+      await client.query(
+        'delete from integration.legacy_game_player_bindings where tenant_id=$1 and user_id=$2',
+        [tenantId, userId],
+      );
+      expect(await recoverVivaProfile(recovery)).toBe('linked');
+      expect(await recoverVivaProfile(recovery)).toBe('unchanged');
+      expect(await recoverVivaProfile({ ...recovery, providerClientId: randomUUID() })).toBe(
+        'user_conflict',
+      );
+      expect(
+        (
+          await client.query(
+            "select from audit.audit_log where tenant_id=$1 and resource_id=$2 and actor_id is null and action='VIVA_PROFILE_RECOVERED'",
+            [tenantId, userId],
+          )
+        ).rowCount,
+      ).toBe(1);
+      expect(await nextHistoryAdminTarget(pool, providerTenantKey, userId)).toEqual(target);
+      await client.query(
+        "update integration.external_entity_map set external_version='level-only-v1' where tenant_id=$1 and internal_id=$2",
+        [tenantId, userId],
+      );
+      expect((await nextHistoryAdminTarget(pool, providerTenantKey, userId))?.userId).not.toBe(
+        userId,
+      );
+      await client.query(
+        'update integration.external_entity_map set external_version=null where tenant_id=$1 and internal_id=$2',
+        [tenantId, userId],
+      );
       const repo = createActivityHistoryRepository(pool);
       const profile = createProfileCountersRepository(pool, 'local');
       const syncedAt = new Date().toISOString();
