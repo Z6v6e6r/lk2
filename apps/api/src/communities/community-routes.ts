@@ -152,6 +152,7 @@ export function registerCommunityRoutes(
   app: FastifyInstance,
   options: {
     readonly service?: CommunityDirectoryService;
+    readonly chatPilotFor?: (tenantId: string, userId: string) => boolean;
     readonly createService?: CommunityCreateService;
     readonly membershipPinService?: CommunityMembershipPinService;
     readonly membershipLifecycleService?: CommunityMembershipLifecycleService;
@@ -789,6 +790,8 @@ export function registerCommunityRoutes(
       if (!current) {
         return sendApiError(request, reply, 401, 'AUTH_REQUIRED', 'Требуется авторизация.');
       }
+      if (options.chatPilotFor?.(current.tenantId, current.userId))
+        reply.header('Cache-Control', 'private, no-store');
       if (!options.service) return unavailable(request, reply);
 
       const query = request.query as Record<string, unknown>;

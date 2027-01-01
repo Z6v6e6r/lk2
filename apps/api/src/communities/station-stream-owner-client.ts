@@ -102,6 +102,11 @@ export class StationStreamOwnerClient implements StationStreamOwner {
       readonly timeoutMs: number;
       readonly token: LegacyCommunityToken;
       readonly bridge: CommunityLegacyBridgeRepository;
+      readonly allowActor?: (actor: { tenantId: string; userId: string }) => boolean;
+      readonly hasOpenMembership?: (
+        actor: LegacyCommunityActor,
+        bearer: string,
+      ) => Promise<boolean>;
       readonly fetchImplementation?: typeof fetch;
       readonly onMetric?: (metric: StationStreamMetric) => void;
     },
@@ -122,6 +127,7 @@ export class StationStreamOwnerClient implements StationStreamOwner {
   }
   private validateActor(actor: StationStreamActor) {
     if (
+      (this.options.allowActor && !this.options.allowActor(actor)) ||
       !stationStreamUuid.safeParse(actor.tenantId).success ||
       !stationStreamUuid.safeParse(actor.userId).success ||
       !actor.tenantKey ||
@@ -293,6 +299,8 @@ export class StationStreamOwnerClient implements StationStreamOwner {
       if (Date.now() < this.openUntil) throw new StationStreamOwnerError();
       const token = await this.options.token(actor);
       if (!token || /[\r\n]/.test(token)) throw new StationStreamOwnerError();
+      if (this.options.hasOpenMembership && !(await this.options.hasOpenMembership(actor, token)))
+        throw new StationStreamOwnerError(403);
       const destination = new URL(path, this.base);
       dependencyAttempted = true;
       const response = await this.transport(destination, {

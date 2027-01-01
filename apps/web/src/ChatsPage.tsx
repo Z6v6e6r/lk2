@@ -87,6 +87,7 @@ export interface StationSupportSource {
  * enabling the read-only chat projection.
  */
 export interface CommunityChatsSource {
+  readonly scopedCommunityChats?: boolean;
   readonly stream?: StationStreamSource;
   readonly custodyScope?: string;
   readonly custodyStorage?: 'native-local';
@@ -113,12 +114,21 @@ function communityAccessLost(error: unknown) {
     ['AUTH', 'FORBIDDEN'].includes(communityChatsError(error, 'list').kind)
   );
 }
+function directCommunityChat(item: CommunityRow) {
+  return item.route === '/chats/communities/' + encodeURIComponent(item.id);
+}
 async function loadCommunityDirectory(
   source: CommunityChatsSource,
   cursor?: string,
 ): Promise<{ items: readonly CommunityRow[]; nextCursor?: string | null }> {
   if (source.stream && !source.stream.isCurrent()) throw new Error('AUTH_PRINCIPAL_CHANGED');
   const page = await source.loadCommunities(cursor);
+  if (
+    source.scopedCommunityChats &&
+    (page.items.length !== 1 || !page.items.every(directCommunityChat))
+  )
+    return page;
+
   if (!source.stream || page.items.length === 0) return page;
   if (!source.stream.isCurrent()) throw new Error('AUTH_PRINCIPAL_CHANGED');
   let items: readonly CommunityRow[];
@@ -781,7 +791,14 @@ export function ChatsPage({
   // A community chat opens in place instead of navigating to `/chats/<id>`, so a phone has no route
   // change to swap panes with: the shell itself must leave list mode or the thread stays hidden.
   const communityThreadOpen =
-    filter === 'COMMUNITY' && communityMessagesEnabled && communitySelected !== null;
+    filter === 'COMMUNITY' &&
+    communitySelected !== null &&
+    (communityMessagesEnabled ||
+      Boolean(
+        communitySource?.scopedCommunityChats &&
+        communitySource.stream &&
+        directCommunityChat(communitySelected),
+      ));
 
   function retryStationMessage(): void {
     const failed = stationState.failedMessage;
@@ -1640,7 +1657,13 @@ export function ChatsPage({
               query={query}
               stationRows={stationHistoryRows({ dialogs: stationDialogs, query })}
               onOpenStation={openStationDialogFromList}
-              communityHistory={communityMessagesEnabled ? communityState.communities : []}
+              communityHistory={
+                communityMessagesEnabled
+                  ? communityState.communities
+                  : communitySource?.scopedCommunityChats && communitySource.stream
+                    ? communityState.communities.filter(directCommunityChat)
+                    : []
+              }
               onOpenCommunity={selectCommunity}
               {...(selectedConversationId ? { selectedConversationId } : {})}
             />
@@ -1745,9 +1768,11 @@ export function ChatsPage({
         ) : filter === 'COMMUNITY' &&
           communitySelected &&
           communitySource?.stream &&
-          !['UNADOPTED', 'NOT_STATION'].includes(
-            communitySelected.stationStream?.availability ?? '',
-          ) ? (
+          (communitySource.scopedCommunityChats
+            ? directCommunityChat(communitySelected)
+            : !['UNADOPTED', 'NOT_STATION'].includes(
+                communitySelected.stationStream?.availability ?? '',
+              )) ? (
           <section className={styles.threadPlaceholder} aria-label="Чат сообщества">
             <p role="status">Не удалось подтвердить доступ к истории и счётчику сообщений.</p>
             <button type="button" onClick={loadCommunityChats}>

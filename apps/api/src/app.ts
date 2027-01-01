@@ -19,6 +19,7 @@ import type { MonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-ru
 import { registerTournamentChatRoutes } from './tournaments/tournament-chat-routes.js';
 import type { TournamentChatOwner } from './tournaments/tournament-chat-owner-client.js';
 import { registerStationStreamRoutes } from './communities/station-stream-routes.js';
+import { pilotActor } from './communities/community-chat-pilot.js';
 import type { StationStreamOwner } from './communities/station-stream-owner-client.js';
 import {
   registerOrganizerProfileLookup,
@@ -1249,6 +1250,17 @@ export async function buildApp(options: BuildAppOptions) {
         })
       : remoteEventAvatarMedia);
 
+  const pilot = options.config.COMMUNITY_CHAT_PILOT;
+  const chatPilotFor = (tenantId: string, userId: string) =>
+    Boolean(
+      pilot &&
+      options.config.COMMUNITIES_READ_MODE === 'local' &&
+      options.config.VIVA_OAUTH_ENABLED &&
+      options.communityDirectory &&
+      options.stationStreamOwner &&
+      options.stationMessageOwner &&
+      pilotActor(pilot, { tenantId, userId }),
+    );
   const userRuntimeCapabilities = {
     ...(options.profileEditorRepository && options.config.PROFILE_EDITOR_ENABLED
       ? { profileEditor: true }
@@ -1401,6 +1413,9 @@ export async function buildApp(options: BuildAppOptions) {
         : undefined,
       (session, tenantKey) => ({
         ...userRuntimeCapabilities,
+        ...(chatPilotFor(session.user.tenantId, session.user.id)
+          ? { communityReadChat: true }
+          : {}),
         ...(cupSupportAvailable(tenantKey, session.user.id, session.roles)
           ? { cupSupport: true }
           : {}),
@@ -1630,6 +1645,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerCommunityRoutes(app as unknown as FastifyInstance, {
     ...(options.communityDirectory ? { service: options.communityDirectory } : {}),
+    ...(pilot ? { chatPilotFor } : {}),
     ...(options.communityCreateService ? { createService: options.communityCreateService } : {}),
     ...(options.communityMembershipPinService
       ? { membershipPinService: options.communityMembershipPinService }
@@ -2456,6 +2472,7 @@ export async function buildApp(options: BuildAppOptions) {
         permissions: request.padlHubClaims?.permissions,
         runtimeCapabilities: {
           ...userRuntimeCapabilities,
+          ...(chatPilotFor(tenantId, userId) ? { communityReadChat: true } : {}),
           ...(cupConversationRecipient(request) ? { cupSupport: true } : {}),
         },
       };

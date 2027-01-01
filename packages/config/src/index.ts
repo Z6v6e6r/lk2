@@ -607,6 +607,29 @@ const environmentSchema = z.object({
     .default(120_000),
   PLATFORM_HOME_SYNC_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
   COMMUNITIES_READ_MODE: z.enum(['mock', 'legacy', 'local']).default('mock'),
+  // One explicit, tenant-scoped local pilot. Values are server-side only.
+  COMMUNITY_CHAT_PILOT: z
+    .string()
+    .max(180)
+    .transform((v) => v.split(':'))
+    .pipe(
+      z.tuple([
+        z.string().uuid(),
+        z.string().uuid(),
+        z.string().uuid(),
+        z.string().regex(/^[0-9a-f]{64}$/),
+      ]),
+    )
+    .refine(
+      ([tenant, first, second]) =>
+        new Set([tenant, first, second].map((v) => v.toLowerCase())).size === 3,
+    )
+    .transform(([tenantId, first, second, groupDigest]) => ({
+      tenantId: tenantId.toLowerCase(),
+      userIds: [first.toLowerCase(), second.toLowerCase()],
+      groupDigest,
+    }))
+    .optional(),
   COMMUNITY_LEGACY_READ_DETAIL_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_FEED_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_CHAT_ENABLED: booleanFromEnvironment,
@@ -2317,6 +2340,17 @@ export function loadConfig(
   ) {
     throw new Error('Published legal document versions are required in production');
   }
+  if (
+    parsed.data.COMMUNITY_CHAT_PILOT &&
+    (parsed.data.COMMUNITIES_READ_MODE !== 'local' ||
+      !parsed.data.VIVA_OAUTH_ENABLED ||
+      parsed.data.VIVA_MODE !== 'production' ||
+      parsed.data.COMMUNITY_HOME_SYNC_ENABLED ||
+      parsed.data.COMMUNITIES_LEGACY_BASE_URL !== 'https://padlhub.su')
+  )
+    throw new Error(
+      'COMMUNITY_CHAT_PILOT requires local mode, Viva, the LK1 owner and Home sync off',
+    );
   if (parsed.data.APP_ENV === 'production' && parsed.data.COMMUNITIES_READ_MODE === 'mock') {
     throw new Error('COMMUNITIES_READ_MODE=mock is forbidden in production');
   }

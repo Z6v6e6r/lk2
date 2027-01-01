@@ -308,7 +308,15 @@ export function CommunityThread({
         <CommunityAvatar title={community.title} logoUrl={community.logoUrl} />
         <div className={styles.threadHeading}>
           <h2>
-            <a href={'/communities/' + encodeURIComponent(community.id)}>{community.title}</a>
+            <a
+              href={
+                community.route === '/chats/communities/' + encodeURIComponent(community.id)
+                  ? '/communities'
+                  : '/communities/' + encodeURIComponent(community.id)
+              }
+            >
+              {community.title}
+            </a>
           </h2>
           <small>
             {composer?.eligible ? 'Чат сообщества' : 'Чат сообщества · только для чтения'}

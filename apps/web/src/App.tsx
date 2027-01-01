@@ -1095,6 +1095,11 @@ export function App({
     state.session.context.runtimeCapabilities?.communityDirectory !== false;
   const communityChatReadAvailable =
     state.session !== null && state.session.context.runtimeCapabilities?.communityReadChat === true;
+  // A canonical directory never has legacy thread pages. Only its explicit chat
+  // links can be resolved through the shared owner.
+  const scopedCommunityChats =
+    communityChatReadAvailable &&
+    state.session?.context.runtimeCapabilities?.communityCanonical === true;
   const communityChatsSource = useMemo(() => {
     const principal = gateway.stationMessagePrincipal?.();
     const current = () => Boolean(principal && gateway.stationMessagePrincipal?.() === principal);
@@ -1138,8 +1143,9 @@ export function App({
                 },
               }
             : {}),
+          scopedCommunityChats,
           loadCommunities: (cursor?: string) => read(() => gateway.listMyCommunities(cursor, 50)),
-          ...(communityChatReadAvailable
+          ...(communityChatReadAvailable && !scopedCommunityChats
             ? {
                 loadMessages: (communityId: string, cursor?: string) =>
                   read(() => gateway.listCommunityReadExperienceChat(communityId, cursor)),
@@ -1151,6 +1157,7 @@ export function App({
     gateway,
     communityDirectoryAvailable,
     communityChatReadAvailable,
+    scopedCommunityChats,
     clientPlatform,
     tenantKey,
     state.session?.context.user.id,

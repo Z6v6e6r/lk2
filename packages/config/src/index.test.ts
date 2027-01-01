@@ -24,6 +24,47 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('only enables a single two-user pilot for a local directory with delegated LK1 access', () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111',
+      a = '22222222-2222-4222-8222-222222222222',
+      b = '33333333-3333-4333-8333-333333333333';
+    const groupDigest = 'a'.repeat(64),
+      value = [tenantId, a, b, groupDigest].join(':');
+    const config = {
+      ...validEnvironment,
+      COMMUNITIES_READ_MODE: 'local',
+      VIVA_MODE: 'production',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://app.example.test/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+      COMMUNITY_CHAT_PILOT: value,
+    };
+    expect(loadConfig(validEnvironment).COMMUNITY_CHAT_PILOT).toBeUndefined();
+    expect(loadConfig(config).COMMUNITY_CHAT_PILOT).toEqual({
+      tenantId,
+      userIds: [a, b],
+      groupDigest,
+    });
+    for (const invalid of [
+      '',
+      value + ':extra',
+      value.replace(b, a),
+      value.replace(groupDigest, 'group'),
+      value.replace(a, '*'),
+    ]) {
+      expect(() => loadConfig({ ...config, COMMUNITY_CHAT_PILOT: invalid })).toThrow();
+    }
+    for (const override of [
+      { COMMUNITIES_READ_MODE: 'legacy' },
+      { VIVA_OAUTH_ENABLED: 'false' },
+      { COMMUNITY_HOME_SYNC_ENABLED: 'true' },
+      { COMMUNITIES_LEGACY_BASE_URL: 'https://example.test' },
+      { VIVA_MODE: 'mock' },
+    ])
+      expect(() => loadConfig({ ...config, ...override })).toThrow();
+  });
+
   it('keeps editor, avatar and mail off until rollout and refuses a mail worker without SMTP', () => {
     expect(loadConfig(validEnvironment)).toMatchObject({
       PROFILE_EDITOR_ENABLED: false,

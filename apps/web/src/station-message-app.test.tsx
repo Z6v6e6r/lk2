@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { webcrypto } from 'node:crypto';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import styles from './chats-ui/ChatsUi.module.css';
 import { App } from './App.js';
 import { createBrowserAuthGateway } from './auth-gateway.js';
 import { StationMessageCustody } from './chats-ui/station-message-custody.js';
@@ -25,9 +26,12 @@ it.each([
   ['android', 'AVAILABLE', 'directory'],
   ['web', 'AVAILABLE', 'directory'],
   ['web', 'AVAILABLE', 'deep-link'],
+  ['web', 'AVAILABLE', 'pilot-tab'],
+  ['web', 'AVAILABLE', 'pilot-all'],
 ] as const)(
   'actual App %s/%s/%s uses its scoped station custody and real handlers',
   async (platform, availability, entry) => {
+    const pilot = entry !== 'directory';
     if (entry === 'deep-link')
       window.history.replaceState({}, '', '/chats/communities/' + community);
     const gateway = createBrowserAuthGateway({
@@ -50,7 +54,7 @@ it.each([
           communityReadFeed: false,
           communityReadChat: true,
           communityReadRating: false,
-          communityCanonical: false,
+          communityCanonical: pilot,
           communityDirectInvites: false,
           communityRealtime: false,
         },
@@ -65,7 +69,7 @@ it.each([
           logoUrl: null,
           isVerified: true,
           unreadChatCount: 0,
-          route: '/communities/' + community,
+          route: (pilot ? '/chats/communities/' : '/communities/') + community,
         },
       ],
     });
@@ -155,13 +159,21 @@ it.each([
       platform === 'android' ? localStorage : sessionStorage,
     ).original('original pending');
     render(<App gateway={gateway} tenantKey="test" clientPlatform={platform} />);
-    if (entry === 'directory') {
+    if (entry === 'pilot-all')
+      fireEvent.click(await screen.findByRole('button', { name: /Station club/ }));
+    if (entry === 'directory' || entry === 'pilot-tab') {
       fireEvent.click(await screen.findByRole('button', { name: /Сообщества/ }, { timeout: 5000 }));
       fireEvent.click(await screen.findByRole('button', { name: /Station club/ }));
     }
     await within(
       await screen.findByRole('region', { name: 'Чат сообщества Station club' }),
     ).findByText('station history');
+    if (pilot)
+      expect(screen.getByRole('region', { name: 'Чаты' })).toHaveClass(styles['threadMode']!);
+    if (entry === 'deep-link')
+      expect(screen.getByRole('link', { name: 'Station club' }).getAttribute('href')).toBe(
+        '/communities',
+      );
     if (availability === 'AVAILABLE') {
       expect(history).not.toHaveBeenCalled();
       expect(screen.getByText('Непрочитанных сообщений: 1')).toBeTruthy();
