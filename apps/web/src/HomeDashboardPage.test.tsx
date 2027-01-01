@@ -277,7 +277,7 @@ describe('Home club and community switch', () => {
     expect(within(track).getByText('Лига')).toBeVisible();
     const all = screen.getByRole('link', { name: 'Все сообщества' });
     expect(all).toHaveAttribute('href', '/communities');
-    expect(all).toHaveTextContent('Все');
+    expect(all).not.toHaveTextContent(/\S/);
     expect(all.querySelectorAll('rect')).toHaveLength(4);
     expect(track).not.toContainElement(all);
     track.scrollLeft = 30;
@@ -289,7 +289,9 @@ describe('Home club and community switch', () => {
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
     ).toEqual([club.route, `/locations/${secondId}`]);
-    expect(screen.getByRole('link', { name: 'Все клубы' })).toHaveAttribute('href', '/locations');
+    const allClubs = screen.getByRole('link', { name: 'Все клубы' });
+    expect(allClubs).toHaveAttribute('href', '/locations');
+    expect(allClubs).toHaveTextContent('Все клубы');
     expect(screen.queryByRole('link', { name: 'Все сообщества' })).toBeNull();
     expect(
       within(track).getByRole('link', { name: 'Открыть клуб «Парк»' }).querySelector('img'),
