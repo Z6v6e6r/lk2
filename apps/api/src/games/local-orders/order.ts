@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { currentSaleProtection } from '../local-offers/protection.js';
 
 import type { components, InternalApiComponents } from '@phub/api-contracts';
 import { z } from 'zod';
@@ -130,8 +131,9 @@ export function covered(
     !!proof &&
     proof.state === 'VERIFIED' &&
     proof.revision >= b.protectionRevision &&
-    proof.verifiedAt <= now &&
-    now < proof.validUntil
+    proof.verifiedAt instanceof Date &&
+    proof.validUntil instanceof Date &&
+    currentSaleProtection(proof.verifiedAt.getTime(), proof.validUntil.getTime(), now.getTime())
   );
 }
 

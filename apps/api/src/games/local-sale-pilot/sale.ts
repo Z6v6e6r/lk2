@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { acceptsOffer } from '../local-offers/quote.js';
 import { assertLocalGameActor, type LocalGameActor } from '../local-actor/local-actor.js';
 import { readSaleRights, type ReadLegacyRights } from '../local-actor/legacy-rights.js';
+import { currentSaleProtection } from '../local-offers/protection.js';
 
 type Sale = components['schemas'];
 const id = z.uuid().toLowerCase();
@@ -347,9 +348,7 @@ async function resolve(
       x.poolVersion === s.poolVersion &&
       x.startsAt === q.startsAt &&
       x.endsAt === q.endsAt &&
-      at <= now &&
-      now < until &&
-      until - at <= 300000,
+      currentSaleProtection(at, until, now),
     'SALE_PROTECTION_UNVERIFIED',
   );
   const rights = await readSaleRights(

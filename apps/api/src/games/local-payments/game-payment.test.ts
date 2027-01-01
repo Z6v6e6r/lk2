@@ -207,6 +207,22 @@ function setup() {
 }
 
 describe('L04 one registration per game payment attempt', () => {
+  it('rejects extended protection without consuming a registration or extending the hold', async () => {
+    const { gate, request, start } = setup();
+    const verified = gate.now;
+    const at = (ms: number) => new Date(verified + ms).toISOString();
+    gate.protection.validUntil = at(300_001);
+    await expect(start()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    gate.protection.validUntil = at(900_000);
+    gate.now = verified + 300_000;
+    await expect(start()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    gate.protection.verifiedAt = at(300_000);
+    gate.protection.validUntil = at(600_000);
+    gate.holdExpiresAt = at(300_000);
+    await expect(start()).rejects.toThrow('SALE_HOLD_EXPIRED');
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each(['2030-02-31T12:00:00Z', '2030-02-01T12:00:00', '2030-01-16', '2030-01-15T24:00:00Z'])(
     'does not normalize invalid or unzoned expiry %s',
     async (value) => {

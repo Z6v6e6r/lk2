@@ -393,6 +393,47 @@ function setup() {
 }
 
 describe('L08 transactional game payment journal', () => {
+  it.each(['verifiedAt', 'validUntil'] as const)(
+    'refuses PostgreSQL infinity in %s without losing a late capture',
+    async (field) => {
+      // The PostgreSQL driver decodes non-finite timestamptz as numbers.
+      const value = field === 'verifiedAt' ? -Infinity : Infinity;
+      const fresh = setup();
+      Object.assign(fresh.db.data.proof, { [field]: value });
+      await expect(fresh.make()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+      expect(fresh.db.data.order).toBeUndefined();
+      expect(fresh.request).not.toHaveBeenCalled();
+
+      const { db, services, running } = setup();
+      const key = await running();
+      Object.assign(db.data.proof, { [field]: value });
+      await reconcile(services, worker, key);
+      expect(await resumeGameOrder(services, actor, key.orderId)).toMatchObject({
+        bookingStatus: 'review',
+        paymentStatus: 'captured',
+        receiptStatus: 'pending',
+      });
+    },
+  );
+  it('checks the complete isolation lifetime again at order and payment admission', async () => {
+    const { db, request, make, start } = setup();
+    const expiry = (ms: number) => new Date(now.getTime() + ms);
+    db.data.proof.validUntil = expiry(300_001);
+    await expect(make()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(db.data.order).toBeUndefined();
+    expect(db.data.events).toEqual([]);
+
+    db.data.proof.validUntil = expiry(300_000);
+    const order = await make();
+    const before = structuredClone(db.data.events);
+    db.data.proof.validUntil = expiry(900_000);
+    await expect(start(order.orderId)).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(db.data.events).toEqual(before);
+    expect(request).not.toHaveBeenCalled();
+    db.data.proof.validUntil = expiry(60_000);
+    await start(order.orderId);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it('filters foreign station and seller before limit=1, rotates a broken row and reaches the next attempt after restart', async () => {
     const { services, db, running, request } = setup();
     await running();
@@ -561,7 +602,7 @@ describe('L08 transactional game payment journal', () => {
     expect(await pollGamePayments(services, worker)).toEqual({ processed: 1, failed: 0 });
     expect(db.data.prepayments).toBe(1);
   });
-  it.each(['released', 'expired', 'lost'])(
+  it.each(['released', 'expired', 'lost', 'extended proof'])(
     'accounts for late capture without taking capacity back (%s)',
     async (mode) => {
       const { db, services, running } = setup();
@@ -569,6 +610,7 @@ describe('L08 transactional game payment journal', () => {
       if (mode === 'released') db.data.booking.bookingState = 'released';
       if (mode === 'expired') db.data.booking.holdExpiresAt = now;
       if (mode === 'lost') db.data.proof.state = 'LOST';
+      if (mode === 'extended proof') db.data.proof.validUntil = new Date(now.getTime() + 300_001);
       await reconcile(services, worker, key);
       expect(db.data.booking.bookingState).toBe(mode === 'released' ? 'released' : 'review');
       expect(db.data.events.slice(-2).map((e) => e.type)).toEqual([

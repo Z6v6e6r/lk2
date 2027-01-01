@@ -43,6 +43,19 @@ const run = (patch: Partial<OfferSnapshot> = {}) =>
   quoteLocalGame({ ...sample, ...patch }, day, slot, now);
 
 describe('server-side preblocked court offer', () => {
+  it('refuses an inflated isolation lifetime even while the quote itself expires sooner', () => {
+    const lifetime = (ms: number) => ({
+      ...sample.protection,
+      validUntil: new Date(now + ms).toISOString(),
+    });
+    expect(run({ protection: lifetime(300_000) }).ok).toBe(true);
+    for (const ms of [300_001, 900_000]) {
+      expect(run({ protection: lifetime(ms) })).toEqual({
+        ok: false,
+        code: 'SALE_PROTECTION_UNVERIFIED',
+      });
+    }
+  });
   it('refuses incomplete versions, missing evidence and impossible civil timestamps', () => {
     const missing = undefined as unknown as number;
     for (const patch of [

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AdminApiComponents, InternalApiComponents, components } from '@phub/api-contracts';
+import { currentSaleProtection } from './protection.js';
 
 type Schedule = AdminApiComponents['schemas']['GameSaleSchedule'];
 type Protection = InternalApiComponents['schemas']['GameSaleProtection'];
@@ -187,8 +188,7 @@ export function quoteLocalGame(
     !(
       epoch(p.startsAt) <= from &&
       epoch(p.endsAt) >= to + buffer * minute &&
-      epoch(p.verifiedAt) <= now &&
-      now < epoch(p.validUntil)
+      currentSaleProtection(epoch(p.verifiedAt), epoch(p.validUntil), now)
     )
   ) {
     return { ok: false, code: 'SALE_PROTECTION_UNVERIFIED' };

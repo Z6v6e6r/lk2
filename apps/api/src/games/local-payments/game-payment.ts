@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { currentSaleProtection } from '../local-offers/protection.js';
 
 import type { InternalApiComponents } from '@phub/api-contracts';
 import { z } from 'zod';
@@ -120,8 +121,7 @@ export function validateClaim(order: PaymentOrder, gate: SaleGate, port: AlfaTes
     proof.poolVersion !== order.poolVersion ||
     proof.mappingVersion !== order.mappingVersion ||
     !(
-      Date.parse(proof.verifiedAt) <= now &&
-      now < Date.parse(proof.validUntil) &&
+      currentSaleProtection(Date.parse(proof.verifiedAt), Date.parse(proof.validUntil), now) &&
       now < start &&
       start < end &&
       Date.parse(proof.startsAt) <= start &&
