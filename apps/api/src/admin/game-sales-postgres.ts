@@ -156,6 +156,11 @@ const origin = z.strictObject({
       bookingId: id,
       gameId: id,
       refundId: id,
+      roster: z.strictObject({
+        valid: z.literal(true),
+        size: z.int().min(1).max(4),
+        gameVersion: version,
+      }),
       amountMinor: money.positive(),
       version,
     })
@@ -236,6 +241,7 @@ function reconcile(
           cancellation.orderId === r.orderId &&
           cancellation.bookingId === r.bookingId &&
           cancellation.gameId === r.gameId &&
+          cancellation.roster.gameVersion === 2 + cancellation.roster.size &&
           cancellation.version + 5 === r.revision &&
           cancellation.refundId === r.refund.id &&
           cancellation.amountMinor === r.amountMinor &&
@@ -389,6 +395,9 @@ export function readPostgresGameSalesDay(
             assertBinding(target, actual);
             const data = gameSalesLedger.parse(raw);
             assertBinding(target, data.binding);
+            // An uncertain return requires a new read after the original bank
+            // operation has been reconciled. This reader cannot retry it.
+            consistent(data.orders.every(({ order }) => order.refundStatus !== 'unknown'));
             const age = now - Date.parse(data.asOf);
             consistent(age >= 0 && age <= 900000);
             return data;

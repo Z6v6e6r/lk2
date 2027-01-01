@@ -1,3 +1,5 @@
+import { cancellationRosterProof } from './game-sales-roster-proof.js';
+
 // SC-27 only. Keep the joins outer and include competing evidence: a second
 // candidate duplicates the order and fails the exact cohort check, even if
 // only one of the candidates would pass the proof below.
@@ -37,6 +39,7 @@ else jsonb_build_object(
   'entryId',cb.id,'occurredAt',to_char(cb.occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
   'orderId',cc.aggregate_id,'bookingId',cb.aggregate_id,'gameId',cg.aggregate_id,
   'refundId',cq.aggregate_id,'amountMinor',r.amount_minor,'version',cc.aggregate_version,
+  'roster',(${cancellationRosterProof}),
   'valid', (b.state='released' and g.lifecycle_state='CANCELLED'
     and v.revision is null and k.id is null
     and not exists(select from audit.audit_log service
@@ -74,7 +77,6 @@ else jsonb_build_object(
       'aggregateVersion',b.revision,
       'occurredAt',to_char(ca.occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
     and cg.aggregate_id=g.id and cg.correlation_id=ca.correlation_id and cg.occurred_at=ca.occurred_at
-    and cg.payload=jsonb_build_object('gameId',g.id,'aggregateRevision',g.revision::text,
-      'actorUserId',o.payer_id,'causationId',cc.id,'reasonCode','ORGANIZER_REQUEST',
-      'participantUserIds',jsonb_build_array(o.payer_id)))
+    and cg.payload-'participantUserIds'=jsonb_build_object('gameId',g.id,'aggregateRevision',g.revision::text,
+      'actorUserId',o.payer_id,'causationId',cc.id,'reasonCode','ORGANIZER_REQUEST'))
 ) end`;

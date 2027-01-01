@@ -882,6 +882,18 @@ it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied
   expect(sql).toContain('cb.occurred_at=ca.occurred_at');
   expect(sql).toContain('cg.occurred_at=ca.occurred_at');
   expect(sql).toContain("cg.occurred_at at time zone 'Europe/Moscow'");
+  expect(sql).toContain(
+    'from games.participations m where m.tenant_id=g.tenant_id and m.game_id=g.id',
+  );
+  expect(sql).toContain('jsonb_agg(m.user_id order by m.id) cancellation_users');
+  expect(sql).toContain("cg.payload->'participantUserIds'=ro.cancellation_users");
+  expect(sql).toContain("j.command_type='game.join.v1' and j.state='COMPLETED'");
+  expect(sql).toContain("ev.event_type='game.participation.confirmed.v1'");
+  expect(sql).toContain("a.action='GAME_JOIN_V1' and a.result='SUCCESS'");
+  expect(sql).toContain("ev.event_type='game.roster.completed.v1'");
+  expect(sql).toContain('count(distinct revision)=ro.n-1');
+  expect(sql).toContain('m.updated_at<ca.occurred_at');
+  expect(sql).not.toContain('idempotency_key');
   expect(db.release).toHaveBeenCalledOnce();
   for (const bad of [
     { complete: false },
@@ -1092,6 +1104,7 @@ function cancelledFixture(amount = amountMinor) {
     bookingId: paid.bookingId,
     gameId: paid.gameId,
     refundId: refund.id,
+    roster: { valid: true, size: 1, gameVersion: 3 },
     version: paid.version + 1,
   };
   const revision = cancellation.version + 5;
@@ -1137,6 +1150,61 @@ it('SC-27 posts the organizer cancellation once, separately from the bank refund
     cancelledMinor: 0,
     refundedMinor: amountMinor,
   });
+});
+
+it.each([2, 3, 4])('SC-27 counts one refund for a verified private roster of %i', async (size) => {
+  const { read, cancellation } = cancelledFixture();
+  const proof = { ...cancellation, roster: { valid: true, size, gameVersion: 2 + size } };
+  const cancelled = await read({ cancellation: proof });
+  expect(cancelled.report.status).toBe('matched');
+  expect(cancelled.report.rows).toHaveLength(1);
+  expect(cancelled.report.totals).toMatchObject({ cancelledMinor: amountMinor, refundedMinor: 0 });
+  expect(cancelled.verification).toMatchObject({ status: 'verified', customerOrders: 1 });
+  expect(JSON.stringify(cancelled)).not.toContain('roster');
+  const returned = await read({ cancellation: proof }, {}, '2030-01-17');
+  expect(returned.report.totals).toMatchObject({ cancelledMinor: 0, refundedMinor: amountMinor });
+  expect(returned.report.rows).toHaveLength(1);
+});
+
+it('SC-27 refuses an unproven roster, inconsistent revision, or leaked member fields', async () => {
+  const { read, cancellation } = cancelledFixture();
+  for (const roster of [
+    undefined,
+    null,
+    { valid: false, size: 2, gameVersion: 4 },
+    { valid: null, size: 3, gameVersion: 5 },
+    { valid: true, size: 0, gameVersion: 2 },
+    { valid: true, size: 5, gameVersion: 7 },
+    { valid: true, size: 3, gameVersion: 4 },
+    { valid: true, size: 3, gameVersion: 6 },
+    { valid: true, size: 2, gameVersion: 4, participantUserIds: [randomUUID(), randomUUID()] },
+  ])
+    await expect(read({ cancellation: { ...cancellation, roster } })).rejects.toThrow(
+      'GAME_SALES_UNAVAILABLE',
+    );
+});
+
+it('SC-27 blocks an uncertain return without a second read or a financial retry', async () => {
+  const uncertain = {
+    ...row,
+    order: { ...paid, bookingStatus: 'review', refundStatus: 'unknown' },
+  };
+  const read = vi.fn().mockResolvedValueOnce({ ...ledger(), orders: [uncertain] });
+  const db = postgres([dbOrder()]);
+  await expect(
+    readPostgresGameSalesDay(db.pool, source(null, { read }), query, clock),
+  ).rejects.toThrow('GAME_SALES_UNAVAILABLE');
+  expect(read).toHaveBeenCalledOnce();
+  expect(db.statements).toEqual([]);
+  const { read: reconcile, refund } = cancelledFixture();
+  await expect(reconcile({ refund: { ...refund, valid: false } })).rejects.toThrow(
+    'GAME_SALES_UNAVAILABLE',
+  );
+  await expect(reconcile({ refund: { ...refund, closedAt: null } })).rejects.toThrow(
+    'GAME_SALES_UNAVAILABLE',
+  );
+  // Only an independent read of the closed original return can unblock the sale.
+  expect((await reconcile()).report.status).toBe('matched');
 });
 
 it('SC-27 requires one fully refunded release without service or stale protection', async () => {
