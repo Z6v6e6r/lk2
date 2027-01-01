@@ -256,7 +256,7 @@ const paymentLabel = {
   refunded: 'Возвращено полностью',
 } satisfies Record<PersonalOrder['paymentStatus'], string>;
 
-function Order({ order: o }: { order: PersonalOrder }) {
+function Order({ order: o, expanded }: { order: PersonalOrder; expanded?: boolean }) {
   const name =
     o.kind === 'topup'
       ? 'Ваша доплата'
@@ -275,7 +275,7 @@ function Order({ order: o }: { order: PersonalOrder }) {
       ) : (
         o.paymentStatus === 'partially_refunded' && <p>Уточняем сумму возврата.</p>
       )}
-      <details>
+      <details open={expanded}>
         <summary>Заказ и чеки · {o.documentIds.length}</summary>
         <p>Заказ № {o.orderId}</p>
         <p>Места · {o.seats.join(', ')}</p>
@@ -381,8 +381,42 @@ interface OpenGamesProps {
 }
 
 function Listing({ preview, returning, back }: OpenGamesProps) {
-  const { view, refresh, send } = useOpenGames(preview);
+  const { view, refresh, send, openOrder, dismiss } = useOpenGames(preview);
   const [filter, setFilter] = useState<'Игры' | 'Мои' | 'Создать'>(returning ? 'Мои' : 'Игры');
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (view.state === 'order' || view.state === 'unverifiedOrder') heading.current?.focus();
+  }, [view.state]);
+  if (
+    view.state === 'checkingOrder' ||
+    view.state === 'order' ||
+    view.state === 'unverifiedOrder'
+  ) {
+    return (
+      <section className="open-games" aria-label="Исходный заказ">
+        <header>
+          <h1 ref={heading} tabIndex={-1}>
+            Заказ по приглашению
+          </h1>
+          <button type="button" className="og-alt" onClick={() => void refresh()}>
+            К списку игр
+          </button>
+        </header>
+        {view.state === 'order' ? (
+          <>
+            <p role="status">Приглашение закрыто. Вы не участвуете в игре.</p>
+            <Order order={view.result.order} expanded />
+          </>
+        ) : (
+          <p role="status">
+            {view.state === 'checkingOrder'
+              ? 'Проверяем заказ…'
+              : 'Не удалось подтвердить исходный заказ. Не оплачивайте его повторно.'}
+          </p>
+        )}
+      </section>
+    );
+  }
   const games =
     view.state === 'ready'
       ? view.feed.entries.filter((g) =>
@@ -417,6 +451,19 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
           Обновить статус
         </button>
       </header>
+      {openOrder && (
+        <aside aria-label="Уведомление о состоянии заказа" className="og-order">
+          <p role="status">Есть обновление по заказу за место.</p>
+          <div className="og-head">
+            <button type="button" onClick={() => void openOrder()}>
+              Открыть заказ
+            </button>
+            <button type="button" className="og-alt" onClick={dismiss}>
+              Закрыть уведомление
+            </button>
+          </div>
+        </aside>
+      )}
       {view.state === 'ready' && view.feed.creationPending && (
         <p role="status">
           Проверяем создание игры. Не отправляйте заявку повторно. Обновите статус позже.

@@ -1321,3 +1321,284 @@ it('an unavailable journal cannot dispatch even if a permit arrives after its de
     vi.useRealTimers();
   }
 });
+
+function noticeCase(status: 'declined' | 'refunded' = 'refunded') {
+  const x = closedInvitation(status);
+  type Source = NonNullable<SeatJournal['notices']>;
+  const event = { noticeId: id(100) };
+  const target = {
+    ...event,
+    ...x.scope(),
+    orderId: id(66),
+    applicationId: id(55),
+    issuedAt: stamp(-25),
+    expiresAt: stamp(-16),
+  };
+  const resolve = vi.fn<Source['resolve']>(() => Promise.resolve(target));
+  let emit: (event: unknown) => void = () => {};
+  const stop = vi.fn();
+  const subscribe = vi.fn<Source['subscribe']>((listener) => {
+    emit = listener;
+    return stop;
+  });
+  x.host.seatJournal!.notices = { resolve, subscribe };
+  const preview = x.reload();
+  const details = structuredClone(x.r.myOrders[0]!);
+  x.request.mockImplementation((path) =>
+    Promise.resolve(String(path).includes('/orders/') ? details : x.r),
+  );
+  function noWrite() {
+    expect(x.reserve).not.toHaveBeenCalled();
+    expect(x.prices).not.toHaveBeenCalled();
+    expect(x.writes()).toHaveLength(0);
+    expect(sessionStorage.length).toBe(0);
+  }
+  return {
+    ...x,
+    preview,
+    details,
+    event,
+    target,
+    resolve,
+    subscribe,
+    emit: (value: unknown = event) => emit(value),
+    stop,
+    noWrite,
+  };
+}
+
+it.each(['declined', 'refunded'] as const)(
+  'opens only the exact original order after a delayed %s update',
+  async (status) => {
+    const x = noticeCase(status);
+    render(<OpenGamesPage preview={x.preview} />);
+    await screen.findByRole('article');
+    act(() => {
+      x.emit({ ...x.event, status: 'captured' });
+      x.emit({ ...x.event, href: 'invalid' });
+      x.emit('broken');
+    });
+    expect(x.resolve).not.toHaveBeenCalled();
+    act(() => {
+      x.emit();
+      x.emit();
+    });
+    const button = await screen.findByRole('button', { name: 'Открыть заказ' });
+    expect(x.resolve).toHaveBeenCalledTimes(1);
+    expect(x.request).toHaveBeenCalledTimes(1);
+    fireEvent.click(button);
+    const title = await screen.findByRole('heading', { name: 'Заказ по приглашению' });
+    await waitFor(() => expect(title).toHaveFocus());
+    const pane = screen.getByRole('region', { name: 'Исходный заказ' });
+    expect(within(pane).getByText('Заказ № ' + id(66))).toBeVisible();
+    expect(
+      within(pane).getByText(status === 'declined' ? 'Платёж отклонён' : 'Возвращено полностью'),
+    ).toBeVisible();
+    expect(within(pane).queryByRole('article')).toBeNull();
+    expect(within(pane).queryByRole('link')).toBeNull();
+    expect(within(pane).getAllByRole('button')).toHaveLength(1);
+    expect(x.resolve).toHaveBeenCalledTimes(3);
+    expect(x.request.mock.calls.at(-1)?.[0]).toBe(
+      '/game-sales/open-games/' + x.r.gameId + '/orders/' + id(66),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'К списку игр' }));
+    await screen.findByRole('article');
+    act(() => x.emit());
+    expect(screen.queryByText('Открыть заказ')).toBeNull();
+    expect(x.resolve).toHaveBeenCalledTimes(3);
+    await expect(x.preview.openOrderNotice!(x.event)).rejects.toThrow();
+    x.noWrite();
+  },
+);
+
+it('dismisses the hint once without opening an order, ignores duplicates and obsolete callbacks', async () => {
+  const x = noticeCase();
+  const page = render(<OpenGamesPage preview={x.preview} />);
+  await screen.findByRole('article');
+  act(() => x.emit());
+  fireEvent.click(await screen.findByRole('button', { name: 'Закрыть уведомление' }));
+  act(() => x.emit());
+  expect(screen.queryByText('Открыть заказ')).toBeNull();
+  page.unmount();
+  x.emit({ noticeId: id(101) });
+  expect(x.stop).toHaveBeenCalledOnce();
+  expect(x.resolve).toHaveBeenCalledTimes(1);
+  expect(x.request).toHaveBeenCalledTimes(1);
+  x.noWrite();
+});
+it.each([
+  'tenant',
+  'user',
+  'grant',
+  'station',
+  'game',
+  'order',
+  'application',
+  'early',
+  'expired',
+  'receipt',
+  'unknown',
+  'partial',
+  'pending',
+  'missing',
+  'amount',
+  'document',
+  'version',
+  'status',
+  'other context',
+  'command key',
+  'revoked after detail',
+] as const)('does not reveal a notice result on %s', async (fault) => {
+  const x = noticeCase();
+  if (fault === 'tenant') x.target.access.tenantId = id(222);
+  if (fault === 'user') x.target.access.userId = id(222);
+  if (fault === 'grant') x.target.access.grantId = id(222);
+  if (fault === 'station') x.target.stationId = id(222);
+  if (fault === 'game') x.target.gameId = id(222);
+  if (fault === 'order') x.target.orderId = id(222);
+  if (fault === 'application') x.target.applicationId = id(222);
+  if (fault === 'early') x.target.issuedAt = stamp(-15);
+  if (fault === 'expired') x.target.expiresAt = stamp(-20);
+  if (fault === 'receipt') x.read.mockResolvedValueOnce({ ...x.receipt(), orderId: id(223) });
+  if (fault === 'unknown')
+    x.read.mockResolvedValueOnce({ ...x.scope(), state: 'unknown', operationKey: x.operationKey });
+  if (fault === 'partial') x.r.myOrders[0]!.paymentStatus = 'partially_refunded';
+  if (fault === 'pending') x.r.myOrders[0]!.paymentStatus = 'pending';
+  if (fault === 'missing') x.index.games = [];
+  if (fault === 'amount') x.details.amountMinor++;
+  if (fault === 'document') x.details.documentIds.pop();
+  if (fault === 'version') x.details.orderVersion++;
+  if (fault === 'status') x.details.paymentStatus = 'declined';
+  if (fault === 'other context') x.ctx.access.grantId = id(44);
+  if (fault === 'command key') x.target.noticeId = x.event.noticeId = x.operationKey;
+  if (fault === 'revoked after detail')
+    x.resolve.mockResolvedValueOnce(x.target).mockResolvedValueOnce(null);
+  await expect(x.preview.openOrderNotice!(x.event)).rejects.toThrow('OPEN_GAME_NOTICE_UNAVAILABLE');
+  x.noWrite();
+});
+it.each([
+  'switch',
+  'invalidation',
+  'timeout',
+  'expired',
+  'updated target',
+  'removed from day',
+  'changed roster',
+  'source replaced',
+] as const)('discards interrupted order reads on %s and does not retry', async (change) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const x = noticeCase(),
+      stop = x.preview.subscribe(() => {});
+    let resume = () => {};
+    x.request.mockResolvedValueOnce(x.r).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resume = () => resolve(x.details);
+        }),
+    );
+    const rejected = expect(x.preview.openOrderNotice!(x.event)).rejects.toThrow(
+      'OPEN_GAME_NOTICE_UNAVAILABLE',
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(x.request).toHaveBeenCalledTimes(2);
+    if (change === 'switch') x.host.active = () => ({ ...access, userId: id(202) });
+    if (change === 'invalidation') x.notify();
+    if (change === 'timeout') await vi.advanceTimersByTimeAsync(4000);
+    if (change === 'expired') vi.mocked(Date.now).mockReturnValue(Date.parse(x.target.expiresAt));
+    if (change === 'updated target') x.target.applicationId = id(202);
+    if (change === 'removed from day') x.index.games = [];
+    if (change === 'changed roster') x.index.games[0]!.rosterVersion++;
+    if (change === 'source replaced')
+      x.host.seatJournal!.notices = { ...x.host.seatJournal!.notices! };
+    resume();
+    await rejected;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(x.request).toHaveBeenCalledTimes(2);
+    expect(x.resolve).toHaveBeenCalledTimes(change === 'updated target' ? 2 : 1);
+    x.noWrite();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('keeps ordinary reads available when the optional notice subscription fails', async () => {
+  const x = noticeCase();
+  x.subscribe.mockImplementation(() => {
+    throw Error('offline');
+  });
+  render(<OpenGamesPage preview={x.preview} />);
+  await screen.findByRole('article');
+  expect(screen.queryByText('Открыть заказ')).toBeNull();
+  x.noWrite();
+});
+
+it.each([
+  'thrown grant',
+  'revoked grant',
+  'another user',
+  'replaced journal',
+  'replaced source',
+  'replaced resolver',
+  'deadline',
+] as const)('removes previously opened receipts on %s', async (fault) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const x = noticeCase();
+    render(<OpenGamesPage preview={x.preview} />);
+    await screen.findByRole('article');
+    act(() => x.emit());
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть заказ' }));
+    await screen.findByText('Документ № ' + id(80));
+    if (fault === 'thrown grant')
+      x.host.active = () => {
+        throw Error('offline');
+      };
+    if (fault === 'revoked grant') x.host.active = () => null;
+    if (fault === 'another user') x.host.active = () => ({ ...access, userId: id(72) });
+    if (fault === 'replaced journal') x.host.seatJournal = { ...x.host.seatJournal! };
+    if (fault === 'replaced source')
+      x.host.seatJournal!.notices = { ...x.host.seatJournal!.notices! };
+    if (fault === 'replaced resolver')
+      x.host.seatJournal!.notices!.resolve = () => Promise.resolve(null);
+    if (fault === 'deadline') vi.mocked(Date.now).mockReturnValue(Date.parse(x.target.expiresAt));
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByText(/Документ №/)).toBeNull();
+    expect(screen.queryByText(/Заказ №/)).toBeNull();
+    expect(screen.getByText(/Не удалось подтвердить исходный заказ/)).toBeInTheDocument();
+    x.noWrite();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('finishes the first order when the same delivery is assigned another ID mid-read', async () => {
+  const x = noticeCase();
+  x.resolve.mockImplementation((noticeId) => Promise.resolve({ ...x.target, noticeId }));
+  let finish = () => {};
+  x.request
+    .mockResolvedValueOnce(x.r)
+    .mockResolvedValueOnce(x.r)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(x.details);
+        }),
+    );
+  render(<OpenGamesPage preview={x.preview} />);
+  await screen.findByRole('article');
+  act(() => x.emit());
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть заказ' }));
+  await waitFor(() => expect(x.request).toHaveBeenCalledTimes(3));
+  act(() => x.emit({ noticeId: id(202) }));
+  await waitFor(() => expect(x.resolve).toHaveBeenCalledTimes(3));
+  finish();
+  expect(await screen.findByText('Заказ № ' + id(66))).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'К списку игр' }));
+  await screen.findByRole('article');
+  act(() => x.emit({ noticeId: id(202) }));
+  expect(screen.queryByText('Открыть заказ')).toBeNull();
+  expect(x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'))).toHaveLength(1);
+  x.noWrite();
+});

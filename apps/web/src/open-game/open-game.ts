@@ -1,3 +1,4 @@
+import type { NoticeActions } from './order-notice.js';
 import type { components } from '@phub/api-contracts';
 import { isId, saleTime } from '../game-sales/order-status.js';
 
@@ -93,7 +94,7 @@ export type OpenGameCommand = {
   receiptContactId?: string;
   confirmConversion: boolean;
 };
-export interface OpenGamePreview {
+export interface OpenGamePreview extends Partial<NoticeActions> {
   readonly environment: 'test';
   active(): Access | null;
   subscribe(invalidate: () => void): () => void;

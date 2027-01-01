@@ -1,3 +1,4 @@
+import { orderNotices, type NoticeActions } from './order-notice.js';
 import type { components } from '@phub/api-contracts';
 import type { createOpenSeatsClient } from '@phub/api-sdk';
 import { readSeat, reserveSeat, type SeatJournal } from './seat-journal.js';
@@ -58,10 +59,10 @@ export interface OpenGameHost extends Pick<
   client: Client;
   // Optional only for older standalone synthetic hosts. Never downgrade a bound journal.
   seatJournal?: SeatJournal | undefined;
-  directory?(): OpenGameDirectory | Promise<OpenGameDirectory>;
+  directory?: () => OpenGameDirectory | Promise<OpenGameDirectory>;
   // Compatibility with standalone D05 previews. Never used when directory is present.
   gameIds?(): readonly string[] | Promise<readonly string[]>;
-  context(roster: Roster): OpenGameContext | Promise<OpenGameContext>;
+  context: (roster: Roster) => OpenGameContext | Promise<OpenGameContext>;
   // Drafts have an owner-issued temporary ID and a binding to the original hold.
   drafts?(): readonly Roster[] | Promise<readonly Roster[]>;
   // This lookup is read-only. Missing evidence must never trigger a new create.
@@ -464,7 +465,105 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
     );
     return { snapshot, row };
   }
+  function bindNotices(): Partial<NoticeActions> {
+    // A broken optional source must not take down normal D09 reads.
+    try {
+      const source = journal?.notices;
+      if (
+        !source ||
+        !directory ||
+        !journal ||
+        typeof source.subscribe !== 'function' ||
+        typeof source.resolve !== 'function'
+      )
+        return {};
+      const { client, context, directory: scope } = host;
+      return orderNotices(
+        source,
+        () => {
+          const grant = host.active();
+          current(grant);
+          check(
+            journal.notices === source &&
+              host.directory === scope &&
+              host.client === client &&
+              host.context === context,
+          );
+          return grant;
+        },
+        (open) => {
+          if (open) {
+            ++generation;
+            latest = undefined;
+          }
+          return generation;
+        },
+        async (target, verify) => {
+          const { access, gameId, stationId, orderId, applicationId } = target;
+          // A day change can replace the selected list without replacing its
+          // reader. Verify the same listing again after the private read.
+          const listing = async () => {
+            const index = await directory();
+            verify();
+            const validUntil = saleTime(index.freshUntil);
+            check(belongs(index.access, access) && validUntil > Date.now() && bounded(index.games));
+            const [item, ...others] = index.games.filter((g) => g.gameId === gameId);
+            check(
+              item &&
+                !others.length &&
+                version(item.rosterVersion) &&
+                item.rosterVersion >=
+                  (seen && belongs(seen.access, access)
+                    ? (seen.versions.get(gameId.toLowerCase()) ?? 0)
+                    : 0),
+            );
+            return { validUntil, versionAtRead: item.rosterVersion };
+          };
+          const { validUntil, versionAtRead } = await listing();
+          const r = await client.roster(gameId);
+          verify();
+          check(
+            r.gameId === gameId && r.stationId === stationId && r.rosterVersion === versionAtRead,
+          );
+          const c = await context.call(host, r);
+          verify();
+          const row = project(r, c, access, true);
+          const expires = Math.min(validUntil, saleTime(row.freshUntil));
+          check(expires > Date.now() && !row.game.mine.organizer);
+          checkedFeed(
+            { access, freshUntil: row.freshUntil, entries: [row.game] },
+            access,
+            Date.now(),
+          );
+          const previous =
+            joining && belongs(joining.access, access) ? joining.games.get(gameId) : undefined;
+          const record = await readSeat(journal, row.game, stationId, previous);
+          verify();
+          const expected = row.game.mine.myOrders?.[0];
+          check(
+            record?.state === 'recorded' &&
+              record.closedInvitation &&
+              record.applicationId === applicationId &&
+              expected?.orderId === orderId &&
+              record.closedInvitation === expected.paymentStatus &&
+              target.noticeId !== record.operationKey &&
+              target.noticeId !== record.receiptId &&
+              expires > Date.now(),
+          );
+          const order = sanitizeOrder(await client.order(gameId, orderId));
+          verify();
+          check(JSON.stringify(order) === JSON.stringify(sanitizeOrder(expected)));
+          const confirmed = await listing();
+          check(confirmed.versionAtRead === versionAtRead);
+          return { order, expires: Math.min(expires, confirmed.validUntil) };
+        },
+      );
+    } catch {
+      return {};
+    }
+  }
   return {
+    ...bindNotices(),
     environment: 'test',
     active: () => (host.environment === 'test' ? host.active() : null),
     subscribe(invalidate) {

@@ -1,3 +1,4 @@
+import type { OrderNotices } from './order-notice.js';
 import { isId } from '../game-sales/order-status.js';
 import { belongs, type Access, type OpenGame, type OpenGameCommand } from './open-game.js';
 import type { Target, Quote } from './personal-quote.js';
@@ -36,6 +37,7 @@ type State =
 // Reserve atomically before dispatch. A prior attempt, including one with a
 // different client key, must never grant another dispatch.
 export interface SeatJournal {
+  notices?: OrderNotices;
   read: (gameId: string) => Promise<State>;
   reserve: (intent: SeatIntent) => Promise<Reference & { state: 'inserted' | 'existing' }>;
 }
@@ -115,7 +117,13 @@ export async function readSeat(
         (order.paymentStatus !== 'declined' && order.paymentStatus !== 'refunded')
       )
         return;
-      return { state: 'recorded' as const, operationKey, closedInvitation: order.paymentStatus };
+      return {
+        state: 'recorded' as const,
+        operationKey,
+        closedInvitation: order.paymentStatus,
+        applicationId: state.applicationId,
+        receiptId: state.receiptId,
+      };
     }
     if (
       app.applicationId !== state.applicationId ||
