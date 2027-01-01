@@ -11,6 +11,7 @@ import { upcomingBookingDetailsRoute } from './upcoming-booking-route.js';
 import type {
   ActivityHistoryPage,
   ActivityHistoryQuery,
+  BookingPreferences,
   BookingRecommendationPage,
   CommunityMembershipPage,
   HomeBase,
@@ -22,6 +23,7 @@ import type {
 } from './auth-gateway.js';
 import { ActivityHistoryModal } from './ActivityHistory.js';
 import { ChatIcon, EventCalendarIcon, EventLocationIcon } from './ActivityCardIcons.js';
+import type { HomeEventCache } from './home-event-cache.js';
 import { BookingRecommendations } from './BookingRecommendations.js';
 import { useChatsUnreadCount } from './chats-unread.js';
 import { GameTypeBadge } from './GameTypeBadge.js';
@@ -38,7 +40,8 @@ interface HomeDashboardPageProps {
   readonly navigation?: ReactNode;
   readonly notificationsAvailable?: boolean;
   readonly dateRecommendationsAvailable?: boolean;
-  readonly dashboard: HomeBase;
+  readonly dashboard: HomeBase | null;
+  readonly homePreferences?: BookingPreferences | null;
   readonly viewerFallback: {
     readonly id: string;
     readonly displayName: string;
@@ -56,6 +59,7 @@ interface HomeDashboardPageProps {
   ) => Promise<CommunityMembershipPage>;
   readonly communityPageSize?: number;
   readonly earlyRecommendations?: {
+    readonly cache?: HomeEventCache | null;
     readonly preview: Promise<HomeBookingRecommendationPage | null>;
     readonly initial: Promise<HomeBookingRecommendationPage | null>;
   };
@@ -1398,6 +1402,7 @@ export function HomeDashboardPage({
   notificationsAvailable = true,
   dateRecommendationsAvailable = true,
   dashboard,
+  homePreferences,
   viewerFallback,
   viewer,
   viewerPadelLevel,
@@ -1429,7 +1434,7 @@ export function HomeDashboardPage({
   onLogout,
 }: HomeDashboardPageProps): React.JSX.Element {
   const actionRoute = (id: HomeBase['quickActions'][number]['id'], fallback: string): string =>
-    dashboard.quickActions.find((action) => action.id === id)?.route ?? fallback;
+    dashboard?.quickActions.find((action) => action.id === id)?.route ?? fallback;
   const actions = [
     { id: 'games', label: 'Играть', icon: 'games', route: actionRoute('play', '/games') },
     {
@@ -1466,6 +1471,54 @@ export function HomeDashboardPage({
   const initialBookingRecommendationsLoader = useRef(loadBookingRecommendations);
   const initialBookingRecommendationLimit = useRef(layoutVariant === 'v3' ? 14 : 6);
   const earlyRead = useRef(earlyRecommendations);
+  const cache = earlyRecommendations?.cache;
+  const snapshot = cache?.snapshot;
+  const [deviceTime, setDeviceTime] = useState(Date.now);
+  const saved =
+    !bookingRecommendations &&
+    !recommendationDateKey &&
+    !logoutBusy &&
+    snapshot &&
+    cache.current() &&
+    deviceTime < snapshot.expires &&
+    (!homePreferences || snapshot.preferencesVersion === homePreferences.version)
+      ? snapshot.cards.filter(
+          (card) =>
+            Date.parse(card.kind === 'GAME' ? card.game.startsAt : card.activity.startsAt) >
+            deviceTime,
+        )
+      : [];
+  useEffect(() => {
+    if (!snapshot || bookingRecommendations) return;
+    const update = () => setDeviceTime(Date.now());
+    const next = Math.min(
+      snapshot.expires,
+      ...snapshot.cards
+        .map((card) =>
+          Date.parse(card.kind === 'GAME' ? card.game.startsAt : card.activity.startsAt),
+        )
+        .filter((at) => at > deviceTime),
+    );
+    const timer =
+      deviceTime < next ? window.setTimeout(update, Math.max(1, next - Date.now())) : undefined;
+    window.addEventListener('storage', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('storage', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [bookingRecommendations, deviceTime, snapshot]);
+  const [completedFirstPage, setCompletedFirstPage] = useState<BookingRecommendationPage | null>(
+    null,
+  );
+  useEffect(() => {
+    if (completedFirstPage && homePreferences && !logoutBusy)
+      cache?.save(completedFirstPage, homePreferences);
+  }, [cache, completedFirstPage, homePreferences, logoutBusy]);
+  const shownPage = saved.length
+    ? { device: true as const, items: saved, nextCursor: null }
+    : visibleRecommendations;
   const [recommendationAttempt, setRecommendationAttempt] = useState(0);
   const weeklyGeneration = useRef(0);
   const bookingRecommendationsLoadMoreStarted = useRef(false);
@@ -1536,10 +1589,12 @@ export function HomeDashboardPage({
     .filter(Boolean)
     .join(' ');
   const communities =
-    dashboard.communities.status === 'UNAVAILABLE' ? null : dashboard.communities.value;
+    !dashboard || dashboard.communities.status === 'UNAVAILABLE'
+      ? null
+      : dashboard.communities.value;
   const promotionSlots =
-    dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
-  const heroCommunities = dashboard.capabilities.canViewCommunities ? (
+    !dashboard || dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
+  const heroCommunities = dashboard?.capabilities.canViewCommunities ? (
     <HomeCommunityCarousel
       locations={layoutVariant === 'default' ? dashboard.locations : undefined}
       initialItems={communities ?? []}
@@ -1670,6 +1725,7 @@ export function HomeDashboardPage({
       if (!active) return;
       showingCards = true;
       setBookingRecommendations(final);
+      if (final.homeComplete) setCompletedFirstPage(final);
       setPreview(null);
       setBookingRecommendationsLoading(false);
     }
@@ -1908,6 +1964,7 @@ export function HomeDashboardPage({
                   !visibleRecommendations?.items.length) ||
                 (!recommendationDateKey &&
                   bookingRecommendationsLoading &&
+                  !saved.length &&
                   !visibleRecommendations) ? (
                   <div
                     className={`fh-for-me-loader${layoutVariant === 'v3' ? ' fh-for-me-loader--pulse' : ''}`}
@@ -1939,17 +1996,16 @@ export function HomeDashboardPage({
                     </button>
                   </p>
                 ) : null}
-                {visibleRecommendations &&
-                (!recommendationDateKey || visibleRecommendations.items.length > 0) ? (
+                {shownPage && (!recommendationDateKey || shownPage.items.length > 0) ? (
                   <BookingRecommendations
-                    page={visibleRecommendations}
+                    page={shownPage}
                     compact
                     compactActionVariant={usesRecommendationCards ? 'mini-create' : 'default'}
                     compactMetadataVariant={usesRecommendationCards ? 'station-time' : 'default'}
                     compactRosterVariant={usesRecommendationCards ? 'host-slots' : 'default'}
                     compactVisualVariant={usesRecommendationCards ? 'photo-grid' : 'default'}
                     showCompactReasonBadges={!usesRecommendationCards}
-                    hasMore={Boolean(visibleRecommendations.nextCursor)}
+                    hasMore={Boolean(shownPage.nextCursor)}
                     loadingMore={
                       recommendationDateKey ? dateSearchLoading : bookingRecommendationsLoadingMore
                     }
@@ -1998,7 +2054,7 @@ export function HomeDashboardPage({
             )}
           </section>
 
-          {layoutVariant === 'v3' && bookingTab === 'MY' ? (
+          {dashboard && layoutVariant === 'v3' && bookingTab === 'MY' ? (
             <section className="fh-v3-my-extras" aria-label="Сервисы клуба">
               <HomeStandardPromotionSection promotions={dashboard.promotions} />
               <HomeLocationsSection
@@ -2009,7 +2065,7 @@ export function HomeDashboardPage({
             </section>
           ) : null}
 
-          {layoutVariant === 'v3' || bookingTab === 'FOR_ME' ? null : (
+          {!dashboard || layoutVariant === 'v3' || bookingTab === 'FOR_ME' ? null : (
             <>
               <HomeStandardPromotionSection promotions={dashboard.promotions} />
 

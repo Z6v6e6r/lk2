@@ -1,3 +1,4 @@
+import { clearHomeEvents, type HomeEventCache } from './home-event-cache.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
@@ -144,8 +145,9 @@ const GameCreateSchedulePage = lazy(() =>
 const GiftCertificatesPage = lazy(() =>
   import('./GiftCertificatesPage.js').then((module) => ({ default: module.GiftCertificatesPage })),
 );
+const loadHomeDashboard = () => import('./HomeDashboardPage.js');
 const HomeDashboardPage = lazy(() =>
-  import('./HomeDashboardPage.js').then((module) => ({ default: module.HomeDashboardPage })),
+  loadHomeDashboard().then((module) => ({ default: module.HomeDashboardPage })),
 );
 const LocationDetailPage = lazy(() =>
   import('./LocationDetailPage.js').then((module) => ({ default: module.LocationDetailPage })),
@@ -1217,6 +1219,7 @@ export function App({
     session: AuthenticatedSession;
     gateway: AuthGateway;
     limit: number;
+    cache: HomeEventCache | null;
     preview: Promise<HomeBookingRecommendationPage | null>;
     initial: Promise<HomeBookingRecommendationPage | null>;
   } | null>(null);
@@ -1711,6 +1714,10 @@ export function App({
   // dashboard may mount after both promises settle, or never mount after navigation.
   const homeLimit = protectedRoute.kind === 'home-v3' ? 14 : 6;
   useEffect(() => {
+    // Preload only code while the session is being restored. No user data before admission.
+    if (isHomeRoute && clientPlatform === 'web') void loadHomeDashboard().catch(() => undefined);
+  }, [clientPlatform, isHomeRoute]);
+  useEffect(() => {
     if (
       state.view !== 'home' ||
       !session ||
@@ -1721,15 +1728,22 @@ export function App({
       setHomeRead(null);
       return;
     }
-    setHomeRead({
-      session,
-      gateway,
-      limit: homeLimit,
-      preview: gateway
-        .listHomeBookingRecommendations({ limit: homeLimit, preview: true })
-        .catch(() => null),
-      initial: gateway.listHomeBookingRecommendations({ limit: homeLimit }).catch(() => null),
-    });
+    let active = true;
+    const list = gateway.listHomeBookingRecommendations;
+    const device = gateway.openHomeEventCache?.(session, homeLimit);
+    function start(cache: HomeEventCache | null) {
+      if (!active || !session) return;
+      const preview = cache?.snapshot
+        ? Promise.resolve(null)
+        : list({ limit: homeLimit, preview: true }).catch(() => null);
+      const initial = list({ limit: homeLimit }).catch(() => null);
+      setHomeRead({ session, gateway, limit: homeLimit, cache, preview, initial });
+    }
+    if (device) void device.then(start, () => start(null));
+    else start(null);
+    return () => {
+      active = false;
+    };
   }, [gateway, isHomeRoute, homeLimit, session, state.view, clientPlatform]);
 
   useEffect(() => {
@@ -2764,6 +2778,7 @@ export function App({
     signOut(entryView);
   }
   function signOut(nextEntry: AuthEntryView): void {
+    if (clientPlatform === 'web') clearHomeEvents();
     chatNavigationEpoch.current += 1;
     gateway.closeQuarterCreate?.();
     if (clientPlatform === 'android') {
@@ -2796,6 +2811,7 @@ export function App({
         () => {
           clearGameChatNavigation();
           setHomeBase(null);
+          setHomeBookingPreferencesResolved(false);
           setHomeError(null);
           setHomeViewer(null);
           setProfileFriends(null);
@@ -4220,8 +4236,7 @@ export function App({
     // On history navigation the shell can already be warm. Mount with this visit's
     // promises, without waiting for either network response.
     if (
-      !homeBase ||
-      !homeBookingPreferencesResolved ||
+      ((!homeBase || !homeBookingPreferencesResolved) && !currentHomeRead?.cache?.snapshot) ||
       (isHomeRoute &&
         clientPlatform === 'web' &&
         gateway.listHomeBookingRecommendations &&
@@ -4275,6 +4290,7 @@ export function App({
           key={`${context.tenant.id}:${context.user.id}:${homeLimit}`}
           {...(currentHomeRead ? { earlyRecommendations: currentHomeRead } : {})}
           dashboard={homeBase}
+          homePreferences={homeBookingPreferencesResolved ? bookingPreferences : null}
           viewerFallback={context.user}
           viewer={homeViewer}
           {...(ownPadelLevelRoute === 'home' ? { viewerPadelLevel: ownPadelLevel } : {})}
@@ -4287,7 +4303,11 @@ export function App({
                 ? 'v3'
                 : 'default'
           }
-          recommendationDisplay={bookingPreferences?.recommendationDisplay ?? 'CARDS'}
+          recommendationDisplay={
+            bookingPreferences?.recommendationDisplay ??
+            currentHomeRead?.cache?.snapshot?.display ??
+            'CARDS'
+          }
           notificationUnreadCount={(notifications?.unreadCount ?? 0) + friendRequests.length}
           loadCommunityPage={gateway.listMyCommunities}
           communityPageSize={10}
