@@ -478,6 +478,7 @@ export async function holdCourt(
  least(clock_timestamp()+$8::int*interval '1 second',p.valid_until,i.starts_at${byQuote ? ',q.expires_at' : ''}) expires_at
  from games.sale_intervals i ${query}
  join games.sale_protection p on p.tenant_id=i.tenant_id and p.interval_id=i.id
+ cross join (select $9::int as minutes) span
  ${releaseHistory}
  where i.tenant_id=$1 and i.court_id=$2 and i.station_id=$3 and i.mapping_version=$4
  ${canReuseCourt}
@@ -598,7 +599,12 @@ export async function changeCourtHold(
  and not exists(select 1 from games.sale_orders o where o.tenant_id=b.tenant_id and o.booking_id=b.id)
  and ($5<>'expire' or expires_at<=clock_timestamp())
  and ($5<>'confirm' or (expires_at>clock_timestamp() and exists(
- select 1 from games.sale_protection p where p.tenant_id=b.tenant_id and p.interval_id=b.interval_id
+ select 1 from games.sale_protection p
+ join games.sale_intervals i on i.tenant_id=p.tenant_id and i.id=p.interval_id
+ cross join lateral (select extract(epoch from (b.blocked_until-b.ends_at))/60 as minutes) span
+ ${releaseHistory}
+ where p.tenant_id=b.tenant_id and p.interval_id=b.interval_id and p.mode='PREBLOCKED' and i.archived_at is null
+ ${canReuseCourt}
  and p.state='VERIFIED' and p.verified_at<=clock_timestamp() and p.valid_until>clock_timestamp()
  and not exists(select 1 from games.sale_protection n where n.tenant_id=p.tenant_id and n.interval_id=p.interval_id and n.revision>p.revision))))`,
       [scope.tenantId, booking.id, next, input.expectedVersion, input.decision],

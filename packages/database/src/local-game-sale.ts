@@ -117,7 +117,7 @@ export class LocalGameTx {
   async lock(holdId: string) {
     const { tenantId, stationId, courtId } = this.scope;
     await this.db.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [
-      tenantId + ':' + courtId,
+      (tenantId + ':' + courtId).toLowerCase(),
     ]);
     const order = await queryOne<Order>(
       this.db,
