@@ -1851,7 +1851,7 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByText('Уровень ещё не получен')).toBeVisible();
     expect(
       await screen.findByRole('link', { name: 'Игры: история пока неполная' }),
-    ).toHaveAttribute('href', '/bookings?scope=history&kind=GAME');
+    ).toHaveAttribute('href', '/profile/games');
     expect(screen.getByRole('button', { name: 'Лиги: история пока неполная' })).toBeVisible();
     expect(gateway.getActivityHistory).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Обновить уровень' }));
@@ -2070,6 +2070,22 @@ describe('PadlHub web authentication', () => {
     expect(gateway.listMyCommunities).toHaveBeenCalledOnce();
     expect(gateway.getHomeDashboard).toHaveBeenCalledOnce();
     expect(gateway.getHomeBase).not.toHaveBeenCalled();
+  });
+
+  it('opens personal games independently of bookings and requests only own completed games', async () => {
+    window.history.replaceState({}, '', '/profile/games');
+    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('heading', { name: 'Игры' })).toBeVisible();
+    await waitFor(() =>
+      expect(gateway.getActivityHistory).toHaveBeenCalledWith({
+        kind: 'GAME',
+        status: 'COMPLETED',
+        limit: 50,
+      }),
+    );
+    expect(screen.queryByText('Предстоящие')).toBeNull();
+    expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
   });
 
   it('opens profile level history as a separate protected page', async () => {

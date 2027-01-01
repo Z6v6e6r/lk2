@@ -14,7 +14,15 @@ import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
 
 export type ActivityHistoryLoader = (input?: ActivityHistoryQuery) => Promise<ActivityHistoryPage>;
 
+export interface ProfileGameHistory {
+  readonly page: ActivityHistoryPage | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly request: () => void;
+}
+
 interface ActivityHistoryPanelProps {
+  readonly profileGames?: ProfileGameHistory;
   readonly initialKind?: ActivityHistoryKind | 'ALL';
   readonly active: boolean;
   readonly loadHistory: ActivityHistoryLoader;
@@ -271,14 +279,20 @@ function HistoryScorecard({
   return <GameScoreSummary participants={participants} sets={sets} />;
 }
 
-function ArchivedGameCard({ item }: { readonly item: ActivityHistoryItem }) {
+function ArchivedGameCard({
+  item,
+  profileHistory,
+}: {
+  readonly item: ActivityHistoryItem;
+  readonly profileHistory: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   const titleId = useId();
   const pending = item.gameResultStatus === 'PENDING_REVIEW';
   const status = pending
     ? 'На подтверждении'
-    : item.gameResultStatus === 'CONFIRMED'
+    : !profileHistory && item.gameResultStatus === 'CONFIRMED'
       ? 'Результат внесён'
       : null;
   const state = pending ? 'RESULT_PENDING' : 'COMPLETED';
@@ -306,18 +320,25 @@ function ArchivedGameCard({ item }: { readonly item: ActivityHistoryItem }) {
           kind: item.gameScorecard?.kind,
         }}
         compact
+        profileHistory={profileHistory}
         title={
-          <button
-            type="button"
-            className="activity-card-title"
-            aria-haspopup="dialog"
-            onClick={() => {
-              setExpanded(true);
-              dialog.current?.showModal();
-            }}
-          >
-            {item.title}
-          </button>
+          profileHistory && item.route ? (
+            <a className="activity-card-title" href={item.route}>
+              {item.title}
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="activity-card-title"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setExpanded(true);
+                dialog.current?.showModal();
+              }}
+            >
+              {item.title}
+            </button>
+          )
         }
       />
       {result}
@@ -362,12 +383,18 @@ function ArchivedGameCard({ item }: { readonly item: ActivityHistoryItem }) {
   );
 }
 
-function HistoryItem({ item }: { readonly item: ActivityHistoryItem }): React.JSX.Element {
+export function HistoryItem({
+  item,
+  profileHistory = false,
+}: {
+  readonly item: ActivityHistoryItem;
+  readonly profileHistory?: boolean;
+}): React.JSX.Element {
   if (item.kind === 'GAME' && item.game) {
-    return <GameCard game={item.game} compact />;
+    return <GameCard game={item.game} compact profileHistory={profileHistory} />;
   }
   if (item.kind === 'GAME' && item.status === 'COMPLETED' && item.result)
-    return <ArchivedGameCard item={item} />;
+    return <ArchivedGameCard item={item} profileHistory={profileHistory} />;
   if (item.kind === 'TOURNAMENT') {
     return <TournamentHistoryCard item={item} />;
   }
@@ -378,13 +405,19 @@ export function ActivityHistoryPanel({
   active,
   loadHistory,
   initialKind = 'ALL',
+  profileGames,
 }: ActivityHistoryPanelProps): React.JSX.Element {
   const [kind, setKind] = useState<ActivityHistoryKind | 'ALL'>(initialKind);
   const [status, setStatus] = useState<ActivityHistoryStatus>('COMPLETED');
-  const [page, setPage] = useState<ActivityHistoryPage | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const shared = kind === 'GAME' && status === 'COMPLETED' ? profileGames : undefined;
+  const [localPage, setPage] = useState<ActivityHistoryPage | null>(null);
+  const [localLoading, setLoading] = useState(false);
+  const [localMore, setLoadingMore] = useState(false);
+  const [localError, setError] = useState<string | null>(null);
+  const page = shared ? shared.page : localPage;
+  const loading = shared ? shared.loading && !page : localLoading;
+  const loadingMore = shared ? shared.loading && !!page : localMore;
+  const error = shared ? shared.error : localError;
   const requestSequence = useRef(0);
 
   function query(cursor?: string): ActivityHistoryQuery {
@@ -429,13 +462,13 @@ export function ActivityHistoryPanel({
   }, [kind, status, loadHistory]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || shared) return;
     const timer = window.setTimeout(loadFirstPage, 0);
     return () => {
       window.clearTimeout(timer);
       requestSequence.current += 1;
     };
-  }, [active, loadFirstPage]);
+  }, [active, loadFirstPage, shared]);
 
   function selectKind(nextKind: ActivityHistoryKind | 'ALL'): void {
     if (nextKind === kind) return;
@@ -516,7 +549,7 @@ export function ActivityHistoryPanel({
       {error ? (
         <div className="activity-history-error" role="alert">
           <p>{error}</p>
-          <button type="button" onClick={page ? loadMore : loadFirstPage}>
+          <button type="button" onClick={shared?.request ?? (page ? loadMore : loadFirstPage)}>
             Повторить
           </button>
         </div>
@@ -538,16 +571,16 @@ export function ActivityHistoryPanel({
       {page?.items.length ? (
         <div className="activity-history-list">
           {page.items.map((item) => (
-            <HistoryItem item={item} key={item.id} />
+            <HistoryItem item={item} key={item.id} profileHistory={!!profileGames} />
           ))}
         </div>
       ) : null}
-      {page?.nextCursor ? (
+      {page?.nextCursor && !(shared && error) ? (
         <button
           className="activity-history-more"
           type="button"
           disabled={loadingMore}
-          onClick={loadMore}
+          onClick={shared?.request ?? loadMore}
         >
           {loadingMore ? 'Загружаем…' : 'Показать ещё'}
         </button>
