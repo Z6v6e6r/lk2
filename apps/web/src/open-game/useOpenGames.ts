@@ -116,6 +116,36 @@ export function useOpenGames(preview: OpenGamePreview) {
     };
   }, [preview, refresh]);
 
+  const shown = view.state === 'order' ? view.result : undefined;
+  useLayoutEffect(() => {
+    if (!shown) return;
+    let disposed = false;
+    let checking = false;
+    async function checkDisplay() {
+      if (checking) return;
+      checking = true;
+      let valid = false;
+      try {
+        valid = (await preview.recheckOrderNotice?.()) === true;
+      } catch {
+        // A missing scope or an uncertain day revision cannot authorize receipts.
+      }
+      if (!disposed && !valid) {
+        setView((v) =>
+          v.state === 'order' && v.result === shown ? { state: 'unverifiedOrder' } : v,
+        );
+      }
+      checking = false;
+    }
+    const interval = window.setInterval(() => {
+      void checkDisplay();
+    }, 1000);
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+    };
+  }, [preview, shown]);
+
   async function send(accepted: OpenGameCommand) {
     if (view.state !== 'ready' || sequence.current !== view.revision) return;
     const revision = ++sequence.current;

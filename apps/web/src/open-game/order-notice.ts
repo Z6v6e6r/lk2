@@ -10,6 +10,9 @@ type Target = OrderNotice & {
   gameId: string;
   orderId: string;
   applicationId: string;
+  // Present together on an independently delivered, revision-bound notice.
+  rosterVersion?: number;
+  orderVersion?: number;
   issuedAt: string;
   expiresAt: string;
 };
@@ -20,6 +23,7 @@ export type OrderNotices = {
 export type OriginalOrder = { access: Access; freshUntil: string; order: PersonalOrder };
 export interface NoticeActions {
   orderNoticeActive(): Access | null;
+  recheckOrderNotice(): Promise<boolean>;
   subscribeOrderNotices(listener: (event: OrderNotice, until: string) => void): () => void;
   openOrderNotice(event: OrderNotice): Promise<OriginalOrder>;
 }
@@ -42,7 +46,7 @@ function noticeId(message: unknown) {
 
 // A timeout abandons only the local read. No late completion can continue
 // with an order lookup, reveal the order, dispatch a command or navigate.
-async function bounded<T>(work: (live: () => boolean) => Promise<T>) {
+export async function boundedNoticeRead<T>(work: (live: () => boolean) => Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
   const start = Date.now();
@@ -67,7 +71,7 @@ export function orderNotices(
   lookup: (
     target: Target,
     verify: () => void,
-  ) => Promise<{ order: PersonalOrder; expires: number }>,
+  ) => Promise<{ order: PersonalOrder; expires: number; recheck: () => Promise<boolean> }>,
 ): NoticeActions {
   const { resolve, subscribe } = source;
   const received = new Set<string>();
@@ -76,7 +80,8 @@ export function orderNotices(
   let presented: Target | undefined;
   let sequence = 0;
   let opening = false;
-  let displayedAt: number | undefined;
+  let displayed:
+    { generation: number; owner: Access; end: number; check: () => Promise<boolean> } | undefined;
   function verifyScope(owner: Access, generation: number, live: () => boolean) {
     requireNotice(
       live() &&
@@ -91,7 +96,26 @@ export function orderNotices(
     const ref = await resolve.call(source, id);
     verify();
     requireNotice(ref && ref.noticeId === id && belongs(owner, ref.access));
-    const { stationId, gameId, orderId, applicationId, issuedAt, expiresAt } = ref;
+    const {
+      stationId,
+      gameId,
+      orderId,
+      applicationId,
+      issuedAt,
+      expiresAt,
+      rosterVersion,
+      orderVersion,
+    } = ref;
+    if (rosterVersion !== undefined || orderVersion !== undefined) {
+      requireNotice(
+        Number.isSafeInteger(rosterVersion) &&
+          rosterVersion &&
+          rosterVersion > 0 &&
+          Number.isSafeInteger(orderVersion) &&
+          orderVersion &&
+          orderVersion > 0,
+      );
+    }
     const ids = [
       id,
       stationId,
@@ -117,17 +141,28 @@ export function orderNotices(
       applicationId,
       issuedAt,
       expiresAt,
+      ...(rosterVersion && orderVersion ? { rosterVersion, orderVersion } : {}),
     };
   }
   return {
     orderNoticeActive() {
       try {
-        if (displayedAt !== epoch() || source.resolve !== resolve || source.subscribe !== subscribe)
-          return null;
-        return current();
+        const shown = displayed;
+        if (!shown) return null;
+        verifyScope(shown.owner, shown.generation, () => Date.now() < shown.end);
+        return { ...shown.owner };
       } catch {
+        displayed = undefined;
         return null;
       }
+    },
+    async recheckOrderNotice() {
+      const shown = displayed;
+      if (!shown) return false;
+      const valid = await shown.check().catch(() => false);
+      if (shown !== displayed) return false;
+      if (!valid) displayed = undefined;
+      return valid;
     },
     subscribeOrderNotices(listener) {
       let listening = true;
@@ -137,7 +172,7 @@ export function orderNotices(
         if (!id || received.has(id) || opened.has(id) || received.size >= 1000) return;
         received.add(id);
         const ticket = ++sequence;
-        void bounded(async (live) => {
+        void boundedNoticeRead(async (live) => {
           const owner = { ...current() },
             generation = epoch();
           const verify = () => {
@@ -157,7 +192,7 @@ export function orderNotices(
         return () => {
           listening = false;
           presented = undefined;
-          displayedAt = undefined;
+          displayed = undefined;
           ++sequence;
           try {
             stop();
@@ -179,18 +214,19 @@ export function orderNotices(
       const owner = { ...current() };
       if (original) requireNotice(original.noticeId === id && belongs(original.access, owner));
       const generation = epoch(true);
+      presented = undefined;
       // A duplicate may be delivered with a new envelope ID while this
       // request is pending. It cannot revoke or replace the selected order.
       ++sequence;
       opening = true;
-      displayedAt = undefined;
-      return bounded(async (live) => {
+      displayed = undefined;
+      return boundedNoticeRead(async (live) => {
         const verify = () => verifyScope(owner, generation, live);
         const target = await recipient(id, owner, verify);
         requireNotice(!original || JSON.stringify(target) === JSON.stringify(original));
         requireNotice(!handledOrders.has(target.orderId));
         handledOrders.add(target.orderId);
-        const { order, expires } = await lookup(target, () => {
+        const { order, expires, recheck } = await lookup(target, () => {
           verify();
           requireNotice(Date.now() < saleTime(target.expiresAt));
         });
@@ -198,7 +234,25 @@ export function orderNotices(
         const end = Math.min(expires, saleTime(target.expiresAt));
         verify();
         requireNotice(JSON.stringify(after) === JSON.stringify(target) && Date.now() < end);
-        displayedAt = generation;
+        displayed = {
+          generation,
+          owner: { ...owner },
+          end,
+          check: () =>
+            boundedNoticeRead(async (alive) => {
+              const confirm = () => {
+                verifyScope(owner, generation, alive);
+                requireNotice(displayed?.generation === generation && Date.now() < end);
+              };
+              confirm();
+              const valid = await recheck();
+              confirm();
+              if (!valid) return false;
+              const recipientNow = await recipient(id, owner, confirm);
+              confirm();
+              return JSON.stringify(recipientNow) === JSON.stringify(target);
+            }),
+        };
         return { access: owner, freshUntil: new Date(end).toISOString(), order };
       })
         .catch(() => {

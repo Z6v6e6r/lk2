@@ -68,8 +68,10 @@ async function once<T>(call: () => Promise<T>) {
 }
 
 export async function readSeat(
-  journal: SeatJournal,
-  game: OpenGame,
+  journal: Pick<SeatJournal, 'read'>,
+  game: Pick<OpenGame, 'gameId' | 'rosterVersion'> & {
+    mine: Pick<OpenGame['mine'], 'access' | 'myOrders' | 'myApplication'>;
+  },
   stationId: string,
   previous?: string,
 ) {

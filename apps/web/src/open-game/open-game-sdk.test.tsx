@@ -8,6 +8,8 @@ import { command, type Intent } from './open-game.js';
 import { createOpenGamePreview, type OpenGameContext, type OpenGameHost } from './open-game-sdk.js';
 import type { SeatJournal } from './seat-journal.js';
 import { OpenGamesPage } from './OpenGamesPage.js';
+import { createTestOrderDelivery } from './test-order-delivery.js';
+import type { OrderNotice } from './order-notice.js';
 
 type Roster = Parameters<OpenGameHost['context']>[0];
 const before = close - 20 * 60000;
@@ -1601,4 +1603,251 @@ it('finishes the first order when the same delivery is assigned another ID mid-r
   expect(screen.queryByText('Открыть заказ')).toBeNull();
   expect(x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'))).toHaveLength(1);
   x.noWrite();
+});
+
+function deliveryCase(status: 'declined' | 'refunded' = 'refunded') {
+  const x = noticeCase(status);
+  const scope = { access: { ...x.ctx.access }, stationId: x.r.stationId, day: '2030-01-16' };
+  const current = vi.fn<() => typeof scope | null>(() => scope);
+  const roster = vi.fn(() => Promise.resolve(x.r));
+  const source = {
+    environment: 'test' as const,
+    current,
+    directory: x.directory,
+    roster,
+    read: x.read,
+  };
+  const delivery = createTestOrderDelivery(source);
+  x.host.seatJournal!.notices = delivery.notices;
+  const preview = x.reload();
+  const invitation = {
+    gameId: x.r.gameId,
+    orderId: x.target.orderId,
+    applicationId: x.target.applicationId,
+  };
+  const publish = () => delivery.publish(invitation);
+  return { ...x, scope, current, roster, source, delivery, preview, invitation, publish };
+}
+
+it.each(['declined', 'refunded'] as const)(
+  'delivers only one opaque id to the real %s preview with a read-only sender',
+  async (status) => {
+    const x = deliveryCase(status);
+    const hints = vi.fn<(event: OrderNotice) => void>();
+    expect(await x.publish()).toBe(false); // no recipient attached yet
+    const stop = x.preview.subscribeOrderNotices!(hints);
+    expect(await Promise.all([x.publish(), x.publish()])).toEqual([true, false]);
+    await waitFor(() => expect(hints).toHaveBeenCalledOnce());
+    const message = hints.mock.calls[0]![0];
+    expect(Object.keys(message)).toEqual(['noticeId']);
+    expect(message.noticeId).toMatch(/^[a-f0-9-]{36}$/);
+    const { noticeId } = message;
+    expect(await x.delivery.notices.resolve(id(77))).toBeNull();
+    const original = await x.preview.openOrderNotice!(message);
+    expect(original.order.paymentStatus).toBe(status);
+    expect(original.order.orderId).toBe(x.invitation.orderId);
+    expect(await x.preview.recheckOrderNotice!()).toBe(true);
+    expect(await x.publish()).toBe(false);
+    await expect(x.preview.openOrderNotice!(message)).rejects.toThrow();
+    expect(x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'))).toHaveLength(
+      1,
+    );
+    stop();
+    expect(await x.delivery.notices.resolve(noticeId)).toBeNull();
+    expect(await x.preview.recheckOrderNotice!()).toBe(false);
+    x.noWrite();
+  },
+);
+
+it.each([
+  'day',
+  'midnight',
+  'tenant',
+  'user',
+  'station',
+  'grant',
+  'roster',
+  'receipt',
+  'unknown',
+  'missing',
+  'amount',
+  'order',
+  'application',
+  'unsettled',
+  'duplicate',
+  'disconnected',
+  'failed source',
+  'foreign directory',
+] as const)('never delivers a hint with %s evidence', async (fault) => {
+  const x = deliveryCase();
+  const hints = vi.fn();
+  const stop = x.delivery.notices.subscribe(hints);
+  if (fault === 'day') x.scope.day = '2030-01-17';
+  if (fault === 'midnight') x.r.startsAt = '2030-01-16T21:00:00.000Z';
+  if (fault === 'tenant') x.scope.access.tenantId = id(77);
+  if (fault === 'user') x.scope.access.userId = id(77);
+  if (fault === 'station') x.scope.stationId = id(77);
+  if (fault === 'grant') x.scope.access.grantId = id(77);
+  if (fault === 'roster') x.index.games[0]!.rosterVersion++;
+  if (fault === 'receipt') x.read.mockResolvedValueOnce({ ...x.receipt(), orderId: id(77) });
+  if (fault === 'unknown')
+    x.read.mockResolvedValueOnce({
+      ...x.scope,
+      gameId: x.r.gameId,
+      state: 'unknown',
+      operationKey: x.operationKey,
+    });
+  if (fault === 'missing') x.index.games.length = 0;
+  if (fault === 'amount') x.r.myOrders[0]!.amountMinor++;
+  if (fault === 'order') x.invitation.orderId = id(77);
+  if (fault === 'application') x.invitation.applicationId = id(77);
+  if (fault === 'unsettled') x.r.myOrders[0]!.paymentStatus = 'unknown';
+  if (fault === 'duplicate') x.index.games.push({ ...x.index.games[0]! });
+  if (fault === 'disconnected') x.delivery.dispose();
+  if (fault === 'failed source') x.read.mockRejectedValueOnce(Error('lost'));
+  if (fault === 'foreign directory') x.index.access = { ...access, userId: id(77) };
+  expect(await x.publish()).toBe(false);
+  expect(hints).not.toHaveBeenCalled();
+  stop();
+  x.noWrite();
+});
+
+it('clears sender state on expiry and never reuses a detached subscriber', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const x = deliveryCase();
+    const old = vi.fn(),
+      live = vi.fn();
+    x.delivery.notices.subscribe(old)();
+    const stop = x.delivery.notices.subscribe(live);
+    expect(await x.publish()).toBe(true);
+    expect(old).not.toHaveBeenCalled();
+    expect(live).toHaveBeenCalledOnce();
+    const message = live.mock.calls[0]![0] as OrderNotice;
+    expect(Object.keys(message)).toEqual(['noticeId']);
+    expect(await x.delivery.notices.resolve(message.noticeId)).toMatchObject(x.invitation);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(await x.delivery.notices.resolve(message.noticeId)).toBeNull();
+    expect(await x.publish()).toBe(false);
+    stop();
+    x.noWrite();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['stalled', 'detached', 'revoked', 'new day'] as const)(
+  'discards an in-flight %s delivery without a late callback',
+  async (fault) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const x = deliveryCase();
+      const hints = vi.fn();
+      const stop = x.delivery.notices.subscribe(hints);
+      let finish!: () => void;
+      x.directory.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(x.index);
+          }),
+      );
+      const sent = x.publish();
+      if (fault === 'stalled') await vi.advanceTimersByTimeAsync(4000);
+      if (fault === 'detached') stop();
+      if (fault === 'revoked') x.current.mockReturnValue(null);
+      if (fault === 'new day') x.scope.day = '2030-01-17';
+      finish();
+      expect(await sent).toBe(false);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(hints).not.toHaveBeenCalled();
+      expect(x.roster).not.toHaveBeenCalled();
+      expect(x.read).not.toHaveBeenCalled();
+      stop();
+      x.noWrite();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  'version',
+  'missing',
+  'new day',
+  'journal',
+  'different receipt',
+  'order version',
+  'revoked',
+  'directory error',
+] as const)(
+  'hides the opened receipt on silent %s drift without another order request',
+  async (fault) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const x = deliveryCase();
+      render(<OpenGamesPage preview={x.preview} />);
+      await screen.findByRole('article');
+      await act(async () => {
+        expect(await x.publish()).toBe(true);
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Открыть заказ' }));
+      await screen.findByText('Документ № ' + id(80));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.getByText('Документ № ' + id(80))).toBeVisible();
+      if (fault === 'version') x.index.games[0]!.rosterVersion++;
+      if (fault === 'missing') x.index.games.length = 0;
+      if (fault === 'new day') x.scope.day = '2030-01-17';
+      if (fault === 'journal') x.read.mockRejectedValueOnce(Error('lost'));
+      if (fault === 'different receipt')
+        x.read.mockResolvedValueOnce({ ...x.receipt(), receiptId: id(77) });
+      if (fault === 'order version') x.r.myOrders[0]!.orderVersion++;
+      if (fault === 'revoked') x.current.mockReturnValue(null);
+      if (fault === 'directory error') x.directory.mockRejectedValueOnce(Error('lost'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull();
+      expect(screen.getByText(/Не удалось подтвердить исходный заказ/)).toBeVisible();
+      expect(x.preview.orderNoticeActive!()).toBeNull();
+      expect(x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'))).toHaveLength(
+        1,
+      );
+      x.noWrite();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('does not continue a stale asynchronous day check after its timeout', async () => {
+  const x = deliveryCase();
+  const callback = vi.fn<(event: OrderNotice) => void>();
+  const stop = x.preview.subscribeOrderNotices!(callback);
+  expect(await x.publish()).toBe(true);
+  await waitFor(() => expect(callback).toHaveBeenCalledOnce());
+  await x.preview.openOrderNotice!(callback.mock.calls[0]![0]);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    let finish!: () => void;
+    const before = x.roster.mock.calls.length;
+    x.directory.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(x.index);
+        }),
+    );
+    const pending = x.preview.recheckOrderNotice!();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await pending).toBe(false);
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(x.roster).toHaveBeenCalledTimes(before);
+    expect(x.preview.orderNoticeActive!()).toBeNull();
+    x.noWrite();
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });

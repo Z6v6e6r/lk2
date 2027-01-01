@@ -502,9 +502,9 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           const { access, gameId, stationId, orderId, applicationId } = target;
           // A day change can replace the selected list without replacing its
           // reader. Verify the same listing again after the private read.
-          const listing = async () => {
+          const listing = async (checkScope: () => void) => {
             const index = await directory();
-            verify();
+            checkScope();
             const validUntil = saleTime(index.freshUntil);
             check(belongs(index.access, access) && validUntil > Date.now() && bounded(index.games));
             const [item, ...others] = index.games.filter((g) => g.gameId === gameId);
@@ -519,7 +519,8 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
             );
             return { validUntil, versionAtRead: item.rosterVersion };
           };
-          const { validUntil, versionAtRead } = await listing();
+          const { validUntil, versionAtRead } = await listing(verify);
+          check(target.rosterVersion === undefined || target.rosterVersion === versionAtRead);
           const r = await client.roster(gameId);
           verify();
           check(
@@ -545,6 +546,8 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
               record.closedInvitation &&
               record.applicationId === applicationId &&
               expected?.orderId === orderId &&
+              (target.orderVersion === undefined ||
+                expected.orderVersion === target.orderVersion) &&
               record.closedInvitation === expected.paymentStatus &&
               target.noticeId !== record.operationKey &&
               target.noticeId !== record.receiptId &&
@@ -553,9 +556,16 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           const order = sanitizeOrder(await client.order(gameId, orderId));
           verify();
           check(JSON.stringify(order) === JSON.stringify(sanitizeOrder(expected)));
-          const confirmed = await listing();
+          const confirmed = await listing(verify);
           check(confirmed.versionAtRead === versionAtRead);
-          return { order, expires: Math.min(expires, confirmed.validUntil) };
+          return {
+            order,
+            expires: Math.min(expires, confirmed.validUntil),
+            // Silent day changes must invalidate an already open receipt even
+            // when the original host forgets to signal through its subscription.
+            recheck: async () =>
+              (await listing(() => current(access))).versionAtRead === versionAtRead,
+          };
         },
       );
     } catch {
