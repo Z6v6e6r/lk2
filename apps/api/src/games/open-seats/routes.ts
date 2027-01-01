@@ -21,6 +21,7 @@ import {
 } from './contract.js';
 import { inStore } from './store.js';
 
+export { readOpenTopUpReview } from './topup-review.js';
 export { runOpenCancellations } from './cancellations.js';
 export { observeOpenSeat, expireOpenInvites, refundOpenSeat } from './settlement.js';
 export type { OpenOptions, Principal } from './contract.js';

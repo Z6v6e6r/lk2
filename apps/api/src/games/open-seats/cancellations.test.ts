@@ -13,6 +13,7 @@ import { cancelShares, leaveShare, type PersonalOrder } from '../share-settlemen
 import { outcome } from './cancellations.js';
 import type { Loaded } from './store.js';
 import {
+  readOpenTopUpReview,
   runOpenCancellations,
   refundOpenSeat,
   observeOpenSeat,
@@ -143,6 +144,11 @@ function fixture() {
             contactId: o.contactId,
             amountMinor: o.payment.amountMinor,
             state: o.paymentStatus,
+            kind: o.assignment.kind,
+            offerId: book.offerId,
+            detached: o.detached,
+            paymentRevision: o.paymentRevision,
+            bankId: o.bankId,
             attemptId: o.payment.attemptId,
             snapshot: snapshot(o),
             revision: 1,
@@ -160,6 +166,116 @@ function fixture() {
   }
   return { ...x, p, opts, calls, ids, b, r, gameId, cancelled, replay };
 }
+
+describe('D10 local finance read for the shift', () => {
+  function offered() {
+    const f = fixture();
+    f.opts.canReadTopUpReview = (p, g) =>
+      Promise.resolve(
+        p.actorId === f.p.actorId &&
+          p.tenantId === f.p.tenantId &&
+          p.stationId === f.p.stationId &&
+          g === f.gameId,
+      );
+    f.sell(1);
+    f.sell(2);
+    f.tx.now = close;
+    const read = () => readOpenTopUpReview(f.opts, f.p, f.gameId);
+    return { ...f, read };
+  }
+  it('distinguishes unresolved money at expiry from a late capture on the same original', async () => {
+    const f = offered();
+    expect((await f.read()).items).toEqual([]);
+    const o = f.topup().begin();
+    f.observe(o, 'unknown');
+    f.tx.now = expiry - 1;
+    expect((await f.read()).items).toEqual([]);
+    f.tx.now = expiry;
+    const result = {
+      tenantId: f.p.tenantId,
+      stationId: f.p.stationId,
+      gameId: f.gameId,
+      rosterVersion: f.r.revision,
+      items: [
+        {
+          orderId: o.payment.orderId,
+          kind: 'TOPUP',
+          amountMinor: 5000,
+          currency: 'RUB',
+          reason: 'UNKNOWN_ATTEMPT',
+        },
+      ],
+    };
+    expect(await f.read()).toStrictEqual(result);
+    f.observe(o, 'captured');
+    f.r.revision++;
+    result.rosterVersion++;
+    result.items[0]!.reason = 'LATE_CAPTURE';
+    const before = structuredClone(f.tx.book);
+    expect(await f.read()).toStrictEqual(result);
+    expect(await f.read()).toStrictEqual(result);
+    expect(f.tx.book).toEqual(before);
+    expect(f.calls.some((q) => /^\s*(insert|update|delete)\b/i.test(q.sql))).toBe(false);
+  });
+  it.each(['captured', 'declined'] as const)('does not flag an on-time %s', async (status) => {
+    const f = offered();
+    const o = f.topup().begin();
+    f.observe(o, status);
+    f.tx.now = expiry + 1;
+    expect((await f.read()).items).toEqual([]);
+  });
+  it('keeps a capture with lost protection visible before expiry', async () => {
+    const f = offered();
+    const o = f.topup().begin();
+    f.observe(o);
+    o.detached = 'late';
+    expect((await f.read()).items).toMatchObject([{ reason: 'LATE_CAPTURE', amountMinor: 5000 }]);
+  });
+  it('requires an independent finance grant and rechecks it even for an empty answer', async () => {
+    const f = offered();
+    delete f.opts.canReadTopUpReview;
+    await expect(f.read()).rejects.toThrow('FORBIDDEN');
+    expect(f.calls).toHaveLength(0);
+    const auth = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    f.opts.canReadTopUpReview = auth;
+    await expect(f.read()).rejects.toThrow('FORBIDDEN');
+    expect(auth).toHaveBeenCalledTimes(2);
+  });
+  it('denies a wrong principal, station, tenant, game or mode before reading', async () => {
+    const f = offered();
+    for (const field of ['actorId', 'stationId', 'tenantId']) {
+      await expect(
+        readOpenTopUpReview(f.opts, { ...f.p, [field]: uid() }, f.gameId),
+      ).rejects.toThrow('FORBIDDEN');
+    }
+    await expect(readOpenTopUpReview(f.opts, f.p, uid())).rejects.toThrow('FORBIDDEN');
+    f.opts.environment = 'production' as 'local';
+    await expect(f.read()).rejects.toThrow('OPEN_SEATS_TEST_ONLY');
+    expect(f.calls).toHaveLength(0);
+  });
+  it('rejects duplicate or mismatched top-up evidence', async () => {
+    const f = offered();
+    const o = f.topup().begin();
+    f.observe(o);
+    o.detached = 'late';
+    f.tx.book.orders.push(structuredClone(o));
+    await expect(f.read()).rejects.toThrow();
+    f.tx.book.orders.pop();
+    if (o.assignment.kind !== 'topup') throw Error('Expected top-up');
+    const original = o.assignment.offer;
+    for (const change of [
+      { offerId: uid() },
+      { termsVersion: original.termsVersion + 1 },
+      { priceVersion: original.priceVersion + 1 },
+    ]) {
+      o.assignment = { ...o.assignment, offer: { ...original, ...change } };
+      await expect(f.read()).rejects.toThrow();
+    }
+    o.assignment = { ...o.assignment, offer: original };
+    o.payment = { ...o.payment, amountMinor: o.payment.amountMinor + 1 };
+    await expect(f.read()).rejects.toThrow();
+  });
+});
 
 describe('D10 local cancellation ownership', () => {
   it('refuses late workers, ambiguous authorities, unbounded scans and use outside test', async () => {
