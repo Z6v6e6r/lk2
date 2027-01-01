@@ -1,4 +1,5 @@
 -- LK2 customer directory, PostgreSQL 16. Run in one explicit transaction after 0152.
+-- The full ledger must include both 0146_game_sales and 0146_profile_player_counters.
 -- No activation, credentials, inherited rights, access to event history or source identifiers.
 -- A pre-existing role is a conflict. Never replace or normalize it on retry.
 do $directory$
@@ -6,7 +7,7 @@ begin
   if current_setting('server_version_num')::integer / 10000 <> 16 or pg_is_in_recovery()
      or (select encode(sha256(convert_to(string_agg(filename||':'||checksum, E'\n'
        order by filename collate "C"),'UTF8')),'hex') from public.schema_migrations)
-       is distinct from '4ff99b0cfdf930dcd88734b92076581e363d173d21a1bb3b157a841804334cb3'
+       is distinct from '8a2a1f09ef8a6d7e7a706d41206f943dc65923a1e907a68324511025003a7b75'
      or (select count(*) from pg_class where relnamespace='integration'::regnamespace
        and left(relname,9)='customer_' and relkind='r' and relrowsecurity and relforcerowsecurity) <> 29
      or exists (select from pg_roles r where r.rolname='phub_runtime' and (

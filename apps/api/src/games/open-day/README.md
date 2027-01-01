@@ -140,3 +140,19 @@ nor a missing response authorizes a retry. The pilot allows one durable seat
 intent per player and game. A crash before dispatch also requires reconciliation
 with the owner. To suspend, disable new intake and keep the journal and D07
 receipts for investigation. The binding itself performs no payment or dispatch.
+
+### Checking the combined pilot schema
+
+The pilot package has 157 SQL files. Both `0146_game_sales.sql` and
+`0146_profile_player_counters.sql` must be present. The latter is identical to
+the main-branch migration. Compare full filenames and checksums before any upgrade.
+The isolated rehearsals cover the exact 150-file main ledger (seven pending)
+and 156-file pilot ledger (one pending). Neither is eligible for creating a
+directory role with the combined scripts. Do not edit the existing ledger.
+
+After migration, require `SCHEMA_0152` and the complete 157-file fingerprint
+from the inventory script. The customer directory role has no game or player
+counter grants. A successful inventory does not authorize role creation.
+On failure, stop intake and preserve the ledger. Reverting the application
+must retain the expanded schema. An old migrator will reject unfamiliar filenames.
+The historical customer-only baseline does not cover this pilot upgrade.

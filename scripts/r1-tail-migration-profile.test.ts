@@ -67,6 +67,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0144_profile_editor.sql',
       '0145_bot_notifications.sql',
       '0146_game_sales.sql',
+      '0146_profile_player_counters.sql',
       '0147_game_sale_delivery.sql',
       '0148_open_game_seats.sql',
       '0149_open_game_commands.sql',

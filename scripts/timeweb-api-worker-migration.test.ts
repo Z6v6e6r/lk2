@@ -244,7 +244,7 @@ describe('closed migration custody validators', () => {
         filename,
         checksum: hash(readFileSync(`packages/database/migrations/${filename}`)),
       }));
-    expect(currentPackage).toHaveLength(frozenLedger.length + 54);
+    expect(currentPackage).toHaveLength(frozenLedger.length + 55);
     expect(
       currentPackage
         .filter((row) => !frozenLedger.some((approved) => approved.filename === row.filename))
@@ -298,6 +298,7 @@ describe('closed migration custody validators', () => {
       '0144_profile_editor.sql',
       '0145_bot_notifications.sql',
       '0146_game_sales.sql',
+      '0146_profile_player_counters.sql',
       '0147_game_sale_delivery.sql',
       '0148_open_game_seats.sql',
       '0149_open_game_commands.sql',
