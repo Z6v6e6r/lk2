@@ -193,6 +193,7 @@
   margin-top: 8px;
 }
 .pg-list.lh-panel {
+  width: 100%;
   padding: 18px var(--lh-pad);
   background: #f8f8f9;
 }
@@ -218,6 +219,15 @@
   isolation: isolate;
   cursor: pointer;
 }
+.pg-list .game-card button.activity-card-title {
+  color: #1f1e20;
+  font:
+    600 15px/1.12 'RF Dewi',
+    'Inter Display',
+    sans-serif;
+  letter-spacing: 0.01em;
+  text-align: left;
+}
 .pg-list .game-card .activity-card-title::after {
   display: none;
 }
@@ -233,6 +243,9 @@
   grid-template-columns: 0.84fr 0.9fr 1.24fr 1.02fr;
 }
 .pg-list .activity-history-kind-filters button {
+  border: 1px solid #e7e4e9;
+  background: #fff;
+  color: #67636a;
   font-size: clamp(11px, 3vw, 12px);
   padding-inline: 1px;
   font-weight: 500;
@@ -242,7 +255,11 @@
   font-size: 13px;
   font-weight: 500;
 }
-.pg-list .activity-history-kind-filters button[aria-pressed='true'],
+.pg-list .activity-history-kind-filters button[aria-pressed='true'] {
+  border-color: #242126;
+  color: #242126;
+  font-weight: 600;
+}
 .pg-list .activity-history-status-filters button[aria-selected='true'] {
   font-weight: 600;
 }
