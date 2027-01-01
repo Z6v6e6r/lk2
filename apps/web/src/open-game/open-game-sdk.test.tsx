@@ -6,6 +6,7 @@ import { createOpenSeatsClient, type PadlHubApiClient } from '@phub/api-sdk';
 import { access, close, id, listing, stamp, underfilled } from './examples.js';
 import { command, type Intent } from './open-game.js';
 import { createOpenGamePreview, type OpenGameContext, type OpenGameHost } from './open-game-sdk.js';
+import type { SeatJournal } from './seat-journal.js';
 import { OpenGamesPage } from './OpenGamesPage.js';
 
 type Roster = Parameters<OpenGameHost['context']>[0];
@@ -901,6 +902,268 @@ it('does not post or retry when the confirmation price times out and arrives lat
     await vi.advanceTimersByTimeAsync(8000);
     expect(x.prices).toHaveBeenCalledTimes(2);
     expect(x.writes()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function journalCase(intent: 'apply' | 'acceptInvite' = 'acceptInvite') {
+  const x = intent === 'apply' ? withDirectory() : invited();
+  const scope = () => ({
+    access: { ...x.ctx.access },
+    gameId: x.r.gameId,
+    stationId: x.r.stationId,
+  });
+  const operationKey = x.ctx.keys[intent]!;
+  const read = vi.fn<SeatJournal['read']>(() => Promise.resolve({ ...scope(), state: 'clear' }));
+  const reserve = vi.fn<SeatJournal['reserve']>(() =>
+    Promise.resolve({ ...scope(), operationKey, state: 'inserted' }),
+  );
+  x.host.seatJournal = { read, reserve };
+  const reload = () => createOpenGamePreview(x.host);
+  const preview = reload();
+  const receipt = () => ({
+    ...scope(),
+    state: 'recorded' as const,
+    operationKey,
+    orderId: id(66),
+    receiptId: id(67),
+    amountMinor: 2123,
+    expectedVersion: 4,
+    seat: 3,
+    ...(intent === 'acceptInvite' ? { applicationId: id(55) } : {}),
+  });
+  const record = () => {
+    x.ctx.rosterVersion = x.index.games[0]!.rosterVersion = ++x.r.rosterVersion;
+    x.r.seats[2]!.state = 'pending';
+    x.r.myApplication = { applicationId: id(55), applicationVersion: 4, seat: 3, state: 'pending' };
+    x.r.myOrders = [
+      {
+        orderId: id(66),
+        orderVersion: 1,
+        kind: 'seat',
+        currency: 'RUB',
+        paymentStatus: 'pending',
+        seats: [3],
+        amountMinor: 2123,
+        documentIds: [],
+      },
+    ];
+    read.mockImplementation(() => Promise.resolve(receipt()));
+  };
+  return { ...x, preview, read, reserve, scope, operationKey, reload, record, receipt };
+}
+
+it.each(['apply', 'acceptInvite'] as const)(
+  'restores %s after lost response and login with only a bound receipt and the current original order',
+  async (intent) => {
+    const x = journalCase(intent);
+    const action = command((await x.preview.read()).entries[0]!, intent, before)!;
+    x.reserve.mockImplementationOnce((input) => {
+      expect(x.writes()).toHaveLength(0);
+      x.read.mockImplementation(() =>
+        Promise.resolve({ ...x.scope(), state: 'unknown', operationKey: input.operationKey }),
+      );
+      return Promise.resolve({ ...x.scope(), state: 'inserted', operationKey: input.operationKey });
+    });
+    x.request.mockResolvedValueOnce(x.r).mockRejectedValueOnce(Error('lost'));
+    await expect(x.preview.send(action)).rejects.toThrow('lost');
+    expect(x.reserve).toHaveBeenCalledWith({
+      ...x.scope(),
+      operationKey: x.operationKey,
+      intent,
+      expectedVersion: 4,
+      seat: 3,
+      amountMinor: 2123,
+      quoteId: id(52),
+      termsVersion: 2,
+      priceVersion: 1,
+      receiptContactId: id(5),
+      ...(intent === 'acceptInvite' ? { applicationId: id(55), applicationVersion: 3 } : {}),
+    });
+    expect(x.writes()[0]![1]?.idempotencyKey).toBe(x.operationKey);
+    const renewed = { ...access, grantId: id(57) };
+    x.ctx.access = x.index.access = renewed;
+    x.ctx.keys[intent] = id(58);
+    x.host.active = () => renewed;
+    const next = x.reload();
+    const locked = (await next.read()).entries[0]!;
+    expect(locked.mine.seatPending).toBe(true);
+    expect(locked.mine.seatOffer).toBeUndefined();
+    expect(command(locked, intent, before)).toBeUndefined();
+    x.read.mockResolvedValueOnce({ ...x.scope(), state: 'clear' });
+    expect((await next.read()).entries[0]!.mine.seatPending).toBe(true);
+    x.record();
+    x.read.mockResolvedValueOnce({ ...x.receipt(), operationKey: id(60) });
+    expect((await next.read()).entries[0]!.mine.seatPending).toBe(true);
+    const restored = (await next.read()).entries[0]!;
+    expect(restored.mine.seatRecorded).toBe(true);
+    expect(restored.mine.myOrders?.[0]?.orderId).toBe(id(66));
+    expect(command(restored, intent, before)).toBeUndefined();
+    expect(x.prices).toHaveBeenCalledTimes(2);
+    expect(x.writes()).toHaveLength(1);
+    expect(x.reserve).toHaveBeenCalledOnce();
+    expect(sessionStorage.length).toBe(0);
+  },
+);
+
+it.each([
+  'access',
+  'station',
+  'game',
+  'order',
+  'receipt',
+  'key',
+  'application',
+  'amount',
+  'seat',
+  'version',
+  'unavailable',
+] as const)('cannot confirm a lost invitation from an unbound %s', async (field) => {
+  const x = journalCase();
+  x.record();
+  const bad = x.receipt();
+  if (field === 'access') bad.access.userId = id(77);
+  if (field === 'station') bad.stationId = id(77);
+  if (field === 'game') bad.gameId = id(77);
+  if (field === 'order') bad.orderId = id(77);
+  if (field === 'receipt') bad.receiptId = bad.operationKey;
+  if (field === 'key') bad.operationKey = '';
+  if (field === 'application') bad.applicationId = id(77);
+  if (field === 'amount') bad.amountMinor++;
+  if (field === 'seat') bad.seat = 2;
+  if (field === 'version') bad.expectedVersion++;
+  if (field === 'unavailable') x.read.mockRejectedValueOnce(Error('offline'));
+  else x.read.mockResolvedValueOnce(bad);
+  const game = (await x.preview.read()).entries[0]!;
+  expect(game.mine.seatRecorded).toBeUndefined();
+  expect(game.mine.seatPending).toBe(true);
+  expect(game.mine.myOrders?.[0]?.orderId).toBe(id(66));
+  expect(x.reserve).not.toHaveBeenCalled();
+  expect(x.writes()).toHaveLength(0);
+});
+
+it.each([
+  'actor',
+  'grant',
+  'tenant',
+  'game',
+  'station',
+  'key',
+  'existing',
+  'lost',
+  'priceExpired',
+  'revoked',
+  'notice',
+] as const)('withholds the seat command on %s at the intent boundary', async (field) => {
+  const x = journalCase();
+  const stop = x.preview.subscribe(() => {});
+  const action = command((await x.preview.read()).entries[0]!, 'acceptInvite', before)!;
+  x.reserve.mockImplementationOnce(() => {
+    const scope = x.scope();
+    if (field === 'actor') scope.access.userId = id(69);
+    if (field === 'grant') scope.access.grantId = id(69);
+    if (field === 'tenant') scope.access.tenantId = id(69);
+    if (field === 'game') scope.gameId = id(69);
+    if (field === 'station') scope.stationId = id(69);
+    if (field === 'lost') throw Error('lost');
+    if (field === 'priceExpired')
+      vi.mocked(Date.now).mockReturnValue(Date.parse(x.price.expiresAt));
+    if (field === 'revoked') x.host.active = () => null;
+    if (field === 'notice') x.notify();
+    return Promise.resolve({
+      ...scope,
+      operationKey: field === 'key' ? id(69) : x.operationKey,
+      state: field === 'existing' ? 'existing' : 'inserted',
+    });
+  });
+  await expect(x.preview.send(action)).rejects.toThrow();
+  await expect(x.preview.send(action)).rejects.toThrow();
+  expect(x.writes()).toHaveLength(0);
+  expect(x.reserve).toHaveBeenCalledOnce();
+  stop();
+});
+
+it('only the atomic journal winner can dispatch across tabs', async () => {
+  const x = journalCase('apply');
+  let permits = 0;
+  x.reserve.mockImplementation(({ operationKey }) =>
+    Promise.resolve({
+      ...x.scope(),
+      operationKey,
+      state: ++permits === 1 ? 'inserted' : 'existing',
+    }),
+  );
+  const other = x.reload();
+  const prepared = await Promise.all([x.preview.read(), other.read()]);
+  const sends = await Promise.allSettled(
+    [x.preview, other].map((p, i) => p.send(command(prepared[i]!.entries[0]!, 'apply', before)!)),
+  );
+  expect(sends.map((s) => s.status).sort()).toEqual(['fulfilled', 'rejected']);
+  expect(x.reserve).toHaveBeenCalledTimes(2);
+  expect(x.writes()).toHaveLength(1);
+});
+
+it.each(['winner', 'otherGrant', 'otherGame', 'otherStation', 'contradictory'] as const)(
+  'only follows an existing competing key on a bound reservation reply (%s)',
+  async (mode) => {
+    const x = journalCase('apply');
+    const act = command((await x.preview.read()).entries[0]!, 'apply', before)!;
+    const winner = id(83);
+    const existing = { ...x.scope(), operationKey: winner, state: 'existing' as const };
+    if (mode === 'otherGrant') existing.access.grantId = id(84);
+    if (mode === 'otherGame') existing.gameId = id(84);
+    if (mode === 'otherStation') existing.stationId = id(84);
+    if (mode === 'contradictory') Object.assign(existing, { inserted: true });
+    x.reserve.mockResolvedValueOnce(existing);
+    await expect(x.preview.send(act)).rejects.toThrow();
+    x.read.mockResolvedValueOnce({ ...x.scope(), operationKey: winner, state: 'unknown' });
+    expect((await x.preview.read()).entries[0]!.mine.seatPending).toBe(true);
+    x.record();
+    x.read.mockResolvedValueOnce({ ...x.receipt(), operationKey: winner });
+    const restored = (await x.preview.read()).entries[0]!.mine;
+    if (mode === 'winner') expect(restored.seatRecorded).toBe(true);
+    else expect(restored.seatPending).toBe(true);
+    expect(x.reserve).toHaveBeenCalledOnce();
+    expect(x.writes()).toHaveLength(0);
+  },
+);
+
+it('checks the journal again before reserving and never falls back to a replaced journal', async () => {
+  const x = journalCase();
+  const act = command((await x.preview.read()).entries[0]!, 'acceptInvite', before)!;
+  x.read.mockResolvedValueOnce({ ...x.scope(), state: 'unknown', operationKey: x.operationKey });
+  await expect(x.preview.send(act)).rejects.toThrow();
+  delete x.host.seatJournal;
+  await expect(x.preview.read()).rejects.toThrow();
+  expect(x.writes()).toHaveLength(0);
+  expect(x.reserve).not.toHaveBeenCalled();
+});
+
+it('an unavailable journal cannot dispatch even if a permit arrives after its deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const x = journalCase('apply');
+    x.read.mockImplementationOnce(() => new Promise(() => {}));
+    const read = x.preview.read();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect((await read).entries[0]!.mine.seatPending).toBe(true);
+    const act = command((await x.preview.read()).entries[0]!, 'apply', before)!;
+    let resume!: () => void;
+    x.reserve.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resume = () => resolve({ ...x.scope(), operationKey: x.operationKey, state: 'inserted' });
+        }),
+    );
+    const pending = expect(x.preview.send(act)).rejects.toThrow('OPEN_GAME_SNAPSHOT_UNAVAILABLE');
+    await vi.advanceTimersByTimeAsync(4000);
+    await pending;
+    resume();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(x.writes()).toHaveLength(0);
+    expect(x.reserve).toHaveBeenCalledOnce();
+    expect((await x.preview.read()).entries[0]!.mine.seatPending).toBe(true);
   } finally {
     vi.useRealTimers();
   }

@@ -330,6 +330,7 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
           · {remaining(expires - now)}
         </p>
       )}
+      {m.seatRecorded && <p role="status">Нашли исходный заказ по вашей заявке.</p>}
       {m.myOrders?.map((q) => (
         <Order key={q.orderId} order={q} />
       ))}
@@ -368,7 +369,10 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
           filter === 'Создать'
             ? g.status === 'draft'
             : filter === 'Мои'
-              ? g.mine.organizer || !!g.mine.myApplication || !!g.mine.myOrders?.length
+              ? g.mine.organizer ||
+                g.mine.seatPending ||
+                !!g.mine.myApplication ||
+                !!g.mine.myOrders?.length
               : g.status !== 'draft' || !!g.mine.myApplication,
         )
       : [];

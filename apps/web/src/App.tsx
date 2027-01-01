@@ -1411,6 +1411,9 @@ export function App({
       environment: 'test',
       active,
       client: openGameHost.client,
+      get seatJournal() {
+        return openGameHost.seatJournal;
+      },
       subscribe: (listener) => openGameHost.subscribe(listener),
       ...(openGameHost.directory
         ? { directory: openGameHost.directory.bind(openGameHost) }

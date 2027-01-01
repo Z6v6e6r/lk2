@@ -67,6 +67,7 @@ export type OpenGame = {
     myOrders?: PersonalOrder[];
     seatOffer?: Offer;
     seatPending?: boolean;
+    seatRecorded?: boolean;
     topUpOffer?: Offer;
     // Issued by the owner, stable across tabs, retries and devices.
     keys: Partial<Record<Intent, string>>;

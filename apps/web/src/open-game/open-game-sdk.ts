@@ -1,5 +1,6 @@
 import type { components } from '@phub/api-contracts';
 import type { createOpenSeatsClient } from '@phub/api-sdk';
+import { readSeat, reserveSeat, type SeatJournal } from './seat-journal.js';
 import { isId, saleTime } from '../game-sales/order-status.js';
 import {
   personalQuote,
@@ -55,6 +56,8 @@ export interface OpenGameHost extends Pick<
   'environment' | 'active' | 'subscribe'
 > {
   client: Client;
+  // Optional only for older standalone synthetic hosts. Never downgrade a bound journal.
+  seatJournal?: SeatJournal | undefined;
   directory?(): OpenGameDirectory | Promise<OpenGameDirectory>;
   // Compatibility with standalone D05 previews. Never used when directory is present.
   gameIds?(): readonly string[] | Promise<readonly string[]>;
@@ -277,10 +280,13 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
   order(gameId: string, orderId: string): Promise<Order>;
 } {
   const directory = host.directory?.bind(host);
+  const journal = host.seatJournal;
+  const read = journal?.read;
+  const reserve = journal?.reserve;
   const claimed = new Set<string>();
   // The host keeps operation keys stable across reloads. A rotated key on
   // a stale read is not proof that the original seat command failed.
-  let joining: { access: Access; games: Set<string> } | undefined;
+  let joining: { access: Access; games: Map<string, string> } | undefined;
   let seen: { access: Access; versions: Map<string, number> } | undefined;
   // The host keeps the canonical list across reloads. Hold the lost response
   // only in memory and only for the initiating grant.
@@ -290,6 +296,16 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
   let latest: { access: Access; rows: Row[]; at: number; expires: number } | undefined;
   function current(access: Access | null): asserts access is Access {
     check(host.environment === 'test' && access && belongs(access, host.active()));
+    check(
+      host.seatJournal === journal &&
+        (journal === undefined ||
+          (directory &&
+            journal &&
+            typeof read === 'function' &&
+            typeof reserve === 'function' &&
+            journal.read === read &&
+            journal.reserve === reserve)),
+    );
   }
   async function recover(
     access: Access,
@@ -390,12 +406,25 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         const personal = i < ids.length && (!!directory || !!c.seatQuote);
         const row = project(r, c, access, personal);
         if (personal && (!confirming || confirming === id)) {
-          if (
-            joining &&
-            belongs(joining.access, access) &&
-            joining.games.has(id) &&
-            !r.myOrders.length
-          ) {
+          const previous =
+            joining && belongs(joining.access, access) ? joining.games.get(id) : undefined;
+          if (journal && !row.game.mine.organizer) {
+            const result = await readSeat(journal, row.game, r.stationId, previous);
+            verify();
+            if (result?.operationKey) {
+              joining ??= { access: { ...access }, games: new Map() };
+              check(belongs(joining.access, access));
+              joining.games.set(id, result.operationKey);
+            }
+            if (!result || result.state === 'unknown') {
+              row.game.mine.seatPending = true;
+              return row;
+            }
+            if (result.state === 'recorded') {
+              row.game.mine.seatRecorded = true;
+              return row;
+            }
+          } else if (previous && !r.myOrders.length) {
             row.game.mine.seatPending = true;
             return row;
           }
@@ -563,13 +592,36 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           !claimed.has(accepted.operationKey),
       );
       if (next.binding) {
-        joining ??= { access: { ...snapshot.access }, games: new Set() };
+        joining ??= { access: { ...snapshot.access }, games: new Map() };
         check(belongs(joining.access, snapshot.access));
-        joining.games.add(accepted.gameId);
+        joining.games.set(accepted.gameId, accepted.operationKey);
       }
       claimed.add(accepted.operationKey);
       const epoch = ++generation;
       latest = undefined;
+      if (journal && next.binding) {
+        check(next.quote);
+        const reservation = await reserveSeat(journal, next.binding, accepted, next.quote);
+        current(snapshot.access);
+        // A competing tab may already have reserved a different key. Follow the
+        // winner on subsequent reads, but never treat its intent as our permit.
+        if (
+          reservation?.state === 'existing' &&
+          joining &&
+          belongs(joining.access, snapshot.access) &&
+          joining.games.get(accepted.gameId) === accepted.operationKey
+        ) {
+          joining.games.set(accepted.gameId, reservation.operationKey);
+        }
+        check(reservation?.state === 'inserted');
+        const now = Date.now();
+        check(
+          epoch === generation &&
+            now >= snapshot.at &&
+            now < Math.min(snapshot.expires, expires, saleTime(next.freshUntil)) &&
+            JSON.stringify(command(next.game, accepted.intent, now)) === JSON.stringify(accepted),
+        );
+      }
       // Preserve the exact request before dispatch. An early invalidation or
       // an unreadable reply must not silently restore the draft capability.
       const response = await dispatch(host.client, accepted, next.quote, (creation) => {
