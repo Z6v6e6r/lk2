@@ -8127,6 +8127,29 @@ components:
       type: string
       enum: [AUTHORIZED, NOBODY]
       description: Target-owner policy evaluated after a separate server-side access decision.
+    ProfileCounters:
+      type: object
+      additionalProperties: false
+      description: |
+        Last locally observed totals for the authenticated owner. Null means unknown.
+        Games and tournaments are positive lower bounds when historyComplete is false.
+        Tournaments count completed participations, independent of community membership.
+      required: [games, tournaments, historyComplete, friends, communities]
+      properties:
+        games:
+          type: [integer, 'null']
+          minimum: 0
+        tournaments:
+          type: [integer, 'null']
+          minimum: 0
+        historyComplete:
+          type: boolean
+        friends:
+          type: [integer, 'null']
+          minimum: 0
+        communities:
+          type: [integer, 'null']
+          minimum: 0
     PlayerProfileView:
       type: object
       additionalProperties: false
@@ -8144,6 +8167,8 @@ components:
             against that association and delivered once the person signs in and their account is
             bound, which the friendship state reports as `PENDING_DEFERRED`. Direct chat commands
             reject such a target with a stable conflict code.
+        counters:
+          $ref: '#/components/schemas/ProfileCounters'
         privateAccount:
           $ref: '#/components/schemas/PlayerPrivateAccount'
         access:
@@ -9251,6 +9276,8 @@ components:
         exception (ADR 0023) may publish a fresh normalized `level` and `balanceMinor`;
         a complete Home projection still takes precedence over that observation.
       properties:
+        counters:
+          $ref: '#/components/schemas/ProfileCounters'
         userId:
           type: string
           format: uuid

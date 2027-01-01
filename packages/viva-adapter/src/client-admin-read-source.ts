@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  normalizeVivaBookingHistoryPayload,
+  type VivaBookingHistoryPage,
+} from './booking-history-source.js';
 
 /**
  * Read-only Viva Admin API source for the CUP operator view of one PadlHub user's Viva record.
@@ -24,6 +28,7 @@ export class VivaClientAdminReadError extends Error {
     public readonly code: VivaClientAdminReadErrorCode,
     public readonly retryable = false,
     public readonly status?: number,
+    public readonly retryAfterMs?: number,
   ) {
     super(code);
     this.name = 'VivaClientAdminReadError';
@@ -413,6 +418,19 @@ function uuid(value: string): string | null {
   return UUID_PATTERN.test(value) ? value.toLowerCase() : null;
 }
 
+function retryDelay(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isSafeInteger(delay) && delay > 0 ? delay : undefined;
+}
+
+/** Server-only. Includes all booking keys so skipped trainings and cancellations cannot hide a shifted page. */
+export interface VivaAdminHistoryPage extends VivaBookingHistoryPage {
+  readonly bookingKeys: readonly string[];
+  readonly firstTime?: number;
+  readonly lastTime?: number;
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
@@ -607,12 +625,12 @@ export class VivaClientAdminReadSource {
     return this.page(input, body, items);
   }
 
-  public async listBookings(
+  private async bookingsPage(
     input: VivaClientAdminPageInput & {
       readonly period: VivaClientBookingPeriod;
       readonly includeCancelled: boolean;
     },
-  ): Promise<VivaClientAdminPage<VivaClientAdminBooking>> {
+  ) {
     const clientId = this.clientId(input);
     const body = await this.get(
       'client_bookings',
@@ -625,8 +643,77 @@ export class VivaClientAdminReadSource {
       input.correlationId,
       pageEnvelope(bookingSchema),
     );
+    for (const row of body.content) this.assertOwner(row.client, clientId);
+    return body;
+  }
+
+  public async listPastActivities(input: VivaClientAdminPageInput): Promise<VivaAdminHistoryPage> {
+    const body = await this.bookingsPage({ ...input, period: 'PAST', includeCancelled: true });
+    const { totalElements, totalPages, number, last, content } = body;
+    if (
+      totalElements === undefined ||
+      totalPages !== Math.ceil(totalElements / input.size) ||
+      number !== input.page ||
+      last !== number + 1 >= totalPages ||
+      (body.size !== undefined && body.size !== input.size) ||
+      content.length !== Math.min(input.size, totalElements - number * input.size) ||
+      new Set(content.map((row) => row.id)).size !== content.length
+    ) {
+      throw new VivaClientAdminReadError('CLIENT_ADMIN_READ_RESPONSE_INVALID');
+    }
+    try {
+      const times = content.map((row) => Date.parse(row.exerciseDate));
+      if (
+        times.some((time, index) => !Number.isFinite(time) || time > (times[index - 1] ?? Infinity))
+      )
+        throw new Error();
+      const bookings = content.flatMap((row) => {
+        if (!row.id.trim() || !row.client?.id) throw new Error();
+        if (row.familyMember != null) return [];
+        const cancelled = row.isCancelled ?? row.cancelled;
+        if (cancelled == null) throw new Error();
+        return [
+          {
+            id: row.id,
+            isCancelled: cancelled || row.cancelled === true || Boolean(row.cancelledAt),
+            exercise: {
+              id: row.exerciseId ?? undefined,
+              type: row.exerciseType,
+              direction: row.exerciseDirection,
+              timeFrom: row.exerciseDate,
+              studio: row.studio,
+              room: row.room?.name ? row.room : undefined,
+            },
+          },
+        ];
+      });
+      return {
+        ...normalizeVivaBookingHistoryPayload({
+          content: bookings,
+          totalElements,
+          totalPages,
+          number,
+          last,
+          numberOfElements: content.length,
+          size: input.size,
+          empty: content.length === 0,
+        }),
+        bookingKeys: content.map((row) => row.id),
+        ...(times.length ? { firstTime: times[0]!, lastTime: times.at(-1)! } : {}),
+      };
+    } catch {
+      throw new VivaClientAdminReadError('CLIENT_ADMIN_READ_RESPONSE_INVALID');
+    }
+  }
+
+  public async listBookings(
+    input: VivaClientAdminPageInput & {
+      readonly period: VivaClientBookingPeriod;
+      readonly includeCancelled: boolean;
+    },
+  ): Promise<VivaClientAdminPage<VivaClientAdminBooking>> {
+    const body = await this.bookingsPage(input);
     const items = body.content.map((row) => {
-      this.assertOwner(row.client, clientId);
       return {
         startsAt: row.exerciseDate,
         duration: row.exerciseDuration ?? null,
@@ -818,6 +905,9 @@ export class VivaClientAdminReadSource {
             'CLIENT_ADMIN_READ_UNAVAILABLE',
             isRetryableStatus(response.status),
             response.status,
+            response.status === 429
+              ? retryDelay(response.headers.get('retry-after'), this.now())
+              : undefined,
           );
         }
         let payload: unknown;

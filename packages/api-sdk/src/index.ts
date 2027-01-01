@@ -1151,8 +1151,8 @@ export class PadlHubApiClient {
     });
   }
 
-  public getUserProfile(): Promise<UserProfile> {
-    return this.request<UserProfile>('/profile');
+  public getUserProfile(signal?: AbortSignal): Promise<UserProfile> {
+    return this.request<UserProfile>('/profile', signal ? { signal } : {});
   }
 
   /** One server-owned answer for the verified user's configured residency product. */

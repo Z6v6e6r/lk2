@@ -1,4 +1,5 @@
 import { clearHomeEvents, type HomeEventCache } from './home-event-cache.js';
+import { RallyPage } from './RallyLoader.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
@@ -48,7 +49,6 @@ import {
 } from './browser-auth-context.js';
 import type { HomeSectionEnvelope } from './HomeDashboardPage.js';
 import type {
-  ActivityHistoryPage,
   AuthGateway,
   AuthenticatedSession,
   BookingPreferences,
@@ -797,22 +797,6 @@ const HOME_REFRESH_INTERVAL_MS = 30_000;
 const NOTIFICATIONS_REFRESH_INTERVAL_MS = 15_000;
 const CHATS_REFRESH_INTERVAL_MS = 5_000;
 const CHAT_GAP_PAGE_LIMIT = 20;
-function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): string {
-  const count = new Set(
-    page.items
-      .filter((item) => item.kind === kind && item.status === 'COMPLETED')
-      .map((item) => item.id),
-  ).size;
-  if (page.freshness !== 'FRESH') return '—';
-  if (kind === 'GAME' && page.completedGameCount !== undefined) {
-    const total = page.completedGameCount;
-    if (page.coverage === 'COMPLETE') return String(total);
-    return total ? `${total}+` : '—';
-  }
-  if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
-  return count ? `${count}+` : '—';
-}
-
 const CHAT_HISTORY_PAGE_SIZE = 100;
 const HOME_INITIAL_RETRY_DELAYS_MS = [
   400, 1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000,
@@ -1470,12 +1454,6 @@ export function App({
     };
   }, [checked, session, gateway, currentLevelRead?.pending]);
 
-  const [profileHistory, setProfileHistory] = useState<{
-    readonly session: AuthenticatedSession;
-    readonly gateway: AuthGateway;
-    readonly games: string;
-    readonly tournaments: string;
-  } | null>(null);
   const showingOwnProfile =
     protectedRoute.kind === 'profile' &&
     state.view === 'home' &&
@@ -1483,51 +1461,64 @@ export function App({
     (requestedProfileUserId ?? viewerId) === viewerId &&
     userProfile?.access.audience === 'SELF' &&
     userProfile.profile.userId === viewerId;
+  // Opening the summary must not download game cards or directory pages for totals.
+  const [friendsRevision, setFriendsRevision] = useState(0);
+  const [communitiesRevision, setCommunitiesRevision] = useState(0);
+  const [stationsRequested, setStationsRequested] = useState(false);
+  const requestStations = useCallback(() => setStationsRequested(true), []);
   useEffect(() => {
-    if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
+    setFriendsRevision(0);
+    setCommunitiesRevision(0);
+    setStationsRequested(false);
+    setProfileFriends(null);
+    setProfileFriendsError(null);
+    setProfileCommunities(null);
+    setProfileCommunitiesError(null);
+    setBookingPreferenceStations([]);
+  }, [session, gateway, requestedProfileUserId]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !stationsRequested) return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const page = await gateway
-          .getActivityHistory({ status: 'COMPLETED', limit: 50 })
-          .catch(() => null);
+    void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
+      (page) => {
         if (!active) return;
-        let games = page ? historyCount(page, 'GAME') : '—';
-        if (games === '—') {
-          // A viewer card can prove participation even when the booking projection is unavailable.
-          // Never add the two counts or infer zero from an empty fallback.
-          const cards = await gateway
-            .listMyGames({ scope: 'HISTORY', limit: 50 })
-            .catch(() => null);
-          if (!active) return;
-          const played = new Set(
-            cards?.items
-              .filter(
-                (card) =>
-                  card.displayState === 'COMPLETED' &&
-                  (card.viewerRelation === 'ORGANIZER' || card.viewerRelation === 'PARTICIPANT'),
-              )
-              .map((card) => card.id),
-          );
-          if (played.size) games = `${played.size}+`;
-        }
-        setProfileHistory({
-          session,
-          gateway,
-          games,
-          tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
-        });
-      })();
-    }, 0);
+        const stations = new Map<string, string>();
+        page.items.forEach((game) => stations.set(game.station.id, game.station.name));
+        setBookingPreferenceStations(
+          [...stations]
+            .map(([id, name]) => ({ id, name }))
+            .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
+        );
+      },
+      () => {
+        if (active) setBookingPreferenceStations([]);
+      },
+    );
     return () => {
       active = false;
-      window.clearTimeout(timer);
     };
-  }, [session, gateway, showingOwnProfile, clientPlatform]);
-
-  const [friendsRevision, setFriendsRevision] = useState(0);
+  }, [session, showingOwnProfile, gateway, stationsRequested]);
   useEffect(() => {
-    if (!session || !showingOwnProfile) return;
+    if (!session || !showingOwnProfile || !communitiesRevision) return;
+    let active = true;
+    void gateway.listMyCommunities().then(
+      (page) => {
+        if (!active) return;
+        setProfileCommunities(page);
+        setProfileCommunitiesError(null);
+      },
+      () => {
+        if (!active) return;
+        setProfileCommunities(null);
+        setProfileCommunitiesError('Не удалось загрузить сообщества.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session, showingOwnProfile, gateway, communitiesRevision]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !friendsRevision) return;
     let active = true;
     void gateway.listProfileFriends(8).then(
       (page) => {
@@ -1829,6 +1820,43 @@ export function App({
     state.view,
   ]);
 
+  // The initial profile already includes the counters. Re-read only the local self
+  // profile while an incomplete snapshot is visible. Never walk game lists here.
+  useEffect(() => {
+    const self = state.session?.context.user.id;
+    const refresh = gateway.refreshOwnCounters;
+    if (!refresh || !self || !showingOwnProfile || userProfile?.counters?.historyComplete !== false)
+      return;
+    let active = true;
+    let busy = false;
+    const check = () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      void refresh(self)
+        .then(
+          (counters) => {
+            if (active && counters?.historyComplete)
+              setUserProfile((previous) =>
+                previous?.profile.userId === self && previous.access.audience === 'SELF'
+                  ? { ...previous, counters }
+                  : previous,
+              );
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          busy = false;
+        });
+    };
+    const timer = window.setInterval(check, 30000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [gateway, state.session, showingOwnProfile, userProfile?.counters?.historyComplete]);
+
   useEffect(() => {
     if (state.view !== 'home' || !state.session) return;
     let active = true;
@@ -1864,33 +1892,6 @@ export function App({
               setBookingPreferencesError('Не удалось загрузить предпочтения для рекомендаций.');
               setBookingPreferencesNotice(null);
             }
-          },
-        );
-        void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
-          (page) => {
-            if (!active) return;
-            const stations = new Map<string, string>();
-            page.items.forEach((game) => stations.set(game.station.id, game.station.name));
-            setBookingPreferenceStations(
-              [...stations]
-                .map(([id, name]) => ({ id, name }))
-                .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
-            );
-          },
-          () => {
-            if (active) setBookingPreferenceStations([]);
-          },
-        );
-        void gateway.listMyCommunities().then(
-          (page) => {
-            if (!active) return;
-            setProfileCommunities(page);
-            setProfileCommunitiesError(null);
-          },
-          () => {
-            if (!active) return;
-            setProfileCommunities(null);
-            setProfileCommunitiesError('Не удалось загрузить сообщества.');
           },
         );
         void gateway.getHomeDashboard().then(
@@ -3553,16 +3554,7 @@ export function App({
   }
 
   if (state.view === 'restoring') {
-    return (
-      <main className="app-shell app-shell-loading" aria-labelledby="restore-title">
-        <Brand />
-        <section className="loading-card" aria-busy="true">
-          <span className="loader" aria-hidden="true" />
-          <h1 id="restore-title">Открываем личный кабинет</h1>
-          <p role="status">Проверяем сессию…</p>
-        </section>
-      </main>
-    );
+    return <RallyPage id="restore-title" label="Открываем кабинет" variant="start" />;
   }
 
   if (state.view === 'home' && state.session) {
@@ -3587,21 +3579,19 @@ export function App({
     }
     if (protectedRoute.kind === 'profile') {
       if (!userProfile) {
+        if (!profileError) {
+          return (
+            <RallyPage id="profile-loading-title" label="Загружаем профиль" variant="profile" />
+          );
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="profile-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!profileError}>
-              {profileError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="profile-loading-title">
-                {profileError ? 'Профиль недоступен' : 'Загружаем профиль'}
-              </h1>
-              {profileError ? (
-                <p className="error-message" role="alert">
-                  {profileError}
-                </p>
-              ) : (
-                <p role="status">Проверяем серверную схему подключения…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="profile-loading-title">Профиль недоступен</h1>
+              <p className="error-message" role="alert">
+                {profileError}
+              </p>
             </section>
           </main>
         );
@@ -3649,11 +3639,9 @@ export function App({
             ? { preliminaryLevel: checked.preliminaryLevel }
             : {})}
           {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
-          {...(showingOwnProfile &&
-          profileHistory?.session === session &&
-          profileHistory?.gateway === gateway
-            ? { historyCounts: profileHistory }
-            : {})}
+          onOpenFriends={() => setFriendsRevision((r) => r + 1)}
+          onOpenCommunities={() => setCommunitiesRevision((r) => r + 1)}
+          onOpenPreferences={requestStations}
           {...(showingOwnProfile && currentLevelRead && !ownPadelLevel
             ? {
                 levelPending: currentLevelRead.pending,
@@ -3803,16 +3791,7 @@ export function App({
     }
     if (protectedRoute.kind === 'push') {
       if (!webPushConfiguration) {
-        return (
-          <main className="app-shell app-shell-loading" aria-labelledby="push-loading-title">
-            <Brand />
-            <section className="loading-card" aria-busy="true">
-              <span className="loader" aria-hidden="true" />
-              <h1 id="push-loading-title">Настраиваем уведомления</h1>
-              <p role="status">Проверяем доступность уведомлений…</p>
-            </section>
-          </main>
-        );
+        return <RallyPage id="push-loading-title" label="Настраиваем уведомления" />;
       }
       return (
         <PushOptInPage
@@ -3828,24 +3807,20 @@ export function App({
     }
     if (protectedRoute.kind === 'notifications') {
       if (!notifications || !webPushConfiguration) {
+        if (!notificationsError) {
+          return <RallyPage id="notifications-loading-title" label="Загружаем оповещения" />;
+        }
         return (
           <main
             className="app-shell app-shell-loading"
             aria-labelledby="notifications-loading-title"
           >
             <Brand />
-            <section className="loading-card" aria-busy={!notificationsError}>
-              {notificationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="notifications-loading-title">
-                {notificationsError ? 'Оповещения недоступны' : 'Загружаем оповещения'}
-              </h1>
-              {notificationsError ? (
-                <p className="error-message" role="alert">
-                  {notificationsError}
-                </p>
-              ) : (
-                <p role="status">Проверяем ленту и уведомления…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="notifications-loading-title">Оповещения недоступны</h1>
+              <p className="error-message" role="alert">
+                {notificationsError}
+              </p>
             </section>
           </main>
         );
@@ -3971,22 +3946,20 @@ export function App({
     }
     if (protectedRoute.kind === 'locations') {
       if (!locations) {
+        if (!locationsError) {
+          return <RallyPage id="locations-loading-title" label="Загружаем клубы" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="locations-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="locations-loading-title">
-                {locationsError ? 'Локации недоступны' : 'Загружаем локации'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Собираем опубликованные карточки…'}
+            <section className="loading-card">
+              <h1 id="locations-loading-title">Локации недоступны</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/">
-                  На Главную
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/">
+                На Главную
+              </a>
             </section>
           </main>
         );
@@ -3995,22 +3968,20 @@ export function App({
     }
     if (protectedRoute.kind === 'location') {
       if (!locationDetail || locationDetail.id !== protectedRoute.locationId) {
+        if (!locationsError) {
+          return <RallyPage id="location-loading-title" label="Открываем клуб" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="location-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="location-loading-title">
-                {locationsError ? 'Карточка недоступна' : 'Открываем локацию'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Загружаем фотографии, график и адрес…'}
+            <section className="loading-card">
+              <h1 id="location-loading-title">Карточка недоступна</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/locations">
-                  К локациям
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/locations">
+                К локациям
+              </a>
             </section>
           </main>
         );
@@ -4255,37 +4226,44 @@ export function App({
         gateway.listHomeBookingRecommendations &&
         !currentHomeRead)
     ) {
+      const homeActions = (
+        <>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            onClick={() => {
+              setHomeError(null);
+              setHomeReloadToken((token) => token + 1);
+            }}
+          >
+            Обновить
+          </button>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            disabled={state.busy === 'logout'}
+            onClick={handleLogout}
+          >
+            {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
+          </button>
+        </>
+      );
+      if (!homeError) {
+        return (
+          <RallyPage id="home-loading-title" label="Открываем кабинет" variant="start">
+            {homeActions}
+          </RallyPage>
+        );
+      }
       return (
         <main className="app-shell app-shell-loading" aria-labelledby="home-loading-title">
           <Brand />
-          <section className="loading-card" aria-busy={!homeError}>
-            {homeError ? null : <span className="loader" aria-hidden="true" />}
-            <h1 id="home-loading-title">{homeError ? 'Главная недоступна' : 'Собираем Главную'}</h1>
-            {homeError ? (
-              <p className="error-message" role="alert">
-                {homeError}
-              </p>
-            ) : (
-              <p role="status">Загружаем один актуальный снимок…</p>
-            )}
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              onClick={() => {
-                setHomeError(null);
-                setHomeReloadToken((token) => token + 1);
-              }}
-            >
-              Обновить
-            </button>
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              disabled={state.busy === 'logout'}
-              onClick={handleLogout}
-            >
-              {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
-            </button>
+          <section className="loading-card">
+            <h1 id="home-loading-title">Главная недоступна</h1>
+            <p className="error-message" role="alert">
+              {homeError}
+            </p>
+            {homeActions}
           </section>
         </main>
       );

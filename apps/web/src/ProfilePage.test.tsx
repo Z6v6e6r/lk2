@@ -545,24 +545,27 @@ describe('ProfilePage', () => {
     },
   );
 
-  it('does not present past tournaments as leagues', () => {
+  it('counts tournament participations under leagues independently of memberships', () => {
     render(
       <ProfilePage
-        profile={selfProfile('D+')}
-        historyCounts={{ games: '5+', tournaments: '3' }}
+        profile={{
+          ...selfProfile('D+'),
+          counters: { games: 5, tournaments: 3, historyComplete: true, friends: 0, communities: 0 },
+        }}
+        communities={{ items: [], totalCount: 0, leagueCount: 0 }}
         logoutBusy={false}
         onLogout={() => undefined}
       />,
     );
     const leagues = screen.getByRole('button', { name: /^Лиги/ });
-    expect(leagues).toHaveTextContent('—');
+    expect(leagues).toHaveTextContent('3');
     fireEvent.click(leagues);
     const sheet = screen.getByRole('dialog', { name: 'Лиги' });
     expect(within(sheet).getByRole('link', { name: /История турниров/ })).toHaveAttribute(
       'href',
       '/bookings?scope=history&kind=TOURNAMENT',
     );
-    expect(within(sheet).getByText('Сыграно: 3')).toBeVisible();
+    expect(within(sheet).getByText('Участий в турнирах: 3')).toBeVisible();
   });
 
   it('keeps unavailable statistics and sections explicit without invented data', () => {

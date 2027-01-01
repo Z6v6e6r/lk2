@@ -494,6 +494,7 @@ const environmentSchema = z.object({
     .default('ADVISORY'),
   ACTIVITY_HISTORY_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_SYNC_ENABLED: booleanFromEnvironment,
+  ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_FRESH_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
@@ -1555,6 +1556,22 @@ export function loadConfig(
       'ACTIVITY_HISTORY_SYNC_ENABLED requires Viva OAuth and VIVA_MODE=sandbox or production',
     );
   }
+  if (
+    parsed.data.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED &&
+    (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED ||
+      !parsed.data.VIVA_API_URL ||
+      parsed.data.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||
+      !(
+        parsed.data.VIVA_API_KEY ||
+        (parsed.data.VIVA_SERVICE_TOKEN_URL &&
+          parsed.data.VIVA_SERVICE_CLIENT_ID &&
+          parsed.data.VIVA_SERVICE_USERNAME &&
+          parsed.data.VIVA_SERVICE_PASSWORD)
+      ))
+  )
+    throw new Error(
+      'ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED requires history sync and bound Viva Admin credentials',
+    );
   if (
     parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
     !parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED

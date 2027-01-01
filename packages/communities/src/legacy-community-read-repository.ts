@@ -88,6 +88,12 @@ interface LegacyCommunityReadRepositoryOptions {
   readonly token?: LegacyCommunityToken;
   readonly fetchImplementation?: typeof fetch;
   readonly onMetric?: (metric: LegacyCommunityMetric) => void;
+  readonly onMembershipTotal?: (
+    tenantId: string,
+    userId: string,
+    total: number,
+    observedAt: string,
+  ) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -194,7 +200,7 @@ function extractCandidates(
   payload: unknown,
   identity: LegacyCommunityViewerIdentity,
   baseUrl: string,
-): readonly LegacyCommunityCandidate[] {
+): { candidates: readonly LegacyCommunityCandidate[]; complete: boolean } {
   const rows = Array.isArray(payload)
     ? payload
     : isRecord(payload) && Array.isArray(payload.communities)
@@ -204,9 +210,13 @@ function extractCandidates(
     throw new LegacyCommunityReadError('COMMUNITY_LEGACY_RESPONSE_INVALID');
   }
 
+  let complete = true;
   const byExternalId = new Map<string, LegacyCommunityCandidate>();
   for (const value of rows) {
-    if (!isRecord(value) || !Array.isArray(value.members)) continue;
+    if (!isRecord(value) || !Array.isArray(value.members)) {
+      complete = false;
+      continue;
+    }
     const members: readonly unknown[] = value.members;
     if (
       value.archived === true ||
@@ -224,7 +234,10 @@ function extractCandidates(
     if (!isRecord(viewerMember)) continue;
     const externalId = stringValue(value.id ?? value.communityId ?? value.uuid);
     const title = stringValue(value.name ?? value.title);
-    if (!externalId || externalId.length > 500 || !title) continue;
+    if (!externalId || externalId.length > 500 || !title) {
+      complete = false;
+      continue;
+    }
     const sourceLogoUrl = logoSourceUrl(value, baseUrl);
     const memberRating = isRecord(viewerMember.rating) ? viewerMember.rating : undefined;
     const memberRank = positiveInteger(
@@ -252,7 +265,7 @@ function extractCandidates(
       ...(sourceLogoUrl ? { logoSourceUrl: sourceLogoUrl } : {}),
     });
   }
-  return [...byExternalId.values()];
+  return { candidates: [...byExternalId.values()], complete };
 }
 
 function retryableStatus(status: number): boolean {
@@ -447,8 +460,9 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
       throw new LegacyCommunityReadError('COMMUNITY_LEGACY_IDENTITY_UNAVAILABLE');
     }
 
+    const observedAt = new Date().toISOString();
     const payload = await this.fetchSummary(identity, input.correlationId, input.bearer);
-    const candidates = extractCandidates(payload, identity, this.options.baseUrl);
+    const { candidates, complete } = extractCandidates(payload, identity, this.options.baseUrl);
     const ids = await this.options.bridge.resolveCommunityIds(
       input.tenantId,
       candidates.map((candidate) => candidate.externalId),
@@ -477,6 +491,9 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
     });
     this.consecutiveFailures = 0;
     this.circuitOpenUntil = 0;
+    // Observe the verified full directory, never a cached or truncated Home page.
+    if (complete)
+      this.options.onMembershipTotal?.(input.tenantId, input.userId, result.length, observedAt);
     return result;
   }
 
