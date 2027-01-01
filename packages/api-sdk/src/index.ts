@@ -413,6 +413,9 @@ export interface ActivityHistoryFilters {
 }
 
 export interface BookingRecommendationFilters {
+  readonly surface?: 'HOME';
+  /** First weekly slice only. An empty preview is provisional. */
+  readonly preview?: boolean;
   readonly limit?: number;
   readonly cursor?: string;
   /** Optional Moscow date for the server-managed recommendation view. */
@@ -1150,8 +1153,8 @@ export class PadlHubApiClient {
     });
   }
 
-  public getUserProfile(): Promise<UserProfile> {
-    return this.request<UserProfile>('/profile');
+  public getUserProfile(signal?: AbortSignal): Promise<UserProfile> {
+    return this.request<UserProfile>('/profile', signal ? { signal } : {});
   }
 
   /** One server-owned answer for the verified user's configured residency product. */
@@ -1505,6 +1508,8 @@ export class PadlHubApiClient {
     input: BookingRecommendationFilters = {},
   ): Promise<BookingRecommendationPage> {
     const query = new URLSearchParams({ limit: String(input.limit ?? 6) });
+    if (input.preview) query.set('preview', 'true');
+    if (input.surface) query.set('surface', input.surface);
     if (input.cursor) query.set('cursor', input.cursor);
     if (input.localDate) query.set('localDate', input.localDate);
     return this.request<BookingRecommendationPage>(
@@ -3153,6 +3158,7 @@ export class PadlHubApiClient {
 
   public async listStationStreamSummaries(
     communityIds: readonly string[],
+    preview = false,
   ): Promise<StationStreamSummaries> {
     if (
       communityIds.length < 1 ||
@@ -3165,6 +3171,7 @@ export class PadlHubApiClient {
     )
       throw new Error('STATION_STREAM_REQUEST_INVALID');
     const query = new URLSearchParams({ communityIds: communityIds.join(',') });
+    if (preview) query.set('preview', '1');
     return parseStationStreamSummaries(
       await this.request<unknown>(`/community-views/station-stream-summaries?${query}`, {
         cache: 'no-store',

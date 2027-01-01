@@ -1,9 +1,16 @@
+import type { AvailableStationStream } from './station-stream-state.js';
 import type { StationStreamSummary } from '@phub/api-sdk';
 import type { CommunityMembershipPage, CommunityReadExperienceChatPage } from '../auth-gateway.js';
 
 /** One destination row of the Сообщества tab: a community the viewer is a member of. */
 export type CommunityRow = CommunityMembershipPage['items'][number] & {
-  readonly stationStream?: StationStreamSummary | { readonly availability: 'UNAVAILABLE' };
+  readonly stationStream?:
+    | StationStreamSummary
+    | {
+        readonly availability: 'UNAVAILABLE';
+        /** Keep the selected thread retryable without exposing its preview or counter to either list. */
+        readonly retryPosition?: AvailableStationStream;
+      };
 };
 export type CommunityChatMessage = CommunityReadExperienceChatPage['items'][number];
 

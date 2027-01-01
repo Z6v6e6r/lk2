@@ -788,6 +788,32 @@ describe('activity history routes', () => {
     });
   });
 
+  it('does not send the browser around a coverage loop while the server is paging', async () => {
+    const app = await buildApp({
+      config,
+      logger: createLogger('activity-history-test', 'silent'),
+      pool: fakePool(),
+      historyAdminSync: true,
+      activityHistoryRepository: {
+        ...repository(
+          state({
+            coverageStatus: 'PARTIAL',
+            sourceRevision: 'admin1:{}',
+            nextProviderCursor: '3',
+          }),
+        ),
+        list: () => Promise.resolve({ items: [] }),
+      },
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/user/api/v1/local-padel/bookings/history?kind=TRAINING',
+      headers: { authorization: `Bearer ${await token()}` },
+    });
+    await app.close();
+    expect(response.json()).toMatchObject({ items: [], coverage: 'PARTIAL', nextCursor: null });
+  });
+
   it('keeps a continuation cursor when the requested filter is empty but coverage is partial', async () => {
     const partial = state({
       coverageStatus: 'PARTIAL',

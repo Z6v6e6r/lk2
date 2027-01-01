@@ -3,6 +3,7 @@ import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileEditorRepository } from '@phub/database/profile-editor';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
   createLegacyDiscoverySource,
@@ -42,12 +43,14 @@ import { createManagedSelfLeaveRuntime } from './games/game-managed-self-leave.j
 import { createNotificationScenarioRepository } from '@phub/database/notification-scenarios';
 import type { IdentityProviderKey, IdentityProviderPort } from '@phub/auth';
 import { RedisPasswordLoginLimiter } from './auth/password-login-limiter.js';
+import { CupHomeEvents } from './bookings/cup-home-events.js';
 import { loadCupSupportHandoffIssuer } from './auth/cup-support-staging-handoff.js';
 import { loadCupConversation } from './support/cup-replies.js';
 import { loadConfig, runtimeContourTargetFingerprint } from '@phub/config';
 import {
   createAdminNotificationRepository,
   createActivityHistoryRepository,
+  nextHistoryAdminTarget,
   createBookingPreferencesRepository,
   createBookingScreenMappingRepository,
   createClientRoutingPlanRepository,
@@ -100,6 +103,9 @@ import {
 import { createProfileProviderObservationRepository } from '@phub/database/profile-provider-observation';
 import {
   hasVivaProfileMapping,
+  nextRecoveryCandidate,
+  recoverVivaProfile,
+  recordRecoveryRefusal,
   linkVivaProfileByVerifiedPhone,
 } from '@phub/database/viva-profile-phone-link';
 import {
@@ -116,7 +122,11 @@ import {
   LegacyTournamentResultAdapter,
   LegacyTournamentSummaryAdapter,
 } from '@phub/legacy-games-adapter';
-import { notificationReceiptSecret } from '@phub/notifications';
+import {
+  notificationReceiptSecret,
+  BOT_LOGIN_CHANNEL,
+  botLoginEnvelope,
+} from '@phub/notifications';
 import { createRuntimeNotificationEndpointCipher } from './notifications/runtime-endpoint-cipher.js';
 import { createLogger, recordLevelEligibilityMetrics, startTelemetry } from '@phub/observability';
 import {
@@ -150,6 +160,9 @@ import { createWholeCourtOwner } from './games/game-whole-court-owner.js';
 import { createWholeCourtCheckoutRepository, withTenantTransaction } from '@phub/database';
 import { createGameJoinConditionsContextRepository } from '../../../packages/database/src/game-join-conditions-context-repository.js';
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
+import { startHistorySync } from './bookings/history-background.js';
+import { recoverProfileWindow } from './bookings/profile-recovery.js';
+import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
@@ -365,20 +378,23 @@ const vivaServiceToken =
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
   ? (() => {
-      const lookup = new VivaClientPhoneLookupAdapter({
-        mode: config.VIVA_MODE,
-        apiBaseUrl: config.VIVA_API_URL as string,
-        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
-        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
-        // Runs inside the login request: keep each GET short and do not retry.
-        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
-        maxAttempts: 1,
-        circuitFailureThreshold: 3,
-        circuitResetMs: 60_000,
-        onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
-      });
+      const createLookup = () =>
+        new VivaClientPhoneLookupAdapter({
+          mode: config.VIVA_MODE,
+          apiBaseUrl: config.VIVA_API_URL as string,
+          ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+          ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
+          // Runs inside the login request: keep each GET short and do not retry.
+          timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
+          maxAttempts: 1,
+          circuitFailureThreshold: 3,
+          circuitResetMs: 60_000,
+          onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
+        });
+      const lookup = createLookup();
       return {
         enabled: true,
+        recovery: config.VIVA_PROFILE_RECOVERY_ENABLED ? createLookup() : undefined,
         hasMapping: (input: { readonly tenantId: string; readonly userId: string }) =>
           hasVivaProfileMapping({ pool, ...input }),
         lookup: (input: {
@@ -437,6 +453,13 @@ const playerLookup = config.VIVA_PLAYER_LINK_TENANT_KEY
         onMetric: (metric) => logger.info({ metric }, 'Viva player card lookup'),
       })
   : undefined;
+const botEnvelope =
+  config.BOT_AUTH_ENABLED && config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS
+    ? botLoginEnvelope(
+        config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS,
+        config.NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID,
+      )
+    : undefined;
 const authRepository = new PostgresAuthRepository(pool);
 const authService = new AuthService({
   config,
@@ -445,6 +468,19 @@ const authService = new AuthService({
   passwordLoginLimiter: new RedisPasswordLoginLimiter(redis, config.JWT_REFRESH_SECRET),
   challengeStore: new RedisAuthChallengeStore(redis),
   botAuthAttemptStore: new RedisBotAuthAttemptStore(redis),
+  dispatchBotLogin(message) {
+    // A disconnected worker must not block first contact or expose the account lookup to the browser.
+    const unavailable = () =>
+      logger.warn({ code: 'BOT_LOGIN_DISPATCH_UNAVAILABLE' }, 'bot login held');
+    if (!botEnvelope) return unavailable();
+    try {
+      void redis.publish(BOT_LOGIN_CHANNEL, botEnvelope.seal(message)).then((count) => {
+        if (!count) unavailable();
+      }, unavailable);
+    } catch {
+      unavailable();
+    }
+  },
   vivaOAuthProvider: vivaIdentityProvider,
   vivaOAuthStateStore: new RedisVivaOAuthStateStore(redis),
   ...(yandexOAuthProvider ? { yandexOAuthProvider } : {}),
@@ -583,7 +619,7 @@ const residencySource =
         onMetric: (metric) => logger.info({ metric }, 'Viva residency read'),
       })
     : undefined;
-const userVivaAdminSource =
+const createAdminSource = (maxAttempts: number) =>
   (config.VIVA_MODE === 'sandbox' || config.VIVA_MODE === 'production') &&
   Boolean(config.VIVA_API_URL) &&
   Boolean(config.VIVA_API_KEY || vivaServiceToken)
@@ -593,12 +629,16 @@ const userVivaAdminSource =
         ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
         ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
         timeoutMs: Math.max(config.VIVA_TIMEOUT_MS, 5_000),
-        maxAttempts: 2,
+        maxAttempts,
         circuitFailureThreshold: 5,
         circuitResetMs: 30_000,
         onMetric: (metric) => logger.info({ metric }, 'Viva client admin read'),
       })
     : undefined;
+const userVivaAdminSource = createAdminSource(2);
+const historyAdminSource = config.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED
+  ? createAdminSource(1)
+  : undefined;
 const clientResidencyService = new ClientResidencyService({
   productConfigured: Boolean(config.VIVA_RESIDENCY_PRODUCT_ID),
   ...(residencySource
@@ -829,6 +869,7 @@ const activityHistoryProjector =
   activityHistoryRepository && config.ACTIVITY_HISTORY_SYNC_ENABLED
     ? new ActivityHistoryProjectionCoordinator({
         repository: activityHistoryRepository,
+        adminSync: Boolean(historyAdminSource),
         freshSeconds: config.ACTIVITY_HISTORY_FRESH_SECONDS,
         ...(activityHistoryGameBackfill
           ? {
@@ -1328,8 +1369,7 @@ const gameWholeCourt = (() => {
     }),
   });
 })();
-const scheduleIssuer = (() => {
-  if (gameCreateScheduleUrl !== 'https://padlhub.su') return;
+function lk1ReadIssuer() {
   const rawKeys = config.SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS;
   const keyId = config.SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID;
   const issuer = config.SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER;
@@ -1346,7 +1386,11 @@ const scheduleIssuer = (() => {
     privateKeyPem,
     ttlSeconds: config.SUBSCRIPTION_RUNTIME_DELEGATION_TTL_SECONDS,
   });
-})();
+}
+const scheduleIssuer = gameCreateScheduleUrl === 'https://padlhub.su' ? lk1ReadIssuer() : undefined;
+const recoveryCheck = config.VIVA_PROFILE_RECOVERY_ENABLED
+  ? createRecoveryCheck(scheduleIssuer ?? lk1ReadIssuer())
+  : undefined;
 const gameCreateScheduleRead = gameCreateScheduleUrl
   ? createGameCreateScheduleRead({
       baseUrl: gameCreateScheduleUrl,
@@ -1640,6 +1684,7 @@ const app = await buildApp({
     config.PLAYER_IDENTITY_LINK_ENABLED,
   ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
+  profileCountersRepository: createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE),
   profileFriendshipRepository: createProfileFriendshipRepository(pool),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),
   profileLevelHistoryRepository: createProfileLevelHistoryRepository(pool),
@@ -1663,6 +1708,15 @@ const app = await buildApp({
   ...(vivaAdminExerciseScheduleSource
     ? { exerciseRecommendationSource: vivaAdminExerciseScheduleSource }
     : {}),
+  ...(config.GAMES_READ_ENABLED && process.env.CUP_HOME_EVENTS_TOKEN
+    ? {
+        cupHomeEvents: new CupHomeEvents(
+          process.env.CUP_HOME_EVENTS_TOKEN?.trim(),
+          (outcome, durationMs) =>
+            logger.info({ event: 'cup_home_events', outcome, durationMs }, 'Home events'),
+        ),
+      }
+    : {}),
   bookingPreferencesRepository: createBookingPreferencesRepository(pool),
   upcomingBookingsRepository: createUpcomingBookingsRepository(pool),
   // Always mounted: the observation read path is independent of the rollout flag, and the flag
@@ -1684,6 +1738,7 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryProjector ? { activityHistoryProjector } : {}),
+  historyAdminSync: Boolean(historyAdminSource),
   ...(activityHistoryGameCards ? { activityHistoryGameCards } : {}),
   ...(gameReadRepository ? { gameReadRepository } : {}),
   ...(gameCommandRepository ? { gameCommandRepository } : {}),
@@ -1717,8 +1772,10 @@ const customerBridge = await startCustomerBridge(
   reportCustomerUnavailable();
   return undefined;
 });
+let historyBackground: ReturnType<typeof startHistorySync> | undefined;
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'shutting down');
+  await historyBackground?.close();
   await customerBridge?.close();
   await observation?.close();
   await app.close();
@@ -1732,3 +1789,46 @@ process.once('SIGTERM', () => void shutdown('SIGTERM'));
 process.once('SIGINT', () => void shutdown('SIGINT'));
 
 await app.listen({ host: config.API_HOST, port: config.API_PORT });
+
+if (historyAdminSource && activityHistoryRepository && activityHistoryProjector) {
+  const recoveryLookup = vivaProfilePhoneLink?.recovery;
+  historyBackground = startHistorySync({
+    redis,
+    source: historyAdminSource,
+    repository: activityHistoryRepository,
+    projector: activityHistoryProjector,
+    next: (recoveredUserId) =>
+      nextHistoryAdminTarget(pool, config.VIVA_AUTH_TENANT_KEY, recoveredUserId),
+    ...(recoveryLookup && recoveryCheck
+      ? {
+          recover: (correlationId: string, renew: () => Promise<boolean>) =>
+            recoverProfileWindow(
+              {
+                redis,
+                renew,
+                next: (after) => nextRecoveryCandidate(pool, after),
+                lookup: (input) => recoveryLookup.lookupUniqueActive(input),
+                roster: recoveryCheck,
+                link: (input) => recoverVivaProfile({ pool, ...input }),
+                decline: (input) => recordRecoveryRefusal(pool, input),
+                report: (outcome) => {
+                  if (
+                    outcome === 'RECOVERY_AUTH_STOPPED' ||
+                    outcome === 'RECOVERY_UNAVAILABLE' ||
+                    outcome.startsWith('LK1_RECOVERY_')
+                  )
+                    logger.error({ outcome }, 'Viva profile recovery failed');
+                  else logger.info({ outcome }, 'Viva profile recovery');
+                },
+              },
+              correlationId,
+            ),
+        }
+      : {}),
+    report: (outcome) => {
+      if (outcome === 'COMPLETE' || outcome === 'PARTIAL')
+        logger.info({ outcome }, 'Activity history');
+      else logger.error({ outcome }, 'Activity history sync failed');
+    },
+  });
+}

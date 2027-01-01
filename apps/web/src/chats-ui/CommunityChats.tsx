@@ -126,7 +126,7 @@ export function CommunityChatList({
   );
 }
 
-function CommunityChatRow({
+export function CommunityChatRow({
   community,
   selected,
   onOpen,
@@ -141,6 +141,10 @@ function CommunityChatRow({
       : community.stationStream?.availability === 'UNAVAILABLE'
         ? null
         : community.unreadChatCount;
+  const preview =
+    community.stationStream?.availability === 'AVAILABLE'
+      ? community.stationStream.lastMessage
+      : undefined;
   const unread = count === null ? '?' : unreadLabel(count);
   return (
     <li className={styles.listItem}>
@@ -155,9 +159,16 @@ function CommunityChatRow({
         <CommunityAvatar title={community.title} logoUrl={community.logoUrl} />
         <span className={styles.communityListItemBody}>
           <strong>{community.title}</strong>
-          <small className={styles.communityListEmptyPreview}>{COMMUNITY_CHAT_PREVIEW}</small>
+          <small className={styles.communityListEmptyPreview}>
+            {preview?.body ?? COMMUNITY_CHAT_PREVIEW}
+          </small>
         </span>
         <span className={styles.communityListItemMeta}>
+          {preview ? (
+            <time dateTime={preview.sentAt} title={formatMessageDay(preview.sentAt)}>
+              {formatMessageTime(preview.sentAt)}
+            </time>
+          ) : null}
           {unread ? (
             <span
               className={styles.unreadBadge}
@@ -296,7 +307,17 @@ export function CommunityThread({
         </a>
         <CommunityAvatar title={community.title} logoUrl={community.logoUrl} />
         <div className={styles.threadHeading}>
-          <h2>{community.title}</h2>
+          <h2>
+            <a
+              href={
+                community.route === '/chats/communities/' + encodeURIComponent(community.id)
+                  ? '/communities'
+                  : '/communities/' + encodeURIComponent(community.id)
+              }
+            >
+              {community.title}
+            </a>
+          </h2>
           <small>
             {composer?.eligible ? 'Чат сообщества' : 'Чат сообщества · только для чтения'}
           </small>

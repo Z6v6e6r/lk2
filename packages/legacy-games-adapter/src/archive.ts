@@ -7,6 +7,7 @@ interface ArchivePlayer {
   readonly levelValue: number | null;
 }
 interface ArchiveScorecard {
+  readonly viewerSlot?: number;
   readonly kind: 'RATING' | 'FRIENDLY';
   readonly players: readonly ArchivePlayer[];
   readonly sets: readonly { teamA: number; teamB: number; slots: readonly number[] }[];
@@ -66,7 +67,12 @@ function decodeCard(
     const [a, b] = score.split(':');
     scores.push({ teamA: Number(a), teamB: Number(b), slots: slots as number[] });
   }
-  return { kind: value.kind, players, sets: scores };
+  return {
+    kind: value.kind,
+    players,
+    sets: scores,
+    viewerSlot: players.findIndex((player) => player.photoKey === ownKey),
+  };
 }
 
 export interface ArchivedGame {

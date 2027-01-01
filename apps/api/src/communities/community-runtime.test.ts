@@ -1,7 +1,11 @@
 import { loadConfig } from '@phub/config';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createStationMessageRuntime, createCommunityReadRuntime } from './community-runtime.js';
+import {
+  createStationMessageRuntime,
+  createStationStreamRuntime,
+  createCommunityReadRuntime,
+} from './community-runtime.js';
 
 const tenantId = '86afbe01-0318-4dd2-bc25-303b7bf0d430';
 const viewerUserId = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
@@ -62,6 +66,41 @@ function poolWithLogo(deliveryUrl: string | null) {
 }
 
 describe('community runtime', () => {
+  it('gates both pilot owners before mapping or token issuance, including status and read receipts', async () => {
+    const token = vi.fn(() => Promise.resolve('delegated')),
+      connect = vi.fn();
+    const config = {
+      ...localConfig(false),
+      VIVA_OAUTH_ENABLED: true,
+      COMMUNITY_CHAT_PILOT: {
+        tenantId,
+        userIds: [viewerUserId, communityId],
+        groupDigest: 'a'.repeat(64),
+      },
+    };
+    const input = { config, pool: { connect } as never, token, logger: { info: vi.fn() } as never };
+    const messages = createStationMessageRuntime(input),
+      stream = createStationStreamRuntime(input);
+    if (!messages || !stream) throw new Error('pilot missing');
+    const actor = {
+      tenantId,
+      sessionId: communityId,
+      userId: tenantId,
+      tenantKey: 'test',
+      correlationId: 'test',
+      communityId,
+    };
+    await expect(messages.status(actor, communityId)).rejects.toMatchObject({ status: 403 });
+    await expect(stream.summaries(actor, [communityId])).rejects.toMatchObject({ status: 403 });
+    await expect(stream.readStatus(actor, communityId)).rejects.toMatchObject({ status: 403 });
+    await expect(
+      stream.summaries({ ...actor, userId: viewerUserId }, [communityId, tenantId]),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(connect).not.toHaveBeenCalled();
+    expect(token).not.toHaveBeenCalled();
+    expect(createStationStreamRuntime({ ...input, config: localConfig(false) })).toBeUndefined();
+  });
+
   it('wires stable community-logo delivery into canonical local discovery and detail', async () => {
     const stablePath = `/public/api/v1/media/community-logos/${tenantId}/${communityId}`;
     const service = createCommunityReadRuntime({

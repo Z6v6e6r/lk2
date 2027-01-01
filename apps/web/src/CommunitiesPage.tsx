@@ -189,7 +189,8 @@ export function CommunitiesPage({
           <ul className={styles.stories} aria-label="Лента сообществ">
             {items.map((community) => (
               <li key={community.id}>
-                {readExperienceEnabled ? (
+                {readExperienceEnabled ||
+                community.route === '/chats/communities/' + encodeURIComponent(community.id) ? (
                   <a className={styles.story} href={community.route}>
                     <CommunityAvatar community={community} />
                     <strong title={community.title}>{community.title}</strong>

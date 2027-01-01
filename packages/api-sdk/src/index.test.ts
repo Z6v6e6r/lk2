@@ -1667,6 +1667,10 @@ describe('PadlHubApiClient booking personalization boundary', () => {
       recommendationDisplay: 'CARDS',
     });
     await client.listBookingRecommendations({ limit: 6, cursor: 'recommendation-cursor' });
+    await client.listBookingRecommendations({ limit: 14, preview: true });
+    expect(requestUrl(calls[3]?.input ?? '')).toBe(
+      'https://api.padlhub.test/user/api/v1/local-padel/recommendations/bookings?limit=14&preview=true',
+    );
 
     expect(loadedPreferences).toMatchObject({
       recommendFriends: true,

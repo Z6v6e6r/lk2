@@ -53,7 +53,10 @@ export function registerStationStreamRoutes(
           .safeParse(request.params);
         const query =
           route.operation === 'summaries'
-            ? z.object({ communityIds: ids }).strict().safeParse(request.query)
+            ? z
+                .object({ communityIds: ids, preview: z.literal('1').optional() })
+                .strict()
+                .safeParse(request.query)
             : route.operation === 'history'
               ? z
                   .object({
@@ -123,8 +126,19 @@ export function registerStationStreamRoutes(
           correlationId: request.id,
         };
         try {
-          if (route.operation === 'summaries' && 'communityIds' in query.data)
-            return reply.send(await options.owner.summaries(actor, query.data.communityIds));
+          if (route.operation === 'summaries' && 'communityIds' in query.data) {
+            const result = await options.owner.summaries(actor, query.data.communityIds);
+            if (query.data.preview === '1') return reply.send(result);
+            return reply.send({
+              ...result,
+              items: result.items.map((item) => {
+                if (item.availability !== 'AVAILABLE') return item;
+                const copy = { ...item };
+                delete copy.lastMessage;
+                return copy;
+              }),
+            });
+          }
           const scoped = { ...actor, communityId: params.data.communityId! };
           if (route.operation === 'history' && 'limit' in query.data)
             return reply.send(

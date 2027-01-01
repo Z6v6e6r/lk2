@@ -24,6 +24,65 @@ const validEnvironment = {
 } as const;
 
 describe('loadConfig', () => {
+  it('limits a local pilot to one group and one or two distinct delegated users', () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111',
+      a = 'aaaaaaaa-2222-4222-8222-222222222222',
+      b = '33333333-3333-4333-8333-333333333333';
+    const groupDigest = 'a'.repeat(64),
+      solo = [tenantId, a.toUpperCase(), groupDigest].join(':'),
+      value = [tenantId, a, b, groupDigest].join(':');
+    const config = {
+      ...validEnvironment,
+      COMMUNITIES_READ_MODE: 'local',
+      VIVA_MODE: 'production',
+      VIVA_OAUTH_ENABLED: 'true',
+      VIVA_OAUTH_REDIRECT_URI: 'https://app.example.test/callback',
+      VIVA_OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example.test/',
+      VIVA_DELEGATION_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+      COMMUNITY_CHAT_PILOT: value,
+    };
+    expect(loadConfig(validEnvironment).COMMUNITY_CHAT_PILOT).toBeUndefined();
+    expect(loadConfig(config).COMMUNITY_CHAT_PILOT).toEqual({
+      tenantId,
+      userIds: [a, b],
+      groupDigest,
+    });
+    expect(loadConfig({ ...config, COMMUNITY_CHAT_PILOT: solo }).COMMUNITY_CHAT_PILOT).toEqual({
+      tenantId,
+      userIds: [a],
+      groupDigest,
+    });
+    for (const invalid of [
+      '',
+      tenantId + ':' + groupDigest,
+      solo.replace(a.toUpperCase(), tenantId),
+      solo.replace(a.toUpperCase(), ''),
+      solo.replace(a.toUpperCase(), '*'),
+      solo.replace(groupDigest, groupDigest.toUpperCase()),
+      solo.replace(groupDigest, 'group'),
+      solo.replace(groupDigest, ':' + groupDigest),
+      value.replace(b, a.toUpperCase()),
+      value + ':extra',
+      value.replace(b, a),
+      value.replace(groupDigest, 'group'),
+      value.replace(a, '*'),
+    ]) {
+      expect(() => loadConfig({ ...config, COMMUNITY_CHAT_PILOT: invalid })).toThrow();
+    }
+    for (const override of [
+      { COMMUNITIES_READ_MODE: 'legacy' },
+      { VIVA_OAUTH_ENABLED: 'false' },
+      { COMMUNITY_HOME_SYNC_ENABLED: 'true' },
+      { COMMUNITIES_LEGACY_BASE_URL: 'https://example.test' },
+      { VIVA_MODE: 'mock' },
+    ]) {
+      for (const setting of [solo, value])
+        expect(() =>
+          loadConfig({ ...config, COMMUNITY_CHAT_PILOT: setting, ...override }),
+        ).toThrow();
+    }
+  });
+
   it('keeps editor, avatar and mail off until rollout and refuses a mail worker without SMTP', () => {
     expect(loadConfig(validEnvironment)).toMatchObject({
       PROFILE_EDITOR_ENABLED: false,
@@ -1348,6 +1407,64 @@ describe('loadConfig', () => {
       ACTIVITY_HISTORY_SYNC_ENABLED: 'true',
     };
     expect(loadConfig(env).ACTIVITY_HISTORY_LK1_RESULTS_ENABLED).toBe(false);
+    expect(loadConfig(env).ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED).toBe(false);
+    const admin = {
+      ...env,
+      ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: 'true',
+      VIVA_API_URL: 'https://admin.example.test',
+      VIVA_API_KEY: 'synthetic',
+    };
+    expect(loadConfig(admin).ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED).toBe(true);
+    expect(loadConfig(admin).VIVA_PROFILE_RECOVERY_ENABLED).toBe(false);
+    const recovery = {
+      ...admin,
+      APP_ENV: 'production',
+      JWT_ACCESS_SECRET: 'a'.repeat(48),
+      JWT_REFRESH_SECRET: 'b'.repeat(48),
+      AUTH_COOKIE_SECURE: 'true',
+      TRUSTED_PROXY_CIDRS: '10.0.0.0/24',
+      HOME_READ_MODE: 'projection',
+      COMMUNITIES_READ_MODE: 'local',
+      PROMOTIONS_READ_MODE: 'legacy',
+      PUBLIC_OFFER_VERSION: '2026-07-18',
+      PERSONAL_DATA_POLICY_VERSION: '2026-07-18',
+      VIVA_MODE: 'production',
+      VIVA_API_URL: 'https://api.vivacrm.ru',
+      SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS: '{}',
+      SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID: 'test-key',
+      SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER: 'test-api',
+      SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE: 'test-lk1',
+      VIVA_PROFILE_PHONE_LINK_ENABLED: 'true',
+      VIVA_PROFILE_RECOVERY_ENABLED: 'true',
+    };
+    expect(loadConfig(recovery)).toMatchObject({
+      VIVA_PROFILE_RECOVERY_ENABLED: true,
+      ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: false,
+      GAMES_READ_ENABLED: false,
+    });
+    for (const delta of [
+      { ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: 'false' },
+      { VIVA_PROFILE_PHONE_LINK_ENABLED: 'false' },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER: undefined },
+      { SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE: undefined },
+      { VIVA_API_URL: 'https://other.invalid' },
+      { VIVA_MODE: 'sandbox' },
+      { APP_ENV: 'staging' },
+      { VIVA_TIMEOUT_MS: '30000' },
+    ]) {
+      expect(() => loadConfig({ ...recovery, ...delta })).toThrow('VIVA_PROFILE_RECOVERY_ENABLED');
+    }
+    for (const delta of [
+      { ACTIVITY_HISTORY_SYNC_ENABLED: 'false' },
+      { VIVA_AUTH_TENANT_KEY: 'other' },
+      { VIVA_API_KEY: '' },
+    ]) {
+      expect(() => loadConfig({ ...admin, ...delta })).toThrow(
+        'ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED',
+      );
+    }
     const active = { ...env, ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: 'true' };
     expect(loadConfig(active)).toMatchObject({
       ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,

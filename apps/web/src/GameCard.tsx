@@ -153,6 +153,7 @@ export function GameCardHeader({
   game,
   compact,
   showCompactMetadata = false,
+  profileHistory = false,
   title,
   price,
 }: {
@@ -162,6 +163,7 @@ export function GameCardHeader({
   };
   readonly compact: boolean;
   readonly showCompactMetadata?: boolean;
+  readonly profileHistory?: boolean;
   readonly title: React.ReactNode;
   readonly price?: string | undefined;
 }) {
@@ -182,7 +184,18 @@ export function GameCardHeader({
         {title}
         {compact && !showCompactMetadata ? (
           <span className="game-card__history-meta">
-            {game.station.name} · {schedule.startTime}
+            {profileHistory ? (
+              <>
+                <time dateTime={game.startsAt}>
+                  {schedule.date.replace(/^.*?,\s*/u, '')} · {schedule.startTime}
+                </time>
+                <span> · {game.station.name}</span>
+              </>
+            ) : (
+              <>
+                {game.station.name} · {schedule.startTime}
+              </>
+            )}
           </span>
         ) : null}
       </div>
@@ -209,6 +222,7 @@ export interface GameCardProps {
   readonly readOnly?: boolean;
   readonly busy?: boolean;
   readonly compact?: boolean;
+  readonly profileHistory?: boolean;
   readonly compactActionVariant?: 'default' | 'mini-create';
   readonly compactMetadataVariant?: 'default' | 'station-time';
   readonly footerSupplement?: React.ReactNode;
@@ -233,6 +247,7 @@ export function GameCard({
   readOnly = false,
   busy = false,
   compact = false,
+  profileHistory = false,
   compactActionVariant = 'default',
   compactMetadataVariant = 'default',
   footerSupplement,
@@ -278,10 +293,8 @@ export function GameCard({
     compact && 'resultSummary' in game && game.resultSummary?.state === 'CONFIRMED';
   const showFooterParticipants = !hasStructuredResult;
   const showFooterActions = !hasConfirmedResult;
-  // History cards keep the result status next to the score. The structured
-  // result table replaces the participant footer, but it must not hide the
-  // final lifecycle state as well.
-  const showFooterStatus = compact && hasConfirmedResult;
+  // The profile omits the redundant confirmed badge. Bookings keep the lifecycle status.
+  const showFooterStatus = compact && hasConfirmedResult && !profileHistory;
   const showFooter = showFooterParticipants || showFooterActions || showFooterStatus;
   const detailsUrl = `/games/${encodeURIComponent(game.id)}`;
   // Only a server-authorized viewer card carries a game conversation; a public card never does.
@@ -296,6 +309,7 @@ export function GameCard({
       <GameCardHeader
         game={game}
         compact={compact}
+        profileHistory={profileHistory}
         showCompactMetadata={showCompactMetadata}
         price={compact ? undefined : priceLabel(game)}
         title={

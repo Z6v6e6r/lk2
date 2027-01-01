@@ -20,7 +20,13 @@ import {
   encryptVivaDelegationToken,
 } from '@phub/auth/viva-delegation';
 import type { AppConfig } from '@phub/config';
-import type { SignedPlayerCommand, SubjectLinkCommandResult } from '@phub/database';
+import type { BotLoginMessage } from '@phub/notifications';
+import type {
+  BotLoginBinding,
+  BotLoginProof,
+  SignedPlayerCommand,
+  SubjectLinkCommandResult,
+} from '@phub/database';
 import type { LocalPasswordLoginRepository } from '@phub/database/password-login';
 import { SignJWT } from 'jose';
 
@@ -125,6 +131,7 @@ export interface AuthRepository {
   }): Promise<AuthUser>;
   /** Transactional phone/Viva-aware identity linking or account creation for bot login. */
   resolveBotAuthUser?(input: {
+    readonly phoneTag: string;
     readonly tenantId: string;
     readonly provider: 'MAX' | 'TELEGRAM';
     readonly issuer: string;
@@ -137,7 +144,13 @@ export interface AuthRepository {
     readonly legalSource: 'MAX_BOT' | 'TELEGRAM_BOT';
     readonly vivaProfileClientId?: string;
   }): Promise<AuthUser>;
+  getBotLoginBinding?(
+    tenantId: string,
+    phone: string,
+    phoneTag: string,
+  ): Promise<BotLoginBinding | undefined>;
   createRefreshSession(input: {
+    readonly botLogin?: BotLoginProof;
     readonly sessionId: string;
     readonly tenantId: string;
     readonly userId: string;
@@ -182,6 +195,13 @@ export interface AuthRepository {
     readonly permissions: readonly string[];
     readonly correlationId: string;
   }): Promise<UserAccessProfile | undefined>;
+  matchesAdminPhoneIdentity?(input: {
+    readonly binding: TenantAuthBinding;
+    readonly userId: string;
+    readonly phoneE164: string;
+    readonly issuer: string;
+    readonly subject: string;
+  }): Promise<boolean>;
   getUserByPhone?(tenantId: string, phoneE164: string): Promise<AuthUser | undefined>;
   getRefreshSessionPrincipal?(
     tenantKey: string,
@@ -312,6 +332,7 @@ export interface AuthServiceOptions {
   readonly passwordLoginLimiter?: PasswordLoginLimiter;
   readonly challengeStore: AuthChallengeStore;
   readonly botAuthAttemptStore?: BotAuthAttemptStore;
+  readonly dispatchBotLogin?: (message: BotLoginMessage) => void;
   readonly providers: ReadonlyMap<IdentityProviderKey, IdentityProviderPort>;
   readonly vivaOAuthProvider?: VivaOAuthProviderPort;
   readonly vivaOAuthStateStore?: VivaOAuthStateStore;
@@ -904,7 +925,7 @@ export class AuthService {
       if (existing) {
         user = existing;
       } else {
-        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED) {
+        if (!this.options.config.YANDEX_OAUTH_SUBJECT_PROVISIONING_ENABLED || !identity.phoneE164) {
           throw new AuthServiceError('AUTH_IDENTITY_LINK_REQUIRED');
         }
         user = await this.options.repository.upsertExternalIdentity({
@@ -1319,7 +1340,13 @@ export class AuthService {
     }
     let user: AuthUser;
     try {
-      if (pending.recoveryUserId || result.identityResolution === 'EXISTING_SUBJECT') {
+      // A broker subject identifies a login, not a player. Only the canonical profile
+      // flow can provision here, even if an old deployment enables subject provisioning.
+      if (
+        pending.recoveryUserId ||
+        result.identityResolution !== 'CANONICAL_PROFILE' ||
+        !result.identity.providerUserId
+      ) {
         const existing = await this.options.repository.resolveExistingExternalIdentity({
           binding,
           identity: result.identity,
@@ -2246,12 +2273,39 @@ export class AuthService {
         providerTenantKey: challenge.providerTenantKey,
       };
       try {
-        user = await this.options.repository.upsertExternalIdentity({
-          binding: identityBinding,
-          identity: externalIdentity,
-          correlationId: input.correlationId,
-        });
+        if (externalIdentity.phoneE164 !== challenge.phoneE164) {
+          throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
+        }
+        if (audience === 'admin') {
+          // CUP authentication is lookup-only. The ordinary subject resolver
+          // records a successful login even before the two owners can be compared.
+          const owner = await this.options.repository.getUserByPhone?.(
+            challenge.tenantId,
+            challenge.phoneE164,
+          );
+          if (!owner || owner.tenantId !== challenge.tenantId) {
+            throw new AuthServiceError('AUTH_ADMIN_ACCESS_DENIED');
+          }
+          await this.assertUserAudienceAccess(challenge.tenantId, owner.id, audience);
+          const linked = await this.options.repository.matchesAdminPhoneIdentity?.({
+            binding: identityBinding,
+            userId: owner.id,
+            phoneE164: challenge.phoneE164,
+            issuer: externalIdentity.issuer,
+            subject: externalIdentity.subject,
+          });
+          if (!linked) throw new AuthServiceError('AUTH_ADMIN_ACCESS_DENIED');
+          user = owner;
+        } else {
+          user = await this.options.repository.upsertExternalIdentity({
+            binding: identityBinding,
+            identity: externalIdentity,
+            correlationId: input.correlationId,
+          });
+        }
       } catch (error) {
+        await this.options.challengeStore.release(challenge.id, claimId);
+        if (error instanceof AuthServiceError) throw error;
         this.mapIdentityRepositoryError(error);
       }
       if (audience === 'client') {
@@ -2263,7 +2317,7 @@ export class AuthService {
           personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
         });
       }
-      if (challenge.provider === 'VIVA' && phoneDelegation) {
+      if (audience === 'client' && challenge.provider === 'VIVA' && phoneDelegation) {
         await this.options.repository.saveVivaDelegation({
           tenantId: challenge.tenantId,
           userId: user.id,
@@ -2302,7 +2356,7 @@ export class AuthService {
         correlationId: input.correlationId,
       });
       await this.options.challengeStore.delete(challenge.id);
-      if (verifiedVivaPhone) {
+      if (audience === 'client' && verifiedVivaPhone) {
         const profileLink = await this.linkVivaProfileByPhone({
           tenantId: challenge.tenantId,
           userId: user.id,
@@ -2421,6 +2475,10 @@ export class AuthService {
     return this.deriveRefreshToken('bot-auth-browser-v1', [tenantKey, attemptId]);
   }
 
+  private botPhoneTag(tenantId: string, phone: string) {
+    return this.deriveRefreshToken('bot-contact-phone-v1', [tenantId, phone]);
+  }
+
   private botAuthPresenceCode(tenantKey: string, attemptId: string): string {
     return this.botAuthCode('bot-auth-presence-v1', tenantKey, attemptId);
   }
@@ -2511,6 +2569,7 @@ export class AuthService {
   public async startBotAuthAttempt(input: {
     readonly tenantKey: string;
     readonly provider: BotAuthProvider;
+    readonly phoneE164?: string;
     readonly publicOfferAccepted: boolean;
     readonly personalDataPolicyAccepted: boolean;
     readonly idempotencyKey: string;
@@ -2518,6 +2577,7 @@ export class AuthService {
   }): Promise<{
     readonly attemptId: string;
     readonly botUrl: string;
+    readonly maxBotUrl?: string;
     readonly presenceCode: string;
     readonly expiresAt: string;
     readonly browserSecret: string;
@@ -2526,6 +2586,9 @@ export class AuthService {
     if (!input.publicOfferAccepted || !input.personalDataPolicyAccepted) {
       throw new AuthServiceError('LEGAL_ACCEPTANCE_REQUIRED');
     }
+    const requestedPhone = input.phoneE164;
+    if (requestedPhone !== undefined && !/^\+7[0-9]{10}$/.test(requestedPhone))
+      throw new AuthServiceError('AUTH_PHONE_INVALID');
     const binding = await this.binding(input.tenantKey);
     const attemptId = this.deriveUuid('bot-auth-attempt-v1', [
       binding.tenantKey,
@@ -2534,23 +2597,30 @@ export class AuthService {
     const requestHash = this.deriveRefreshToken('bot-auth-request-v1', [
       binding.tenantKey,
       input.provider,
+      ...(requestedPhone ? [requestedPhone] : []),
       this.options.config.PUBLIC_OFFER_VERSION,
       this.options.config.PERSONAL_DATA_POLICY_VERSION,
     ]);
+    const browserResponse = (attempt: BotAuthAttempt) => {
+      const presenceCode = this.botAuthPresenceCode(attempt.tenantKey, attempt.id);
+      return {
+        attemptId: attempt.id,
+        botUrl: this.botAuthBotUrl(input.provider, attempt.id, presenceCode),
+        ...(requestedPhone && input.provider === 'TELEGRAM'
+          ? { maxBotUrl: this.botAuthBotUrl('MAX', attempt.id, presenceCode) }
+          : {}),
+        presenceCode,
+        expiresAt: attempt.expiresAt,
+        browserSecret: this.botAuthBrowserSecret(attempt.tenantKey, attempt.id),
+      };
+    };
     const existing = await store.get(attemptId);
     if (existing) {
       if (existing.tenantId !== binding.tenantId || existing.requestHash !== requestHash) {
         throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
       }
       if (Date.parse(existing.expiresAt) > this.now().getTime()) {
-        const presenceCode = this.botAuthPresenceCode(existing.tenantKey, existing.id);
-        return {
-          attemptId: existing.id,
-          botUrl: this.botAuthBotUrl(existing.provider, existing.id, presenceCode),
-          presenceCode,
-          expiresAt: existing.expiresAt,
-          browserSecret: this.botAuthBrowserSecret(existing.tenantKey, existing.id),
-        };
+        return browserResponse(existing);
       }
       await store.remove(existing.id);
     }
@@ -2560,7 +2630,23 @@ export class AuthService {
     ).toISOString();
     const browserSecret = this.botAuthBrowserSecret(binding.tenantKey, attemptId);
     const presenceCode = this.botAuthPresenceCode(binding.tenantKey, attemptId);
+    const directLogin = requestedPhone
+      ? await this.options.repository.getBotLoginBinding?.(
+          binding.tenantId,
+          requestedPhone,
+          this.botPhoneTag(binding.tenantId, requestedPhone),
+        )
+      : undefined;
     const attempt: BotAuthAttempt = {
+      ...(requestedPhone
+        ? {
+            requestedPhone,
+            proofNonce: randomBytes(32).toString('base64url'),
+            // A phone request can only be completed manually. The verified contact issues fresh proofs.
+            returnExpiresAt: new Date(0).toISOString(),
+            ...(directLogin ? { directLogin } : {}),
+          }
+        : {}),
       id: attemptId,
       tenantId: binding.tenantId,
       tenantKey: binding.tenantKey,
@@ -2575,27 +2661,35 @@ export class AuthService {
       publicOfferVersion: this.options.config.PUBLIC_OFFER_VERSION,
       personalDataPolicyVersion: this.options.config.PERSONAL_DATA_POLICY_VERSION,
     };
-    if (!(await store.create(attempt, this.options.config.BOT_AUTH_ATTEMPT_TTL_SECONDS))) {
+    const created = await store.create(
+      attempt,
+      this.options.config.BOT_AUTH_ATTEMPT_TTL_SECONDS,
+      requestedPhone
+        ? this.deriveRefreshToken('bot-phone-limit-v1', [binding.tenantId, requestedPhone])
+        : undefined,
+    );
+    if (created === 'limited') throw new AuthServiceError('AUTH_RATE_LIMITED');
+    if (!created) {
       const raced = await store.get(attemptId);
       if (!raced || raced.requestHash !== requestHash || raced.tenantId !== binding.tenantId) {
         throw new AuthServiceError('IDEMPOTENCY_KEY_CONFLICT');
       }
-      const presenceCode = this.botAuthPresenceCode(raced.tenantKey, raced.id);
-      return {
-        attemptId: raced.id,
-        botUrl: this.botAuthBotUrl(raced.provider, raced.id, presenceCode),
-        presenceCode,
-        expiresAt: raced.expiresAt,
-        browserSecret: this.botAuthBrowserSecret(raced.tenantKey, raced.id),
-      };
+      return browserResponse(raced);
     }
-    return {
-      attemptId,
-      botUrl: this.botAuthBotUrl(input.provider, attemptId, presenceCode),
-      presenceCode,
-      expiresAt,
-      browserSecret,
-    };
+    if (requestedPhone && directLogin && attempt.proofNonce) {
+      this.options.dispatchBotLogin?.({
+        tenantId: binding.tenantId,
+        attemptId,
+        phone: requestedPhone,
+        fingerprint: directLogin.fingerprint,
+        phoneTag: directLogin.phoneTag,
+        userId: directLogin.userId,
+        nonce: attempt.proofNonce,
+        code: this.botAuthProofs(attempt).completionCode,
+        deadline: now.getTime() + 30_000,
+      });
+    }
+    return browserResponse(attempt);
   }
 
   public async getBotAuthAttemptStatus(input: {
@@ -2634,7 +2728,18 @@ export class AuthService {
       if (!current || current.tenantKey !== input.tenantKey) {
         throw new AuthServiceError('AUTH_CODE_EXPIRED');
       }
-      if (current.provider !== input.provider) throw new AuthServiceError('AUTH_CODE_INVALID');
+      // A phone-bound Telegram start also offers MAX. The first valid presence pins the
+      // channel and subject atomically. Legacy links cannot change provider.
+      if (
+        current.provider !== input.provider &&
+        !(
+          current.state === 'CREATED' &&
+          current.requestedPhone &&
+          current.provider === 'TELEGRAM' &&
+          input.provider === 'MAX'
+        )
+      )
+        throw new AuthServiceError('AUTH_CODE_INVALID');
       if (Date.parse(current.expiresAt) <= this.now().getTime()) {
         throw new AuthServiceError('AUTH_CODE_EXPIRED');
       }
@@ -2670,6 +2775,7 @@ export class AuthService {
         ...current,
         revision: current.revision + 1,
         state: 'PRESENCE_VERIFIED',
+        provider: input.provider,
         providerSubject: input.providerSubject,
         ...(input.providerChatId ? { providerChatId: input.providerChatId } : {}),
         ...(input.providerDisplayName ? { providerDisplayName: input.providerDisplayName } : {}),
@@ -2711,6 +2817,8 @@ export class AuthService {
       if (Date.parse(current.expiresAt) <= this.now().getTime()) {
         throw new AuthServiceError('AUTH_CODE_EXPIRED');
       }
+      if (current.requestedPhone && current.requestedPhone !== phone)
+        throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
       if (current.state === 'APPROVED' || current.state === 'CONSUMED') {
         if (current.phoneE164 !== phone) throw new AuthServiceError('AUTH_IDENTITY_CONFLICT');
         if (current.state === 'CONSUMED') return { state: current.state };
@@ -2744,6 +2852,7 @@ export class AuthService {
           tenantId: binding.tenantId,
           provider: input.provider,
           issuer: BOT_AUTH_ISSUER[input.provider],
+          phoneTag: this.botPhoneTag(binding.tenantId, phone),
           subject: input.providerSubject,
           phoneE164: phone,
           displayName,
@@ -2769,8 +2878,11 @@ export class AuthService {
         this.mapIdentityRepositoryError(error);
       }
       if (!user) throw new AuthServiceError('AUTH_PROVIDER_UNAVAILABLE');
+      const { directLogin, ...contactAttempt } = current;
+      void directLogin;
       const next: BotAuthAttempt = {
-        ...current,
+        ...contactAttempt,
+        completionAttempts: 0,
         revision: current.revision + 1,
         state: 'APPROVED',
         proofNonce: randomBytes(32).toString('base64url'),
@@ -2817,7 +2929,10 @@ export class AuthService {
       if (Date.parse(current.expiresAt) <= this.now().getTime()) {
         throw new AuthServiceError('AUTH_CODE_EXPIRED');
       }
-      if (current.state !== 'APPROVED' && current.state !== 'CONSUMED') {
+      const phoneEntry =
+        current.requestedPhone &&
+        (current.state === 'CREATED' || current.state === 'PRESENCE_VERIFIED');
+      if (!phoneEntry && current.state !== 'APPROVED' && current.state !== 'CONSUMED') {
         throw new AuthServiceError('AUTH_CODE_INVALID');
       }
       const manual = input.completionCode !== undefined;
@@ -2842,7 +2957,7 @@ export class AuthService {
       const limit = this.options.config.BOT_AUTH_COMPLETION_CODE_MAX_ATTEMPTS;
       const used = current.completionAttempts ?? 0;
       if (manual && used >= limit) throw new AuthServiceError('AUTH_RATE_LIMITED');
-      if (!this.botAuthDigestMatches(supplied, proofHash)) {
+      if (!this.botAuthDigestMatches(supplied, proofHash) || (phoneEntry && !current.directLogin)) {
         if (!manual) throw new AuthServiceError('AUTH_CODE_INVALID');
         const failed = { ...current, revision: current.revision + 1, completionAttempts: used + 1 };
         if (!(await store.save(failed, current.revision, this.botAuthAttemptTtlSeconds(current))))
@@ -2853,6 +2968,7 @@ export class AuthService {
         ...current,
         revision: current.revision + 1,
         state: 'CONSUMED',
+        ...(phoneEntry && current.directLogin ? { userId: current.directLogin.userId } : {}),
         consumedByIdempotencyHash: requestKeyHash,
       };
       if (await store.save(next, current.revision, this.botAuthAttemptTtlSeconds(current))) {
@@ -2891,6 +3007,16 @@ export class AuthService {
     );
     try {
       await this.options.repository.createRefreshSession({
+        ...(attempt.directLogin && attempt.requestedPhone
+          ? {
+              botLogin: {
+                ...attempt.directLogin,
+                phoneE164: attempt.requestedPhone,
+                publicOfferVersion: attempt.publicOfferVersion,
+                personalDataPolicyVersion: attempt.personalDataPolicyVersion,
+              },
+            }
+          : {}),
         sessionId,
         tenantId: attempt.tenantId,
         userId: attempt.userId,
@@ -2899,6 +3025,8 @@ export class AuthService {
         correlationId: input.correlationId,
       });
     } catch (error) {
+      if (error instanceof Error && error.message === 'AUTH_BOT_BINDING_CHANGED')
+        throw new AuthServiceError('AUTH_SESSION_REVOKED');
       const replay = await this.options.repository.findRefreshSessionById(
         attempt.tenantKey,
         sessionId,

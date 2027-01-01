@@ -1,5 +1,7 @@
 import { pilotPath, useWebSalePilot, type WebSalePilot } from './game-sales/useWebSalePilot.js';
 import { WebSalePilotPage } from './game-sales/WebSalePilotPage.js';
+import { clearHomeEvents, type HomeEventCache } from './home-event-cache.js';
+import { RallyPage } from './RallyLoader.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
 import { ProfileOnboarding } from './ProfileOnboarding.js';
 import type { ProfileOnboarding as OnboardingStatus } from '@phub/api-sdk';
@@ -49,7 +51,6 @@ import {
 } from './browser-auth-context.js';
 import type { HomeSectionEnvelope } from './HomeDashboardPage.js';
 import type {
-  ActivityHistoryPage,
   AuthGateway,
   AuthenticatedSession,
   BookingPreferences,
@@ -62,6 +63,7 @@ import type {
   MessagingMediaAsset,
   MessagingMediaUploadGrant,
   HomeBase,
+  HomeBookingRecommendationPage,
   HomeDashboard,
   LocationDetail,
   LocationList,
@@ -145,8 +147,9 @@ const GameCreateSchedulePage = lazy(() =>
 const GiftCertificatesPage = lazy(() =>
   import('./GiftCertificatesPage.js').then((module) => ({ default: module.GiftCertificatesPage })),
 );
+const loadHomeDashboard = () => import('./HomeDashboardPage.js');
 const HomeDashboardPage = lazy(() =>
-  import('./HomeDashboardPage.js').then((module) => ({ default: module.HomeDashboardPage })),
+  loadHomeDashboard().then((module) => ({ default: module.HomeDashboardPage })),
 );
 const LocationDetailPage = lazy(() =>
   import('./LocationDetailPage.js').then((module) => ({ default: module.LocationDetailPage })),
@@ -165,6 +168,9 @@ const SubscriptionsPage = lazy(() =>
 );
 const ProfilePage = lazy(() =>
   import('./ProfilePage.js').then((module) => ({ default: module.ProfilePage })),
+);
+const ProfileGamesPage = lazy(() =>
+  import('./ProfileGamesPage.js').then((module) => ({ default: module.ProfileGamesPage })),
 );
 const ProfileLevelHistoryPage = lazy(() =>
   import('./ProfileLevelHistoryPage.js').then((module) => ({
@@ -191,10 +197,12 @@ type ProtectedRoute =
   | { readonly kind: 'home-v2' }
   | { readonly kind: 'home-v3' }
   | { readonly kind: 'profile'; readonly userId?: string }
+  | { readonly kind: 'profile-games' }
   | { readonly kind: 'profile-level-history' }
   | { readonly kind: 'bookings' }
   | {
       readonly kind: 'chats';
+      readonly communityId?: string;
       readonly mode: 'list' | 'new' | 'thread';
       readonly conversationId?: string;
     }
@@ -230,6 +238,7 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   if (normalizedPath === '/home-v2') return { kind: 'home-v2' };
   if (normalizedPath === '/home-v3') return { kind: 'home-v3' };
   if (normalizedPath === '/profile') return { kind: 'profile' };
+  if (normalizedPath === '/profile/games') return { kind: 'profile-games' };
   if (normalizedPath === '/profile/level-history') return { kind: 'profile-level-history' };
   const profileMatch = normalizedPath.match(
     /^\/profile\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
@@ -243,6 +252,11 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   if (tournamentChat?.[1]) return { kind: 'tournament-chat', tournamentId: tournamentChat[1] };
   if (normalizedPath === '/chats') return { kind: 'chats', mode: 'list' };
   if (normalizedPath === '/chats/new') return { kind: 'chats', mode: 'new' };
+  const communityChat = normalizedPath.match(
+    /^\/chats\/communities\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
+  );
+  if (communityChat?.[1])
+    return { kind: 'chats', mode: 'list', communityId: communityChat[1].toLowerCase() };
   const chatMatch = normalizedPath.match(
     /^\/chats\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
   );
@@ -291,15 +305,14 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   return { kind: 'not-found' };
 }
 
-type BotAuthProviderName = 'MAX' | 'TELEGRAM';
 type BotAuthFlowStatus =
   'CREATED' | 'PRESENCE_VERIFIED' | 'APPROVED' | 'CONSUMED' | 'CANCELLED' | 'FAILED' | 'EXPIRED';
 
 interface BotAuthFlow {
-  readonly provider: BotAuthProviderName;
+  readonly resendAt: number;
   readonly attemptId: string;
   readonly botUrl: string;
-  readonly presenceCode: string;
+  readonly maxBotUrl?: string;
   readonly expiresAt: string;
   readonly status: BotAuthFlowStatus;
 }
@@ -726,18 +739,14 @@ function VivaProviderIcon({
   );
 }
 
-function botAuthProviderLabel(provider: BotAuthProviderName): string {
-  return provider === 'MAX' ? 'МАКС' : 'Telegram';
-}
-
 function botAuthStatusMessage(status: BotAuthFlowStatus): string {
   switch (status) {
     case 'CREATED':
-      return 'Поделитесь своим номером в боте.';
+      return 'Проверьте Telegram и MAX. Код придёт во все привязанные к номеру чаты с ботом.';
     case 'PRESENCE_VERIFIED':
       return 'Подтвердите свой номер телефона в боте.';
     case 'APPROVED':
-      return 'Телефон подтверждён. Нажмите «Войти в ПадлХАБ» в сообщении бота.';
+      return 'Телефон подтверждён. Введите код или вернитесь в ЛК по кнопке в сообщении.';
     case 'CONSUMED':
       return 'Вход уже завершён. Если страница не открылась, начните заново.';
     case 'CANCELLED':
@@ -796,22 +805,6 @@ const HOME_REFRESH_INTERVAL_MS = 30_000;
 const NOTIFICATIONS_REFRESH_INTERVAL_MS = 15_000;
 const CHATS_REFRESH_INTERVAL_MS = 5_000;
 const CHAT_GAP_PAGE_LIMIT = 20;
-function historyCount(page: ActivityHistoryPage, kind: 'GAME' | 'TOURNAMENT'): string {
-  const count = new Set(
-    page.items
-      .filter((item) => item.kind === kind && item.status === 'COMPLETED')
-      .map((item) => item.id),
-  ).size;
-  if (page.freshness !== 'FRESH') return '—';
-  if (kind === 'GAME' && page.completedGameCount !== undefined) {
-    const total = page.completedGameCount;
-    if (page.coverage === 'COMPLETE') return String(total);
-    return total ? `${total}+` : '—';
-  }
-  if (!page.nextCursor && page.coverage === 'COMPLETE') return String(count);
-  return count ? `${count}+` : '—';
-}
-
 const CHAT_HISTORY_PAGE_SIZE = 100;
 const HOME_INITIAL_RETRY_DELAYS_MS = [
   400, 1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000,
@@ -1106,6 +1099,11 @@ export function App({
     state.session.context.runtimeCapabilities?.communityDirectory !== false;
   const communityChatReadAvailable =
     state.session !== null && state.session.context.runtimeCapabilities?.communityReadChat === true;
+  // A canonical directory never has legacy thread pages. Only its explicit chat
+  // links can be resolved through the shared owner.
+  const scopedCommunityChats =
+    communityChatReadAvailable &&
+    state.session?.context.runtimeCapabilities?.communityCanonical === true;
   const communityChatsSource = useMemo(() => {
     const principal = gateway.stationMessagePrincipal?.();
     const current = () => Boolean(principal && gateway.stationMessagePrincipal?.() === principal);
@@ -1149,8 +1147,9 @@ export function App({
                 },
               }
             : {}),
+          scopedCommunityChats,
           loadCommunities: (cursor?: string) => read(() => gateway.listMyCommunities(cursor, 50)),
-          ...(communityChatReadAvailable
+          ...(communityChatReadAvailable && !scopedCommunityChats
             ? {
                 loadMessages: (communityId: string, cursor?: string) =>
                   read(() => gateway.listCommunityReadExperienceChat(communityId, cursor)),
@@ -1162,6 +1161,7 @@ export function App({
     gateway,
     communityDirectoryAvailable,
     communityChatReadAvailable,
+    scopedCommunityChats,
     clientPlatform,
     tenantKey,
     state.session?.context.user.id,
@@ -1187,7 +1187,10 @@ export function App({
   const [botAuthFlow, setBotAuthFlow] = useState<BotAuthFlow | null>(null);
   const [botAuthError, setBotAuthError] = useState<string | null>(null);
   const [botAuthCompletionCode, setBotAuthCompletionCode] = useState('');
-  const [botAuthStarting, setBotAuthStarting] = useState<BotAuthProviderName | null>(null);
+  const [botLoginOpen, setBotLoginOpen] = useState(false);
+  const [botBusy, setBotBusy] = useState<'start' | 'complete' | 'cancel' | null>(null);
+  const botPhoneInput = useRef<HTMLInputElement>(null);
+  const botCodeInput = useRef<HTMLInputElement>(null);
   const botAuthCompletingRef = useRef(false);
   const [homeBase, setHomeBase] = useState<HomeBase | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
@@ -1218,6 +1221,14 @@ export function App({
   const [profilePrivacyNotice, setProfilePrivacyNotice] = useState<string | null>(null);
   const [bookingPreferences, setBookingPreferences] = useState<BookingPreferences | null>(null);
   const [homeBookingPreferencesResolved, setHomeBookingPreferencesResolved] = useState(false);
+  const [homeRead, setHomeRead] = useState<{
+    session: AuthenticatedSession;
+    gateway: AuthGateway;
+    limit: number;
+    cache: HomeEventCache | null;
+    preview: Promise<HomeBookingRecommendationPage | null>;
+    initial: Promise<HomeBookingRecommendationPage | null>;
+  } | null>(null);
   const [bookingPreferencesBusy, setBookingPreferencesBusy] = useState(false);
   const [bookingPreferencesError, setBookingPreferencesError] = useState<string | null>(null);
   const [bookingPreferencesNotice, setBookingPreferencesNotice] = useState<string | null>(null);
@@ -1329,6 +1340,7 @@ export function App({
     'game',
     'legacy-game',
     'profile',
+    'profile-games',
     'profile-level-history',
     'support',
     'bookings',
@@ -1466,12 +1478,6 @@ export function App({
     };
   }, [checked, session, gateway, currentLevelRead?.pending]);
 
-  const [profileHistory, setProfileHistory] = useState<{
-    readonly session: AuthenticatedSession;
-    readonly gateway: AuthGateway;
-    readonly games: string;
-    readonly tournaments: string;
-  } | null>(null);
   const showingOwnProfile =
     protectedRoute.kind === 'profile' &&
     state.view === 'home' &&
@@ -1479,51 +1485,64 @@ export function App({
     (requestedProfileUserId ?? viewerId) === viewerId &&
     userProfile?.access.audience === 'SELF' &&
     userProfile.profile.userId === viewerId;
+  // Opening the summary must not download game cards or directory pages for totals.
+  const [friendsRevision, setFriendsRevision] = useState(0);
+  const [communitiesRevision, setCommunitiesRevision] = useState(0);
+  const [stationsRequested, setStationsRequested] = useState(false);
+  const requestStations = useCallback(() => setStationsRequested(true), []);
   useEffect(() => {
-    if (!session || !showingOwnProfile || clientPlatform !== 'web') return;
+    setFriendsRevision(0);
+    setCommunitiesRevision(0);
+    setStationsRequested(false);
+    setProfileFriends(null);
+    setProfileFriendsError(null);
+    setProfileCommunities(null);
+    setProfileCommunitiesError(null);
+    setBookingPreferenceStations([]);
+  }, [session, gateway, requestedProfileUserId]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !stationsRequested) return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const page = await gateway
-          .getActivityHistory({ status: 'COMPLETED', limit: 50 })
-          .catch(() => null);
+    void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
+      (page) => {
         if (!active) return;
-        let games = page ? historyCount(page, 'GAME') : '—';
-        if (games === '—') {
-          // A viewer card can prove participation even when the booking projection is unavailable.
-          // Never add the two counts or infer zero from an empty fallback.
-          const cards = await gateway
-            .listMyGames({ scope: 'HISTORY', limit: 50 })
-            .catch(() => null);
-          if (!active) return;
-          const played = new Set(
-            cards?.items
-              .filter(
-                (card) =>
-                  card.displayState === 'COMPLETED' &&
-                  (card.viewerRelation === 'ORGANIZER' || card.viewerRelation === 'PARTICIPANT'),
-              )
-              .map((card) => card.id),
-          );
-          if (played.size) games = `${played.size}+`;
-        }
-        setProfileHistory({
-          session,
-          gateway,
-          games,
-          tournaments: page ? historyCount(page, 'TOURNAMENT') : '—',
-        });
-      })();
-    }, 0);
+        const stations = new Map<string, string>();
+        page.items.forEach((game) => stations.set(game.station.id, game.station.name));
+        setBookingPreferenceStations(
+          [...stations]
+            .map(([id, name]) => ({ id, name }))
+            .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
+        );
+      },
+      () => {
+        if (active) setBookingPreferenceStations([]);
+      },
+    );
     return () => {
       active = false;
-      window.clearTimeout(timer);
     };
-  }, [session, gateway, showingOwnProfile, clientPlatform]);
-
-  const [friendsRevision, setFriendsRevision] = useState(0);
+  }, [session, showingOwnProfile, gateway, stationsRequested]);
   useEffect(() => {
-    if (!session || !showingOwnProfile) return;
+    if (!session || !showingOwnProfile || !communitiesRevision) return;
+    let active = true;
+    void gateway.listMyCommunities().then(
+      (page) => {
+        if (!active) return;
+        setProfileCommunities(page);
+        setProfileCommunitiesError(null);
+      },
+      () => {
+        if (!active) return;
+        setProfileCommunities(null);
+        setProfileCommunitiesError('Не удалось загрузить сообщества.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session, showingOwnProfile, gateway, communitiesRevision]);
+  useEffect(() => {
+    if (!session || !showingOwnProfile || !friendsRevision) return;
     let active = true;
     void gateway.listProfileFriends(8).then(
       (page) => {
@@ -1694,7 +1713,7 @@ export function App({
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
     let active = true;
-    void gateway.getSelfProfile().then(
+    void (gateway.getHomeViewerProfile?.() ?? gateway.getSelfProfile()).then(
       (profile) => {
         if (active) setHomeViewer({ state: 'READY', value: profile });
       },
@@ -1711,6 +1730,42 @@ export function App({
       active = false;
     };
   }, [gateway, homeViewerReloadToken, isHomeRoute, state.session, state.view]);
+
+  // Start alongside HomeBase and preferences. Neither read waits for the other. The
+  // dashboard may mount after both promises settle, or never mount after navigation.
+  const homeLimit = protectedRoute.kind === 'home-v3' ? 14 : 6;
+  useEffect(() => {
+    // Preload only code while the session is being restored. No user data before admission.
+    if (isHomeRoute && clientPlatform === 'web') void loadHomeDashboard().catch(() => undefined);
+  }, [clientPlatform, isHomeRoute]);
+  useEffect(() => {
+    if (
+      state.view !== 'home' ||
+      !session ||
+      !isHomeRoute ||
+      clientPlatform !== 'web' ||
+      !gateway.listHomeBookingRecommendations
+    ) {
+      setHomeRead(null);
+      return;
+    }
+    let active = true;
+    const list = gateway.listHomeBookingRecommendations;
+    const device = gateway.openHomeEventCache?.(session, homeLimit);
+    function start(cache: HomeEventCache | null) {
+      if (!active || !session) return;
+      const preview = cache?.snapshot
+        ? Promise.resolve(null)
+        : list({ limit: homeLimit, preview: true }).catch(() => null);
+      const initial = list({ limit: homeLimit }).catch(() => null);
+      setHomeRead({ session, gateway, limit: homeLimit, cache, preview, initial });
+    }
+    if (device) void device.then(start, () => start(null));
+    else start(null);
+    return () => {
+      active = false;
+    };
+  }, [gateway, isHomeRoute, homeLimit, session, state.view, clientPlatform]);
 
   useEffect(() => {
     if (state.view !== 'home' || !state.session || !isHomeRoute) return;
@@ -1735,9 +1790,11 @@ export function App({
   }, [gateway, isHomeRoute, state.session, state.view]);
 
   useEffect(() => {
-    if (state.view !== 'home' || !state.session || !isHomeRoute || !homeUpcomingRequested) {
+    if (state.view !== 'home' || !state.session || !isHomeRoute) {
+      setHomeUpcomingRequested(false);
       return;
     }
+    if (!homeUpcomingRequested) return;
     let active = true;
     void gateway.getUpcomingBookings().then(
       (bookings) => {
@@ -1787,6 +1844,43 @@ export function App({
     state.view,
   ]);
 
+  // The initial profile already includes the counters. Re-read only the local self
+  // profile while an incomplete snapshot is visible. Never walk game lists here.
+  useEffect(() => {
+    const self = state.session?.context.user.id;
+    const refresh = gateway.refreshOwnCounters;
+    if (!refresh || !self || !showingOwnProfile || userProfile?.counters?.historyComplete !== false)
+      return;
+    let active = true;
+    let busy = false;
+    const check = () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      void refresh(self)
+        .then(
+          (counters) => {
+            if (active && counters?.historyComplete)
+              setUserProfile((previous) =>
+                previous?.profile.userId === self && previous.access.audience === 'SELF'
+                  ? { ...previous, counters }
+                  : previous,
+              );
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          busy = false;
+        });
+    };
+    const timer = window.setInterval(check, 30000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [gateway, state.session, showingOwnProfile, userProfile?.counters?.historyComplete]);
+
   useEffect(() => {
     if (state.view !== 'home' || !state.session) return;
     let active = true;
@@ -1822,33 +1916,6 @@ export function App({
               setBookingPreferencesError('Не удалось загрузить предпочтения для рекомендаций.');
               setBookingPreferencesNotice(null);
             }
-          },
-        );
-        void gateway.listPublicGames({ availability: 'INCLUDE_FULL', limit: 50 }).then(
-          (page) => {
-            if (!active) return;
-            const stations = new Map<string, string>();
-            page.items.forEach((game) => stations.set(game.station.id, game.station.name));
-            setBookingPreferenceStations(
-              [...stations]
-                .map(([id, name]) => ({ id, name }))
-                .sort((left, right) => left.name.localeCompare(right.name, 'ru-RU')),
-            );
-          },
-          () => {
-            if (active) setBookingPreferenceStations([]);
-          },
-        );
-        void gateway.listMyCommunities().then(
-          (page) => {
-            if (!active) return;
-            setProfileCommunities(page);
-            setProfileCommunitiesError(null);
-          },
-          () => {
-            if (!active) return;
-            setProfileCommunities(null);
-            setProfileCommunitiesError('Не удалось загрузить сообщества.');
           },
         );
         void gateway.getHomeDashboard().then(
@@ -2488,6 +2555,12 @@ export function App({
   }, [state.busy, state.view]);
 
   useEffect(() => {
+    if (!botLoginOpen || botBusy) return;
+    if (botAuthFlow?.attemptId) botCodeInput.current?.focus();
+    else botPhoneInput.current?.focus();
+  }, [botLoginOpen, botBusy, botAuthFlow?.attemptId]);
+
+  useEffect(() => {
     if (!botAuthFlow) return;
     const attemptId = botAuthFlow.attemptId;
     const approved = botAuthFlow.status === 'APPROVED';
@@ -2633,42 +2706,45 @@ export function App({
     dispatch({ type: 'code-changed', value: code });
   }
 
-  function startBotAuth(provider: BotAuthProviderName): void {
-    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
-      dispatch({
-        type: 'operation-failed',
-        message: 'Подтвердите публичную оферту и согласие на обработку персональных данных.',
-      });
+  function startBotAuth(): void {
+    const start = gateway.startBotAuth;
+    if (!start || botBusy) return;
+    const phoneE164 = normalizePhoneE164(state.phoneInput);
+    if (!phoneE164 || !/^[+\d ()-]+$/.test(state.phoneInput)) {
+      setBotAuthError('Проверьте номер телефона. Укажите 10 цифр после +7.');
       return;
     }
-    const start = gateway.startBotAuth;
-    if (!start || botAuthStarting) return;
+    if (!state.publicOfferAccepted || !state.personalDataPolicyAccepted) {
+      setBotAuthError('Подтвердите публичную оферту и согласие на обработку персональных данных.');
+      return;
+    }
     rememberAuthContinuation(window.location.href);
     setBotAuthError(null);
-    setBotAuthStarting(provider);
+    setBotBusy('start');
     void start({
-      provider,
+      provider: 'TELEGRAM',
+      phoneE164,
       acceptance: {
         publicOfferAccepted: state.publicOfferAccepted,
         personalDataPolicyAccepted: state.personalDataPolicyAccepted,
       },
     }).then(
       (started) => {
-        setBotAuthStarting(null);
+        setBotBusy(null);
         setCurrentTime(Date.now());
         setBotAuthCompletionCode('');
         setBotAuthFlow({
-          provider,
+          resendAt: Date.now() + 60_000,
           attemptId: started.attemptId,
           botUrl: started.botUrl,
-          presenceCode: started.presenceCode,
+          ...(started.maxBotUrl ? { maxBotUrl: started.maxBotUrl } : {}),
           expiresAt: started.expiresAt,
           status: 'CREATED',
         });
       },
       (error: unknown) => {
-        setBotAuthStarting(null);
-        dispatch({ type: 'operation-failed', message: userMessage(error, 'bot') });
+        setBotBusy(null);
+        setBotAuthError(userMessage(error, 'bot'));
       },
     );
   }
@@ -2678,6 +2754,7 @@ export function App({
     const complete = gateway.completeBotAuth;
     if (!complete) return;
     botAuthCompletingRef.current = true;
+    setBotBusy('complete');
     setBotAuthError(null);
     void complete({
       attemptId: botAuthFlow.attemptId,
@@ -2685,13 +2762,16 @@ export function App({
     }).then(
       (session) => {
         botAuthCompletingRef.current = false;
+        setBotBusy(null);
         setBotAuthFlow(null);
+        setBotLoginOpen(false);
         setBotAuthError(null);
         setBotAuthCompletionCode('');
         dispatch({ type: 'verify-completed', session });
       },
       (error: unknown) => {
         botAuthCompletingRef.current = false;
+        setBotBusy(null);
         setBotAuthError(userMessage(error, 'verify'));
       },
     );
@@ -2699,6 +2779,8 @@ export function App({
 
   function handleBotAuthCodeSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (botBusy) return;
+    if (!botAuthFlow || botAuthTerminal) return startBotAuth();
     if (botAuthCompletionCode.length !== 6) {
       setBotAuthError('Введите шестизначный код из сообщения бота.');
       return;
@@ -2706,14 +2788,20 @@ export function App({
     completeBotAuth(botAuthCompletionCode);
   }
 
-  function cancelBotAuth(): void {
+  function cancelBotAuth(edit = false): void {
+    if (botBusy) return;
     const flow = botAuthFlow;
     setBotAuthFlow(null);
     setBotAuthError(null);
     setBotAuthCompletionCode('');
-    setBotAuthStarting(null);
+    if (!edit) setBotLoginOpen(false);
     if (flow && gateway.cancelBotAuth) {
-      void gateway.cancelBotAuth(flow.attemptId).catch(() => undefined);
+      // Wait for the old cookie clear before allowing another attempt.
+      setBotBusy('cancel');
+      void gateway
+        .cancelBotAuth(flow.attemptId)
+        .catch(() => undefined)
+        .finally(() => setBotBusy(null));
     }
   }
 
@@ -2721,6 +2809,7 @@ export function App({
     signOut(entryView);
   }
   function signOut(nextEntry: AuthEntryView): void {
+    if (clientPlatform === 'web') clearHomeEvents();
     chatNavigationEpoch.current += 1;
     gateway.closeQuarterCreate?.();
     if (clientPlatform === 'android') {
@@ -2753,6 +2842,7 @@ export function App({
         () => {
           clearGameChatNavigation();
           setHomeBase(null);
+          setHomeBookingPreferencesResolved(false);
           setHomeError(null);
           setHomeViewer(null);
           setProfileFriends(null);
@@ -3488,16 +3578,7 @@ export function App({
   }
 
   if (state.view === 'restoring') {
-    return (
-      <main className="app-shell app-shell-loading" aria-labelledby="restore-title">
-        <Brand />
-        <section className="loading-card" aria-busy="true">
-          <span className="loader" aria-hidden="true" />
-          <h1 id="restore-title">Открываем личный кабинет</h1>
-          <p role="status">Проверяем сессию…</p>
-        </section>
-      </main>
-    );
+    return <RallyPage id="restore-title" label="Открываем кабинет" variant="start" />;
   }
 
   if (state.view === 'home' && state.session) {
@@ -3525,6 +3606,15 @@ export function App({
         />
       );
     }
+    if (protectedRoute.kind === 'profile-games') {
+      return (
+        <ProfileGamesPage
+          key={context.tenant.id + ':' + context.user.id}
+          userId={context.user.id}
+          loadHistory={gateway.getActivityHistory}
+        />
+      );
+    }
     if (protectedRoute.kind === 'profile-level-history') {
       return (
         <ProfileLevelHistoryPage
@@ -3536,21 +3626,19 @@ export function App({
     }
     if (protectedRoute.kind === 'profile') {
       if (!userProfile) {
+        if (!profileError) {
+          return (
+            <RallyPage id="profile-loading-title" label="Загружаем профиль" variant="profile" />
+          );
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="profile-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!profileError}>
-              {profileError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="profile-loading-title">
-                {profileError ? 'Профиль недоступен' : 'Загружаем профиль'}
-              </h1>
-              {profileError ? (
-                <p className="error-message" role="alert">
-                  {profileError}
-                </p>
-              ) : (
-                <p role="status">Проверяем серверную схему подключения…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="profile-loading-title">Профиль недоступен</h1>
+              <p className="error-message" role="alert">
+                {profileError}
+              </p>
             </section>
           </main>
         );
@@ -3598,11 +3686,9 @@ export function App({
             ? { preliminaryLevel: checked.preliminaryLevel }
             : {})}
           {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
-          {...(showingOwnProfile &&
-          profileHistory?.session === session &&
-          profileHistory?.gateway === gateway
-            ? { historyCounts: profileHistory }
-            : {})}
+          onOpenFriends={() => setFriendsRevision((r) => r + 1)}
+          onOpenCommunities={() => setCommunitiesRevision((r) => r + 1)}
+          onOpenPreferences={requestStations}
           {...(showingOwnProfile && currentLevelRead && !ownPadelLevel
             ? {
                 levelPending: currentLevelRead.pending,
@@ -3696,6 +3782,8 @@ export function App({
     if (protectedRoute.kind === 'chats') {
       return (
         <ChatsPage
+          key={JSON.stringify([tenantKey, context.user.id, protectedRoute.communityId])}
+          initialCommunityId={protectedRoute.communityId}
           page={conversations}
           messages={conversationMessages}
           mode={protectedRoute.mode}
@@ -3750,16 +3838,7 @@ export function App({
     }
     if (protectedRoute.kind === 'push') {
       if (!webPushConfiguration) {
-        return (
-          <main className="app-shell app-shell-loading" aria-labelledby="push-loading-title">
-            <Brand />
-            <section className="loading-card" aria-busy="true">
-              <span className="loader" aria-hidden="true" />
-              <h1 id="push-loading-title">Настраиваем уведомления</h1>
-              <p role="status">Проверяем доступность уведомлений…</p>
-            </section>
-          </main>
-        );
+        return <RallyPage id="push-loading-title" label="Настраиваем уведомления" />;
       }
       return (
         <PushOptInPage
@@ -3775,24 +3854,20 @@ export function App({
     }
     if (protectedRoute.kind === 'notifications') {
       if (!notifications || !webPushConfiguration) {
+        if (!notificationsError) {
+          return <RallyPage id="notifications-loading-title" label="Загружаем оповещения" />;
+        }
         return (
           <main
             className="app-shell app-shell-loading"
             aria-labelledby="notifications-loading-title"
           >
             <Brand />
-            <section className="loading-card" aria-busy={!notificationsError}>
-              {notificationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="notifications-loading-title">
-                {notificationsError ? 'Оповещения недоступны' : 'Загружаем оповещения'}
-              </h1>
-              {notificationsError ? (
-                <p className="error-message" role="alert">
-                  {notificationsError}
-                </p>
-              ) : (
-                <p role="status">Проверяем ленту и уведомления…</p>
-              )}
+            <section className="loading-card">
+              <h1 id="notifications-loading-title">Оповещения недоступны</h1>
+              <p className="error-message" role="alert">
+                {notificationsError}
+              </p>
             </section>
           </main>
         );
@@ -3897,6 +3972,11 @@ export function App({
       if (context.runtimeCapabilities?.communityReadDetail === true) {
         return (
           <CommunityReadOnlyPage
+            openChat={
+              communityChatsSource?.loadMessages
+                ? (id) => window.location.assign('/chats/communities/' + encodeURIComponent(id))
+                : undefined
+            }
             key={protectedRoute.communityId}
             communityId={protectedRoute.communityId}
             feedEnabled={context.runtimeCapabilities?.communityReadFeed === true}
@@ -3913,22 +3993,20 @@ export function App({
     }
     if (protectedRoute.kind === 'locations') {
       if (!locations) {
+        if (!locationsError) {
+          return <RallyPage id="locations-loading-title" label="Загружаем клубы" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="locations-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="locations-loading-title">
-                {locationsError ? 'Локации недоступны' : 'Загружаем локации'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Собираем опубликованные карточки…'}
+            <section className="loading-card">
+              <h1 id="locations-loading-title">Локации недоступны</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/">
-                  На Главную
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/">
+                На Главную
+              </a>
             </section>
           </main>
         );
@@ -3937,22 +4015,20 @@ export function App({
     }
     if (protectedRoute.kind === 'location') {
       if (!locationDetail || locationDetail.id !== protectedRoute.locationId) {
+        if (!locationsError) {
+          return <RallyPage id="location-loading-title" label="Открываем клуб" />;
+        }
         return (
           <main className="app-shell app-shell-loading" aria-labelledby="location-loading-title">
             <Brand />
-            <section className="loading-card" aria-busy={!locationsError}>
-              {locationsError ? null : <span className="loader" aria-hidden="true" />}
-              <h1 id="location-loading-title">
-                {locationsError ? 'Карточка недоступна' : 'Открываем локацию'}
-              </h1>
-              <p className={locationsError ? 'error-message' : undefined}>
-                {locationsError ?? 'Загружаем фотографии, график и адрес…'}
+            <section className="loading-card">
+              <h1 id="location-loading-title">Карточка недоступна</h1>
+              <p className="error-message" role="alert">
+                {locationsError}
               </p>
-              {locationsError ? (
-                <a className="secondary-button logout-button" href="/locations">
-                  К локациям
-                </a>
-              ) : null}
+              <a className="secondary-button logout-button" href="/locations">
+                К локациям
+              </a>
             </section>
           </main>
         );
@@ -4181,38 +4257,60 @@ export function App({
         </main>
       );
     }
-    if (!homeBase || !homeBookingPreferencesResolved) {
+    const currentHomeRead =
+      homeRead &&
+      homeRead.session === session &&
+      homeRead.gateway === gateway &&
+      homeRead.limit === homeLimit
+        ? homeRead
+        : null;
+    // On history navigation the shell can already be warm. Mount with this visit's
+    // promises, without waiting for either network response.
+    if (
+      ((!homeBase || !homeBookingPreferencesResolved) && !currentHomeRead?.cache?.snapshot) ||
+      (isHomeRoute &&
+        clientPlatform === 'web' &&
+        gateway.listHomeBookingRecommendations &&
+        !currentHomeRead)
+    ) {
+      const homeActions = (
+        <>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            onClick={() => {
+              setHomeError(null);
+              setHomeReloadToken((token) => token + 1);
+            }}
+          >
+            Обновить
+          </button>
+          <button
+            className="secondary-button logout-button"
+            type="button"
+            disabled={state.busy === 'logout'}
+            onClick={handleLogout}
+          >
+            {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
+          </button>
+        </>
+      );
+      if (!homeError) {
+        return (
+          <RallyPage id="home-loading-title" label="Открываем кабинет" variant="start">
+            {homeActions}
+          </RallyPage>
+        );
+      }
       return (
         <main className="app-shell app-shell-loading" aria-labelledby="home-loading-title">
           <Brand />
-          <section className="loading-card" aria-busy={!homeError}>
-            {homeError ? null : <span className="loader" aria-hidden="true" />}
-            <h1 id="home-loading-title">{homeError ? 'Главная недоступна' : 'Собираем Главную'}</h1>
-            {homeError ? (
-              <p className="error-message" role="alert">
-                {homeError}
-              </p>
-            ) : (
-              <p role="status">Загружаем один актуальный снимок…</p>
-            )}
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              onClick={() => {
-                setHomeError(null);
-                setHomeReloadToken((token) => token + 1);
-              }}
-            >
-              Обновить
-            </button>
-            <button
-              className="secondary-button logout-button"
-              type="button"
-              disabled={state.busy === 'logout'}
-              onClick={handleLogout}
-            >
-              {state.busy === 'logout' ? 'Выходим…' : 'Выйти'}
-            </button>
+          <section className="loading-card">
+            <h1 id="home-loading-title">Главная недоступна</h1>
+            <p className="error-message" role="alert">
+              {homeError}
+            </p>
+            {homeActions}
           </section>
         </main>
       );
@@ -4227,9 +4325,12 @@ export function App({
           {...(devicePush ? { devicePush } : {})}
         />
         <HomeDashboardPage
+          key={`${context.tenant.id}:${context.user.id}:${homeLimit}`}
+          {...(currentHomeRead ? { earlyRecommendations: currentHomeRead } : {})}
           {...sales.home}
           startWithMyBookings={!!sales.source && homeUpcomingRequested}
           dashboard={homeBase}
+          homePreferences={homeBookingPreferencesResolved ? bookingPreferences : null}
           viewerFallback={context.user}
           viewer={homeViewer}
           {...(ownPadelLevelRoute === 'home' ? { viewerPadelLevel: ownPadelLevel } : {})}
@@ -4242,7 +4343,11 @@ export function App({
                 ? 'v3'
                 : 'default'
           }
-          recommendationDisplay={bookingPreferences?.recommendationDisplay ?? 'CARDS'}
+          recommendationDisplay={
+            bookingPreferences?.recommendationDisplay ??
+            currentHomeRead?.cache?.snapshot?.display ??
+            'CARDS'
+          }
           notificationUnreadCount={(notifications?.unreadCount ?? 0) + friendRequests.length}
           loadCommunityPage={gateway.listMyCommunities}
           communityPageSize={10}
@@ -4262,6 +4367,7 @@ export function App({
             setHomeViewerReloadToken((token) => token + 1);
           }}
           onActivateUpcoming={() => setHomeUpcomingRequested(true)}
+          onDeactivateUpcoming={() => setHomeUpcomingRequested(false)}
           onRetryUpcoming={() => {
             setHomeUpcoming(null);
             setHomeUpcomingReloadToken((token) => token + 1);
@@ -4275,7 +4381,7 @@ export function App({
   const isRequesting = state.busy === 'request-code';
   const isVerifying = state.busy === 'verify-code';
   const isStartingViva = state.busy === 'start-viva';
-  const isStartingAuth = isStartingViva || botAuthStarting !== null;
+  const isStartingAuth = isStartingViva || botBusy !== null;
   const botLoginAvailable =
     clientPlatform === 'web' &&
     Boolean(
@@ -4298,84 +4404,189 @@ export function App({
     : 0;
   const errorId = state.error ? 'auth-error' : undefined;
 
+  const legalAcceptances = (
+    <div className="legal-acceptances">
+      <label className="legal-acceptance">
+        <input
+          type="checkbox"
+          checked={state.publicOfferAccepted}
+          disabled={isStartingAuth}
+          onChange={() => dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })}
+        />
+        <span>
+          Принимаю условия{' '}
+          <a href="https://padlhub.ru/docs" target="_blank" rel="noreferrer">
+            публичной оферты
+          </a>
+        </span>
+      </label>
+      <label className="legal-acceptance">
+        <input
+          type="checkbox"
+          checked={state.personalDataPolicyAccepted}
+          disabled={isStartingAuth}
+          onChange={() => dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })}
+        />
+        <span>
+          Даю согласие на{' '}
+          <a href="https://padlhub.ru/politica" target="_blank" rel="noreferrer">
+            обработку персональных данных
+          </a>
+        </span>
+      </label>
+    </div>
+  );
+  const waitingForBotCode = Boolean(botAuthFlow && !botAuthTerminal);
+  const botResendSeconds = botAuthFlow
+    ? Math.max(0, Math.ceil((botAuthFlow.resendAt - currentTime) / 1000))
+    : 0;
   return (
     <main className="auth-layout" aria-labelledby="auth-title" data-tenant-key={tenantKey}>
       <section className="auth-panel">
-        <div className={botAuthFlow ? 'auth-card bot-login' : 'auth-card'}>
+        <div className={botLoginOpen ? 'auth-card bot-login' : 'auth-card'}>
           <Brand />
-          {botAuthFlow ? (
+          {botLoginOpen ? (
             <>
-              <span className="step-label">Вход через бота</span>
-              <h1 id="auth-title">{botAuthProviderLabel(botAuthFlow.provider)}</h1>
-
-              {!botAuthTerminal && botAuthRemainingSeconds > 0 ? (
-                <p className="field-help">
-                  Осталось {Math.floor(botAuthRemainingSeconds / 60)}:
-                  {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
-                </p>
-              ) : null}
-              {botAuthFlow.status === 'CREATED' ? (
-                <>
+              <h1 id="auth-title">Вход по коду</h1>
+              <p className="bot-login-intro">Через Telegram и MAX</p>
+              <form onSubmit={handleBotAuthCodeSubmit} noValidate aria-busy={Boolean(botBusy)}>
+                <div className="bot-field-heading">
+                  <label htmlFor="bot-phone">Номер телефона</label>
+                  {waitingForBotCode ? (
+                    <button
+                      className="text-button"
+                      type="button"
+                      disabled={Boolean(botBusy)}
+                      onClick={() => cancelBotAuth(true)}
+                    >
+                      Изменить
+                    </button>
+                  ) : null}
+                </div>
+                <input
+                  ref={botPhoneInput}
+                  id="bot-phone"
+                  name="tel"
+                  className="text-input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="+7 999 000-00-00"
+                  value={state.phoneInput}
+                  readOnly={waitingForBotCode}
+                  required
+                  disabled={Boolean(botBusy)}
+                  aria-invalid={Boolean(botAuthError && !waitingForBotCode)}
+                  onPaste={(event) => {
+                    const pasted = normalizePhoneE164(event.clipboardData.getData('text'));
+                    if (pasted && !waitingForBotCode) {
+                      event.preventDefault();
+                      dispatch({ type: 'phone-changed', value: pasted });
+                      setBotAuthError(null);
+                    }
+                  }}
+                  onChange={(event) => {
+                    handlePhoneChange(event);
+                    setBotAuthError(null);
+                  }}
+                />
+                <div className="bot-field-heading">
+                  <label htmlFor="bot-auth-code">Код из сообщения</label>
+                  {waitingForBotCode ? (
+                    <span role="timer" aria-label="Осталось времени">
+                      {Math.floor(botAuthRemainingSeconds / 60)}:
+                      {String(botAuthRemainingSeconds % 60).padStart(2, '0')}
+                    </span>
+                  ) : null}
+                </div>
+                <input
+                  ref={botCodeInput}
+                  id="bot-auth-code"
+                  name="bot-auth-code"
+                  className="text-input otp-input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="••••••"
+                  aria-invalid={Boolean(botAuthError && waitingForBotCode)}
+                  aria-describedby={botAuthFlow ? 'bot-instructions' : undefined}
+                  value={botAuthCompletionCode}
+                  disabled={!waitingForBotCode || Boolean(botBusy)}
+                  onChange={(event) => {
+                    setBotAuthCompletionCode(
+                      event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
+                    );
+                    setBotAuthError(null);
+                  }}
+                />
+                {botAuthFlow ? (
+                  <p id="bot-instructions" role="status">
+                    {botAuthStatusMessage(botAuthFlow.status)}
+                  </p>
+                ) : null}
+                {!botAuthFlow ? legalAcceptances : null}
+                {botAuthError ? (
+                  <p id="auth-error" className="error-message" role="alert">
+                    {botAuthError}
+                  </p>
+                ) : null}
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={
+                    Boolean(botBusy) || (waitingForBotCode && botAuthCompletionCode.length !== 6)
+                  }
+                >
+                  {botBusy === 'start'
+                    ? 'Запрашиваем код…'
+                    : botBusy === 'complete'
+                      ? 'Проверяем код…'
+                      : waitingForBotCode
+                        ? 'Войти по коду'
+                        : 'Получить код'}
+                </button>
+              </form>
+              {botAuthFlow?.status === 'CREATED' ? (
+                <div className="bot-login-fallback">
+                  <p>Первый вход или код не пришёл? Поделитесь своим номером в Telegram.</p>
                   <a
-                    className="primary-button bot-auth-open"
+                    className="bot-auth-open"
                     href={botAuthFlow.botUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Открыть {botAuthProviderLabel(botAuthFlow.provider)}
+                    Авторизоваться в боте
                   </a>
-                  <BotLoginQr url={botAuthFlow.botUrl} />
-                </>
-              ) : null}
-              <p className="notice-message" role="status" aria-live="polite">
-                {botAuthStatusMessage(botAuthFlow.status)}
-              </p>
-              {botAuthError ? (
-                <p id="auth-error" className="error-message" role="alert">
-                  {botAuthError}
-                </p>
-              ) : null}
-              {!botAuthTerminal ? (
-                <>
-                  <p className="field-help">
-                    Если бот открыт на другом устройстве или ссылка открылась внутри мессенджера,
-                    введите код из сообщения здесь.
-                  </p>
-                  <form onSubmit={handleBotAuthCodeSubmit} noValidate>
-                    <label htmlFor="bot-auth-code">Код авторизации из бота</label>
-                    <input
-                      id="bot-auth-code"
-                      name="bot-auth-code"
-                      className="text-input otp-input"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={botAuthCompletionCode}
-                      disabled={botAuthFlow.status === 'EXPIRED'}
-                      onChange={(event) => {
-                        setBotAuthCompletionCode(
-                          event.currentTarget.value.replace(/\D/g, '').slice(0, 6),
-                        );
-                        setBotAuthError(null);
-                      }}
-                    />
-                    <button
-                      className="primary-button"
-                      type="submit"
-                      disabled={botAuthCompletionCode.length !== 6}
+                  {botAuthFlow.maxBotUrl ? (
+                    <a
+                      className="bot-max-link"
+                      href={botAuthFlow.maxBotUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      Войти по коду
-                    </button>
-                  </form>
-                </>
+                      Поделиться номером в MAX
+                    </a>
+                  ) : null}
+                  <BotLoginQr url={botAuthFlow.botUrl} />
+                </div>
+              ) : null}
+              {waitingForBotCode && !botResendSeconds ? (
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={Boolean(botBusy)}
+                  onClick={startBotAuth}
+                >
+                  Получить новый код
+                </button>
               ) : null}
               <button
                 className="text-button auth-alternative"
                 type="button"
-                onClick={cancelBotAuth}
+                disabled={Boolean(botBusy)}
+                onClick={() => cancelBotAuth()}
               >
-                {botAuthTerminal ? 'Вернуться ко входу' : 'Отмена'}
+                Другие способы входа
               </button>
             </>
           ) : state.view === 'oauth' ? (
@@ -4407,26 +4618,14 @@ export function App({
                   </button>
                 ) : null}
                 {botLoginAvailable ? (
-                  <>
-                    <button
-                      className="viva-login-button"
-                      type="button"
-                      disabled={isStartingAuth || botAuthStarting !== null}
-                      onClick={() => startBotAuth('TELEGRAM')}
-                    >
-                      {botAuthStarting === 'TELEGRAM'
-                        ? 'Открываем Telegram…'
-                        : 'Войти через Telegram'}
-                    </button>
-                    <button
-                      className="viva-login-button"
-                      type="button"
-                      disabled={isStartingAuth || botAuthStarting !== null}
-                      onClick={() => startBotAuth('MAX')}
-                    >
-                      {botAuthStarting === 'MAX' ? 'Открываем МАКС…' : 'Войти через МАКС'}
-                    </button>
-                  </>
+                  <button
+                    className="viva-login-button"
+                    type="button"
+                    disabled={isStartingAuth}
+                    onClick={() => setBotLoginOpen(true)}
+                  >
+                    Войти через Telegram или MAX
+                  </button>
                 ) : null}
                 {iosWeb ? (
                   <button
@@ -4440,40 +4639,7 @@ export function App({
                 ) : null}
               </div>
 
-              <div className="legal-acceptances">
-                <label className="legal-acceptance">
-                  <input
-                    type="checkbox"
-                    checked={state.publicOfferAccepted}
-                    disabled={isStartingAuth}
-                    onChange={() =>
-                      dispatch({ type: 'acceptance-toggled', acceptance: 'public-offer' })
-                    }
-                  />
-                  <span>
-                    Принимаю условия{' '}
-                    <a href="https://padlhub.ru/docs" target="_blank" rel="noreferrer">
-                      публичной оферты
-                    </a>
-                  </span>
-                </label>
-                <label className="legal-acceptance">
-                  <input
-                    type="checkbox"
-                    checked={state.personalDataPolicyAccepted}
-                    disabled={isStartingAuth}
-                    onChange={() =>
-                      dispatch({ type: 'acceptance-toggled', acceptance: 'personal-data' })
-                    }
-                  />
-                  <span>
-                    Даю согласие на{' '}
-                    <a href="https://padlhub.ru/politica" target="_blank" rel="noreferrer">
-                      обработку персональных данных
-                    </a>
-                  </span>
-                </label>
-              </div>
+              {legalAcceptances}
 
               {state.error ? (
                 <p id="auth-error" className="error-message" role="alert">

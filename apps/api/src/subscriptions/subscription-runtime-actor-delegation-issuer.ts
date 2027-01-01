@@ -168,6 +168,56 @@ export class SubscriptionRuntimeActorDelegationIssuer {
     }
   }
 
+  // Service read only. Never mint an actor delegation for an offline profile.
+  async issueProfileRecovery(input: {
+    operationId: string;
+    correlationId: string;
+    phoneE164: string;
+    providerClientId: string;
+  }) {
+    if (
+      ![input.operationId, input.correlationId, input.providerClientId].every((id) =>
+        uuidPattern.test(id),
+      ) ||
+      !/^\+7\d{10}$/.test(input.phoneE164)
+    )
+      throw new SubscriptionRuntimeActorDelegationError(
+        'SUBSCRIPTION_RUNTIME_DELEGATION_INPUT_INVALID',
+      );
+    const path = '/lk/integrations/v1/viva-profile-recovery-checks';
+    const body = JSON.stringify({
+      contractVersion: 1,
+      operationId: input.operationId,
+      phoneE164: input.phoneE164,
+      providerClientId: input.providerClientId,
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({
+      contract_version: 1,
+      scope: 'viva.profile.recovery.check',
+      method: 'POST',
+      path,
+      tenant_key: 'local-padel',
+      provider_tenant: 'iSkq6G',
+      correlation_id: input.correlationId,
+      request_sha256: createHash('sha256').update(body).digest('hex'),
+    })
+      .setProtectedHeader({
+        alg: 'RS256',
+        typ: 'phub-viva-profile-recovery+jwt',
+        kid: this.options.keyId,
+      })
+      .setIssuer(this.options.issuer)
+      .setAudience(this.options.audience)
+      .setSubject('lk2-api')
+      .setIssuedAt(now)
+      .setNotBefore(now)
+      .setExpirationTime(now + Math.min(this.options.ttlSeconds, 30))
+      .setJti(input.operationId)
+      .sign(await importPKCS8(this.options.privateKeyPem, 'RS256'));
+    return { body, token, path };
+  }
+
   async issueGameCreateSchedule(input: {
     tenantKey: string;
     tenantId: string;

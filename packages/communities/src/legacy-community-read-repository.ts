@@ -6,6 +6,7 @@ import {
   type CommunityDirectoryRepositoryPage,
   type LegacyCommunityViewerIdentity,
   type LegacyCommunityToken,
+  type LegacyCommunityActor,
 } from './index.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -88,6 +89,14 @@ interface LegacyCommunityReadRepositoryOptions {
   readonly token?: LegacyCommunityToken;
   readonly fetchImplementation?: typeof fetch;
   readonly onMetric?: (metric: LegacyCommunityMetric) => void;
+  // The pilot filters source rows *before* any mapping or media work.
+  readonly pilotGroup?: (externalId: string) => boolean;
+  readonly onMembershipTotal?: (
+    tenantId: string,
+    userId: string,
+    total: number,
+    observedAt: string,
+  ) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -194,7 +203,8 @@ function extractCandidates(
   payload: unknown,
   identity: LegacyCommunityViewerIdentity,
   baseUrl: string,
-): readonly LegacyCommunityCandidate[] {
+  pilotGroup?: (externalId: string) => boolean,
+): { candidates: readonly LegacyCommunityCandidate[]; complete: boolean } {
   const rows = Array.isArray(payload)
     ? payload
     : isRecord(payload) && Array.isArray(payload.communities)
@@ -204,15 +214,46 @@ function extractCandidates(
     throw new LegacyCommunityReadError('COMMUNITY_LEGACY_RESPONSE_INVALID');
   }
 
+  let complete = !pilotGroup;
+  let pilotSeen = false;
   const byExternalId = new Map<string, LegacyCommunityCandidate>();
   for (const value of rows) {
-    if (!isRecord(value) || !Array.isArray(value.members)) continue;
+    if (pilotGroup) {
+      if (!isRecord(value) || typeof value.id !== 'string' || !pilotGroup(value.id)) continue;
+      if (pilotSeen) throw new LegacyCommunityReadError('COMMUNITY_LEGACY_RESPONSE_INVALID');
+      pilotSeen = true;
+      if (value.visibility !== 'OPEN' || !identity.clientId || !Array.isArray(value.members))
+        continue;
+      const matches: unknown[] = value.members.filter(
+        (member: unknown) => isRecord(member) && member.id === identity.clientId,
+      );
+      if (matches.length !== 1 || !isRecord(matches[0]) || matches[0].status !== 'ACTIVE') continue;
+    }
+    if (!isRecord(value) || !Array.isArray(value.members)) {
+      complete = false;
+      continue;
+    }
     const members: readonly unknown[] = value.members;
-    const viewerMember = members.find((member) => identityMatches(member, identity));
+    if (
+      value.archived === true ||
+      (Array.isArray(value.bannedMembers) &&
+        value.bannedMembers.some((member: unknown) => identityMatches(member, identity)))
+    )
+      continue;
+    const viewerMember = members.find(
+      (member) =>
+        isRecord(member) &&
+        stringValue(member.status ?? member.membershipStatus ?? 'ACTIVE')?.toUpperCase() ===
+          'ACTIVE' &&
+        identityMatches(member, identity),
+    );
     if (!isRecord(viewerMember)) continue;
     const externalId = stringValue(value.id ?? value.communityId ?? value.uuid);
     const title = stringValue(value.name ?? value.title);
-    if (!externalId || externalId.length > 500 || !title) continue;
+    if (!externalId || externalId.length > 500 || !title) {
+      complete = false;
+      continue;
+    }
     const sourceLogoUrl = logoSourceUrl(value, baseUrl);
     const memberRating = isRecord(viewerMember.rating) ? viewerMember.rating : undefined;
     const memberRank = positiveInteger(
@@ -240,7 +281,7 @@ function extractCandidates(
       ...(sourceLogoUrl ? { logoSourceUrl: sourceLogoUrl } : {}),
     });
   }
-  return [...byExternalId.values()];
+  return { candidates: [...byExternalId.values()], complete };
 }
 
 function retryableStatus(status: number): boolean {
@@ -419,6 +460,29 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
     }
   }
 
+  // A directory result can outlive a change in visibility. Check the owner again
+  // before direct chat operations, without creating mappings or publishing counts.
+  public async hasOpenPilotMembership(
+    actor: LegacyCommunityActor,
+    bearer: string,
+  ): Promise<boolean> {
+    if (!this.options.pilotGroup || !bearer || !actor.sessionId || !actor.tenantKey) return false;
+    if (this.circuitOpenUntil > Date.now())
+      throw new LegacyCommunityReadError('COMMUNITY_LEGACY_CIRCUIT_OPEN');
+    const identity = await this.options.bridge.getViewerIdentity(actor.tenantId, actor.userId);
+    if (!identity.clientId) return false;
+    const payload = await this.fetchSummary(identity, actor.correlationId, bearer);
+    const { candidates } = extractCandidates(
+      payload,
+      identity,
+      this.options.baseUrl,
+      this.options.pilotGroup,
+    );
+    this.consecutiveFailures = 0;
+    this.circuitOpenUntil = 0;
+    return candidates.length === 1;
+  }
+
   private async loadMemberships(input: {
     readonly tenantId: string;
     readonly userId: string;
@@ -435,8 +499,15 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
       throw new LegacyCommunityReadError('COMMUNITY_LEGACY_IDENTITY_UNAVAILABLE');
     }
 
+    const observedAt = new Date().toISOString();
     const payload = await this.fetchSummary(identity, input.correlationId, input.bearer);
-    const candidates = extractCandidates(payload, identity, this.options.baseUrl);
+    const { candidates, complete } = extractCandidates(
+      payload,
+      identity,
+      this.options.baseUrl,
+      this.options.pilotGroup,
+    );
+    if (this.options.pilotGroup && !candidates.length) return [];
     const ids = await this.options.bridge.resolveCommunityIds(
       input.tenantId,
       candidates.map((candidate) => candidate.externalId),
@@ -465,6 +536,9 @@ export class LegacyCommunityReadRepository implements CommunityDirectoryReposito
     });
     this.consecutiveFailures = 0;
     this.circuitOpenUntil = 0;
+    // Observe the verified full directory, never a cached or truncated Home page.
+    if (complete)
+      this.options.onMembershipTotal?.(input.tenantId, input.userId, result.length, observedAt);
     return result;
   }
 

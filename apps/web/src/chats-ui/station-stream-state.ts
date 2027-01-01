@@ -51,8 +51,16 @@ export function acceptStationStreamPage(
   }
   rows.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
   archive.sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.id.localeCompare(b.id));
+  const latest = rows.at(-1) ?? archive.at(-1);
+  const lastMessage =
+    latest &&
+    (latest.sequence === page.publishedThroughSequence ||
+      (latest.sequence === null && page.publishedThroughSequence === 0))
+      ? { body: latest.body.slice(0, 120), sentAt: latest.sentAt }
+      : view.position.lastMessage;
   return {
     position: {
+      ...(lastMessage ? { lastMessage } : {}),
       communityId: view.position.communityId,
       availability: 'AVAILABLE',
       streamId: page.streamId,

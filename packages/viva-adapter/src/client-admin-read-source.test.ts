@@ -397,3 +397,143 @@ describe('VivaClientAdminReadSource', () => {
     );
   });
 });
+
+describe('server-only activity history', () => {
+  const row = {
+    id: 'booking',
+    exerciseId: 'event',
+    client: { id: CLIENT },
+    exerciseDate: '2026-10-10T09:00:00+03:00',
+    exerciseDirection: { id: 4588, name: 'Падел' },
+    exerciseType: { id: 1613, name: 'Игра' },
+    studio: { name: 'Клуб' },
+    isCancelled: false,
+  };
+  const query = { ...input, page: 0, size: 50 };
+  it.each([
+    ['2026-10-10T10:00:00+03:00', 'PT2H', '2026-10-10T10:00:00+03:00'],
+    [null, 'PT1H', '2026-10-10T07:00:00.000Z'],
+    [null, '01:30:00', '2026-10-10T07:30:00.000Z'],
+    [null, 'PT5400S', '2026-10-10T07:30:00.000Z'],
+    ['2026-10-10T09:00:00+03:00', 'PT1H', undefined],
+    ['2026-10-10T08:30:00+03:00', 'PT1H', undefined],
+    ['malformed', 'PT1H', undefined],
+  ])(
+    'prefers the explicit game end %s over duration %s',
+    async (exerciseDateTo, exerciseDuration, end) => {
+      const read = source(() => json(page([{ ...row, exerciseDateTo, exerciseDuration }])));
+      const result = await read.listPastActivities(query);
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]?.endsAt).toBe(end);
+    },
+  );
+
+  it('keeps the exact interval of each completed game for personal score lookup', async () => {
+    const read = source(() =>
+      json(
+        page([
+          { ...row, id: 'family', familyMember: {}, exerciseDuration: 'PT3H' },
+          { ...row, id: ' long ', exerciseDuration: 'PT1H30M' },
+          { ...row, id: 'short', exerciseDuration: 'PT45M' },
+          { ...row, id: 'cancel', isCancelled: true, exerciseDuration: 'PT1H' },
+          {
+            ...row,
+            id: 'training',
+            exerciseType: { id: 605, name: 'Тренировка' },
+            exerciseDirection: { id: 1, name: 'Спорт' },
+            exerciseDuration: 'PT2H',
+          },
+          {
+            ...row,
+            id: 'tournament',
+            exerciseDirection: { id: 2617, name: 'Турнир' },
+            exerciseType: { id: 839, name: 'Турнир' },
+            exerciseDateTo: '2026-10-10T11:00:00+03:00',
+          },
+        ]),
+      ),
+    );
+    const result = await read.listPastActivities(query);
+    expect(result.bookingKeys).toEqual([
+      'family',
+      'long',
+      'short',
+      'cancel',
+      'training',
+      'tournament',
+    ]);
+    expect(result.records.map((r) => [r.sourceRef.bookingRef, r.endsAt])).toEqual([
+      ['long', '2026-10-10T07:30:00.000Z'],
+      ['short', '2026-10-10T06:45:00.000Z'],
+      ['cancel', undefined],
+      ['training', undefined],
+      ['tournament', undefined],
+    ]);
+    expect(result.records[0]?.startsAt).toBe(row.exerciseDate);
+  });
+
+  it.each([undefined, null, '', 'PT', 'PT0S', '-PT1H', 'PT-1M', 'PT1H trailing', 'PT999999999H'])(
+    'keeps the game without inventing an end for invalid duration %s',
+    async (exerciseDuration) => {
+      const read = source(() => json(page([{ ...row, exerciseDuration }])));
+      const result = await read.listPastActivities(query);
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]?.endsAt).toBeUndefined();
+    },
+  );
+
+  it('normalizes only personal bookings and includes cancellation keys in coverage', async () => {
+    const read = source((url, init) => {
+      expect(init?.method).toBe('GET');
+      const params = new URL(url instanceof Request ? url.url : url).searchParams;
+      expect(params.get('timeFilter')).toBe('PAST');
+      expect(params.get('includeCanceled')).toBe('true');
+      return json(
+        page([
+          row,
+          { ...row, id: 'cancel', cancelled: true },
+          { ...row, id: 'family', familyMember: {} },
+          {
+            ...row,
+            id: 'league',
+            exerciseDirection: { id: 2617, name: 'Турнир' },
+            exerciseType: { id: 839, name: 'Турнир' },
+          },
+        ]),
+      );
+    });
+    const result = await read.listPastActivities(query);
+    expect(result.bookingKeys).toEqual(['booking', 'cancel', 'family', 'league']);
+    expect(result.records.map((x) => [x.kind, x.status])).toEqual([
+      ['GAME', 'COMPLETED'],
+      ['GAME', 'CANCELLED'],
+      ['TOURNAMENT', 'COMPLETED'],
+    ]);
+    expect(result.records[0]?.sourceRef).toEqual({ bookingRef: 'booking', exerciseRef: 'event' });
+    expect(JSON.stringify(result.records)).not.toContain(CLIENT);
+  });
+  it.each([
+    page([{ ...row, client: { id: OTHER } }]),
+    page([{ ...row, client: null }]),
+    page([row, row]),
+    page([row, { ...row, id: ' booking ', exerciseDuration: 'PT1H' }]),
+    page([row], { last: false }),
+    page([row], { number: 1 }),
+    page([row], { totalElements: 20 }),
+    page([{ ...row, isCancelled: undefined }]),
+  ])('rejects invalid provider data', async (payload) => {
+    await expect(source(() => json(payload)).listPastActivities(query)).rejects.toBeInstanceOf(
+      VivaClientAdminReadError,
+    );
+  });
+  it('propagates the shared retry interval without another attempt', async () => {
+    const get = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { 'retry-after': '90' } }));
+    await expect(source(get, { maxAttempts: 1 }).listPastActivities(query)).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 90000,
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});

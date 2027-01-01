@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { missingHomeSchedule, type CupHomeEvents } from './cup-home-events.js';
+
 import type { AppConfig } from '@phub/config';
 import type {
   BookingPreferencesRepository,
@@ -161,7 +163,46 @@ function samePrincipal(
   );
 }
 
+// Per API instance, for normalized server-managed recommendations only. Neither viewer
+// delegations nor client-supplied job results may enter this cache.
+class RecommendationScheduleCache {
+  private readonly days = new Map<
+    string,
+    {
+      expiresAt: number;
+      items?: readonly VivaExerciseRecommendation[];
+      read: Promise<readonly VivaExerciseRecommendation[]>;
+    }
+  >();
+
+  read(key: string, preview: boolean, load: () => Promise<readonly VivaExerciseRecommendation[]>) {
+    const cached = this.days.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return preview ? Promise.resolve(cached.items ?? []) : cached.read;
+    }
+    if (preview) return Promise.resolve([]);
+    this.days.delete(key);
+    if (this.days.size >= 32) this.days.delete(this.days.keys().next().value!);
+    const read = load().then(
+      (activities) => {
+        const items = activities.filter((activity) => activity.kind === 'TRAINING');
+        const entry = this.days.get(key);
+        if (entry?.read === read) entry.items = items;
+        return items;
+      },
+      (error: unknown) => {
+        if (this.days.get(key)?.read === read) this.days.delete(key);
+        throw error;
+      },
+    );
+    this.days.set(key, { expiresAt: Date.now() + 30_000, read });
+    return read;
+  }
+}
+
 async function readActivities(input: {
+  readonly cache: RecommendationScheduleCache;
+  readonly preview: boolean;
   readonly source?: ExerciseRecommendationSource;
   readonly getAccessToken?: (input: {
     readonly tenantKey: string;
@@ -183,7 +224,7 @@ async function readActivities(input: {
     const source = input.source;
     const serverManaged = source.serverManaged === true;
     if (serverManaged && input.tenantKey !== 'local-padel') return [];
-    if (!serverManaged && !input.getAccessToken) return [];
+    if (!serverManaged && (input.preview || !input.getAccessToken)) return [];
     const accessToken = serverManaged
       ? 'server-admin-schedule'
       : await input.getAccessToken!({
@@ -194,13 +235,13 @@ async function readActivities(input: {
           correlationId: input.correlationId,
         });
     const pages = await Promise.allSettled(
-      (input.dates ?? recommendationDates(input.now)).map((date) =>
-        source.readDate({
-          date,
-          accessToken,
-          correlationId: input.correlationId,
-        }),
-      ),
+      (input.dates ?? recommendationDates(input.now)).map((date) => {
+        const load = () =>
+          source.readDate({ date, accessToken, correlationId: input.correlationId });
+        return serverManaged
+          ? input.cache.read(`${input.tenantId}:${date}`, input.preview, load)
+          : load();
+      }),
     );
     return pages.flatMap((page) =>
       page.status === 'fulfilled'
@@ -213,11 +254,17 @@ async function readActivities(input: {
 }
 
 async function readTournaments(input: {
+  readonly preview?: boolean;
   readonly source?: TournamentSummarySource;
   readonly dates: readonly string[];
 }): Promise<{ readonly items: readonly PublicTournamentSummary[]; readonly complete: boolean }> {
   if (!input.source) return { items: [], complete: false };
-  const pages = await Promise.allSettled(input.dates.map((date) => input.source!.readDate(date)));
+  const source = input.source;
+  const pages = await Promise.allSettled(
+    input.dates.map((date) =>
+      input.preview ? Promise.resolve(source.peekFreshDate?.(date) ?? []) : source.readDate(date),
+    ),
+  );
   const byId = new Map<string, PublicTournamentSummary>();
   for (const tournament of pages.flatMap((page) =>
     page.status === 'fulfilled' ? page.value : [],
@@ -414,6 +461,7 @@ async function recommendationStationIds(input: {
   readonly tenantId: string;
   readonly activities: readonly VivaExerciseRecommendation[];
   readonly tournaments: readonly PublicTournamentSummary[];
+  readonly homeStations?: ReadonlyMap<string, string>;
   readonly exerciseSource?: ExerciseRecommendationSource;
   readonly tournamentSource?: TournamentSummarySource;
   readonly mappingRepository?: BookingScreenMappingRepository;
@@ -422,11 +470,15 @@ async function recommendationStationIds(input: {
   if (!input.mappingRepository) return new Map();
   const rows = [
     ...input.activities.flatMap((activity) => {
-      const externalId = input.exerciseSource?.readStationExternalId?.(activity.id);
+      const externalId = input.homeStations
+        ? input.homeStations.get(activity.id)
+        : input.exerciseSource?.readStationExternalId?.(activity.id);
       return externalId ? [{ eventId: activity.id, externalId }] : [];
     }),
     ...input.tournaments.flatMap((tournament) => {
-      const externalId = input.tournamentSource?.readStationExternalId?.(tournament.id);
+      const externalId = input.homeStations
+        ? input.homeStations.get(tournament.id)
+        : input.tournamentSource?.readStationExternalId?.(tournament.id);
       return externalId ? [{ eventId: tournament.id, externalId }] : [];
     }),
   ];
@@ -498,6 +550,7 @@ function withTournamentOrganizerAvatarUrls(
 export function registerBookingRecommendationRoutes(
   app: FastifyInstance,
   options: {
+    readonly homeEvents?: Pick<CupHomeEvents, 'read'>;
     readonly tournamentStations?: TournamentStations;
     readonly getTrainingRoutingRevision?: (
       tenantId: string,
@@ -530,6 +583,7 @@ export function registerBookingRecommendationRoutes(
     readonly authenticatedTenantHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  const scheduleCache = new RecommendationScheduleCache();
   async function directoryBinding(
     request: FastifyRequest,
     current: NonNullable<ReturnType<typeof principal>>,
@@ -1539,10 +1593,25 @@ export function registerBookingRecommendationRoutes(
           : typeof query.localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.localDate)
             ? query.localDate
             : null;
+      // Native Cabinet versions only support limit/cursor. The server owns the
+      // read policy even when that client cannot send a surface parameter.
+      const native =
+        request.headers['x-app-platform'] === 'ios' ||
+        request.headers['x-app-platform'] === 'android';
+      const home = query.surface === 'HOME' || native;
+      const preview = query.preview === 'true';
       if (
         Object.keys(query).some(
-          (key) => key !== 'limit' && key !== 'cursor' && key !== 'localDate',
+          (key) =>
+            key !== 'limit' &&
+            key !== 'cursor' &&
+            key !== 'localDate' &&
+            key !== 'preview' &&
+            key !== 'surface',
         ) ||
+        (query.surface !== undefined && query.surface !== 'HOME') ||
+        (query.preview !== undefined && !preview && query.preview !== 'false') ||
+        (preview && (cursor !== undefined || localDate !== undefined)) ||
         limit === undefined ||
         cursor === null ||
         localDate === null
@@ -1575,11 +1644,28 @@ export function registerBookingRecommendationRoutes(
           current.tenantId,
           current.userId,
         );
-        const [profile, activities, tournaments, friends] = await Promise.all([
+        // Home never enters the provider or the client-assisted job path. A cold or
+        // failed CUP projection still allows independent local Game recommendations.
+        const schedule = home
+          ? !cursor && tenantKey === 'local-padel' && options.homeEvents
+            ? options.homeEvents
+                .read({
+                  tenantId: current.tenantId,
+                  tenantKey,
+                  dates,
+                  preview,
+                  correlationId: request.id,
+                })
+                .catch(() => missingHomeSchedule)
+            : Promise.resolve(missingHomeSchedule)
+          : undefined;
+        const [profile, activities, tournaments, friends, projection] = await Promise.all([
           profilePromise,
-          cursor
+          home || cursor
             ? Promise.resolve([])
             : readActivities({
+                cache: scheduleCache,
+                preview,
                 ...(options.exerciseSource ? { source: options.exerciseSource } : {}),
                 ...(options.getExerciseAccessToken
                   ? { getAccessToken: options.getExerciseAccessToken }
@@ -1592,9 +1678,10 @@ export function registerBookingRecommendationRoutes(
                 now,
                 dates,
               }),
-          cursor
+          home || cursor
             ? Promise.resolve({ items: [], complete: true })
             : readTournaments({
+                preview,
                 ...(options.tournamentSource ? { source: options.tournamentSource } : {}),
                 dates,
               }),
@@ -1607,7 +1694,10 @@ export function registerBookingRecommendationRoutes(
                   .catch(() => ({ items: [] }))
               : { items: [] },
           ),
+          schedule,
         ]);
+        const trainingRows = projection?.activities ?? activities;
+        const tournamentRows = projection?.tournaments ?? tournaments.items;
         const canonicalStationIds = await recommendationStationIds({
           tenantId: current.tenantId,
           onError: () =>
@@ -1615,15 +1705,17 @@ export function registerBookingRecommendationRoutes(
               { event: 'recommendation_photo_station_mapping_failed' },
               'Recommendation photo station mapping unavailable',
             ),
-          activities,
-          tournaments: tournaments.items,
+          activities: trainingRows,
+          tournaments: tournamentRows,
+          ...(projection ? { homeStations: projection.stations } : {}),
           ...(options.exerciseSource ? { exerciseSource: options.exerciseSource } : {}),
           ...(options.tournamentSource ? { tournamentSource: options.tournamentSource } : {}),
           ...(options.bookingScreenMappingRepository
             ? { mappingRepository: options.bookingScreenMappingRepository }
             : {}),
         });
-        return await listBookingRecommendations({
+        const page = await listBookingRecommendations({
+          preview,
           repository: options.gameRepository,
           tenantKey,
           canonicalStationIds,
@@ -1639,17 +1731,22 @@ export function registerBookingRecommendationRoutes(
           preferences: profile.preferences,
           playerLevel: profile.playerLevel,
           friendUserIds: friends.items.map((friend) => friend.userId),
-          activities: withHostAvatarUrls(activities, options.exerciseSource, tenantKey),
-          tournaments: withTournamentOrganizerAvatarUrls(
-            tournaments.items,
-            options.tournamentSource,
-            tenantKey,
-          ),
+          activities: home
+            ? trainingRows
+            : withHostAvatarUrls(trainingRows, options.exerciseSource, tenantKey),
+          tournaments: home
+            ? tournamentRows
+            : withTournamentOrganizerAvatarUrls(
+                tournamentRows,
+                options.tournamentSource,
+                tenantKey,
+              ),
           now: now.toISOString(),
           limit,
           ...(cursor ? { cursor } : {}),
           ...(localDate ? { localDate } : {}),
         });
+        return !cursor && !preview && projection?.incomplete ? { ...page, incomplete: true } : page;
       } catch (error) {
         if (error instanceof Error && error.message === 'BOOKING_RECOMMENDATION_CURSOR_INVALID') {
           return sendApiError(

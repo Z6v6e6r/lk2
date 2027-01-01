@@ -64,6 +64,36 @@ function repositoryWithQueries(
 }
 
 describe('Activity history repository', () => {
+  it('rejects late admin pages and revoked mappings before upsert or pruning', async () => {
+    for (const revision of ['changed', 'expected']) {
+      const { repository, query } = repositoryWithQueries((text) => ({
+        rows: text.includes('for update') ? [{ source_revision: revision }] : [],
+      }));
+      await expect(
+        repository.persistPage({
+          tenantId,
+          userId,
+          items: [],
+          expectedRevision: 'expected',
+          completedGeneration: 'attempt',
+          adminTarget: {
+            tenantId,
+            userId,
+            providerTenantKey: 'site',
+            providerClientId: 'private-id',
+          },
+          sync: {
+            coverageStatus: 'COMPLETE',
+            lastSuccessAt: syncedAt,
+            staleAt,
+            sourceRevision: 'result',
+          },
+        }),
+      ).rejects.toThrow(revision === 'changed' ? 'SUPERSEDED' : 'BINDING_CHANGED');
+      expect(query.mock.calls.some(([sql]) => /insert into|delete from/i.test(sql))).toBe(false);
+    }
+  });
+
   it('resolves only tenant-scoped opaque Viva exercise associations to canonical games', async () => {
     const associationId = 'opaque-exercise-association';
     const gameId = '33333333-3333-4333-8333-333333333333';

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.31.0
+  version: 1.32.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -1705,7 +1705,9 @@ paths:
         a six-digit presence code. The bot verifies that code immediately when the link is opened;
         the user is not asked to type it. The response sets the attempt capability HttpOnly cookie
         scoped to the bot auth path; it is not a PadlHub session. The browser capability is required
-        before a session can be issued.
+        before a session can be issued. With phoneE164, also request a private code on all
+        verified bot channels. The same browser response and Telegram contact fallback are
+        available whether or not a matching account exists.
       security: []
       requestBody:
         required: true
@@ -8155,6 +8157,29 @@ components:
       type: string
       enum: [AUTHORIZED, NOBODY]
       description: Target-owner policy evaluated after a separate server-side access decision.
+    ProfileCounters:
+      type: object
+      additionalProperties: false
+      description: |
+        Last locally observed totals for the authenticated owner. Null means unknown.
+        Games and tournaments are positive lower bounds when historyComplete is false.
+        Tournaments count completed participations, independent of community membership.
+      required: [games, tournaments, historyComplete, friends, communities]
+      properties:
+        games:
+          type: [integer, 'null']
+          minimum: 0
+        tournaments:
+          type: [integer, 'null']
+          minimum: 0
+        historyComplete:
+          type: boolean
+        friends:
+          type: [integer, 'null']
+          minimum: 0
+        communities:
+          type: [integer, 'null']
+          minimum: 0
     PlayerProfileView:
       type: object
       additionalProperties: false
@@ -8172,6 +8197,8 @@ components:
             against that association and delivered once the person signs in and their account is
             bound, which the friendship state reports as `PENDING_DEFERRED`. Direct chat commands
             reject such a target with a stable conflict code.
+        counters:
+          $ref: '#/components/schemas/ProfileCounters'
         privateAccount:
           $ref: '#/components/schemas/PlayerPrivateAccount'
         access:
@@ -8645,6 +8672,10 @@ components:
         provider:
           type: string
           enum: [MAX, TELEGRAM]
+        phoneE164:
+          type: string
+          pattern: '^\+7[0-9]{10}$'
+          description: Optional phone-first login. The provider selects the fallback bot only.
         acceptance:
           $ref: '#/components/schemas/VivaOAuthAuthorizationRequest/properties/acceptance'
     BotAuthAttemptStart:
@@ -8659,6 +8690,10 @@ components:
           type: string
           format: uri
           description: One-use bot deep link embedding the attempt id and presence code; contains no phone or account data.
+        maxBotUrl:
+          type: string
+          format: uri
+          description: Optional MAX contact fallback for phone-first Telegram starts. Only the first channel can establish presence.
         presenceCode:
           type: string
           pattern: '^[0-9]{6}$'
@@ -9271,6 +9306,8 @@ components:
         exception (ADR 0023) may publish a fresh normalized `level` and `balanceMinor`;
         a complete Home projection still takes precedence over that observation.
       properties:
+        counters:
+          $ref: '#/components/schemas/ProfileCounters'
         userId:
           type: string
           format: uuid
@@ -9558,6 +9595,11 @@ components:
       additionalProperties: false
       required: [kind, players, sets]
       properties:
+        viewerSlot:
+          description: Zero-based position of the authenticated player in this confirmed scorecard only. Omitted if unavailable.
+          type: integer
+          minimum: 0
+          maximum: 3
         kind:
           type: string
           enum: [FRIENDLY, RATING]
