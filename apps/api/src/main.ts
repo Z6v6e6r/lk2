@@ -103,6 +103,9 @@ import {
 import { createProfileProviderObservationRepository } from '@phub/database/profile-provider-observation';
 import {
   hasVivaProfileMapping,
+  nextRecoveryCandidate,
+  recoverVivaProfile,
+  recordRecoveryRefusal,
   linkVivaProfileByVerifiedPhone,
 } from '@phub/database/viva-profile-phone-link';
 import {
@@ -158,6 +161,7 @@ import { createWholeCourtCheckoutRepository, withTenantTransaction } from '@phub
 import { createGameJoinConditionsContextRepository } from '../../../packages/database/src/game-join-conditions-context-repository.js';
 import { createResidencyRepository } from '../../../packages/database/src/residency-repository.js';
 import { startHistorySync } from './bookings/history-background.js';
+import { recoverProfileWindow } from './bookings/profile-recovery.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
@@ -373,20 +377,23 @@ const vivaServiceToken =
 // ADR 0029 D5: config validation guarantees sandbox/production mode and Admin credentials here.
 const vivaProfilePhoneLink = config.VIVA_PROFILE_PHONE_LINK_ENABLED
   ? (() => {
-      const lookup = new VivaClientPhoneLookupAdapter({
-        mode: config.VIVA_MODE,
-        apiBaseUrl: config.VIVA_API_URL as string,
-        ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
-        ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
-        // Runs inside the login request: keep each GET short and do not retry.
-        timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
-        maxAttempts: 1,
-        circuitFailureThreshold: 3,
-        circuitResetMs: 60_000,
-        onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
-      });
+      const createLookup = () =>
+        new VivaClientPhoneLookupAdapter({
+          mode: config.VIVA_MODE,
+          apiBaseUrl: config.VIVA_API_URL as string,
+          ...(config.VIVA_API_KEY ? { apiKey: config.VIVA_API_KEY } : {}),
+          ...(vivaServiceToken ? { apiKeyProvider: () => vivaServiceToken.getAccessToken() } : {}),
+          // Runs inside the login request: keep each GET short and do not retry.
+          timeoutMs: Math.min(config.VIVA_TIMEOUT_MS, 2_000),
+          maxAttempts: 1,
+          circuitFailureThreshold: 3,
+          circuitResetMs: 60_000,
+          onMetric: (metric) => logger.info({ metric }, 'Viva client phone lookup'),
+        });
+      const lookup = createLookup();
       return {
         enabled: true,
+        recovery: config.VIVA_PROFILE_RECOVERY_ENABLED ? createLookup() : undefined,
         hasMapping: (input: { readonly tenantId: string; readonly userId: string }) =>
           hasVivaProfileMapping({ pool, ...input }),
         lookup: (input: {
@@ -1780,12 +1787,36 @@ process.once('SIGINT', () => void shutdown('SIGINT'));
 await app.listen({ host: config.API_HOST, port: config.API_PORT });
 
 if (historyAdminSource && activityHistoryRepository && activityHistoryProjector) {
+  const recoveryLookup = vivaProfilePhoneLink?.recovery;
   historyBackground = startHistorySync({
     redis,
     source: historyAdminSource,
     repository: activityHistoryRepository,
     projector: activityHistoryProjector,
-    next: () => nextHistoryAdminTarget(pool, config.VIVA_AUTH_TENANT_KEY),
+    next: (recoveredUserId) =>
+      nextHistoryAdminTarget(pool, config.VIVA_AUTH_TENANT_KEY, recoveredUserId),
+    ...(recoveryLookup && activityHistoryGameBackfillSource
+      ? {
+          recover: (correlationId: string, renew: () => Promise<boolean>) =>
+            recoverProfileWindow(
+              {
+                redis,
+                renew,
+                next: (after) => nextRecoveryCandidate(pool, after),
+                lookup: (input) => recoveryLookup.lookupUniqueActive(input),
+                roster: (input) => activityHistoryGameBackfillSource.checkRecoveryRoster(input),
+                link: (input) => recoverVivaProfile({ pool, ...input }),
+                decline: (input) => recordRecoveryRefusal(pool, input),
+                report: (outcome) => {
+                  if (outcome === 'RECOVERY_AUTH_STOPPED' || outcome === 'RECOVERY_UNAVAILABLE')
+                    logger.error({ outcome }, 'Viva profile recovery failed');
+                  else logger.info({ outcome }, 'Viva profile recovery');
+                },
+              },
+              correlationId,
+            ),
+        }
+      : {}),
     report: (outcome) => {
       if (outcome === 'COMPLETE' || outcome === 'PARTIAL')
         logger.info({ outcome }, 'Activity history');

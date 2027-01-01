@@ -1050,6 +1050,7 @@ describe('Timeweb deployment contract', () => {
     for (const key of [
       'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED',
       'ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED',
+      'VIVA_PROFILE_RECOVERY_ENABLED',
     ]) {
       const input = syntheticEnvironments();
       input.api![key] = value;

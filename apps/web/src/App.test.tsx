@@ -1259,16 +1259,19 @@ describe('PadlHub web authentication', () => {
     let fail!: (reason: Error) => void;
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
-      listLocations: () =>
-        new Promise((_, reject) => {
-          fail = reject;
-        }),
+      listLocations: vi.fn<AuthGateway['listLocations']>(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      ),
     });
     render(<App gateway={gateway} tenantKey="padlhub" />);
 
     const main = await screen.findByRole('main', { name: 'Загружаем клубы' });
     expect(within(main).getByRole('status')).toHaveTextContent('Загружаем клубы');
     expect(main.querySelector('svg.rally-court')).toHaveAttribute('aria-hidden', 'true');
+    await waitFor(() => expect(gateway.listLocations).toHaveBeenCalled());
     act(() => fail(new Error('offline')));
     expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить локации');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();

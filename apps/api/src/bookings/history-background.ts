@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { ActivityHistoryRepository, HistoryAdminTarget } from '@phub/database';
-import { VivaClientAdminReadError, type VivaClientAdminReadSource } from '@phub/viva-adapter';
+import {
+  VivaClientAdminReadError,
+  VivaClientPhoneLookupError,
+  type VivaClientAdminReadSource,
+} from '@phub/viva-adapter';
 import type { Redis } from 'ioredis';
 import type { ActivityHistoryProjectionCoordinator } from './activity-history-refresh.js';
 import { historyScan, restartCode } from './history-scan.js';
 
 interface Options {
   redis: Pick<Redis, 'set' | 'eval'>;
-  next: () => Promise<HistoryAdminTarget | undefined>;
+  next: (recoveredUserId?: string) => Promise<HistoryAdminTarget | undefined>;
+  recover?: (correlationId: string, renew: () => Promise<boolean>) => Promise<string | undefined>;
   repository: Pick<ActivityHistoryRepository, 'getSyncState' | 'recordSyncFailure'>;
   projector: Pick<ActivityHistoryProjectionCoordinator, 'project'>;
   source: Pick<VivaClientAdminReadSource, 'listPastActivities'>;
@@ -22,7 +27,27 @@ export async function syncHistoryWindow(options: Options) {
   if (!(await options.redis.set(lease, token, 'PX', 60000, 'NX'))) return;
   let delay = 1500;
   try {
-    const target = await options.next();
+    const renew = async () =>
+      1 ===
+      (await options.redis.eval(
+        "if redis.call('get',KEYS[1])~=ARGV[1] then return 0 end return redis.call('pexpire',KEYS[1],60000)",
+        1,
+        lease,
+        token,
+      ));
+    let recovered: string | undefined;
+    try {
+      recovered = await options.recover?.(token, renew);
+    } catch (error) {
+      if (error instanceof VivaClientPhoneLookupError && error.status === 429) {
+        delay = Math.max(30000, error.retryAfterMs ?? 0) + Math.floor(Math.random() * 5000);
+        options.report('HISTORY_RECOVERY_RATE_LIMITED');
+        return;
+      }
+      options.report('HISTORY_RECOVERY_UNAVAILABLE');
+    }
+    if (options.recover && !(await renew())) return;
+    const target = await options.next(recovered);
     if (!target) {
       delay = 15000;
       return;
@@ -30,7 +55,10 @@ export async function syncHistoryWindow(options: Options) {
     const { tenantId, userId } = target;
     const state = await options.repository.getSyncState({ tenantId, userId });
     try {
-      const scan = historyScan(target, state);
+      const scan = historyScan(
+        target,
+        target.userId === recovered ? { ...state, lastErrorCode: restartCode } : state,
+      );
       const page = await options.source.listPastActivities({
         ...scan.request,
         providerClientId: target.providerClientId,

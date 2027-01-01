@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ActivityHistorySyncState } from '@phub/database';
-import { VivaClientAdminReadError, type VivaAdminHistoryPage } from '@phub/viva-adapter';
+import {
+  VivaClientAdminReadError,
+  VivaClientPhoneLookupError,
+  type VivaAdminHistoryPage,
+} from '@phub/viva-adapter';
 import { historyScan, restartCode, type AdminProgress } from './history-scan.js';
 import { syncHistoryWindow } from './history-background.js';
 
@@ -88,6 +92,35 @@ describe('background history coverage', () => {
     expect(() => step(last).advance({ ...windowOf(0), bookingKeys: ['changed'] })).toThrow(
       restartCode,
     );
+  });
+  it('prioritizes recovered history immediately and shares provider throttling', async () => {
+    const options = {
+      redis: { set: vi.fn().mockResolvedValue('OK'), eval: vi.fn().mockResolvedValue(1) },
+      recover: vi.fn().mockResolvedValue(target.userId),
+      next: vi.fn().mockResolvedValue(target),
+      repository: { getSyncState: vi.fn().mockResolvedValue(state()), recordSyncFailure: vi.fn() },
+      source: { listPastActivities: vi.fn().mockResolvedValue(windowOf(0)) },
+      projector: { project: vi.fn() },
+      report: vi.fn(),
+    };
+    await syncHistoryWindow(options);
+    expect(options.next).toHaveBeenCalledWith(target.userId);
+    expect(options.source.listPastActivities).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 0 }),
+    );
+    expect(options.report).toHaveBeenCalledWith('PARTIAL');
+    options.recover.mockRejectedValueOnce(
+      new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_UNAVAILABLE', true, 429, 90000),
+    );
+    await syncHistoryWindow(options);
+    expect(options.source.listPastActivities).toHaveBeenCalledTimes(1);
+    expect(options.redis.eval.mock.calls.at(-1)?.[4]).toBeGreaterThanOrEqual(90000);
+    options.recover.mockRejectedValueOnce(new Error('private'));
+    await syncHistoryWindow(options);
+    expect(options.source.listPastActivities).toHaveBeenCalledTimes(2);
+    options.redis.set.mockResolvedValue(null);
+    await syncHistoryWindow(options);
+    expect(options.recover).toHaveBeenCalledTimes(3);
   });
   it.each([401, 403, 429, 503])(
     'stops, respects backoff and never publishes on HTTP %i',

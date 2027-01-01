@@ -89,5 +89,46 @@ written mappings stay valid canonical rows and need no cleanup.
   disabled, unverified phone); PostgreSQL tests on a disposable database (link/idempotent,
   client conflict, user conflict, concurrent claim, invalid id).
 - PROVIDER (pending): a stand readback of one `MATCHED` login with the server key.
-- Not covered: users who never log in again by OTP stay unmapped; a backfill from stored verified
-  phones is a separate follow-up.
+
+## Background recovery
+
+The LK2 API team owns `VIVA_PROFILE_RECOVERY_ENABLED`. It defaults to off. Enable on the API
+only after reviewing the verified phone population, LK1 response completeness, Viva credential
+scope, URL redaction on both systems, provider capacity and a staging recovery. Review the flag
+after the initial backlog drains. The Admin history reader, phone linking and game backfill must
+all be enabled for local-padel with its existing Viva binding. Verify the API role can lock
+the user, tenant, provider binding and summary rows and write the mapping and audit together.
+For Mongo verify the indexed phone fields include normalized values for formatted numbers.
+A result over the scan limit needs operator review. No schema change is required.
+
+The server scans active users in UUID order without a session or last-login condition. It
+requires a verified login phone from migration 0091 and a supported external identity. A browser
+viewer phone, login subject, claimed name, consent record or level-only association cannot unlock
+a profile. The API skips existing mappings including suspended ones, local test logins and
+player links. Cases without verified contact need verification through the existing login flow.
+The recycled-number risk described above also applies to previously verified phones.
+
+Recovery checks the complete first and last filtered Viva page and then the same active card,
+with an exact phone in both responses. It cross-checks the LK1 game mirror or the configured
+LK1 by-phone reader. Check all matching organizer and participant IDs before truncation or
+deduplication. A complete empty result permits the independent Viva proof. A conflict, unclear
+identity or incomplete response (including over 500 games) leaves the profile unlinked.
+No contacts or identifiers enter outcome logs. Recheck ownership, tenant, verified phone,
+LK1 bindings and active status in the canonical mapping transaction. Inspect
+`VIVA_PROFILE_RECOVERED`, `VIVA_PROFILE_RECOVERY_DECLINED` and phone-link conflict audit events.
+There is no merge, transfer of accounts, permission change or write to either provider.
+
+The history lease admits at most one recovery candidate per minute across replicas. Read at
+most two Viva endpoints and one LK1 result per candidate. Failed candidates do not block
+later ones. After the last candidate the next pass waits an hour. On 429 share the history
+backoff. On 401/403 stop only recovery and report `RECOVERY_AUTH_STOPPED`. After an approved
+credential repair, verify access and clear the stopped `viva:profile-recovery:local-padel`
+marker only with operations approval. Redis stores a disposable internal UUID cursor.
+On success the reader prioritizes page zero in the same window. Subsequent windows resume
+the existing coverage protocol. On crash the normal history scan discovers the saved mapping.
+The worker recomputes counters from persisted pages even without an active session.
+Verify complete coverage and the counter timestamp before reporting exact totals.
+
+Disable the recovery flag to stop new attempts. Existing links remain in place and the history
+reader continues. Review an incorrect link under the identity incident procedure before any
+separately approved correction.
