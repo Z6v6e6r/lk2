@@ -159,6 +159,7 @@ const origin = z.strictObject({
       roster: z.strictObject({
         valid: z.literal(true),
         size: z.int().min(1).max(4),
+        exits: z.union([z.literal(0), z.literal(1)]),
         gameVersion: version,
       }),
       amountMinor: money.positive(),
@@ -241,7 +242,8 @@ function reconcile(
           cancellation.orderId === r.orderId &&
           cancellation.bookingId === r.bookingId &&
           cancellation.gameId === r.gameId &&
-          cancellation.roster.gameVersion === 2 + cancellation.roster.size &&
+          cancellation.roster.gameVersion ===
+            2 + cancellation.roster.size + 2 * cancellation.roster.exits &&
           cancellation.version + 5 === r.revision &&
           cancellation.refundId === r.refund.id &&
           cancellation.amountMinor === r.amountMinor &&

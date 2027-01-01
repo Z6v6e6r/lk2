@@ -2266,13 +2266,112 @@ export async function reserveLegacySplit(
   });
 }
 
+// Only the isolated sales rehearsal constructs this binding. No request option,
+// user route or production composition root supplies it. Remove when the
+// approved private-game exit policy replaces this restricted rehearsal.
+type TestPrivateLeave = Readonly<{
+  environment: 'test';
+  database: string;
+  tenantId: string;
+  gameId: string;
+  orderId: string;
+  stationId: string;
+  actorUserId: string;
+  participationId: string;
+}>;
+
+async function lockTestPrivateLeave(
+  client: PoolClient,
+  input: GameRosterUserCommandInput,
+  game: LockedGameRow,
+  facts: RosterFactsRow,
+  binding: TestPrivateLeave | undefined,
+): Promise<boolean> {
+  if (
+    !binding ||
+    binding.environment !== 'test' ||
+    !/^test_[a-f0-9]{20}$/.test(binding.database) ||
+    binding.tenantId !== input.tenantId ||
+    binding.gameId !== input.gameId ||
+    binding.actorUserId !== input.actorUserId ||
+    binding.stationId !== game.station_id ||
+    !facts.participation_id ||
+    binding.participationId !== facts.participation_id ||
+    !binding.orderId ||
+    input.expectedRevision !== positiveInteger(game.revision) ||
+    game.payment_mode !== 'ORGANIZER_PAYS' ||
+    game.visibility !== 'PRIVATE' ||
+    game.lifecycle_state !== 'SCHEDULED' ||
+    game.organizer_user_id === input.actorUserId ||
+    game.capacity !== 4 ||
+    game.waitlist_enabled !== false ||
+    facts.participation_role !== 'PLAYER' ||
+    facts.active_reservation_count !== 0 ||
+    facts.waitlist_entry_id !== null ||
+    facts.active_participant_count < 2 ||
+    facts.active_participant_count > game.capacity
+  )
+    return false;
+  // Cancellation locks the order before the game. This path already holds
+  // the game, so fail the transaction on contention instead of reversing that wait.
+  const row = await queryOne<IdentifierRow>(
+    client,
+    `
+    select member.id
+    from games.sale_orders o
+    join games.games g on g.tenant_id=o.tenant_id and g.id=o.game_id
+      and g.organizer_user_id=o.payer_id and g.booking_id=o.booking_id
+    join games.sale_bookings b on b.tenant_id=o.tenant_id and b.id=o.booking_id
+      and b.quote_id=o.quote_id and b.payer_id=o.payer_id and b.court_id=g.court_id
+      and b.starts_at=g.starts_at and b.ends_at=g.ends_at
+    join games.sale_quotes q on q.tenant_id=o.tenant_id and q.id=o.quote_id
+      and q.station_id=g.station_id and q.payer_id=o.payer_id and q.interval_id=b.interval_id
+    join games.sale_profiles p on p.tenant_id=q.tenant_id and p.profile_id=q.profile_id
+      and p.profile_version=q.profile_version and p.station_id=q.station_id
+      and p.service_id=q.service_id and p.service_version=q.service_version
+    join games.participations member on member.tenant_id=g.tenant_id and member.game_id=g.id
+      and member.user_id=$4 and member.id=$5 and member.role='PLAYER'
+      and member.state='ACTIVE' and member.payment_state='NOT_REQUIRED'
+      and member.left_at is null and member.joined_at<=now()
+    where current_database()=$7 and o.tenant_id=$1 and o.game_id=$2 and o.id=$3
+      and g.station_id=$6 and g.kind='PRIVATE' and p.environment='test'
+      and b.source='customer' and b.state='confirmed' and g.starts_at>clock_timestamp()
+      and (g.join_cutoff_at is null or g.join_cutoff_at>clock_timestamp())
+      and o.captured_minor=o.amount_minor and o.amount_minor>0 and o.refunded_minor=0
+      and o.refund_reserved_minor=0
+      and exists(select from games.participations owner where owner.tenant_id=g.tenant_id
+        and owner.game_id=g.id and owner.user_id=o.payer_id and owner.role='ORGANIZER'
+        and owner.state='ACTIVE' and owner.payment_state='PAID')
+      and exists(select from games.sale_commands c where c.tenant_id=g.tenant_id
+        and c.aggregate_id=g.id and c.operation='localGame.confirm')
+      and not exists(select from games.participations prior where prior.tenant_id=g.tenant_id
+        and prior.game_id=g.id and prior.state<>'ACTIVE')
+      and not exists(select from games.sale_refunds r where r.tenant_id=o.tenant_id and r.order_id=o.id)
+      and not exists(select from games.waitlist_entries w where w.tenant_id=g.tenant_id
+        and w.game_id=g.id and w.state='ACTIVE')
+    for share of o,b,q,p nowait for update of member nowait`,
+    [
+      input.tenantId,
+      input.gameId,
+      binding.orderId,
+      input.actorUserId,
+      binding.participationId,
+      binding.stationId,
+      binding.database,
+    ],
+  );
+  return row?.id === facts.participation_id;
+}
+
 export function createGameRosterRepository(
   pool: Pool,
   options: {
     readonly onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void;
     readonly testCourtsEnabled?: boolean;
+    readonly testPrivateLeave?: TestPrivateLeave;
   } = {},
 ): GameRosterRepository {
+  const testLeave = options.testPrivateLeave ? { ...options.testPrivateLeave } : undefined;
   return {
     join(input) {
       const commandType = 'game.join.v1';
@@ -3424,7 +3523,11 @@ export function createGameRosterRepository(
         const prepared = await prepareCommand(client, input, commandType);
         if (!prepared.ready) return prepared.result;
         const now = timestamp(prepared.game.database_now);
-        if (prepared.game.payment_mode !== 'NO_PAYMENT') {
+        const privateSale = prepared.game.payment_mode !== 'NO_PAYMENT';
+        if (
+          privateSale &&
+          !(await lockTestPrivateLeave(client, input, prepared.game, prepared.facts, testLeave))
+        ) {
           return storeRejected(
             client,
             input,
@@ -3445,12 +3548,13 @@ export function createGameRosterRepository(
         );
         if (rejected) return rejected;
         if (!prepared.facts.participation_id) throw new Error('GAME_PARTICIPATION_FACT_MISSING');
-        await client.query(
+        const changed = await client.query(
           `update games.participations
               set state = 'LEFT', left_at = now(), updated_at = now()
             where tenant_id = $1 and game_id = $2 and id = $3 and state = 'ACTIVE'`,
           [input.tenantId, input.gameId, prepared.facts.participation_id],
         );
+        if (privateSale && changed.rowCount !== 1) throw new Error('GAME_PARTICIPATION_WRITE_LOST');
         const revision = await bumpRevision(client, input);
         const result = {
           outcome: 'applied' as const,
@@ -3485,7 +3589,7 @@ export function createGameRosterRepository(
               participantUserIds: users,
             },
           });
-          await scheduleWaitlistPromotion(client, input, revision);
+          if (!privateSale) await scheduleWaitlistPromotion(client, input, revision);
         }
         await recordSuccess(client, input, commandType, result);
         return result;

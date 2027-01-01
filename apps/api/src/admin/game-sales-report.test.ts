@@ -885,13 +885,35 @@ it('SC-27 independently scopes the PG cohort and never accepts a ledger-supplied
   expect(sql).toContain(
     'from games.participations m where m.tenant_id=g.tenant_id and m.game_id=g.id',
   );
-  expect(sql).toContain('jsonb_agg(m.user_id order by m.id) cancellation_users');
+  expect(sql).toContain(
+    "jsonb_agg(m.user_id order by m.id) filter(where m.state='ACTIVE') cancellation_users",
+  );
   expect(sql).toContain("cg.payload->'participantUserIds'=ro.cancellation_users");
-  expect(sql).toContain("j.command_type='game.join.v1' and j.state='COMPLETED'");
-  expect(sql).toContain("ev.event_type='game.participation.confirmed.v1'");
-  expect(sql).toContain("a.action='GAME_JOIN_V1' and a.result='SUCCESS'");
-  expect(sql).toContain("ev.event_type='game.roster.completed.v1'");
-  expect(sql).toContain('count(distinct revision)=ro.n-1');
+  expect(sql).toContain(
+    "'game.join.v1','GAME_JOIN_V1','game.participation.confirmed.v1','PARTICIPANT'",
+  );
+  expect(sql).toContain("'game.leave.v1','GAME_LEAVE_V1','game.participation.left.v1','NONE'");
+  expect(sql).toContain("j.actor_user_id=m.user_id and j.state='COMPLETED'");
+  expect(sql).toContain('then m.joined_at else m.left_at end');
+  expect(sql).toContain('a.action=j.action and a.correlation_id=ev.correlation_id');
+  expect(sql).toContain("m.payment_state='NOT_REQUIRED'");
+  expect(sql).toContain('count(*)=count(distinct m.user_id)');
+  expect(sql).toContain('count(*)=g.revision-3 and count(distinct revision)=count(*)');
+  expect(sql).toContain('seq.revision<g.revision');
+  expect(sql).toContain('exit_revision>first_revision');
+  // The writer allows the same timestamp for the guest's join and exit,
+  // but never allows a guest to leave before their own membership starts.
+  expect(sql).toContain(
+    "m.state='LEFT' and m.left_at>=s.occurred_at and m.left_at>=m.joined_at and m.updated_at=m.left_at",
+  );
+  expect(sql).toContain('l.first_revision<=mv.revision');
+  expect(sql).toContain('mv.revision<l.exit_revision');
+  expect(sql).toContain('filter(where size not between 1 and 4)=0');
+  expect(sql).toContain("then 'game.roster.completed.v1' else 'game.roster.reopened.v1'");
+  expect(sql).toContain('jsonb_agg(l.user_id order by l.joined_at,l.id)');
+  expect(sql).toContain("'participantUserIds',ms.users");
+  // Transaction start times can be reversed when two players queue on the game lock.
+  expect(sql).not.toContain('order by completed_at');
   expect(sql).toContain('m.updated_at<ca.occurred_at');
   expect(sql).not.toContain('idempotency_key');
   expect(db.release).toHaveBeenCalledOnce();
@@ -1104,7 +1126,7 @@ function cancelledFixture(amount = amountMinor) {
     bookingId: paid.bookingId,
     gameId: paid.gameId,
     refundId: refund.id,
-    roster: { valid: true, size: 1, gameVersion: 3 },
+    roster: { valid: true, size: 1, exits: 0, gameVersion: 3 },
     version: paid.version + 1,
   };
   const revision = cancellation.version + 5;
@@ -1152,32 +1174,57 @@ it('SC-27 posts the organizer cancellation once, separately from the bank refund
   });
 });
 
-it.each([2, 3, 4])('SC-27 counts one refund for a verified private roster of %i', async (size) => {
-  const { read, cancellation } = cancelledFixture();
-  const proof = { ...cancellation, roster: { valid: true, size, gameVersion: 2 + size } };
-  const cancelled = await read({ cancellation: proof });
-  expect(cancelled.report.status).toBe('matched');
-  expect(cancelled.report.rows).toHaveLength(1);
-  expect(cancelled.report.totals).toMatchObject({ cancelledMinor: amountMinor, refundedMinor: 0 });
-  expect(cancelled.verification).toMatchObject({ status: 'verified', customerOrders: 1 });
-  expect(JSON.stringify(cancelled)).not.toContain('roster');
-  const returned = await read({ cancellation: proof }, {}, '2030-01-17');
-  expect(returned.report.totals).toMatchObject({ cancelledMinor: 0, refundedMinor: amountMinor });
-  expect(returned.report.rows).toHaveLength(1);
-});
+it.each([
+  [2, 0, 4],
+  [3, 0, 5],
+  [4, 0, 6],
+  [1, 1, 5],
+  [2, 1, 6],
+  [3, 1, 7],
+  [4, 1, 8],
+] as const)(
+  'SC-27 counts one refund for %i remaining players and %i exits at revision %i',
+  async (size, exits, gameVersion) => {
+    const { read, cancellation } = cancelledFixture();
+    const proof = { ...cancellation, roster: { valid: true, size, exits, gameVersion } };
+    const cancelled = await read({ cancellation: proof });
+    expect(cancelled.report.status).toBe('matched');
+    expect(cancelled.report.rows).toHaveLength(1);
+    expect(cancelled.report.totals).toMatchObject({
+      cancelledMinor: amountMinor,
+      refundedMinor: 0,
+    });
+    expect(cancelled.verification).toMatchObject({ status: 'verified', customerOrders: 1 });
+    expect(JSON.stringify(cancelled)).not.toContain('roster');
+    const returned = await read({ cancellation: proof }, {}, '2030-01-17');
+    expect(returned.report.totals).toMatchObject({ cancelledMinor: 0, refundedMinor: amountMinor });
+    expect(returned.report.rows).toHaveLength(1);
+  },
+);
 
 it('SC-27 refuses an unproven roster, inconsistent revision, or leaked member fields', async () => {
   const { read, cancellation } = cancelledFixture();
   for (const roster of [
     undefined,
     null,
-    { valid: false, size: 2, gameVersion: 4 },
-    { valid: null, size: 3, gameVersion: 5 },
-    { valid: true, size: 0, gameVersion: 2 },
-    { valid: true, size: 5, gameVersion: 7 },
-    { valid: true, size: 3, gameVersion: 4 },
-    { valid: true, size: 3, gameVersion: 6 },
-    { valid: true, size: 2, gameVersion: 4, participantUserIds: [randomUUID(), randomUUID()] },
+    { valid: false, size: 2, exits: 0, gameVersion: 4 },
+    { valid: false, size: 3, exits: 1, gameVersion: 7 },
+    { valid: null, size: 3, exits: 0, gameVersion: 5 },
+    { valid: true, size: 0, exits: 0, gameVersion: 2 },
+    { valid: true, size: 5, exits: 0, gameVersion: 7 },
+    { valid: true, size: 3, exits: 0, gameVersion: 4 },
+    { valid: true, size: 3, exits: 0, gameVersion: 6 },
+    { valid: true, size: 3, exits: 1, gameVersion: 5 },
+    { valid: true, size: 3, exits: 1, gameVersion: 8 },
+    { valid: true, size: 3, exits: 2, gameVersion: 9 },
+    { valid: true, size: 3, gameVersion: 7 },
+    {
+      valid: true,
+      size: 2,
+      exits: 0,
+      gameVersion: 4,
+      participantUserIds: [randomUUID(), randomUUID()],
+    },
   ])
     await expect(read({ cancellation: { ...cancellation, roster } })).rejects.toThrow(
       'GAME_SALES_UNAVAILABLE',
