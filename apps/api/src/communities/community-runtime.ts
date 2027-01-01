@@ -1,3 +1,4 @@
+import { pilotActor, pilotGroup, pilotBridge, pilotDirectory } from './community-chat-pilot.js';
 import { StationStreamOwnerClient } from './station-stream-owner-client.js';
 import { StationMessageOwnerClient } from './station-message-owner-client.js';
 import type { LegacyCommunityToken } from '@phub/communities';
@@ -299,7 +300,21 @@ export function createCommunityDirectoryRuntime(input: {
       repository = mockRepository();
       break;
   }
-  return createCommunityDirectoryService(repository);
+  const local = createCommunityDirectoryService(repository);
+  const pilot = input.config.COMMUNITY_CHAT_PILOT;
+  if (
+    !pilot ||
+    input.config.COMMUNITIES_READ_MODE !== 'local' ||
+    !input.config.VIVA_OAUTH_ENABLED ||
+    !input.token
+  )
+    return local;
+  const scoped = new LegacyCommunityReadRepository({
+    token: input.token,
+    ...pilotSettings(input.config, input.pool, pilot),
+    onMetric: (metric) => input.logger.info({ metric }, 'community chat pilot directory'),
+  });
+  return pilotDirectory(pilot, local, createCommunityDirectoryService(scoped));
 }
 
 export function createCommunityReadExperienceRuntime(input: {
@@ -336,23 +351,53 @@ export function createCommunityReadExperienceRuntime(input: {
   );
 }
 
+function pilotSettings(
+  config: AppConfig,
+  pool: Pool,
+  pilot: NonNullable<AppConfig['COMMUNITY_CHAT_PILOT']>,
+) {
+  return {
+    baseUrl: config.COMMUNITIES_LEGACY_BASE_URL,
+    timeoutMs: config.COMMUNITIES_LEGACY_TIMEOUT_MS,
+    maxAttempts: config.COMMUNITIES_LEGACY_MAX_ATTEMPTS,
+    circuitFailureThreshold: config.COMMUNITIES_LEGACY_CIRCUIT_FAILURE_THRESHOLD,
+    circuitResetMs: config.COMMUNITIES_LEGACY_CIRCUIT_RESET_MS,
+    cacheTtlMs: 0,
+    staleTtlMs: 0,
+    pilotGroup: (id: string) => pilotGroup(pilot, id),
+    bridge: pilotBridge(pilot, createCommunityLegacyBridgeRepository(pool)),
+  };
+}
+function chatOwnerOptions(config: AppConfig, pool: Pool) {
+  const pilot = config.COMMUNITY_CHAT_PILOT;
+  if (!pilot) return { bridge: createCommunityLegacyBridgeRepository(pool) };
+  const settings = pilotSettings(config, pool, pilot);
+  const scope = new LegacyCommunityReadRepository(settings);
+  return {
+    bridge: settings.bridge,
+    allowActor: (actor: { tenantId: string; userId: string }) => pilotActor(pilot, actor),
+    hasOpenMembership: scope.hasOpenPilotMembership.bind(scope),
+  };
+}
+function chatOwnerEnabled(config: AppConfig) {
+  return (
+    config.VIVA_OAUTH_ENABLED &&
+    (config.COMMUNITY_CHAT_PILOT
+      ? config.COMMUNITIES_READ_MODE === 'local'
+      : config.COMMUNITIES_READ_MODE === 'legacy' && config.COMMUNITY_LEGACY_READ_CHAT_ENABLED)
+  );
+}
 export function createStationMessageRuntime(input: {
   readonly config: AppConfig;
   readonly pool: Pool;
   readonly token?: LegacyCommunityToken;
 }) {
-  if (
-    input.config.COMMUNITIES_READ_MODE !== 'legacy' ||
-    !input.config.COMMUNITY_LEGACY_READ_CHAT_ENABLED ||
-    !input.config.VIVA_OAUTH_ENABLED ||
-    !input.token
-  )
-    return undefined;
+  if (!chatOwnerEnabled(input.config) || !input.token) return undefined;
   return new StationMessageOwnerClient({
     baseUrl: input.config.COMMUNITIES_LEGACY_BASE_URL,
     timeoutMs: input.config.COMMUNITIES_LEGACY_TIMEOUT_MS,
     token: input.token,
-    bridge: createCommunityLegacyBridgeRepository(input.pool),
+    ...chatOwnerOptions(input.config, input.pool),
   });
 }
 
@@ -363,18 +408,12 @@ export function createStationStreamRuntime(input: {
   readonly token?: LegacyCommunityToken;
   readonly logger: Logger;
 }) {
-  if (
-    input.config.COMMUNITIES_READ_MODE !== 'legacy' ||
-    !input.config.COMMUNITY_LEGACY_READ_CHAT_ENABLED ||
-    !input.config.VIVA_OAUTH_ENABLED ||
-    !input.token
-  )
-    return undefined;
+  if (!chatOwnerEnabled(input.config) || !input.token) return undefined;
   return new StationStreamOwnerClient({
     baseUrl: input.config.COMMUNITIES_LEGACY_BASE_URL,
     timeoutMs: input.config.COMMUNITIES_LEGACY_TIMEOUT_MS,
     token: input.token,
-    bridge: createCommunityLegacyBridgeRepository(input.pool),
+    ...chatOwnerOptions(input.config, input.pool),
     onMetric: (metric) => input.logger.info({ metric }, 'station stream owner call'),
   });
 }

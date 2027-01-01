@@ -1738,6 +1738,37 @@ describe('ChatsPage communities tab', () => {
     expect(readCommunityChatsCache(currentUserId)?.communities).toHaveLength(2);
   });
 
+  it('keeps canonical memberships visible without looking up local UUIDs in the pilot stream', async () => {
+    const summaries = vi.fn(),
+      loadCommunities = vi
+        .fn()
+        .mockResolvedValue({ items: [communitySummary(communityId, 'Локальный клуб')] });
+    const source = {
+      ...communitySource({ loadCommunities }),
+      scopedCommunityChats: true,
+      stream: {
+        principal: 'test',
+        scope: 'test',
+        isCurrent: () => true,
+        summaries,
+        page: vi.fn(),
+        status: vi.fn(),
+        read: vi.fn(),
+      },
+    };
+    render(
+      <ChatsPage
+        {...defaultProps}
+        mode="list"
+        hasExplicitRecipient={false}
+        communityChats={source}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Сообщества' }));
+    expect(await screen.findByText('Локальный клуб')).toBeVisible();
+    expect(summaries).not.toHaveBeenCalled();
+  });
+
   it('reads the member directory when the chats screen opens, before the tab is tapped', async () => {
     const loadCommunities = vi
       .fn()
