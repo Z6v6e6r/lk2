@@ -170,6 +170,9 @@ const ProfilePage = lazy(() =>
 const ProfileGamesPage = lazy(() =>
   import('./ProfileGamesPage.js').then((module) => ({ default: module.ProfileGamesPage })),
 );
+const ProfileLeaguesPage = lazy(() =>
+  import('./ProfileLeaguesPage.js').then((module) => ({ default: module.ProfileLeaguesPage })),
+);
 const ProfileLevelHistoryPage = lazy(() =>
   import('./ProfileLevelHistoryPage.js').then((module) => ({
     default: module.ProfileLevelHistoryPage,
@@ -196,6 +199,7 @@ type ProtectedRoute =
   | { readonly kind: 'home-v3' }
   | { readonly kind: 'profile'; readonly userId?: string }
   | { readonly kind: 'profile-games' }
+  | { readonly kind: 'profile-leagues' }
   | { readonly kind: 'profile-level-history' }
   | { readonly kind: 'bookings' }
   | {
@@ -237,6 +241,7 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   if (normalizedPath === '/home-v3') return { kind: 'home-v3' };
   if (normalizedPath === '/profile') return { kind: 'profile' };
   if (normalizedPath === '/profile/games') return { kind: 'profile-games' };
+  if (normalizedPath === '/profile/leagues') return { kind: 'profile-leagues' };
   if (normalizedPath === '/profile/level-history') return { kind: 'profile-level-history' };
   const profileMatch = normalizedPath.match(
     /^\/profile\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
@@ -1337,6 +1342,7 @@ export function App({
     'legacy-game',
     'profile',
     'profile-games',
+    'profile-leagues',
     'profile-level-history',
     'support',
     'bookings',
@@ -3584,6 +3590,15 @@ export function App({
     if (protectedRoute.kind === 'profile-games') {
       return (
         <ProfileGamesPage
+          key={context.tenant.id + ':' + context.user.id}
+          userId={context.user.id}
+          loadHistory={gateway.getActivityHistory}
+        />
+      );
+    }
+    if (protectedRoute.kind === 'profile-leagues') {
+      return (
+        <ProfileLeaguesPage
           key={context.tenant.id + ':' + context.user.id}
           userId={context.user.id}
           loadHistory={gateway.getActivityHistory}

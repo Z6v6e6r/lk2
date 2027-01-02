@@ -2765,7 +2765,7 @@ export function ProfilePage({
             <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
               <p>Здесь учитывается каждое участие в завершённом турнире.</p>
               <div className="profile-menu">
-                <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
+                <a href="/profile/leagues">
                   <ProfileIcon name="trophy" />
                   <span>
                     <strong>История турниров</strong>

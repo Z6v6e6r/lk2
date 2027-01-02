@@ -8,7 +8,10 @@ import {
   registerLegacyDiscoveryRoute,
   type LegacyDiscoveryRuntime,
 } from './games/legacy-discovery.js';
-import { PlayerLevelProjectionConflictError } from '@phub/database';
+import {
+  createCommunityLegacyBridgeRepository,
+  PlayerLevelProjectionConflictError,
+} from '@phub/database';
 import {
   registerJoinableSubscriptionsRoutes,
   type JoinableSubscriptionsOptions,
@@ -2021,6 +2024,14 @@ export async function buildApp(options: BuildAppOptions) {
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
   registerActivityHistoryRoutes(app as unknown as FastifyInstance, {
+    ...(options.pool && options.communityDirectory
+      ? {
+          leagueDirectory: {
+            directory: options.communityDirectory,
+            bridge: createCommunityLegacyBridgeRepository(options.pool),
+          },
+        }
+      : {}),
     ...(options.activityHistoryRepository ? { repository: options.activityHistoryRepository } : {}),
     ...(options.activityHistoryRefresher ? { refresher: options.activityHistoryRefresher } : {}),
     ...(options.bookingScreenReadJobStore

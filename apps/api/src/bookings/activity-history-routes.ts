@@ -1,3 +1,4 @@
+import { activityLeague, visiblePublications, type LeagueDirectory } from './activity-league.js';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -241,13 +242,22 @@ function canShowArchive(item: StoredActivityHistoryItem, liveGame: unknown) {
 function activityItem(
   item: StoredActivityHistoryItem,
   tenantId: string,
+  viewerId: string,
+  visible: Awaited<ReturnType<typeof visiblePublications>>,
   deliveryIds: ReadonlyMap<string, string>,
   liveGame?: unknown,
   archive?: HistoryScore,
 ) {
   const game = archive ? undefined : (liveGame ?? item.details.game);
-  const tournamentResult =
-    item.kind === 'TOURNAMENT' ? readTournamentResult(item.details) : undefined;
+  const confirmed =
+    item.kind === 'TOURNAMENT' && item.userId === viewerId
+      ? readTournamentResult(item.details)
+      : undefined;
+  const tournamentResult = confirmed?.viewer.profileId === viewerId ? confirmed : undefined;
+  const league =
+    item.userId === viewerId
+      ? activityLeague(item, tournamentResult?.viewer.place, visible)
+      : undefined;
   return {
     id: item.id,
     kind: item.kind,
@@ -266,6 +276,7 @@ function activityItem(
       (item.kind === 'GAME' ? readGameResultDetail(item.details) : null),
     ...(archive ? { gameResultStatus: archive.status } : {}),
     ...(archive?.card ? { gameScorecard: archive.card } : {}),
+    ...(league ? { league } : {}),
     ...(tournamentResult
       ? {
           tournamentResult: stabilizeTournamentResultProfilePhotos(
@@ -365,6 +376,7 @@ function parseQuery(request: FastifyRequest, reply: FastifyReply) {
 export function registerActivityHistoryRoutes(
   app: FastifyInstance,
   options: {
+    readonly leagueDirectory?: LeagueDirectory;
     readonly repository?: ActivityHistoryRepository;
     readonly refresher?: ActivityHistoryRefreshService;
     readonly clientAssistedJobStore?: BookingScreenReadJobStore;
@@ -781,6 +793,31 @@ export function registerActivityHistoryRoutes(
       }
 
       const lastItem = page.items.at(-1);
+      const sid = (request as FastifyRequest & { padlHubClaims?: { sid?: string } }).padlHubClaims
+        ?.sid;
+      const visible =
+        options.leagueDirectory &&
+        page.items.some(
+          (item) =>
+            item.kind === 'TOURNAMENT' &&
+            item.userId === current.userId &&
+            item.details.league &&
+            typeof item.details.league === 'object' &&
+            'publicationKeys' in item.details.league,
+        )
+          ? await visiblePublications(options.leagueDirectory, {
+              ...current,
+              tenantKey: (request.params as { tenantKey: string }).tenantKey,
+              correlationId: request.id,
+              ...(sid ? { sessionId: sid } : {}),
+            }).catch(() => {
+              request.log.warn(
+                { code: 'HISTORY_COMMUNITIES_UNAVAILABLE' },
+                'Tournament publications unavailable',
+              );
+              return new Map<string, { id: string; name: string }>();
+            })
+          : new Map<string, { id: string; name: string }>();
       const liveGames = await liveViewerGames(options.viewerGameCards, current, page.items);
       const archive = await options.readArchive?.({
         ...current,
@@ -809,6 +846,8 @@ export function registerActivityHistoryRoutes(
           activityItem(
             item,
             current.tenantId,
+            current.userId,
+            visible,
             deliveryIds,
             liveGameFor(item, liveGames),
             archive?.get(item.id),

@@ -274,7 +274,13 @@ describe('ActivityHistoryRefreshCoordinator', () => {
               { externalParticipantId: 'viva-player-1', displayName: 'Иван', place: 1 },
               { externalParticipantId: 'viva-player-2', displayName: 'Артём', place: 2 },
               { externalParticipantId: 'viva-player-3', displayName: 'Максим', place: 3 },
-              { externalParticipantId: 'viva-viewer', displayName: 'Алексей', place: 5 },
+              {
+                externalParticipantId: 'viva-viewer',
+                displayName: 'Алексей',
+                place: 5,
+                pointsDiff: 0,
+                pairPlace: 2,
+              },
             ],
             sourceUpdatedAt: '2026-08-04T07:05:00.000Z',
           }),
@@ -308,6 +314,7 @@ describe('ActivityHistoryRefreshCoordinator', () => {
         kind: 'TOURNAMENT',
         tournamentId: '33333333-3333-4333-8333-333333333333',
         details: {
+          league: { pointsDiff: 0, place: 2 },
           tournamentResult: {
             status: 'CONFIRMED',
             podium: [
@@ -561,3 +568,95 @@ describe('ActivityHistoryRefreshCoordinator', () => {
     expect(repo.persistPage).not.toHaveBeenCalled();
   });
 });
+
+it('rotates a bounded budget across 9+ tournaments even when the first eight have no result', async () => {
+  const repo = repository();
+  const read = vi.fn().mockResolvedValue(null);
+  const attempts = new Map<string, string>();
+  const projector = new ActivityHistoryProjectionCoordinator({
+    repository: { ...repo.value, tournamentAttempts: () => Promise.resolve(attempts) },
+    freshSeconds: 60,
+    tournamentResultSource: { read },
+    resolveTournamentProfileIds: () => Promise.resolve(new Map()),
+  });
+  const batch = page(
+    Array.from({ length: 10 }, (_, i) => ({
+      sourceRef: { bookingRef: 'booking-' + i, exerciseRef: 'event-' + i },
+      kind: 'TOURNAMENT' as const,
+      status: 'COMPLETED' as const,
+      title: 'Cup',
+      startsAt: '2027-01-02T03:00:00Z',
+      venue: { name: 'Club' },
+      routeHint: 'NONE' as const,
+    })),
+  );
+  const sync = () =>
+    projector.project({ tenantId, userId, correlationId: 'run', reason: 'UNCOVERED', page: batch });
+  await sync();
+  expect(read).toHaveBeenCalledTimes(8);
+  for (const row of repo.items())
+    if (
+      typeof row.details.leagueAttempt === 'string' &&
+      typeof row.details.tournamentKey === 'string'
+    )
+      attempts.set(row.details.tournamentKey, row.details.leagueAttempt);
+  expect(attempts.size).toBe(8);
+  await sync();
+  expect(read.mock.calls.slice(8, 10)).toEqual([['event-8'], ['event-9']]);
+  expect(read).toHaveBeenCalledTimes(16);
+});
+it.each(['unique', 'ambiguous', 'unavailable'])(
+  'maps all standings beyond the 100-profile query cap (%s)',
+  async (mode) => {
+    const repo = repository();
+    const standings = Array.from({ length: 101 }, (_, i) => ({
+      externalParticipantId: 'player-' + i,
+      displayName: 'Игрок',
+      place: i + 1,
+      pointsDiff: 10 - i,
+    }));
+    const projector = new ActivityHistoryProjectionCoordinator({
+      repository: repo.value,
+      freshSeconds: 60,
+      tournamentResultSource: {
+        read: () =>
+          Promise.resolve({
+            id: '33333333-3333-4333-8333-333333333333',
+            status: 'CONFIRMED',
+            podium: [standings[0]!, standings[1]!, standings[2]!],
+            standings,
+            sourceUpdatedAt: null,
+          }),
+      },
+      resolveTournamentProfileIds: ({ externalClientIds }) => {
+        if (externalClientIds.length === 100)
+          return Promise.resolve(
+            mode === 'ambiguous' ? new Map([['player-0', userId]]) : new Map(),
+          );
+        if (mode === 'unavailable') return Promise.reject(new Error('unavailable'));
+        return Promise.resolve(new Map([['player-100', userId]]));
+      },
+    });
+    await projector.project({
+      tenantId,
+      userId,
+      correlationId: 'run',
+      reason: 'UNCOVERED',
+      page: page([
+        {
+          sourceRef: { bookingRef: 'booking', exerciseRef: 'event' },
+          kind: 'TOURNAMENT',
+          status: 'COMPLETED',
+          title: 'Cup',
+          startsAt: '2027-01-02T03:00:00Z',
+          venue: { name: 'Club' },
+          routeHint: 'NONE',
+        },
+      ]),
+    });
+    const details = repo.items()[0]!.details;
+    if (mode === 'unique') expect(details.league).toMatchObject({ pointsDiff: -90 });
+    else expect(details.tournamentResult).toBeUndefined();
+    expect(details.leagueInvalidated).toBe(mode === 'ambiguous' ? true : undefined);
+  },
+);

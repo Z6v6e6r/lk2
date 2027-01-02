@@ -1,3 +1,4 @@
+import { publicationKey } from './activity-league.js';
 import { createHash } from 'node:crypto';
 
 import type {
@@ -167,7 +168,11 @@ function exerciseAssociationIds(exerciseRef: string | undefined): string[] {
   }
 }
 
+function tournamentKeyFor(ref: string) {
+  return createHash('sha256').update(ref).digest('hex');
+}
 interface ProjectedTournamentResult {
+  readonly league: Readonly<Record<string, unknown>>;
   readonly tournamentId: string;
   readonly details: {
     readonly status: 'CONFIRMED';
@@ -199,6 +204,16 @@ function projectedTournamentResult(
   if (!viewer) return undefined;
   return {
     tournamentId: result.id,
+    league: {
+      ...(result.sourceUpdatedAt ? { protocolAt: result.sourceUpdatedAt } : {}),
+      ...(viewer.pairPlace !== undefined ? { place: viewer.pairPlace } : {}),
+      ...(viewer.pointsDiff !== undefined ? { pointsDiff: viewer.pointsDiff } : {}),
+      ...(result.format ? { format: result.format } : {}),
+      ...(result.fieldSize ? { fieldSize: result.fieldSize } : {}),
+      ...(result.publicationIds?.length
+        ? { publicationKeys: result.publicationIds.map(publicationKey) }
+        : {}),
+    },
     details: {
       status: 'CONFIRMED',
       podium: result.podium.map((standing) => ({
@@ -284,11 +299,16 @@ export class ActivityHistoryProjectionCoordinator {
     this.now = options.now ?? (() => new Date());
   }
 
-  private async readTournamentResults(input: {
-    readonly tenantId: string;
-    readonly userId: string;
-    readonly page: VivaBookingHistoryPage;
-  }): Promise<ReadonlyMap<string, ProjectedTournamentResult>> {
+  private async readTournamentResults(
+    input: {
+      readonly tenantId: string;
+      readonly userId: string;
+      readonly page: VivaBookingHistoryPage;
+    },
+    attempts: Map<string, string>,
+    invalidated: Set<string>,
+    now: string,
+  ): Promise<ReadonlyMap<string, ProjectedTournamentResult>> {
     if (!this.options.tournamentResultSource || !this.options.resolveTournamentProfileIds) {
       return new Map();
     }
@@ -302,7 +322,25 @@ export class ActivityHistoryProjectionCoordinator {
             : [],
         ),
       ),
-    ].slice(0, 8);
+    ];
+    // Persist the attempt, including misses, so missing protocols cannot starve the
+    // tail on the next sync or after a restart. Keep the existing 8/4 read budget.
+    if (exerciseRefs.length > 8 && this.options.repository.tournamentAttempts) {
+      const prior = await this.options.repository
+        .tournamentAttempts({
+          tenantId: input.tenantId,
+          userId: input.userId,
+          keys: exerciseRefs.map(tournamentKeyFor),
+        })
+        .catch(() => new Map<string, string>());
+      for (const ref of exerciseRefs) {
+        const time = prior.get(tournamentKeyFor(ref));
+        if (time) attempts.set(ref, time);
+      }
+      exerciseRefs.sort((a, b) => (attempts.get(a) ?? '').localeCompare(attempts.get(b) ?? ''));
+    }
+    exerciseRefs.splice(8);
+    for (const ref of exerciseRefs) attempts.set(ref, now);
     const results = new Map<string, LegacyTournamentResult>();
     for (let index = 0; index < exerciseRefs.length; index += 4) {
       const batch = exerciseRefs.slice(index, index + 4);
@@ -324,18 +362,24 @@ export class ActivityHistoryProjectionCoordinator {
         ),
       ),
     ];
-    let profileIds: ReadonlyMap<string, string>;
+    const profileIds = new Map<string, string>();
     try {
-      profileIds = await this.options.resolveTournamentProfileIds({
-        tenantId: input.tenantId,
-        externalClientIds,
-      });
+      // The mapping repository caps each lookup at 100. Verify viewer uniqueness
+      // against the entire field, even when two aliases cross a batch boundary.
+      for (let offset = 0; offset < externalClientIds.length; offset += 100) {
+        const ids = await this.options.resolveTournamentProfileIds({
+          tenantId: input.tenantId,
+          externalClientIds: externalClientIds.slice(offset, offset + 100),
+        });
+        for (const [id, profile] of ids) profileIds.set(id, profile);
+      }
     } catch {
       return new Map();
     }
     return new Map(
       [...results].flatMap(([exerciseRef, result]) => {
         const projected = projectedTournamentResult(result, profileIds, input.userId);
+        if (!projected) invalidated.add(exerciseRef);
         return projected ? [[exerciseRef, projected] as const] : [];
       }),
     );
@@ -362,7 +406,14 @@ export class ActivityHistoryProjectionCoordinator {
     if (input.page.page !== expectedPage) throw new Error('ACTIVITY_HISTORY_PAGE_MISMATCH');
     const fetchedAt = this.now();
     const sourceRevision = admin?.generation ?? revision(input.page);
-    const tournamentResults = await this.readTournamentResults(input);
+    const attempts = new Map<string, string>(),
+      invalidated = new Set<string>();
+    const tournamentResults = await this.readTournamentResults(
+      input,
+      attempts,
+      invalidated,
+      fetchedAt.toISOString(),
+    );
     const items: PersistActivityHistoryItemInput[] = [];
     const supersededItemIds = new Set<string>();
     const exerciseOccurrences = input.page.records.flatMap((record) =>
@@ -436,12 +487,14 @@ export class ActivityHistoryProjectionCoordinator {
         continue;
       }
       const subtitle = [record.venue.room, record.venue.address].filter(Boolean).join(' · ');
-      const tournamentResult = record.sourceRef.exerciseRef
-        ? tournamentResults.get(record.sourceRef.exerciseRef)
-        : undefined;
+      const eventRef =
+        record.kind === 'TOURNAMENT' && record.status === 'COMPLETED'
+          ? record.sourceRef.exerciseRef
+          : undefined;
+      const tournamentResult = eventRef ? tournamentResults.get(eventRef) : undefined;
       const tournamentKey =
         record.kind === 'TOURNAMENT' && record.sourceRef.exerciseRef
-          ? createHash('sha256').update(record.sourceRef.exerciseRef).digest('hex')
+          ? tournamentKeyFor(record.sourceRef.exerciseRef)
           : undefined;
       items.push({
         id: mapping.internalId,
@@ -459,6 +512,10 @@ export class ActivityHistoryProjectionCoordinator {
               details: {
                 ...(subtitle ? { subtitle } : {}),
                 ...(tournamentKey ? { tournamentKey } : {}),
+                ...(eventRef && attempts.has(eventRef)
+                  ? { leagueAttempt: attempts.get(eventRef) }
+                  : {}),
+                league: tournamentResult.league,
                 tournamentResult: tournamentResult.details,
               },
             }
@@ -466,6 +523,10 @@ export class ActivityHistoryProjectionCoordinator {
               details: {
                 ...(subtitle ? { subtitle } : {}),
                 ...(tournamentKey ? { tournamentKey } : {}),
+                ...(eventRef && attempts.has(eventRef)
+                  ? { leagueAttempt: attempts.get(eventRef) }
+                  : {}),
+                ...(eventRef && invalidated.has(eventRef) ? { leagueInvalidated: true } : {}),
                 ...(ambiguous.has(record)
                   ? { archiveBlocked: true }
                   : keys.get(record)?.[0]

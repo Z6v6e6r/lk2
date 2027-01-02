@@ -1,12 +1,5 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from 'react';
+import { HistorySheet, SummaryText, type Sheet } from './ProfileHistorySheet.js';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ActivityHistoryPanel,
   HistoryItem,
@@ -27,7 +20,6 @@ import './ProfileLevelHistoryPage.css';
 import './ProfileGamesPage.css';
 
 type Props = { userId: string; loadHistory: ActivityHistoryLoader };
-type Sheet = { title: string; content: ReactNode };
 
 function useGames(load: ActivityHistoryLoader): ProfileGameHistory {
   const [page, setPage] = useState<ActivityHistoryPage | null>(null);
@@ -79,66 +71,6 @@ function useGames(load: ActivityHistoryLoader): ProfileGameHistory {
   }, [load, revision]);
   const request = useCallback(() => retry((x) => x + 1), []);
   return { page, loading, error, request };
-}
-
-function GamesSheet({ sheet, close }: { sheet: Sheet; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    if (dialog.showModal) dialog.showModal();
-    else dialog.open = true;
-    return () => {
-      if (dialog.open) dialog.close?.();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="lh-dialog"
-      aria-label={sheet.title}
-      onCancel={close}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div className="lh-sheet">
-        <div className="lh-row">
-          <h2>{sheet.title}</h2>
-          <button type="button" className="lh-step" onClick={close} aria-label="Закрыть">
-            ×
-          </button>
-        </div>
-        {sheet.content}
-      </div>
-    </dialog>
-  );
-}
-
-function SummaryText({ text }: { text: string }) {
-  const [status, setStatus] = useState('');
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setStatus('Скопировано');
-    } catch {
-      setStatus('Выделите и скопируйте текст выше.');
-    }
-  }
-  return (
-    <>
-      <p>{text}</p>
-      <button
-        className="lh-action"
-        type="button"
-        onClick={() => {
-          void copy();
-        }}
-      >
-        Скопировать текст
-      </button>
-      <p role="status">{status}</p>
-    </>
-  );
 }
 
 function Bars({ runs, open }: { runs: Streak[]; open: (r: Streak) => void }) {
@@ -418,7 +350,7 @@ export function ProfileGamesPage({ userId, loadHistory }: Props) {
           />
         </section>
       </div>
-      {sheet && <GamesSheet sheet={sheet} close={() => show(null)} />}
+      {sheet && <HistorySheet sheet={sheet} close={() => show(null)} />}
     </main>
   );
 }

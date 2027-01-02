@@ -1,3 +1,9 @@
+import {
+  confirmedDifference,
+  excludedStanding,
+  leagueProtocol,
+  type LeagueFormat,
+} from './league-protocol.js';
 import { numericPlayerGrade } from './discovery-fields.js';
 import { createHash } from 'node:crypto';
 
@@ -1482,6 +1488,8 @@ function publicTournamentParticipantId(externalId: string): string {
 }
 
 export interface LegacyTournamentResultStanding {
+  readonly pointsDiff?: number;
+  readonly pairPlace?: number | null;
   /** Private provider identity. It is consumed only by the API mapping boundary. */
   readonly externalParticipantId: string;
   readonly displayName: string;
@@ -1489,6 +1497,10 @@ export interface LegacyTournamentResultStanding {
 }
 
 export interface LegacyTournamentResult {
+  readonly format?: LeagueFormat;
+  readonly fieldSize?: number;
+  /** Private identifiers. Match only via the tenant's authorized community directory. */
+  readonly publicationIds?: readonly string[];
   /** Stable PadlHub tournament UUID derived from the private legacy identity. */
   readonly id: string;
   readonly status: 'CONFIRMED';
@@ -1603,6 +1615,13 @@ function completedTournamentResult(
     return null;
   }
 
+  if (!tournament.standings.every((v) => v && typeof v === 'object' && !Array.isArray(v)))
+    return null;
+  const protocol = leagueProtocol(
+    tournament,
+    params,
+    tournament.standings as Record<string, unknown>[],
+  );
   const seenPlaces = new Set<number>();
   const standings: LegacyTournamentResultStanding[] = [];
   for (const value of tournament.standings) {
@@ -1624,7 +1643,18 @@ function completedTournamentResult(
       return null;
     }
     seenPlaces.add(place);
-    standings.push({ externalParticipantId, displayName, place });
+    const pointsDiff = confirmedDifference(row);
+    standings.push({
+      externalParticipantId,
+      displayName,
+      place,
+      ...(pointsDiff !== undefined ? { pointsDiff } : {}),
+      ...(excludedStanding(row)
+        ? { pairPlace: null }
+        : protocol.paired
+          ? { pairPlace: protocol.pairRanks?.get(externalParticipantId) ?? null }
+          : {}),
+    });
   }
   standings.sort((left, right) => left.place - right.place);
   const podium = standings.slice(0, 3);
@@ -1634,6 +1664,11 @@ function completedTournamentResult(
   const sourceUpdatedAt = stringValue(tournament.updatedAt);
   return {
     id: publicTournamentId(exerciseExternalId),
+    ...(protocol.format ? { format: protocol.format } : {}),
+    ...(protocol.fieldSize && standings.every((s, i) => s.place === i + 1)
+      ? { fieldSize: protocol.fieldSize }
+      : {}),
+    publicationIds: protocol.publicationIds,
     status: 'CONFIRMED',
     podium: [podium[0]!, podium[1]!, podium[2]!],
     standings,

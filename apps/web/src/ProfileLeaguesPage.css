@@ -1,0 +1,1337 @@
+.level-history.leagues {
+  --accent: var(--app-accent);
+  --ink: #1d1d23;
+  --line: #e7e7ec;
+  --muted: #646470;
+  --green: #0a7d54;
+  --red: #c13e48;
+  --pad: clamp(20px, 2.4vw, 32px);
+  --lh-purple: var(--app-accent);
+  overflow-wrap: anywhere;
+}
+.level-history.leagues .league-appearance {
+  color: var(--app-accent);
+}
+.level-history.leagues .lh-sheet {
+  padding: 14px 20px max(22px, env(safe-area-inset-bottom));
+}
+.level-history.leagues .lh-sheet p {
+  white-space: pre-line;
+}
+.level-history.leagues .lh-action {
+  background: var(--app-accent);
+}
+.level-history.leagues .league-note {
+  padding: 10px var(--inset, 16px);
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.level-history.leagues .league-load {
+  color: var(--accent);
+  padding: 12px 0;
+  font-weight: 700;
+  min-height: 44px;
+}
+.level-history.leagues .league-status {
+  max-width: 1112px;
+  margin: 12px auto;
+  text-align: center;
+}
+@media (min-width: 871px) {
+  .level-history.leagues .lh-nav h1 {
+    font-size: 26px;
+  }
+}
+.level-history.leagues button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.level-history.leagues svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.level-history.leagues h2,
+.level-history.leagues p {
+  margin: 0;
+}
+.level-history.leagues h2 {
+  font-size: 22px;
+  letter-spacing: -0.04em;
+  line-height: 1.18;
+}
+.level-history.leagues .lh-layout {
+  max-width: 1112px;
+  margin: 0 auto;
+}
+.level-history.leagues .row,
+.level-history.leagues .readout,
+.level-history.leagues .switch,
+.level-history.leagues .dates,
+.level-history.leagues .best,
+.level-history.leagues .caption,
+.level-history.leagues .headline,
+.level-history.leagues .step {
+  display: flex;
+  align-items: center;
+}
+.level-history.leagues .step {
+  justify-content: center;
+  min-width: 42px;
+  height: 42px;
+  gap: 8px;
+  border-radius: 50%;
+}
+.level-history.leagues .lh-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.43fr) minmax(382px, 1fr);
+  align-items: start;
+  gap: 22px;
+}
+.level-history.leagues .stats,
+.level-history.leagues .archive {
+  min-width: 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.level-history.leagues .stats {
+  overflow: hidden;
+  container-type: inline-size;
+  position: sticky;
+  top: 18px;
+}
+.level-history.leagues .league-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--accent);
+  color: white;
+  text-align: left;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: clamp(177px, 32cqi, 222px);
+  gap: 10px;
+  padding: 24px var(--pad);
+}
+.level-history.leagues .league-hero:focus-visible {
+  outline-color: white;
+  outline-offset: -6px;
+}
+.level-history.leagues .caption {
+  gap: 7px;
+  letter-spacing: -0.015em;
+}
+.level-history.leagues .info {
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  line-height: 1;
+}
+.level-history.leagues .headline {
+  gap: 14px;
+  line-height: 1;
+}
+.level-history.leagues .headline b {
+  font-size: clamp(56px, 12cqi, 74px);
+  color: #e0ff62;
+  letter-spacing: -0.065em;
+  margin-left: -0.035em;
+}
+.level-history.leagues .headline strong {
+  font-size: clamp(21px, 4.6cqi, 30px);
+  letter-spacing: -0.045em;
+  line-height: 1.02;
+}
+.level-history.leagues .best {
+  letter-spacing: -0.02em;
+  gap: 0.28em;
+}
+.level-history.leagues .best svg {
+  width: 18px;
+  height: 18px;
+  margin-right: 3px;
+  color: #e0ff62;
+}
+.level-history.leagues .plot {
+  padding: 24px var(--pad) 21px;
+}
+.level-history.leagues .row,
+.level-history.leagues .readout,
+.level-history.leagues .dates {
+  justify-content: space-between;
+  gap: 8px;
+}
+.level-history.leagues .switch {
+  background: #f2f2f5;
+  border-radius: 11px;
+  padding: 3px;
+  gap: 2px;
+}
+.level-history.leagues .switch button {
+  padding: 7px 12px;
+  color: #666672;
+  line-height: 1.3;
+  font-size: 14px;
+  letter-spacing: -0.02em;
+  border-radius: 8px;
+  min-height: 34px;
+}
+.level-history.leagues .switch button[aria-pressed='true'] {
+  background: white;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow:
+    0 1px 3px #1815271a,
+    0 0 0 1px #23233305;
+}
+.level-history.leagues .readout {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+}
+.level-history.leagues .step {
+  border: 1px solid var(--line);
+  color: #424249;
+}
+.level-history.leagues .step svg {
+  width: 18px;
+  height: 18px;
+}
+.level-history.leagues .step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.level-history.leagues .league-next svg {
+  transform: rotate(180deg);
+}
+.level-history.leagues .league-pick {
+  flex: 1;
+  padding: 2px;
+  border-radius: 8px;
+}
+.level-history.leagues .league-pick > span {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+}
+.level-history.leagues .league-pick > strong {
+  display: block;
+  font-size: 17px;
+  letter-spacing: -0.035em;
+}
+.level-history.leagues .action {
+  display: block;
+  background: var(--accent);
+  color: white;
+  border-radius: 12px;
+  font-weight: 600;
+  font-size: 15px;
+  padding: 12px 16px;
+  width: 100%;
+  margin-top: 20px;
+}
+.level-history.leagues .lh-sheet p {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.level-history.leagues .lh-sheet .entry {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.level-history.leagues .entry small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+.level-history.leagues .entry b {
+  font-size: 14px;
+}
+@media (hover: hover) {
+  .level-history.leagues .step:not(:disabled):hover,
+  .level-history.leagues .league-pick:hover,
+  .level-history.leagues .switch button:hover {
+    background: #f5f5f7;
+  }
+}
+@media (max-width: 870px) {
+  .level-history.leagues .lh-layout {
+    max-width: 610px;
+  }
+  .level-history.leagues .lh-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .level-history.leagues .stats {
+    position: static;
+  }
+}
+@media (max-width: 540px) {
+  .level-history.leagues .stats,
+  .level-history.leagues .archive {
+    border: none;
+    border-radius: 0;
+  }
+  .level-history.leagues .lh-layout {
+    gap: 0;
+  }
+  .level-history.leagues .league-hero {
+    margin: 0 14px;
+    width: calc(100% - 28px);
+    border-radius: 16px;
+    min-height: clamp(146px, 39cqi, 180px);
+    gap: 8px;
+    padding: 16px 20px 18px;
+    font-size: 14px;
+  }
+  .level-history.leagues .headline {
+    gap: 11px;
+  }
+  .level-history.leagues .headline b {
+    font-size: clamp(50px, 13.4cqi, 59px);
+  }
+  .level-history.leagues .headline strong {
+    font-size: clamp(20px, 5.25cqi, 24px);
+  }
+  .level-history.leagues .best {
+    font-size: 13px;
+  }
+  .level-history.leagues .best svg {
+    width: 16px;
+    height: 16px;
+  }
+  .level-history.leagues .plot {
+    padding: 18px 20px 15px;
+  }
+  .level-history.leagues h2 {
+    font-size: 19px;
+  }
+  .level-history.leagues .switch button {
+    font-size: 13px;
+    padding: 6px 9px;
+  }
+  .level-history.leagues .readout {
+    padding-top: 11px;
+    gap: 2px;
+  }
+  .level-history.leagues .league-pick > span {
+    font-size: 13px;
+  }
+  .level-history.leagues .league-pick > strong {
+    font-size: 16px;
+  }
+}
+@media (max-width: 374px) {
+  .level-history.leagues .plot,
+  .level-history.leagues .archive {
+    padding-inline: 14px;
+  }
+  .level-history.leagues .switch button {
+    padding-inline: 7px;
+  }
+  .level-history.leagues .league-hero {
+    background-position: 62% 46%;
+    padding-left: 16px;
+  }
+  .level-history.leagues .best {
+    font-size: 12px;
+  }
+}
+
+.level-history.leagues {
+  --pale: color-mix(in srgb, var(--accent) 6%, white);
+  --ribbon: color-mix(in srgb, var(--accent) 77%, white);
+  --ribbon-dark: color-mix(in srgb, var(--accent) 80%, #222137);
+  --subtle: #f6f6f9;
+  --coin: color-mix(in srgb, var(--accent) 77%, white);
+  font-variant-numeric: tabular-nums;
+}
+.level-history.leagues {
+  letter-spacing: -0.018em;
+}
+.level-history.leagues .lh-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: 20px;
+}
+.level-history.leagues h3,
+.level-history.leagues dl,
+.level-history.leagues dt,
+.level-history.leagues dd {
+  margin: 0;
+}
+.level-history.leagues h3 {
+  font-size: 1rem;
+  letter-spacing: -0.024em;
+}
+.level-history.leagues .league-hero {
+  min-height: clamp(166px, 33cqi, 205px);
+  gap: 9px;
+  padding-block: 21px 24px;
+}
+.level-history.leagues .headline {
+  align-items: baseline;
+  gap: 12px;
+}
+.level-history.leagues .headline strong {
+  font-size: clamp(1.42rem, 5.8cqi, 2.05rem);
+}
+.level-history.leagues .headline b {
+  font-size: clamp(3.33rem, 13cqi, 4.3rem);
+}
+.level-history.leagues .best {
+  gap: 5px;
+}
+.level-history.leagues .stats {
+  --inset: clamp(18px, 5cqi, 28px);
+}
+.level-history.leagues .medal {
+  width: 40px;
+  height: auto;
+  aspect-ratio: 44 / 52;
+  flex: none;
+  stroke: none;
+  overflow: visible;
+}
+.level-history.leagues .league-medals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0 var(--inset);
+  border-bottom: 1px solid var(--line);
+  padding: 16px 0;
+}
+.level-history.leagues .league-medals button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(7px, 2.1cqi, 13px);
+  text-align: left;
+  position: relative;
+  border-radius: 10px;
+  padding: 4px 0;
+}
+.level-history.leagues .league-medals button + button:before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14%;
+  bottom: 14%;
+  border-left: 1px solid var(--line);
+}
+.level-history.leagues .league-medals .medal {
+  width: clamp(32px, 8.4cqi, 46px);
+}
+.level-history.leagues .league-medals span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.level-history.leagues .league-medals b {
+  font-size: clamp(1.35rem, 5cqi, 1.75rem);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+.level-history.leagues .league-medals small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.28;
+  letter-spacing: -0.02em;
+}
+.level-history.leagues .plot {
+  padding: 18px var(--inset) 17px;
+}
+.level-history.leagues .league-period button {
+  min-width: 46px;
+  padding-inline: 12px;
+  font-size: 0.9rem;
+}
+.level-history.leagues .legend {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 10px 0 14px;
+}
+.level-history.leagues .legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.level-history.leagues .legend svg {
+  width: 23px;
+  height: 16px;
+  stroke: var(--accent);
+  stroke-width: 2.05;
+  fill: white;
+}
+.level-history.leagues .legend i {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  align-items: flex-end;
+}
+.level-history.leagues .legend i:before,
+.level-history.leagues .legend i:after {
+  content: '';
+  display: block;
+  width: 6px;
+  border-radius: 1.5px;
+}
+.level-history.leagues .legend i:before {
+  height: 10px;
+  background: #21ac80;
+  align-self: flex-start;
+}
+.level-history.leagues .legend i:after {
+  height: 7px;
+  background: #ee727b;
+}
+.level-history.leagues .league-graph {
+  position: relative;
+  isolation: isolate;
+  height: clamp(206px, 48cqi, 270px);
+  --top: 49%;
+  --bottom: 49%;
+}
+.level-history.leagues .league-series,
+.level-history.leagues .league-columns {
+  position: absolute;
+  inset: 0;
+}
+.level-history.leagues .league-series {
+  z-index: -1;
+}
+.level-history.leagues .league-series svg,
+.level-history.leagues .place-layer {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: var(--top);
+}
+.level-history.leagues .league-series svg {
+  overflow: visible;
+}
+.level-history.leagues .league-series:before {
+  content: '';
+  position: absolute;
+  inset: calc(var(--top) * 0.15) 0 auto;
+  height: calc(var(--top) * 0.7);
+  border-block: 1px dashed #e9e8ee;
+  z-index: -1;
+}
+.level-history.leagues .zero,
+.level-history.leagues .bar-layer {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--bottom);
+}
+.level-history.leagues .zero:after {
+  position: absolute;
+  content: '';
+  inset: var(--base) 0 auto;
+  height: 1px;
+  background: #acacb8;
+}
+.level-history.leagues .league-columns {
+  display: flex;
+}
+.level-history.leagues .column {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  isolation: isolate;
+  border-radius: 9px;
+}
+.level-history.leagues .column:before {
+  content: '';
+  position: absolute;
+  inset: 0 1px;
+  border-radius: 9px;
+  z-index: -1;
+}
+.level-history.leagues .column[aria-pressed='true']:before {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.level-history.leagues .column:focus-visible {
+  outline-offset: 0;
+}
+.level-history.leagues .marker {
+  position: absolute;
+  left: 50%;
+  top: var(--pos);
+  transform: translate(-50%, -50%);
+  width: clamp(22px, 5.5cqi, 27px);
+  height: auto;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: white;
+  border: 1.7px solid var(--accent);
+  color: var(--accent);
+  font-size: 0.875rem;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.level-history.leagues .rank1 {
+  color: #654001;
+  background: #ffdb64;
+  border-color: #eeb826;
+}
+.level-history.leagues .rank2 {
+  color: #36455d;
+  background: #e0e6f1;
+  border-color: #b0bbd0;
+}
+.level-history.leagues .rank3 {
+  color: #733415;
+  background: #f6bb88;
+  border-color: #da8952;
+}
+.level-history.leagues .column[aria-pressed='true'] .marker {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 3.5px var(--accent);
+}
+.level-history.leagues .positive {
+  color: var(--green);
+  --fill: #24ad7e;
+}
+.level-history.leagues .negative {
+  color: var(--red);
+  --fill: #ed7079;
+}
+.level-history.leagues .neutral {
+  color: var(--muted);
+  --fill: #9b9ba6;
+}
+.level-history.leagues .bar-layer i,
+.level-history.leagues .bar-layer b {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.level-history.leagues .bar-layer i {
+  width: min(58%, 30px);
+  height: var(--h);
+  border-radius: 4px 4px 1px 1px;
+  background: var(--fill);
+  bottom: calc(100% - var(--base) + 1px);
+}
+.level-history.leagues .negative .bar-layer i {
+  top: calc(var(--base) + 2px);
+  border-radius: 1px 1px 4px 4px;
+  bottom: auto;
+}
+.level-history.leagues .neutral .bar-layer i {
+  height: 2px;
+}
+.level-history.leagues .bar-layer b {
+  font-size: 0.875rem;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+  bottom: calc(100% - var(--base) + var(--h) + 5px);
+}
+.level-history.leagues .negative .bar-layer b {
+  top: calc(var(--base) + var(--h) + 5px);
+  bottom: auto;
+}
+.level-history.leagues .dense .column:not([aria-pressed='true']) .marker {
+  font-size: 0;
+  width: clamp(8px, 2.2cqi, 13px);
+  border-width: 2px;
+}
+.level-history.leagues .dense .column[aria-pressed='true'] {
+  z-index: 2;
+}
+.level-history.leagues .dense .column[aria-pressed='true'] .marker {
+  width: 21px;
+  font-size: 0.8rem;
+}
+.level-history.leagues .dense .column:not([aria-pressed='true']) .bar-layer b {
+  display: none;
+}
+.level-history.leagues .dense .column[aria-pressed='true'] .bar-layer b {
+  font-size: 0.82rem;
+  background: white;
+  border-radius: 4px;
+  line-height: 1.35;
+  padding: 0 2px;
+}
+.level-history.leagues .dates {
+  color: var(--muted);
+  font-size: 0.845rem;
+  margin: 3px 0 12px;
+}
+.level-history.leagues .readout {
+  padding-top: 13px;
+}
+.level-history.leagues .league-pick > strong {
+  gap: 8px;
+  line-height: 1.4;
+  justify-content: center;
+  display: flex;
+  align-items: center;
+  margin-top: 3px;
+}
+.level-history.leagues .league-pick em {
+  font-style: normal;
+  font-weight: 400;
+  color: #a9a9b5;
+}
+.level-history.leagues .points {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  letter-spacing: -0.027em;
+  font-weight: 700;
+}
+.level-history.leagues .points svg {
+  width: 0.88em;
+  height: 1.1em;
+  stroke: none;
+  color: var(--coin);
+  flex: none;
+}
+.level-history.leagues .archive {
+  background: white;
+  container: archive / inline-size;
+  --inset: clamp(16px, 2.15vw, 26px);
+  padding: 21px var(--inset) 6px;
+  overflow: hidden;
+}
+.level-history.leagues .results-head {
+  gap: 6px;
+}
+.level-history.leagues .league-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  color: var(--accent);
+  font-size: 0.89rem;
+  letter-spacing: -0.02em;
+  max-width: 54%;
+  border-radius: 8px;
+  line-height: 1.25;
+  text-align: right;
+}
+.level-history.leagues .league-filter span {
+  display: block;
+}
+.level-history.leagues .league-filter svg,
+.level-history.leagues .league-rules svg {
+  transform: rotate(-90deg);
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.3;
+  flex: none;
+}
+.level-history.leagues .league-filter.filtered {
+  font-weight: 700;
+}
+.level-history.leagues .month-head {
+  background: var(--subtle);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 15px 0 0;
+  padding: 9px 12px;
+}
+.level-history.leagues .month-head h3 {
+  font-size: 0.96rem;
+}
+.level-history.leagues .month-head span {
+  font-size: 0.845rem;
+  color: var(--muted);
+}
+.level-history.leagues .month-block + .month-block {
+  margin-top: 22px;
+}
+.level-history.leagues .columns {
+  display: grid;
+  grid-template-columns: 1.22fr 0.91fr 1.04fr 1.09fr 1.1fr 0.91fr;
+  text-align: center;
+  align-items: center;
+}
+.level-history.leagues .columns > :first-child {
+  text-align: left;
+}
+.level-history.leagues .columns > :nth-child(6) {
+  text-align: right;
+}
+.level-history.leagues .table-head {
+  font-size: 0.855rem;
+  line-height: 1.18;
+  letter-spacing: -0.026em;
+  color: var(--muted);
+  padding: 15px 0 11px;
+  border-bottom: 1px solid var(--line);
+}
+.level-history.leagues .table-head .small {
+  display: none;
+}
+.level-history.leagues .result {
+  position: relative;
+  isolation: isolate;
+  padding: 9px 0 11px;
+  min-height: 74px;
+  line-height: 1.24;
+  font-size: 1.01rem;
+  letter-spacing: -0.025em;
+  cursor: pointer;
+  grid-template-rows: 34px auto;
+  row-gap: 2px;
+}
+.level-history.leagues .result + .result {
+  border-top: 1px solid var(--line);
+}
+.level-history.leagues .result:before {
+  content: '';
+  position: absolute;
+  inset: 0 -9px;
+  border-radius: 10px;
+  z-index: -1;
+}
+.level-history.leagues .result.selected:before {
+  background: var(--pale);
+}
+.level-history.leagues .result.selected {
+  border-color: transparent;
+}
+.level-history.leagues .result.selected + .result {
+  border-color: transparent;
+}
+.level-history.leagues .result .rank-cell {
+  display: grid;
+  place-items: center;
+}
+.level-history.leagues .rank-cell .medal {
+  width: 29px;
+  transform: translateY(-2px);
+}
+.level-history.leagues .hit {
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+.level-history.leagues .hit:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.level-history.leagues .hit:focus-visible {
+  outline: none;
+}
+.level-history.leagues .result:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 8px;
+}
+.level-history.leagues .community {
+  grid-column: 1/-1;
+  color: var(--muted);
+  font-size: 0.845rem;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+  text-align: left;
+}
+.level-history.leagues .people {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.55;
+  flex: none;
+}
+.level-history.leagues .result .points {
+  vertical-align: middle;
+}
+.level-history.leagues .league-rules {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 1rem;
+  min-height: 60px;
+  letter-spacing: -0.03em;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.level-history.leagues .league-rules svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.level-history.leagues .lh-dialog h2 {
+  font-size: 1.2rem;
+}
+.level-history.leagues .choices button,
+.level-history.leagues .bonus-list > div,
+.level-history.leagues .breakdown > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  min-height: 52px;
+}
+.level-history.leagues .choices button + button,
+.level-history.leagues .bonus-list > div + div {
+  border-top: 1px solid var(--line);
+}
+.level-history.leagues .choices button span,
+.level-history.leagues .bonus-list > div b {
+  margin-left: auto;
+}
+.level-history.leagues .choices button span {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.level-history.leagues .choices button i {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid #ceced8;
+}
+.level-history.leagues .choices [aria-pressed='true'] i {
+  border: 6px solid var(--accent);
+}
+.level-history.leagues .choices [aria-pressed='true'] {
+  color: var(--accent);
+  font-weight: 700;
+}
+.level-history.leagues .entry > span {
+  flex: 1;
+}
+.level-history.leagues .entry .medal,
+.level-history.leagues .bonus-list .medal {
+  width: 31px;
+}
+.level-history.leagues .entry small {
+  margin-top: 3px;
+}
+.level-history.leagues .lh-sheet .entry b {
+  font-size: 1rem;
+}
+.level-history.leagues .detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  margin: 12px 0 16px;
+  border-radius: 14px;
+  background: var(--pale);
+}
+.level-history.leagues .detail-heading .medal {
+  width: 48px;
+}
+.level-history.leagues .detail-heading .plain-rank {
+  display: grid;
+  place-items: center;
+  background: white;
+  width: 46px;
+  height: 46px;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  font-size: 1.3rem;
+  color: var(--accent);
+  font-weight: bold;
+}
+.level-history.leagues .detail-heading h3 {
+  font-size: 1.27rem;
+}
+.level-history.leagues .detail-heading span,
+.level-history.leagues .meta div {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.level-history.leagues .meta {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.level-history.leagues .meta div {
+  margin-top: 3px;
+}
+.level-history.leagues .breakdown {
+  margin-top: 10px;
+}
+.level-history.leagues .breakdown > div {
+  min-height: 37px;
+}
+.level-history.leagues .breakdown > div:last-child {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 12px;
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+.level-history.leagues .league-medalBack {
+  margin: 10px auto 0;
+  width: 100%;
+  min-height: 42px;
+  color: var(--accent);
+}
+.level-history.leagues .bonus-list {
+  background: var(--subtle);
+  border-radius: 14px;
+  padding: 2px 14px;
+  margin-top: 16px;
+}
+.level-history.leagues .lh-sheet p.note {
+  font-size: 0.83rem;
+}
+.level-history.leagues .league-text {
+  white-space: pre-line;
+}
+@media (hover: hover) {
+  .level-history.leagues .league-medals button:hover,
+  .level-history.leagues .choices button:hover,
+  .level-history.leagues .entry:hover,
+  .level-history.leagues .league-rules:hover {
+    background: #f8f8fa;
+  }
+  .level-history.leagues .column:hover:before,
+  .level-history.leagues .result:not(.selected):hover:before {
+    background: color-mix(in srgb, var(--accent) 4%, transparent);
+  }
+  .level-history.leagues .league-filter:hover span {
+    text-decoration: underline;
+  }
+}
+@media (max-width: 1000px) and (min-width: 871px) {
+  .level-history.leagues {
+    padding-inline: 16px;
+  }
+  .level-history.leagues .lh-layout {
+    gap: 14px;
+  }
+}
+@media (max-width: 870px) {
+  .level-history.leagues .lh-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (min-width: 871px) and (max-height: 780px) {
+  .level-history.leagues .stats {
+    top: 10px;
+  }
+  .level-history.leagues .league-hero {
+    min-height: 146px;
+    padding-block: 16px;
+    gap: 6px;
+  }
+  .level-history.leagues .headline b {
+    font-size: 3.5rem;
+  }
+  .level-history.leagues .league-medals {
+    padding-block: 11px;
+  }
+  .level-history.leagues .plot {
+    padding-block: 14px;
+  }
+  .level-history.leagues .league-graph {
+    height: 210px;
+  }
+  .level-history.leagues .legend {
+    margin: 8px 0;
+  }
+}
+@media (max-width: 540px) {
+  .level-history.leagues {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .level-history.leagues .league-hero {
+    min-height: clamp(139px, 37cqi, 173px);
+    padding-block: 15px 17px;
+    gap: 8px;
+  }
+  .level-history.leagues .headline b {
+    font-size: clamp(3.1rem, 13.4cqi, 3.7rem);
+  }
+  .level-history.leagues .headline strong {
+    font-size: clamp(1.35rem, 6cqi, 1.65rem);
+  }
+  .level-history.leagues .best {
+    font-size: 0.875rem;
+  }
+  .level-history.leagues .plot {
+    padding-block: 14px;
+  }
+  .level-history.leagues .league-medals {
+    padding: 12px 0;
+  }
+  .level-history.leagues .league-period button {
+    min-width: 40px;
+    min-height: 30px;
+    font-size: 0.875rem;
+    padding: 6px 11px;
+  }
+  .level-history.leagues .legend {
+    font-size: 0.85rem;
+    gap: 17px;
+    margin: 8px 0 10px;
+  }
+  .level-history.leagues .dates {
+    font-size: 0.8rem;
+    margin: 4px 0 11px;
+  }
+  .level-history.leagues .readout {
+    padding-top: 10px;
+  }
+  .level-history.leagues .archive {
+    --inset: clamp(14px, 4.4vw, 20px);
+    border-top: 8px solid #f5f5f8;
+    padding-top: 11px;
+  }
+  .level-history.leagues .month-head {
+    margin-top: 8px;
+  }
+}
+@container (width < 453px) {
+  .level-history.leagues .league-medals button {
+    gap: 7px;
+  }
+  .level-history.leagues .league-medals small {
+    font-size: 0.79rem;
+  }
+  .level-history.leagues .marker {
+    font-size: 0.8rem;
+  }
+  .level-history.leagues .bar-layer b {
+    font-size: 0.81rem;
+  }
+  .level-history.leagues .result {
+    font-size: 0.95rem;
+  }
+  .level-history.leagues .columns {
+    grid-template-columns: 1.16fr 0.86fr 1.06fr 1.14fr 0.95fr 0.87fr;
+  }
+  .level-history.leagues .table-head {
+    font-size: 0.801rem;
+    letter-spacing: -0.03em;
+    padding: 13px 0 11px;
+  }
+  .level-history.leagues .table-head .wide {
+    display: none;
+  }
+  .level-history.leagues .table-head .small {
+    display: inline;
+  }
+  .level-history.leagues .rank-cell .medal {
+    width: 27px;
+  }
+  .level-history.leagues .result {
+    padding: 7px 0 10px;
+    min-height: 68px;
+    grid-template-rows: 32px auto;
+  }
+  .level-history.leagues .result .points {
+    gap: 2px;
+  }
+  .level-history.leagues .result:before {
+    inset: 0 -7px;
+  }
+  .level-history.leagues .community {
+    font-size: 0.81rem;
+  }
+  .level-history.leagues .league-filter {
+    font-size: 0.86rem;
+    gap: 3px;
+  }
+  .level-history.leagues .results-head h2 {
+    font-size: 1.16rem;
+  }
+  .level-history.leagues .month-head h3 {
+    font-size: 0.9rem;
+  }
+  .level-history.leagues .month-head span {
+    font-size: 0.8rem;
+  }
+}
+@container (width < 350px) {
+  .level-history.leagues .league-filter {
+    font-size: 0.82rem;
+  }
+  .level-history.leagues .results-head h2 {
+    font-size: 1.075rem;
+  }
+  .level-history.leagues .table-head {
+    font-size: 0.75rem;
+  }
+  .level-history.leagues .result {
+    font-size: 0.875rem;
+  }
+  .level-history.leagues .columns {
+    grid-template-columns: 1.16fr 0.86fr 1.06fr 1.19fr 0.95fr 0.86fr;
+  }
+  .level-history.leagues .rank-cell .medal {
+    width: 25px;
+  }
+  .level-history.leagues .result .points svg {
+    width: 0.8em;
+  }
+  .level-history.leagues .result .points {
+    gap: 1px;
+  }
+}
+@media (max-width: 374px) {
+  .level-history.leagues .stats {
+    --inset: 14px;
+  }
+  .level-history.leagues .league-medals button {
+    gap: 5px;
+  }
+  .level-history.leagues .league-medals small {
+    font-size: 0.75rem;
+  }
+  .level-history.leagues .league-medals .medal {
+    width: 29px;
+  }
+  .level-history.leagues .league-medals b {
+    font-size: 1.27rem;
+  }
+  .level-history.leagues .league-graph {
+    height: 202px;
+  }
+  .level-history.leagues .legend {
+    font-size: 0.82rem;
+  }
+  .level-history.leagues .bar-layer b {
+    font-size: 0.75rem;
+  }
+  .level-history.leagues .league-pick > span {
+    font-size: 0.786rem;
+  }
+  .level-history.leagues .league-pick > strong {
+    font-size: 0.9rem;
+    gap: 5px;
+  }
+  .level-history.leagues .step {
+    min-width: 38px;
+    height: 38px;
+  }
+}
+@media (max-width: 342px) {
+  .level-history.leagues .archive {
+    --inset: 10px;
+  }
+  .level-history.leagues .columns {
+    grid-template-columns: 1.1fr 0.82fr 1.06fr 1.16fr 0.91fr 0.84fr;
+  }
+  .level-history.leagues .table-head {
+    font-size: 0.75rem;
+  }
+  .level-history.leagues .league-filter {
+    max-width: 47%;
+    line-height: 1.13;
+  }
+  .level-history.leagues .results-head h2 {
+    font-size: 1rem;
+  }
+}
+@media (max-width: 540px) {
+  .level-history.leagues .lh-layout {
+    gap: 0;
+  }
+}
+
+.level-history.leagues .league-columns .column.positive {
+  color: var(--green);
+}
+.level-history.leagues .league-columns .column.negative {
+  color: var(--red);
+}
+.level-history.leagues .column:focus-visible {
+  outline-offset: 0;
+}
+.level-history.leagues .lh-sheet .appearance header button {
+  color: var(--accent);
+}
+.level-history.leagues .result .points {
+  max-width: 100%;
+}
+.level-history.leagues .columns > * {
+  min-width: 0;
+}
+.level-history.leagues .column .bar-layer b {
+  white-space: nowrap;
+}
+.level-history.leagues .result:has(.large-score) .points {
+  font-size: 0.76em;
+  white-space: normal;
+}
+.level-history.leagues .result:has(.large-score) {
+  grid-template-rows: minmax(34px, auto) auto;
+}
+.level-history.leagues .result:not(:has(.community)) {
+  min-height: 52px;
+  grid-template-rows: auto;
+}
+.level-history.leagues .choices button i {
+  flex-shrink: 0;
+}
+@media (max-width: 345px) {
+  .level-history.leagues .pg-court {
+    --position: 58%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .level-history.leagues * {
+    animation: none;
+    transition: none;
+  }
+}
+
+.level-history.leagues .league-scroll {
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+.level-history.leagues .column > span {
+  pointer-events: none;
+}
+.level-history.leagues .lh-dialog::backdrop {
+  backdrop-filter: none;
+  background: #14112666;
+}
+.level-history.leagues .lh-sheet .breakdown > div {
+  padding-block: 0;
+  border-bottom: 0;
+}
+.level-history.leagues .lh-sheet .breakdown > div:last-child {
+  padding-top: 12px;
+}
+.level-history.leagues .lh-sheet .lh-step {
+  border: none;
+}
+.level-history.leagues .league-hero,
+.level-history.leagues .league-pick {
+  letter-spacing: normal;
+}
