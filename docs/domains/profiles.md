@@ -401,7 +401,9 @@ API and worker that preserve owner-selected mappings. Legacy writers can replace
 
 ## Profile friends and shared games
 
-The protected PADEL page at `/profile/friends` reads `GET /profile/friend-directory`.
+The protected PADEL web page at `/profile/friends` reads `GET /profile/friend-directory`.
+The Android session bridge does not expose these routes. The Android profile keeps
+its supported friends sheet.
 The server derives the tenant and viewer from the authenticated request. Search and sort
 precede pagination. Each page contains at most 24 players or meetings. The summary and
 both rankings use all visible current friends, independent of the selected tab or filter.
@@ -427,7 +429,13 @@ payment. The existing `games.friend_invitations` table continues to govern restr
 WITHDRAW closes only the sender's pending request by ID, including pending deferred requests.
 The ledger and audit distinguish withdrawal from a rejection.
 
-Apply migration 0147 before rolling out API, worker and web. Check tenant policies and
+When a request is withdrawn, declined or accepted, the same transaction marks its
+inbox prompt as read and dismissed and removes the link. The projector checks for an
+active request under a shared lock. Pending push attempts check the request and
+blocks again before dispatch. Messages already handed to a provider cannot be recalled.
+Revocation of a game invitation requires an upcoming, scheduled game with signup open.
+
+Apply migration 0147 before rolling out the worker, then API and web. Check tenant policies and
 runtime grants on both new tables, inbox item updates and the worker's request row lock.
 Watch archive failures and `PROFILE_FRIEND_*` audit actions. If rollback is needed, restore
 the previous clients and services and retain the additive tables and deduplication history.

@@ -1958,6 +1958,20 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByText('Не удалось загрузить друзей.')).toBeVisible();
   });
 
+  it('keeps the existing Android friends sheet when the native bridge lacks directory routes', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getFriendDirectory: vi.fn(),
+      listProfileFriends: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" clientPlatform="android" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Открыть друзей/ }));
+    await waitFor(() => expect(gateway.listProfileFriends).toHaveBeenCalledOnce());
+    expect(gateway.getFriendDirectory).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/profile');
+  });
+
   it('links the authenticated own profile to the lazy friends route and restores it directly', async () => {
     window.history.replaceState({}, '', '/profile');
     const getFriendDirectory = vi.fn().mockResolvedValue({

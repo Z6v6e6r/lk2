@@ -27,7 +27,8 @@ function baseQuery(handler: (text: string) => { rows: unknown[]; rowCount: numbe
       text === 'commit' ||
       text === 'rollback' ||
       text.includes("set_config('app.tenant_id'") ||
-      text.includes('pg_advisory_xact_lock')
+      text.includes('pg_advisory_xact_lock') ||
+      text.startsWith('update notifications.inbox_items')
     ) {
       return Promise.resolve({ rows: [], rowCount: 0 });
     }
@@ -164,6 +165,10 @@ describe('profile friend request repository', () => {
       ) {
         return Promise.resolve({ rows: [], rowCount: 0 });
       }
+      if (text.startsWith('update notifications.inbox_items')) {
+        expect(values).toEqual([tenantId, requestId, targetUserId, 'Заявка принята']);
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      }
       if (text.includes('from profile.friend_request_responses')) {
         return Promise.resolve({ rows: [], rowCount: 0 });
       }
@@ -258,6 +263,10 @@ describe('profile friend request repository', () => {
     });
     expect(statements.some((text) => text.includes('PROFILE_FRIEND_REQUEST_ACCEPTED'))).toBe(false);
     expect(auditActions(query)).toContain('PROFILE_FRIEND_REQUEST_ACCEPTED');
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('update notifications.inbox_items'),
+      [tenantId, requestId, actorUserId, 'Заявка принята'],
+    );
     expect(statements.some((text) => text.includes('profile.friendship.created.v1'))).toBe(true);
   });
 

@@ -1342,7 +1342,6 @@ export function App({
     'legacy-game',
     'profile',
     'profile-games',
-    'profile-friends',
     'profile-level-history',
     'support',
     'bookings',
@@ -3672,7 +3671,7 @@ export function App({
             ? { preliminaryLevel: checked.preliminaryLevel }
             : {})}
           {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
-          friendsPage={Boolean(gateway.getFriendDirectory)}
+          friendsPage={clientPlatform === 'web' && Boolean(gateway.getFriendDirectory)}
           onOpenFriends={() => setFriendsRevision((r) => r + 1)}
           onOpenCommunities={() => setCommunitiesRevision((r) => r + 1)}
           onOpenPreferences={requestStations}

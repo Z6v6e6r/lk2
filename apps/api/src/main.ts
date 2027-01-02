@@ -1,6 +1,7 @@
 import { createBotNotificationRepository } from '@phub/database/bot-notifications';
 import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
+import { createFriendArchive } from './profile/friend-archive.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileEditorRepository } from '@phub/database/profile-editor';
 import { createProfileFriendsRepository } from '@phub/database/profile-friends';
@@ -165,7 +166,6 @@ import { startHistorySync } from './bookings/history-background.js';
 import { recoverProfileWindow } from './bookings/profile-recovery.js';
 import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
-import { createFriendArchive } from './profile/friend-archive.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';

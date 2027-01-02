@@ -44,6 +44,7 @@ const dispatchRow = {
   timezone: 'UTC',
   database_now: new Date('2026-10-31T12:00:00Z'),
   category: 'BOOKING',
+  source_event_type: 'booking.confirmed.v1',
   game_result_eligible: true,
   result_deadline_at: null as string | null,
   result_event_type: null as string | null,
@@ -194,6 +195,20 @@ function harness(initial: Partial<typeof dispatchRow> = {}) {
 }
 
 describe('ordinary APNs delivery', () => {
+  it('suppresses an already settled request after the claim and before APNs dispatch', async () => {
+    const h = harness({
+      category: 'FRIENDSHIP',
+      source_event_type: 'profile.friend_request.created.v1',
+    });
+    await runApnsDeliveryBatch(h.options);
+    const check = h.queries.findIndex((q) => q.text.includes('join profile.friend_requests'));
+    expect(check).toBeGreaterThan(h.queries.findIndex((q) => q.text.includes('for update of d,e')));
+    expect(h.queries[check]?.values).toEqual([tenantId, claimRow.intent_id]);
+    expect(h.state).toMatchObject({ delivery: 'SUPPRESSED', attempts: 0, dispatched: false });
+    expect(h.decrypt).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
   it('works independently of scenarios, commits the fence before transport and sends generic content only', async () => {
     const h = harness();
     expect(await runApnsDeliveryBatch(h.options)).toBe(1);

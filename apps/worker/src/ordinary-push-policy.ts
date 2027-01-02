@@ -27,6 +27,7 @@ export type OrdinaryPushDecision =
 interface PolicyRow {
   live_lease: boolean;
   game_result_eligible?: boolean;
+  source_event_type: string | null;
   scenario_marked: boolean;
   scenario_run_id: string | null;
   recipient_user_id: string;
@@ -55,6 +56,29 @@ interface PolicyRow {
   quiet_until: string | null;
   timezone: string | null;
   database_now: Date;
+}
+
+// A request may have been settled after projection or while a push was queued.
+// Check again after the delivery and endpoint locks. Acceptance has a separate rule.
+export async function friendRequestPushEligible(
+  client: PoolClient,
+  tenant: string,
+  intent: string,
+  source: string | null,
+) {
+  if (source !== 'profile.friend_request.created.v1') return true;
+  const active = await client.query(
+    `select 1 from notifications.intents i
+           join profile.friend_requests f on f.tenant_id=i.tenant_id and f.target_user_id=i.recipient_user_id
+            and f.id::text=i.render_data->>'aggregateId'
+            and f.requester_user_id::text=i.render_data->>'requesterUserId'
+          where i.tenant_id=$1 and i.id=$2 and f.state='PENDING'
+            and not exists(select 1 from messaging.user_blocks b where b.tenant_id=f.tenant_id
+              and ((b.blocker_user_id=f.target_user_id and b.blocked_user_id=f.requester_user_id)
+                or (b.blocked_user_id=f.target_user_id and b.blocker_user_id=f.requester_user_id)))`,
+    [tenant, intent],
+  );
+  return active.rowCount === 1;
 }
 
 /** Policy snapshot after claim and row-lock waits, not an exactly-once external dispatch fence. */
@@ -125,6 +149,7 @@ export async function checkOrdinaryPushPolicy(options: {
           or d.scenario_dispatch_started_at is not null or i.render_data ? 'scenarioRunId') scenario_marked,
          i.render_data->>'scenarioRunId' scenario_run_id,
          ${GAME_RESULT_PUSH_ELIGIBILITY_SQL} game_result_eligible,
+         tr.source_event_type,
          i.recipient_user_id,e.user_id endpoint_user_id,e.status endpoint_status,e.channel endpoint_channel,
          e.provider_account_id,e.address_ciphertext,e.encryption_key_id,
          a.provider,a.platform,a.channel provider_channel,a.app_id,a.environment,a.status provider_status,a.credential_ref,
@@ -159,6 +184,12 @@ export async function checkOrdinaryPushPolicy(options: {
       row.trigger_rule_id === null
         ? row.category === 'ADMIN_MESSAGE'
         : row.rule_active === true && typeof row.mandatory === 'boolean';
+    const requestEligible = await friendRequestPushEligible(
+      client,
+      job.tenantId,
+      job.intentId,
+      row.source_event_type,
+    );
     let reason =
       row.provider_account_id !== job.providerAccountId ||
       row.endpoint_user_id !== row.recipient_user_id ||
@@ -177,6 +208,7 @@ export async function checkOrdinaryPushPolicy(options: {
         (row.category !== 'MESSAGING' ||
           row.mandatory !== false ||
           row.trigger_rule_id === null)) ||
+      !requestEligible ||
       (row.category === 'GAME_RESULT' && row.game_result_eligible !== true) ||
       row.runtime_enabled !== true ||
       row.template_active !== true ||

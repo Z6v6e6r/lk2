@@ -572,6 +572,13 @@ function requestPendingFriendship(
               where tenant_id = $1 and id = $2`,
         [input.tenantId, reciprocal.id],
       );
+      await finishFriendRequestPrompt(
+        client,
+        input.tenantId,
+        reciprocal.id,
+        input.actorUserId,
+        'ACCEPTED',
+      );
       const current = acceptedState(input.targetUserId, createdAt);
       await auditFriendRequest(client, {
         tenantId: input.tenantId,
@@ -939,6 +946,13 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
           request.requester_user_id,
           request.target_user_id,
         );
+        await finishFriendRequestPrompt(
+          client,
+          input.tenantId,
+          request.id,
+          request.target_user_id,
+          input.action === 'DECLINE' ? 'DECLINED' : 'ACCEPTED',
+        );
         if (input.action === 'DECLINE') {
           await client.query(
             `update profile.friend_requests
@@ -1222,6 +1236,34 @@ async function recordResponseCommand(
       input.action,
       JSON.stringify(result),
     ],
+  );
+}
+
+// The projector holds a shared lock on the request until its inbox write commits.
+// Called under the same request's write lock, this also covers a projection that won the race.
+export async function finishFriendRequestPrompt(
+  client: PoolClient,
+  tenant: string,
+  request: string,
+  recipient: string,
+  result: 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN',
+) {
+  const title = {
+    ACCEPTED: 'Заявка принята',
+    DECLINED: 'Заявка отклонена',
+    WITHDRAWN: 'Заявка отозвана',
+  }[result];
+  await client.query(
+    `update notifications.inbox_items i
+       set read_at=coalesce(i.read_at,now()), dismissed_at=now(), deep_link=null,
+           title=$4, body='Отвечать на эту заявку больше не нужно.'
+      from notifications.intents n
+      join notifications.trigger_rules r on r.tenant_id=n.tenant_id and r.id=n.trigger_rule_id
+     where i.tenant_id=$1 and i.user_id=$3 and i.dismissed_at is null
+       and n.tenant_id=i.tenant_id and n.id=i.intent_id and n.recipient_user_id=i.user_id
+       and r.source_event_type='profile.friend_request.created.v1'
+       and n.render_data->>'aggregateId'=$2`,
+    [tenant, request, recipient, title],
   );
 }
 

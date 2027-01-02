@@ -113,6 +113,24 @@ function harness(
 }
 
 describe.each(['FCM', 'WEB_PUSH'] as const)('ordinary %s current dispatch policy', (provider) => {
+  it('checks a pending friend request again before sending a queued push', async () => {
+    const rule = { category: 'FRIENDSHIP', source_event_type: 'profile.friend_request.created.v1' };
+    const closed = harness(provider, rule, 'join profile.friend_requests');
+    expect(await closed.check()).toEqual({ outcome: 'SUPPRESSED' });
+    expect(
+      closed.queries.find((q) => q.sql.includes('join profile.friend_requests'))?.values,
+    ).toEqual([job.tenantId, job.intentId]);
+    expect(await harness(provider, rule).check()).toMatchObject({ outcome: 'SEND' });
+    const accepted = harness(provider, {
+      ...rule,
+      source_event_type: 'profile.friendship.created.v1',
+    });
+    expect(await accepted.check()).toMatchObject({ outcome: 'SEND' });
+    expect(accepted.queries.some((q) => q.sql.includes('join profile.friend_requests'))).toBe(
+      false,
+    );
+  });
+
   it.each([
     ['owner transfer', { endpoint_user_id: 'foreign' }],
     ['revocation', { endpoint_status: 'REVOKED' }],

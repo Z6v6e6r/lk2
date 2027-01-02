@@ -4,29 +4,28 @@ export function HistorySheet({ sheet, close }: { sheet: Sheet; close: () => void
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    const opener = document.activeElement;
+    const trigger = document.activeElement;
     if (dialog.showModal) dialog.showModal();
     else dialog.open = true;
     return () => {
       if (dialog.open) dialog.close?.();
-      if (opener instanceof HTMLElement && opener.isConnected)
-        opener.focus({ preventScroll: true });
+      if (trigger instanceof HTMLElement && trigger.isConnected)
+        trigger.focus({ preventScroll: true });
     };
   }, []);
   useLayoutEffect(() => {
-    const panel = ref.current!;
-    panel.scrollTop = 0;
-    panel.querySelector('button')?.focus({ preventScroll: true });
+    const dialog = ref.current;
+    if (dialog) {
+      dialog.scrollTop = 0;
+      dialog.querySelector('button')?.focus({ preventScroll: true });
+    }
   }, [sheet.title]);
   return (
     <dialog
       ref={ref}
       className="lh-dialog"
       aria-label={sheet.title}
-      onCancel={(e) => {
-        e.preventDefault();
-        close();
-      }}
+      onCancel={close}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}

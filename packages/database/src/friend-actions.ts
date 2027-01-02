@@ -6,6 +6,7 @@ import {
   sendGameInbox,
 } from './game-repository.js';
 import { canReceiveGameMessage } from './game-roster-repository.js';
+import { finishFriendRequestPrompt } from './profile-friendship-repository.js';
 import { profileReachableSql } from './profile-reachability-repository.js';
 
 export interface FriendAction {
@@ -100,7 +101,7 @@ export async function friendAction(pool: Pool, cmd: FriendAction) {
           ? { status, replayed: true }
           : null;
       if (
-        action === 'SEND' &&
+        action !== 'WITHDRAW' &&
         !(await queryOne(
           client,
           'select 1 from games.games where tenant_id=$1 and organizer_user_id=$2 and id=$3 for update',
@@ -118,7 +119,9 @@ export async function friendAction(pool: Pool, cmd: FriendAction) {
     where tenant_id=$1 and requester_user_id=$2 and target_user_id=$3 and id=$4 and state='PENDING'`,
           values,
         );
-        if (!request.rowCount) {
+        if (request.rowCount) {
+          await finishFriendRequestPrompt(client, tenantId, id, recipient, 'WITHDRAWN');
+        } else {
           const deferred = await client.query(
             `update profile.deferred_friend_requests set state='CANCELLED',settled_at=now(),settled_reason='WITHDRAWN'
      where tenant_id=$1 and requester_user_id=$2 and target_user_id=$3 and id=$4 and state='PENDING'`,
@@ -140,8 +143,11 @@ export async function friendAction(pool: Pool, cmd: FriendAction) {
         }
       } else {
         const res = await client.query(
-          `update profile.game_messages set revoked_at=now()
-     where tenant_id=$1 and sender_id=$2 and recipient_id=$3 and game_id=$4 and revoked_at is null`,
+          `update profile.game_messages m set revoked_at=now()
+     from games.games g where m.tenant_id=$1 and m.sender_id=$2 and m.recipient_id=$3 and m.game_id=$4
+       and m.revoked_at is null and g.tenant_id=m.tenant_id and g.id=m.game_id
+       and g.lifecycle_state='SCHEDULED' and g.starts_at>clock_timestamp()
+       and coalesce(g.join_cutoff_at,g.starts_at)>clock_timestamp()`,
           values,
         );
         if (!res.rowCount) return null;

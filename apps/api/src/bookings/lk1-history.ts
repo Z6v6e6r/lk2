@@ -17,8 +17,8 @@ type Slot = { id: string; key: string | null; start: number; end: number; venue:
 
 export function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[], requireFull = false) {
   return withTenantTransaction(pool, viewer.tenantId, async (client) => {
-    const profile = await findArchiveMapping(client, viewer, requireFull);
-    if (!profile) return;
+    const profile = await findArchiveMapping(client, viewer);
+    if (!profile || (requireFull && profile.external_version === 'level-only-v1')) return;
     const keyed = slots.filter((slot) => slot.key !== null);
     const bookings = new Map<string, string>();
     if (keyed.length) {
@@ -59,16 +59,20 @@ export function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[], require
   });
 }
 
-export async function findArchiveMapping(client: PoolClient, viewer: Viewer, requireFull = false) {
-  const { rows } = await client.query<{ external_id: string; id: string }>(
+export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
+  const { rows } = await client.query<{
+    external_id: string;
+    id: string;
+    external_version: string | null;
+  }>(
     `
-      select p.external_id, p.id from integration.external_entity_map p
+      select p.external_id, p.id, p.external_version from integration.external_entity_map p
       join identity.tenants t on t.id=p.tenant_id and t.active and t.tenant_key='local-padel'
       join identity.users u on u.tenant_id=p.tenant_id and u.id=p.internal_id and u.status='ACTIVE'
       join integration.identity_provider_bindings b on b.tenant_id=p.tenant_id
         and b.provider='VIVA' and b.provider_tenant_key='iSkq6G'
       where p.tenant_id=$1 and p.internal_id=$2 and p.external_system='VIVA' and p.entity_type='viva_profile'
-        and ${requireFull ? "p.external_version is distinct from 'level-only-v1'" : 'true'} and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
+        and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
         and not exists (select 1 from integration.external_entity_map other
           where other.tenant_id=p.tenant_id and other.external_system=p.external_system
             and other.entity_type=p.entity_type and other.id<>p.id

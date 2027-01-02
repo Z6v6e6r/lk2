@@ -8,12 +8,20 @@ import { createProfileCountersRepository } from './profile-counters-repository.j
 import { readGameFriendInvitation } from './game-repository.js';
 import { withTenantTransaction } from './connection.js';
 
-const url = process.env.FRIENDS_TEST_DATABASE_URL;
+const ci = process.env.GITHUB_ACTIONS === 'true' && process.env.APP_ENV === 'ci';
+const url = ci ? process.env.DATABASE_URL : process.env.FRIENDS_TEST_DATABASE_URL;
+if (ci && (!url || process.env.TIMEWEB_STANDARD_DOCKER_VERIFY !== '1'))
+  throw new Error('Missing disposable CI database');
 it.skipIf(!url)(
   'runs the shared directory, request and concurrent invitation flow on disposable PG16',
   async () => {
     const endpoint = new URL(url!);
-    if (endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/friends228')
+    const allowed = ci
+      ? endpoint.host === 'localhost:5432' &&
+        endpoint.username === 'phub' &&
+        endpoint.pathname === '/phub'
+      : endpoint.hostname === '127.0.0.1' && endpoint.pathname === '/friends228';
+    if (!allowed || endpoint.protocol !== 'postgresql:' || endpoint.search || endpoint.hash)
       throw new Error('Disposable localhost database required');
     const pool = new Pool({ connectionString: url });
     const tenant = randomUUID(),
@@ -237,12 +245,65 @@ it.skipIf(!url)(
       };
       await verify();
       expect(await friendAction(pool, { ...command, action: 'REVOKE' })).toBeNull();
+      const cutoff = (closed: boolean) =>
+        pool.query(
+          "update games.games set join_cutoff_at=case when $3 then now()-interval '1 minute' end where tenant_id=$1 and id=$2",
+          [tenant, game, closed],
+        );
+      await cutoff(true);
+      expect(
+        await friendAction(pool, { ...command, key: randomUUID(), action: 'REVOKE' }),
+      ).toBeNull();
+      expect(
+        (
+          await pool.query(
+            'select dismissed_at,deep_link from notifications.inbox_items where tenant_id=$1',
+            [tenant],
+          )
+        ).rows,
+      ).toEqual([{ dismissed_at: null, deep_link: '/games/' + game }]);
+      await cutoff(false);
       expect(
         (await friendAction(pool, { ...command, key: randomUUID(), action: 'REVOKE' }))?.status,
       ).toBe('REVOKED');
       expect((await gameChoices(pool, tenant, actor, recipient))[0]?.status).toBe('REVOKED');
       expect(await friendAction(pool, { ...command, key: randomUUID() })).toBeNull();
       await verify();
+      // A late worker is covered by the projector tests. Here the original prompt
+      // already reached the inbox before the command acquired the request lock.
+      const rule = randomUUID();
+      await pool.query(
+        `with t as (insert into notifications.templates
+           (tenant_id,template_key,version,category,channels,title_template,body_template)
+           values ($1,'test.friend',1,'FRIENDSHIP',array['IN_APP'],'Request','Respond') returning id)
+         insert into notifications.trigger_rules (tenant_id,id,rule_key,source_event_type,template_id)
+         select $1,$2,'test.friend','profile.friend_request.created.v1',id from t`,
+        [tenant, rule],
+      );
+      const project = async (id: string, user: string) => {
+        const intent = randomUUID();
+        await pool.query(
+          `with n as (insert into notifications.intents
+             (tenant_id,id,recipient_user_id,source_event_id,trigger_rule_id,template_id,dedupe_key,render_data,rendered_title,rendered_body)
+             select $1,$2,$3,gen_random_uuid(),id,template_id,$4,jsonb_build_object('aggregateId',$5::text),'Request','Respond'
+             from notifications.trigger_rules where tenant_id=$1 and id=$6 returning id)
+           insert into notifications.inbox_items(tenant_id,intent_id,user_id,category,title,body,deep_link)
+           select $1,id,$3,'FRIENDSHIP','Request','Respond','/notifications' from n`,
+          [tenant, intent, user, randomUUID(), id, rule],
+        );
+        return async () =>
+          (
+            await pool.query<{
+              title: string;
+              deep_link: string | null;
+              read: boolean;
+              closed: boolean;
+            }>(
+              'select title, deep_link, read_at is not null as read, dismissed_at is not null as closed from notifications.inbox_items where tenant_id=$1 and intent_id=$2',
+              [tenant, intent],
+            )
+          ).rows[0];
+      };
       const requested = await repo.request({
         actorUserId: actor,
         targetUserId: outsider,
@@ -259,8 +320,22 @@ it.skipIf(!url)(
         recipient: outsider,
         key: randomUUID(),
       };
+      const prompt = await project(withdraw.id, outsider);
+      const unrelated = await project(randomUUID(), outsider);
       expect(await friendAction(pool, { ...withdraw, actor: other })).toBeNull();
+      expect(await prompt()).toMatchObject({ read: false, closed: false });
       expect((await friendAction(pool, withdraw))?.status).toBe('WITHDRAWN');
+      expect(await prompt()).toEqual({
+        read: true,
+        closed: true,
+        deep_link: null,
+        title: 'Заявка отозвана',
+      });
+      expect(await unrelated()).toMatchObject({
+        read: false,
+        closed: false,
+        deep_link: '/notifications',
+      });
       expect((await repo.listIncoming(tenant, outsider, 10)).items).toEqual([]);
 
       const deferred = randomUUID();
@@ -292,6 +367,7 @@ it.skipIf(!url)(
         expect((await page())?.incoming).toBe(1);
         const item = (await repo.listIncoming(tenant, actor, 24)).items[0]!;
         expect(item.requestId).toBe(incoming.friendship.requestId);
+        const readPrompt = await project(item.requestId, actor);
         const respond = {
           actorUserId: actor,
           tenantId: tenant,
@@ -301,6 +377,12 @@ it.skipIf(!url)(
           correlationId: randomUUID(),
         };
         expect((await repo.respond(respond)).outcome).toBe('applied');
+        expect(await readPrompt()).toEqual({
+          read: true,
+          closed: true,
+          deep_link: null,
+          title: action === 'ACCEPT' ? 'Заявка принята' : 'Заявка отклонена',
+        });
         expect((await page())?.incoming).toBe(0);
         expect((await page())?.friends).toBe(action === 'ACCEPT' ? 32 : 31);
       }
