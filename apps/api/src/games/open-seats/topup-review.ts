@@ -1,3 +1,4 @@
+import { settledTopUp } from './late-topup.js';
 import { id, requireSale } from '../local-orders/order.js';
 import { gameSaleVersion } from '../local-payments/seller-profile.js';
 import { openLedger } from './book.js';
@@ -18,7 +19,8 @@ export async function readOpenTopUpReview(options: OpenOptions, actor: Principal
     await db.active();
     const booking = await db.lock({ gameId });
     const s = await db.load(gameId, booking);
-    const { book, now } = openLedger(db, s, await db.now());
+    const tx = openLedger(db, s, await db.now());
+    const { book, now } = tx;
     requireSale(s.r.gameId === gameId && gameSaleVersion.safeParse(s.r.revision).success);
     const items: Array<{
       orderId: string;
@@ -66,7 +68,10 @@ export async function readOpenTopUpReview(options: OpenOptions, actor: Principal
         requireSale(
           o.paymentStatus === 'captured' && id.safeParse(o.bankId).success && o.paymentRevision > 0,
         );
-        if (o.refund?.documentId) continue;
+        if (o.refund?.documentId) {
+          requireSale(settledTopUp(tx, o));
+          continue;
+        }
       }
       items.push({
         orderId: row.id,

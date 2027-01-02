@@ -1,3 +1,4 @@
+import { settledTopUp } from './late-topup.js';
 import { randomUUID as uuid } from 'node:crypto';
 import { z } from 'zod';
 import { command, id, requireSale, type Actor } from '../local-orders/order.js';
@@ -29,7 +30,10 @@ export function outcome(tx: LockedBook, s: Loaded) {
   // Never cancel when outstanding claims might make up the whole game.
   const possible = tx.book.orders.filter((o) => !o.detached && o.paymentStatus !== 'declined');
   if (
-    tx.book.orders.some((o) => o.assignment.kind === 'topup' && o.paymentStatus !== 'declined') ||
+    tx.book.orders.some(
+      (o) =>
+        o.assignment.kind === 'topup' && o.paymentStatus !== 'declined' && !settledTopUp(tx, o),
+    ) ||
     possible.length >= 4
   )
     return 'review';

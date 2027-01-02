@@ -23,6 +23,7 @@ import {
   runOpenCancellations,
   refundOpenSeat,
   refundLateInvite,
+  recordLateTopUpRefund,
   expireOpenInvites,
   observeOpenSeat,
   type OpenOptions,
@@ -97,6 +98,13 @@ function fixture() {
     query(sql: string, args: unknown[] = []) {
       calls.push({ sql, args });
       const rows = (...items: unknown[]) => ({ rows: items, rowCount: items.length });
+      if (sql.includes("c.operation='open.acceptTopUp'")) {
+        expect(args.slice(0, 3)).toEqual([tenantId, gameId, organizerId]);
+        expect(sql).toContain("o.kind='topup'");
+        expect(sql).toContain('c.actor_id=o.payer_id');
+        expect(sql).toContain('o.topup_seats=');
+        return rows(...accepts);
+      }
       if (sql.includes("c.operation='open.acceptInvite'")) {
         expect(args.slice(0, 3)).toEqual([tenantId, gameId, stationId]);
         expect(sql).toContain("t.snapshot->>'acceptedInviteUntil'");
@@ -784,6 +792,123 @@ describe('SC-11 accepted invitation with a pending attempt', () => {
             c.sql.includes('update games.open_attempts'),
         ),
       ).toBe(false);
+    }
+  });
+});
+
+describe('late organizer top-up settlement', () => {
+  function lateTopUp(paid = 2) {
+    const f = fixture();
+    for (let i = 1; i <= paid; i++) f.sell(i);
+    f.tx.now = close;
+    const o = f.topup().begin();
+    f.observe(o, 'unknown');
+    f.tx.now = expiry + 1;
+    f.observe(o, 'captured');
+    f.r.revision = f.tx.book.rosterVersion;
+    f.accepts.push({ inviteUntil: '', quoteUntil: new Date(expiry) });
+    const book = structuredClone(f.tx.book);
+    const target = findOrder(book, o.payment.orderId);
+    const prepayment = receipt(target);
+    target.advanceId = prepayment.documentId;
+    const refund = reserve({ ...f.tx, book }, target);
+    const source = {
+      prepayment,
+      refund,
+      receipt: receipt(target, 'refund'),
+      capture: {
+        attemptId: o.payment.attemptId,
+        bankId: o.bankId!,
+        revision: o.paymentRevision,
+        capturedAt: new Date(expiry).toISOString(),
+      },
+    };
+    const read = vi.fn(() => Promise.resolve(source));
+    const opts: OpenOptions = {
+      ...f.opts,
+      authorizeLateTopUpRefund: (w, g, id) =>
+        Promise.resolve(w.actorId === f.p.actorId && g === f.gameId && id === o.payment.orderId),
+    };
+    const finish = (key = uid()) =>
+      recordLateTopUpRefund(opts, f.p, f.gameId, o.payment.orderId, key, read);
+    return { ...f, opts, o, source, finish, read };
+  }
+  it.each([1, 2, 3])(
+    'records both documents once and leaves the court fenced with %i paid players',
+    async (paid) => {
+      const f = lateTopUp(paid);
+      const key = uid();
+      const res = await f.finish(key);
+      expect(res).toMatchObject({
+        changed: true,
+        requiresReview: true,
+        paymentStatus: 'refunded',
+        orderId: f.o.payment.orderId,
+      });
+      expect(
+        f.calls.filter((c) => c.sql.includes('insert into games.open_share_documents')),
+      ).toHaveLength(2);
+      expect(f.calls.filter((c) => c.sql.includes('insert into games.sale_commands'))).toHaveLength(
+        1,
+      );
+      expect(
+        f.calls.some((c) =>
+          /^(update|delete from|insert into) games\.(open_applications|sale_bookings|games)\b/i.test(
+            c.sql.trim(),
+          ),
+        ),
+      ).toBe(false);
+      f.replay();
+      expect(await f.finish(key)).toEqual(res);
+      expect(f.read).toHaveBeenCalledTimes(1);
+      delete f.opts.authorizeLateTopUpRefund;
+      await expect(f.finish(key)).rejects.toThrow();
+      expect(f.read).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('requires a separate decision and rejects a different order type before journal access', async () => {
+    const f = lateTopUp();
+    const { opts, read, p, gameId, o } = f;
+    delete opts.authorizeLateTopUpRefund;
+    await expect(f.finish()).rejects.toThrow();
+    opts.authorizeLateInviteRefund = () => Promise.resolve(true);
+    await expect(
+      refundLateInvite(opts, p, gameId, o.payment.orderId, uid(), read),
+    ).rejects.toThrow();
+    await expect(refundOpenSeat(opts, p, gameId, o.payment.orderId, uid(), read)).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('keeps the original in review for missing, stale or partial evidence', async () => {
+    type F = ReturnType<typeof lateTopUp>;
+    const changes: ((f: F) => unknown)[] = [
+      (f) => (f.o.paymentStatus = 'pending'),
+      (f) => (f.o.detached = null),
+      (f) => (f.source.capture.capturedAt = new Date(expiry - 1).toISOString()),
+      (f) => (f.source.capture.capturedAt = new Date(expiry + 2).toISOString()),
+      (f) => f.source.capture.revision++,
+      (f) => (f.source.capture.attemptId = uid()),
+      (f) => (f.source.capture.bankId = uid()),
+      (f) => f.source.refund.amountMinor--,
+      (f) => (f.source.refund.verifiedBy = f.source.refund.recordedBy),
+      (f) => (f.source.refund.orderId = uid()),
+      (f) => (f.source.receipt.payerId = uid()),
+      (f) => (f.source.receipt.refundId = uid()),
+      (f) => (f.source.receipt.documentId = f.source.prepayment.documentId),
+      (f) => (f.accepts.length = 0),
+      (f) => f.accepts.push(f.accepts[0]!),
+      (f) => (f.r.topupUntil = new Date(expiry + 1)),
+      (f) => f.cancelled(),
+      (f) =>
+        f.read.mockImplementationOnce(() => {
+          f.opts.authorizeLateTopUpRefund = () => Promise.resolve(false);
+          return Promise.resolve(f.source);
+        }),
+    ];
+    for (const change of changes) {
+      const f = lateTopUp();
+      change(f);
+      await expect(f.finish()).rejects.toThrow();
+      expect(f.calls.some((c) => /^(update|delete|insert) /i.test(c.sql.trim()))).toBe(false);
     }
   });
 });

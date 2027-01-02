@@ -28,6 +28,7 @@ export {
   expireOpenInvites,
   refundOpenSeat,
   refundLateInvite,
+  recordLateTopUpRefund,
 } from './settlement.js';
 export type { OpenOptions, Principal } from './contract.js';
 

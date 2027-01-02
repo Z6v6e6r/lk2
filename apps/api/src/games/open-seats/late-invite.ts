@@ -3,7 +3,7 @@ import { id, requireSale } from '../local-orders/order.js';
 import type { PersonalOrder, LockedBook } from '../share-settlement/ledger.js';
 import type { Store, Loaded } from './store.js';
 
-const capture = z.strictObject({
+export const capture = z.strictObject({
   attemptId: id,
   bankId: id,
   revision: z.int().positive(),

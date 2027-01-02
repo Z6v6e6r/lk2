@@ -27,6 +27,7 @@ export type OpenOptions = {
   canReadTopUpReview?(actor: Principal, gameId: string): Promise<boolean>;
   // A separate L14 decision for one original payment. It cannot cancel an entire game.
   authorizeLateInviteRefund?(worker: Principal, gameId: string, orderId: string): Promise<boolean>;
+  authorizeLateTopUpRefund?(worker: Principal, gameId: string, orderId: string): Promise<boolean>;
   canReadCreation(actor: Principal): Promise<boolean>;
   canReadInvite(actor: Principal): Promise<boolean>;
   verifiedContact: ResolveReceiptContact;
