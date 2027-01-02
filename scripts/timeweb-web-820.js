@@ -17,6 +17,7 @@ import {
   WEB820_DIRECT_SCHEMA,
   WEB770_SCHEMA,
   WEB831_SCHEMA,
+  STATION_API821_SCHEMA,
   upgradeDocker as docker,
   secureUpgradePath,
   readUpgradeFile,
@@ -268,7 +269,7 @@ const stable = (row) =>
   (!row.State.Health || row.State.Health.Status === 'healthy');
 // On cgroup v2 Docker reports false at create and null once started.
 // Never normalize true, missing fields, or any difference after the first start.
-function matchingHostConfig(old, next, direct, unified) {
+export function matchingHostConfig(old, next, direct, unified) {
   const a = old.HostConfig,
     b = next.HostConfig;
   if (
@@ -446,6 +447,23 @@ export function assert770RollbackSlot(run = docker, schema = WEB770_SCHEMA) {
   const names = run(['ps', '-a', '--format', '{{.Names}}']).trim().split('\n');
   check(!names.includes(retained(schema).slice(1)), 'RETENTION');
 }
+export function guardRetainedHost() {
+  const file = lstatSync('/run/lock/phub-level-p0-backup.lock');
+  const fd = fstatSync(9);
+  check(
+    hostname() === 'msk-1-vm-319v' &&
+      file.isFile() &&
+      file.uid === 0 &&
+      file.gid === 0 &&
+      file.nlink === 1 &&
+      (file.mode & 0o7777) === 0o600 &&
+      file.dev === fd.dev &&
+      file.ino === fd.ino &&
+      /lock:.*FLOCK\s+ADVISORY\s+WRITE/.test(readFileSync('/proc/self/fdinfo/9', 'utf8')) &&
+      !existsSync('/opt/phub/timeweb-beta/.lease.json'),
+    'HOST_LOCK',
+  );
+}
 export function web820Host(op, run = docker) {
   const target = profile(op.schema);
   const nextRun = publication(op.schema).publicationRunId;
@@ -456,23 +474,7 @@ export function web820Host(op, run = docker) {
     verify820Pair(...rows, op, recovery);
     return rows;
   };
-  function guard() {
-    const file = lstatSync('/run/lock/phub-level-p0-backup.lock');
-    const fd = fstatSync(9);
-    check(
-      hostname() === 'msk-1-vm-319v' &&
-        file.isFile() &&
-        file.uid === 0 &&
-        file.gid === 0 &&
-        file.nlink === 1 &&
-        (file.mode & 0o7777) === 0o600 &&
-        file.dev === fd.dev &&
-        file.ino === fd.ino &&
-        /lock:.*FLOCK\s+ADVISORY\s+WRITE/.test(readFileSync('/proc/self/fdinfo/9', 'utf8')) &&
-        !existsSync('/opt/phub/timeweb-beta/.lease.json'),
-      'HOST_LOCK',
-    );
-  }
+  const guard = guardRetainedHost;
   function backend() {
     guard();
     const ids = run(['ps', '--no-trunc', '-q'])
@@ -778,11 +780,13 @@ export function verify820Decision(decision, operationBytes, op) {
         'schema',
       ]) &&
       decision.schema ===
-        (op.schema === WEB831_SCHEMA
-          ? 'PHUB_WEB_831_DIRECT_DECISION_V1'
-          : op.schema === WEB770_SCHEMA
-            ? 'PHUB_WEB_770_DIRECT_DECISION_V1'
-            : 'PHUB_WEB_820_DIRECT_DECISION_V2') &&
+        (op.schema === STATION_API821_SCHEMA
+          ? 'PHUB_STATION_API_821_DECISION_V1'
+          : op.schema === WEB831_SCHEMA
+            ? 'PHUB_WEB_831_DIRECT_DECISION_V1'
+            : op.schema === WEB770_SCHEMA
+              ? 'PHUB_WEB_770_DIRECT_DECISION_V1'
+              : 'PHUB_WEB_820_DIRECT_DECISION_V2') &&
       typeof decision.owner === 'string' &&
       /^[a-zA-Z0-9._-]{1,64}$/.test(decision.owner) &&
       typeof decision.messageRef === 'string' &&
