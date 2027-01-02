@@ -281,6 +281,11 @@ describe('Activity history repository', () => {
     );
     expect(String(itemCall?.[0])).toContain('on conflict (tenant_id, user_id, id) do update');
     expect(String(itemCall?.[0])).toContain('excluded.synced_at >=');
+    expect(String(itemCall?.[0])).toContain("not (excluded.details ? 'tournamentChecked')");
+    expect(String(itemCall?.[0])).toContain(
+      "old.details->>'tournamentKey'=excluded.details->>'tournamentKey'",
+    );
+    expect(String(itemCall?.[0])).toContain("jsonb_build_object('league',old.details->'league')");
     expect(itemCall?.[1]?.slice(0, 2)).toEqual([tenantId, userId]);
     const deleteCall = query.mock.calls.find(([text]) =>
       String(text).includes('delete from booking.activity_history_projection'),

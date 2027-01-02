@@ -2021,6 +2021,7 @@ export async function buildApp(options: BuildAppOptions) {
     commandHandlers: [authenticate, resolveTenant, requireIdempotencyKey],
   });
   registerActivityHistoryRoutes(app as unknown as FastifyInstance, {
+    ...(options.communityDirectory ? { communityDirectory: options.communityDirectory } : {}),
     ...(options.activityHistoryRepository ? { repository: options.activityHistoryRepository } : {}),
     ...(options.activityHistoryRefresher ? { refresher: options.activityHistoryRefresher } : {}),
     ...(options.bookingScreenReadJobStore

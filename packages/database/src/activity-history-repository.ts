@@ -134,6 +134,7 @@ export function historyOwnerAllowed(): string {
 
 const sameTournament = `excluded.kind='TOURNAMENT' and excluded.status='COMPLETED'
   and excluded.tournament_id is null and old.tournament_id is not null
+  and not (excluded.details ? 'tournamentChecked')
   and old.kind='TOURNAMENT' and old.status='COMPLETED' and old.starts_at=excluded.starts_at
   and old.source_mapping_id=excluded.source_mapping_id
   and old.details->>'tournamentKey'=excluded.details->>'tournamentKey'`;
@@ -598,7 +599,9 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
                game_id = excluded.game_id,
                tournament_id = case when ${sameTournament} then old.tournament_id else excluded.tournament_id end,
                source_mapping_id = excluded.source_mapping_id,
-               details = case when ${sameTournament} then excluded.details || jsonb_build_object('tournamentResult',old.details->'tournamentResult') else excluded.details end,
+               details = case when ${sameTournament} then excluded.details
+                 || (case when old.details ? 'tournamentResult' then jsonb_build_object('tournamentResult',old.details->'tournamentResult') else '{}'::jsonb end)
+                 || (case when old.details ? 'league' then jsonb_build_object('league',old.details->'league') else '{}'::jsonb end) else excluded.details end,
                source_revision = excluded.source_revision,
                synced_at = excluded.synced_at,
                updated_at = now()

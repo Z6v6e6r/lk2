@@ -82,7 +82,7 @@ describe('auth continuation', () => {
     expect(takeAuthContinuation(storage, 2_000)).toBeNull();
   });
 
-  it.each(['/profile/level-history', '/profile/games'])(
+  it.each(['/profile/level-history', '/profile/games', '/profile/leagues'])(
     'returns to %s once without persisting any player identifier or query',
     (path) => {
       const storage = memoryStorage();

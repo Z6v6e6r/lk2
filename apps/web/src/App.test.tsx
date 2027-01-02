@@ -2087,6 +2087,21 @@ describe('PadlHub web authentication', () => {
     expect(screen.queryByText('Предстоящие')).toBeNull();
     expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
   });
+  it('opens personal leagues independently of bookings and requests only own completed leagues', async () => {
+    window.history.replaceState({}, '', '/profile/leagues');
+    const gateway = createGateway({ restoreSession: vi.fn().mockResolvedValue(session) });
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByRole('heading', { name: 'Лиги' })).toBeVisible();
+    await waitFor(() =>
+      expect(gateway.getActivityHistory).toHaveBeenCalledWith({
+        kind: 'TOURNAMENT',
+        status: 'COMPLETED',
+        limit: 50,
+      }),
+    );
+    expect(screen.queryByText('Предстоящие')).toBeNull();
+    expect(gateway.getPlayerProfile).not.toHaveBeenCalled();
+  });
 
   it('opens profile level history as a separate protected page', async () => {
     window.history.replaceState({}, '', '/profile/level-history');

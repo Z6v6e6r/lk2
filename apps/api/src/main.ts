@@ -56,6 +56,7 @@ import {
   createClientRoutingPlanRepository,
   createCupPlayerLevelProjectionRepository,
   createCommunityLogoMediaRepository,
+  createCommunityLegacyBridgeRepository,
   createDatabasePool,
   warmDatabasePool,
   createGameRepository,
@@ -913,6 +914,8 @@ const activityHistoryProjector =
         ...(tournamentResultSource && bookingScreenMappingRepository?.resolveVivaProfileIds
           ? {
               tournamentResultSource,
+              resolveLeagueCommunities: (tenantId: string, ids: readonly string[]) =>
+                createCommunityLegacyBridgeRepository(pool).resolveCommunityIds(tenantId, ids),
               resolveTournamentProfileIds: (input: {
                 readonly tenantId: string;
                 readonly externalClientIds: readonly string[];

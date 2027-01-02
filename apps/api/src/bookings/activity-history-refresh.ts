@@ -13,6 +13,7 @@ import {
 } from '@phub/legacy-games-adapter';
 import type { VivaBookingHistoryPage, VivaBookingHistorySourcePort } from '@phub/viva-adapter';
 
+import { projectLeague } from './league-history.js';
 import type { AdminProgress } from './history-scan.js';
 import type { ActivityHistoryRefreshService } from './activity-history-routes.js';
 
@@ -49,6 +50,10 @@ export interface ActivityHistoryProjectionCoordinatorOptions {
     }[]
   >;
   readonly tournamentResultSource?: LegacyTournamentResultSource;
+  readonly resolveLeagueCommunities?: (
+    tenantId: string,
+    ids: readonly string[],
+  ) => Promise<ReadonlyMap<string, string>>;
   readonly resolveTournamentProfileIds?: (input: {
     readonly tenantId: string;
     readonly externalClientIds: readonly string[];
@@ -169,7 +174,8 @@ function exerciseAssociationIds(exerciseRef: string | undefined): string[] {
 
 interface ProjectedTournamentResult {
   readonly tournamentId: string;
-  readonly details: {
+  readonly league: ReturnType<typeof projectLeague>;
+  readonly details?: {
     readonly status: 'CONFIRMED';
     readonly podium: readonly {
       readonly profileId: string | null;
@@ -190,15 +196,21 @@ function projectedTournamentResult(
   result: LegacyTournamentResult,
   profileIds: ReadonlyMap<string, string>,
   viewerUserId: string,
+  communities: ReadonlyMap<string, string>,
 ): ProjectedTournamentResult | undefined {
   const viewerRows = result.standings.filter(
     (standing) => profileIds.get(standing.externalParticipantId) === viewerUserId,
   );
   if (viewerRows.length !== 1) return undefined;
   const viewer = viewerRows[0];
-  if (!viewer) return undefined;
+  if (!viewer || viewer.ineligible) return undefined;
+  const league = projectLeague(result, viewer, viewerUserId, communities);
+  // A pair podium cannot be represented by the old three individual winners.
+  if (result.paired) return { tournamentId: result.id, league };
+  if (!result.podium) return undefined;
   return {
     tournamentId: result.id,
+    league,
     details: {
       status: 'CONFIRMED',
       podium: result.podium.map((standing) => ({
@@ -284,11 +296,16 @@ export class ActivityHistoryProjectionCoordinator {
     this.now = options.now ?? (() => new Date());
   }
 
-  private async readTournamentResults(input: {
-    readonly tenantId: string;
-    readonly userId: string;
-    readonly page: VivaBookingHistoryPage;
-  }): Promise<ReadonlyMap<string, ProjectedTournamentResult>> {
+  private readonly continuations = new Map<string, number>();
+
+  private async readTournamentResults(
+    input: {
+      readonly tenantId: string;
+      readonly userId: string;
+      readonly page: VivaBookingHistoryPage;
+    },
+    checked: Set<string>,
+  ): Promise<ReadonlyMap<string, ProjectedTournamentResult>> {
     if (!this.options.tournamentResultSource || !this.options.resolveTournamentProfileIds) {
       return new Map();
     }
@@ -302,15 +319,31 @@ export class ActivityHistoryProjectionCoordinator {
             : [],
         ),
       ),
-    ].slice(0, 8);
+    ];
+    // One bounded provider page. Four concurrent reads and a wall-clock budget
+    // prevent long scans. Resume an interrupted page first on the next refresh.
+    const key = createHash('sha256')
+      .update(JSON.stringify([input.tenantId, input.userId, exerciseRefs]))
+      .digest('hex');
+    const offset = this.continuations.get(key) ?? 0;
+    this.continuations.delete(key);
+    const ordered = exerciseRefs.slice(offset).concat(exerciseRefs.slice(0, offset));
+    const deadline = Date.now() + 8000;
     const results = new Map<string, LegacyTournamentResult>();
-    for (let index = 0; index < exerciseRefs.length; index += 4) {
-      const batch = exerciseRefs.slice(index, index + 4);
+    for (let index = 0; index < ordered.length; index += 4) {
+      if (index >= 50 || Date.now() >= deadline) {
+        if (this.continuations.size >= 512)
+          this.continuations.delete(this.continuations.keys().next().value!);
+        this.continuations.set(key, (offset + index) % ordered.length);
+        break;
+      }
+      const batch = ordered.slice(index, Math.min(index + 4, 50));
       const settled = await Promise.allSettled(
         batch.map((exerciseRef) => this.options.tournamentResultSource!.read(exerciseRef)),
       );
       settled.forEach((outcome, resultIndex) => {
         const exerciseRef = batch[resultIndex];
+        if (exerciseRef && outcome.status === 'fulfilled') checked.add(exerciseRef);
         if (exerciseRef && outcome.status === 'fulfilled' && outcome.value) {
           results.set(exerciseRef, outcome.value);
         }
@@ -324,18 +357,44 @@ export class ActivityHistoryProjectionCoordinator {
         ),
       ),
     ];
-    let profileIds: ReadonlyMap<string, string>;
+    const profileIds = new Map<string, string>();
     try {
-      profileIds = await this.options.resolveTournamentProfileIds({
-        tenantId: input.tenantId,
-        externalClientIds,
-      });
+      // resolveVivaProfileIds is bounded to 100 IDs per call.
+      for (let i = 0; i < externalClientIds.length; i += 100) {
+        const ids = await this.options.resolveTournamentProfileIds({
+          tenantId: input.tenantId,
+          externalClientIds: externalClientIds.slice(i, i + 100),
+        });
+        for (const [id, profile] of ids) profileIds.set(id, profile);
+      }
     } catch {
+      checked.clear();
       return new Map();
+    }
+    const ids = [
+      ...new Set(
+        [...results.values()].flatMap((r) => {
+          const mine = r.standings.filter(
+            (row) => profileIds.get(row.externalParticipantId) === input.userId,
+          );
+          return mine.length === 1 && !mine[0]?.ineligible
+            ? (r.publications ?? []).map((p) => p.externalId)
+            : [];
+        }),
+      ),
+    ];
+    const communities = new Map<string, string>();
+    if (this.options.resolveLeagueCommunities) {
+      for (let i = 0; i < ids.length; i += 50) {
+        const mapped = await this.options
+          .resolveLeagueCommunities(input.tenantId, ids.slice(i, i + 50))
+          .catch(() => new Map<string, string>());
+        for (const [id, publicId] of mapped) communities.set(id, publicId);
+      }
     }
     return new Map(
       [...results].flatMap(([exerciseRef, result]) => {
-        const projected = projectedTournamentResult(result, profileIds, input.userId);
+        const projected = projectedTournamentResult(result, profileIds, input.userId, communities);
         return projected ? [[exerciseRef, projected] as const] : [];
       }),
     );
@@ -362,7 +421,8 @@ export class ActivityHistoryProjectionCoordinator {
     if (input.page.page !== expectedPage) throw new Error('ACTIVITY_HISTORY_PAGE_MISMATCH');
     const fetchedAt = this.now();
     const sourceRevision = admin?.generation ?? revision(input.page);
-    const tournamentResults = await this.readTournamentResults(input);
+    const checked = new Set<string>();
+    const tournamentResults = await this.readTournamentResults(input, checked);
     const items: PersistActivityHistoryItemInput[] = [];
     const supersededItemIds = new Set<string>();
     const exerciseOccurrences = input.page.records.flatMap((record) =>
@@ -436,9 +496,12 @@ export class ActivityHistoryProjectionCoordinator {
         continue;
       }
       const subtitle = [record.venue.room, record.venue.address].filter(Boolean).join(' · ');
-      const tournamentResult = record.sourceRef.exerciseRef
-        ? tournamentResults.get(record.sourceRef.exerciseRef)
-        : undefined;
+      const tournamentResult =
+        record.kind === 'TOURNAMENT' &&
+        record.status === 'COMPLETED' &&
+        record.sourceRef.exerciseRef
+          ? tournamentResults.get(record.sourceRef.exerciseRef)
+          : undefined;
       const tournamentKey =
         record.kind === 'TOURNAMENT' && record.sourceRef.exerciseRef
           ? createHash('sha256').update(record.sourceRef.exerciseRef).digest('hex')
@@ -459,13 +522,17 @@ export class ActivityHistoryProjectionCoordinator {
               details: {
                 ...(subtitle ? { subtitle } : {}),
                 ...(tournamentKey ? { tournamentKey } : {}),
-                tournamentResult: tournamentResult.details,
+                ...(tournamentResult.details ? { tournamentResult: tournamentResult.details } : {}),
+                league: tournamentResult.league,
               },
             }
           : {
               details: {
                 ...(subtitle ? { subtitle } : {}),
                 ...(tournamentKey ? { tournamentKey } : {}),
+                ...(tournamentKey && checked.has(record.sourceRef.exerciseRef!)
+                  ? { tournamentChecked: true }
+                  : {}),
                 ...(ambiguous.has(record)
                   ? { archiveBlocked: true }
                   : keys.get(record)?.[0]

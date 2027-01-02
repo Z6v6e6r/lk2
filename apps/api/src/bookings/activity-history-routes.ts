@@ -1,3 +1,5 @@
+import type { CommunityDirectoryService } from '@phub/communities';
+import { leaguePointsStart, readLeague } from './league-history.js';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -241,13 +243,19 @@ function canShowArchive(item: StoredActivityHistoryItem, liveGame: unknown) {
 function activityItem(
   item: StoredActivityHistoryItem,
   tenantId: string,
+  viewerId: string,
+  memberships: ReadonlySet<string>,
   deliveryIds: ReadonlyMap<string, string>,
   liveGame?: unknown,
   archive?: HistoryScore,
 ) {
   const game = archive ? undefined : (liveGame ?? item.details.game);
-  const tournamentResult =
-    item.kind === 'TOURNAMENT' ? readTournamentResult(item.details) : undefined;
+  const saved =
+    item.kind === 'TOURNAMENT' && item.status === 'COMPLETED' && item.userId === viewerId
+      ? readTournamentResult(item.details)
+      : undefined;
+  const tournamentResult = saved?.viewer.profileId === viewerId ? saved : undefined;
+  const league = readLeague(item, viewerId, tournamentResult?.viewer.place, memberships);
   return {
     id: item.id,
     kind: item.kind,
@@ -266,6 +274,7 @@ function activityItem(
       (item.kind === 'GAME' ? readGameResultDetail(item.details) : null),
     ...(archive ? { gameResultStatus: archive.status } : {}),
     ...(archive?.card ? { gameScorecard: archive.card } : {}),
+    ...(league ? { league } : {}),
     ...(tournamentResult
       ? {
           tournamentResult: stabilizeTournamentResultProfilePhotos(
@@ -362,10 +371,51 @@ function parseQuery(request: FastifyRequest, reply: FastifyReply) {
   };
 }
 
+// Only the confirmed, current viewer's communities can qualify for points.
+// Unknown membership leaves the tournament, podium and difference visible.
+async function ratingMemberships(
+  service: CommunityDirectoryService | undefined,
+  request: FastifyRequest,
+  current: { tenantId: string; userId: string },
+  items: readonly StoredActivityHistoryItem[],
+) {
+  const ids = new Set<string>();
+  if (
+    !service ||
+    !items.some(
+      (item) =>
+        item.kind === 'TOURNAMENT' &&
+        item.status === 'COMPLETED' &&
+        item.userId === current.userId &&
+        Date.parse(item.startsAt) >= leaguePointsStart &&
+        (item.details.league as { ratingId?: string } | undefined)?.ratingId,
+    )
+  )
+    return ids;
+  const sessionId = (request as FastifyRequest & { padlHubClaims?: { sid?: string } }).padlHubClaims
+    ?.sid;
+  let cursor: string | undefined;
+  for (let i = 0; i < 3; i++) {
+    const result = await service.listMemberships({
+      ...current,
+      ...(sessionId ? { sessionId } : {}),
+      tenantKey: (request.params as { tenantKey: string }).tenantKey,
+      correlationId: request.id,
+      limit: 50,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const community of result.items) ids.add(community.id);
+    if (!result.nextCursor || cursor === result.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  return ids;
+}
+
 export function registerActivityHistoryRoutes(
   app: FastifyInstance,
   options: {
     readonly repository?: ActivityHistoryRepository;
+    readonly communityDirectory?: CommunityDirectoryService;
     readonly refresher?: ActivityHistoryRefreshService;
     readonly clientAssistedJobStore?: BookingScreenReadJobStore;
     readonly readArchive?: ActivityHistoryArchive;
@@ -780,6 +830,12 @@ export function registerActivityHistoryRoutes(
         page = await options.repository.list({ ...current, ...query });
       }
 
+      const memberships = await ratingMemberships(
+        options.communityDirectory,
+        request,
+        current,
+        page.items,
+      ).catch(() => new Set<string>());
       const lastItem = page.items.at(-1);
       const liveGames = await liveViewerGames(options.viewerGameCards, current, page.items);
       const archive = await options.readArchive?.({
@@ -809,6 +865,8 @@ export function registerActivityHistoryRoutes(
           activityItem(
             item,
             current.tenantId,
+            current.userId,
+            memberships,
             deliveryIds,
             liveGameFor(item, liveGames),
             archive?.get(item.id),
