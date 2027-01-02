@@ -9624,6 +9624,62 @@ components:
                   type: integer
                   minimum: 0
                   maximum: 3
+    ActivityLeagueProjection:
+      type: object
+      additionalProperties: false
+      description: Optional viewer-specific facts about a completed tournament. Missing values are unknown.
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Public PadlHub tournament ID for deduplication across community posts.
+        fieldSize:
+          type: integer
+          minimum: 1
+          maximum: 200
+        paired:
+          type: boolean
+        communities:
+          type: array
+          description: Distinct communities attached to the event and visible to this viewer.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+                minLength: 1
+                maxLength: 160
+        place:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10000
+          description: Confirmed final individual or pair rank. Null explicitly suppresses an ambiguous rank.
+        pointsDiff:
+          type: integer
+          description: Confirmed points scored minus points conceded. Zero is a valid result.
+        score:
+          type: object
+          additionalProperties: false
+          required: [version, participation, placeBonus, total]
+          description: Verified single-event breakdown. Excludes monthly attendance bonuses and top-six selection.
+          properties:
+            version:
+              type: string
+              minLength: 1
+              maxLength: 80
+            participation:
+              type: integer
+              minimum: 0
+            placeBonus:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
     ActivityHistoryItem:
       type: object
       additionalProperties: false
@@ -9671,6 +9727,8 @@ components:
           enum: [CONFIRMED, PENDING_REVIEW]
         tournamentResult:
           $ref: '#/components/schemas/TournamentHistoryResult'
+        league:
+          $ref: '#/components/schemas/ActivityLeagueProjection'
         game:
           $ref: ./games.yaml#/components/schemas/GameCardView
     ActivityHistoryPage:

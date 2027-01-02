@@ -846,3 +846,104 @@ describe('activity history routes', () => {
     expect(payload.nextCursor).toEqual(expect.any(String));
   });
 });
+
+it.each(['member', 'unavailable', 'other', 'old', 'ambiguous', 'foreign'] as const)(
+  'returns only verified per-event facts in the player history (%s)',
+  async (mode) => {
+    const base = repository(state());
+    const id = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const eventId = '33333333-3333-4333-8333-333333333333';
+    const startsAt = mode === 'old' ? '2026-12-31T20:59:59Z' : '2026-12-31T21:00:00Z';
+    const app = await buildApp({
+      config,
+      logger: createLogger('history', 'silent'),
+      pool: fakePool(),
+      communityDirectory: {
+        listMemberships: ({ userId: viewer }) => {
+          expect(viewer).toBe(userId);
+          if (mode === 'unavailable') return Promise.reject(new Error('unavailable'));
+          return Promise.resolve({
+            items:
+              mode === 'other'
+                ? []
+                : [
+                    {
+                      id,
+                      title: 'Клуб',
+                      route: '/club',
+                      logoUrl: null,
+                      isVerified: true,
+                      unreadChatCount: 0,
+                    },
+                  ],
+          });
+        },
+      },
+      activityHistoryRepository: {
+        ...base,
+        list: () =>
+          Promise.resolve({
+            items: [
+              {
+                id: '11111111-1111-4111-8111-111111111111',
+                userId,
+                kind: 'TOURNAMENT',
+                status: 'COMPLETED',
+                startsAt,
+                occurredAt: startsAt,
+                endsAt: null,
+                title: 'Турнир',
+                venueName: 'Клуб',
+                gameId: null,
+                route: null,
+                tournamentId: eventId,
+                syncedAt: startsAt,
+                sourceRevision: '1',
+                details: {
+                  league: {
+                    viewerId: mode === 'foreign' ? id : userId,
+                    place: mode === 'ambiguous' ? null : 2,
+                    paired: true,
+                    fieldSize: 4,
+                    pointsDiff: 0,
+                    communities: [{ id, name: 'Клуб', privateValue: 'internal' }],
+                    ratingId: id,
+                  },
+                },
+              },
+            ],
+          }),
+      },
+    });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/user/api/v1/local-padel/bookings/history?kind=TOURNAMENT&status=COMPLETED',
+        headers: { authorization: `Bearer ${await token()}` },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toMatch(
+        /tournamentId|tournamentResult|viewerId|ratingId|privateValue|internal/,
+      );
+      const item = res.json<{ items: { league?: { score?: unknown } }[] }>().items[0]!;
+      if (mode === 'foreign') expect(item.league).toBeUndefined();
+      else
+        expect(item.league).toMatchObject({
+          eventId,
+          place: mode === 'ambiguous' ? null : 2,
+          paired: true,
+          pointsDiff: 0,
+          communities: [{ id, name: 'Клуб' }],
+        });
+      if (mode === 'member')
+        expect(item.league?.score).toMatchObject({
+          participation: 150,
+          placeBonus: 200,
+          total: 350,
+        });
+      else expect(item.league?.score).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  },
+);

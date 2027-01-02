@@ -561,3 +561,69 @@ describe('ActivityHistoryRefreshCoordinator', () => {
     expect(repo.persistPage).not.toHaveBeenCalled();
   });
 });
+
+it('projects every confirmed tournament beyond eight and maps viewer IDs past 100', async () => {
+  const repo = repository();
+  const community = '55555555-5555-4555-8555-555555555555';
+  const sizes: number[] = [];
+  const coordinator = new ActivityHistoryProjectionCoordinator({
+    repository: repo.value,
+    freshSeconds: 300,
+    tournamentResultSource: {
+      read: (event) => {
+        const standings = Array.from({ length: 12 }, (_, i) => ({
+          externalParticipantId: event + '-' + i,
+          displayName: 'Игрок',
+          place: i + 1,
+          pointsDiff: 0,
+          played: true,
+        }));
+        return Promise.resolve({
+          id: '33333333-3333-4333-8333-333333333333',
+          status: 'CONFIRMED',
+          standings,
+          podium: [standings[0]!, standings[1]!, standings[2]!],
+          sourceUpdatedAt: null,
+          publications: [{ externalId: 'club', name: 'Клуб' }],
+          ratingCommunity: 'club',
+        });
+      },
+    },
+    resolveTournamentProfileIds: ({ externalClientIds }) => {
+      sizes.push(externalClientIds.length);
+      return Promise.resolve(
+        new Map(externalClientIds.filter((id) => id.endsWith('-11')).map((id) => [id, userId])),
+      );
+    },
+    resolveLeagueCommunities: () => Promise.resolve(new Map([['club', community]])),
+  });
+  await coordinator.project({
+    tenantId,
+    userId,
+    correlationId: 'test',
+    reason: 'UNCOVERED',
+    page: page(
+      Array.from({ length: 10 }, (_, i) => ({
+        sourceRef: { bookingRef: 'ref-' + i, exerciseRef: 'exercise-' + i },
+        kind: 'TOURNAMENT',
+        status: 'COMPLETED',
+        title: 'Турнир',
+        startsAt: '2027-01-01T10:00:00Z',
+        venue: { name: 'Клуб' },
+        routeHint: 'NONE',
+      })),
+    ),
+  });
+  expect(sizes).toEqual([100, 20]);
+  expect(repo.items()).toHaveLength(10);
+  for (const item of repo.items()) {
+    expect(item.details?.league).toMatchObject({
+      viewerId: userId,
+      place: 12,
+      pointsDiff: 0,
+      ratingId: community,
+      communities: [{ id: community, name: 'Клуб' }],
+    });
+    expect(JSON.stringify(item.details)).not.toContain('exercise-');
+  }
+});

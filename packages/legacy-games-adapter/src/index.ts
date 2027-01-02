@@ -1,3 +1,4 @@
+import { blocked, personalStatistics, pairRanks, publications } from './league-result.js';
 import { numericPlayerGrade } from './discovery-fields.js';
 import { createHash } from 'node:crypto';
 
@@ -1486,13 +1487,20 @@ export interface LegacyTournamentResultStanding {
   readonly externalParticipantId: string;
   readonly displayName: string;
   readonly place: number;
+  readonly pointsDiff?: number;
+  readonly played?: boolean;
+  readonly ineligible?: boolean;
 }
 
 export interface LegacyTournamentResult {
   /** Stable PadlHub tournament UUID derived from the private legacy identity. */
   readonly id: string;
   readonly status: 'CONFIRMED';
-  readonly podium: readonly [
+  readonly publications?: readonly { readonly externalId: string; readonly name: string }[];
+  readonly paired?: boolean;
+  readonly ratingCommunity?: string;
+  readonly unknownPairRanks?: readonly string[];
+  readonly podium?: readonly [
     LegacyTournamentResultStanding,
     LegacyTournamentResultStanding,
     LegacyTournamentResultStanding,
@@ -1595,6 +1603,7 @@ function completedTournamentResult(
       Boolean(stringValue(summary.finishedAt)) ||
       Boolean(stringValue(summary.completedAt)));
   if (
+    blocked(tournament, params, summary) ||
     !paramsCompleted ||
     !summaryCompleted ||
     !Array.isArray(tournament.standings) ||
@@ -1603,7 +1612,7 @@ function completedTournamentResult(
     return null;
   }
 
-  const seenPlaces = new Set<number>();
+  const seenPlayers = new Set<string>();
   const standings: LegacyTournamentResultStanding[] = [];
   for (const value of tournament.standings) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
@@ -1619,23 +1628,51 @@ function completedTournamentResult(
       !Number.isInteger(place) ||
       place < 1 ||
       place > 10_000 ||
-      seenPlaces.has(place)
+      seenPlayers.has(externalParticipantId)
     ) {
       return null;
     }
-    seenPlaces.add(place);
-    standings.push({ externalParticipantId, displayName, place });
+    seenPlayers.add(externalParticipantId);
+    standings.push({
+      externalParticipantId,
+      displayName,
+      place,
+      ...personalStatistics(tournament, row, externalParticipantId),
+    });
   }
+  const pairs = pairRanks(tournament, params, standings);
+  const unknownPairRanks: string[] = [];
+  if (pairs !== undefined) {
+    for (const [i, row] of standings.entries()) {
+      const rank = pairs?.get(row.externalParticipantId);
+      if (rank === undefined) unknownPairRanks.push(row.externalParticipantId);
+      else standings[i] = { ...row, place: rank };
+    }
+  } else if (new Set(standings.map((r) => r.place)).size !== standings.length) return null;
   standings.sort((left, right) => left.place - right.place);
   const podium = standings.slice(0, 3);
-  if (podium.length !== 3 || podium.some((standing, index) => standing.place !== index + 1)) {
+  if (
+    pairs === undefined &&
+    (podium.length !== 3 || podium.some((standing, index) => standing.place !== index + 1))
+  ) {
     return null;
   }
   const sourceUpdatedAt = stringValue(tournament.updatedAt);
+  const posts = publications(tournament);
+  const ratingCommunity =
+    tournament.ratingCommunityStatus === 'RESOLVED' &&
+    typeof tournament.ratingCommunityId === 'string' &&
+    posts.some((p) => p.externalId === tournament.ratingCommunityId)
+      ? tournament.ratingCommunityId
+      : undefined;
   return {
     id: publicTournamentId(exerciseExternalId),
     status: 'CONFIRMED',
-    podium: [podium[0]!, podium[1]!, podium[2]!],
+    ...(pairs !== undefined
+      ? { paired: true, unknownPairRanks }
+      : { podium: [podium[0]!, podium[1]!, podium[2]!] as const }),
+    publications: posts,
+    ...(ratingCommunity ? { ratingCommunity } : {}),
     standings,
     sourceUpdatedAt:
       sourceUpdatedAt && !Number.isNaN(Date.parse(sourceUpdatedAt))
@@ -1724,13 +1761,20 @@ export class LegacyTournamentResultAdapter implements LegacyTournamentResultSour
         if (!Array.isArray(body) || body.length > 1) {
           throw new Error('TOURNAMENT_RESULT_RESPONSE_INVALID');
         }
-        const result =
-          body.length === 0 ? null : completedTournamentResult(body[0], exerciseExternalId);
+        // A missing protocol is not an authoritative withdrawal.
+        if (
+          !body.length ||
+          !body[0] ||
+          (body[0] as Record<string, unknown>).tournamentId !== exerciseExternalId
+        )
+          throw new Error('TOURNAMENT_RESULT_MISSING');
+        const result = completedTournamentResult(body[0], exerciseExternalId);
         this.consecutiveFailures = 0;
         this.circuitOpenedAt = undefined;
         this.emit('success', Date.now() - startedAt);
         return result;
       } catch (error) {
+        if (error instanceof Error && error.message === 'TOURNAMENT_RESULT_MISSING') throw error;
         lastError = error;
         if (attempt === maxAttempts) break;
       }

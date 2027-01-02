@@ -1,5 +1,6 @@
 import { MonthlyPurchasePanel } from '../../../web/src/MonthlyPurchasePanel.js';
 import { ProfileGamesPage } from '../../../web/src/ProfileGamesPage.js';
+import { ProfileLeaguesPage } from '../../../web/src/ProfileLeaguesPage.js';
 import { ProfileLevelHistoryPage } from '../../../web/src/ProfileLevelHistoryPage.js';
 import type {
   ProfileSettingsInputs,
@@ -644,6 +645,14 @@ export function IOSCabinet({
   else if (route === '/profile/games')
     content = (
       <ProfileGamesPage
+        key={auth.context.tenantId + ':' + auth.user.id}
+        userId={auth.user.id}
+        loadHistory={data.history}
+      />
+    );
+  else if (route === '/profile/leagues')
+    content = (
+      <ProfileLeaguesPage
         key={auth.context.tenantId + ':' + auth.user.id}
         userId={auth.user.id}
         loadHistory={data.history}
