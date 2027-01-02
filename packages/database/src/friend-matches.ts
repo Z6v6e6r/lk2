@@ -92,6 +92,7 @@ export function friendMatches(
       result.partial = true;
       return;
     }
+    if (roster.size < 2) result.partial = true;
     const valid = match.confirmed && validSheet(match, roster);
     if (match.confirmed && !valid) result.partial = true;
     if ([...roster].some((id) => friends.has(id))) result.total++;

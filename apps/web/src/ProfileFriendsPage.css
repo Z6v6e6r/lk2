@@ -8,7 +8,7 @@
 .fr-page :is(a, button):focus-visible {
   outline-color: var(--app-accent);
 }
-.fr-page .lh-hero {
+.fr-page .pg-stats .lh-hero {
   min-height: clamp(166px, 33cqi, 205px);
   gap: 9px;
   padding-block: 21px 24px;
@@ -235,8 +235,8 @@
 .fr-person {
   min-height: 83px;
 }
-.fr-list > div + div .fr-person,
-.fr-sheet .fr-person,
+.fr-list > div:has(.fr-person) + div .fr-person,
+.lh-sheet > div:has(.fr-person) + div .fr-person,
 .fr-match + .fr-match,
 .fr-page .fr-option + .fr-option {
   border-top: 1px solid var(--lh-line);
@@ -348,7 +348,7 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
     gap: 20px;
   }
-  .fr-page h1 {
+  .fr-page .lh-nav h1 {
     font-size: 26px;
   }
 }
@@ -356,7 +356,7 @@
   .fr-page .lh-nav {
     height: 68px;
   }
-  .fr-page .lh-hero {
+  .fr-page .pg-stats .lh-hero {
     min-height: 146px;
     padding-block: 16px;
     gap: 6px;
@@ -380,7 +380,9 @@
   .fr-page .lh-layout {
     gap: 0;
   }
-  .fr-page .lh-hero {
+  .fr-page .pg-stats .lh-hero {
+    margin-inline: 14px;
+    width: calc(100% - 28px);
     min-height: clamp(139px, 37cqi, 173px);
     padding-block: 15px 17px;
     gap: 8px;
@@ -434,7 +436,7 @@
     gap: 5px;
     margin-top: 2px;
   }
-  .fr-list {
+  .fr-page .fr-list {
     border-top: 8px solid #f5f5f8;
     padding: 15px clamp(14px, 4.3vw, 20px) 12px;
   }
@@ -453,6 +455,7 @@
     font-size: 13.6px;
     letter-spacing: -0.027em;
     min-height: 34px;
+    padding-block: 6px;
     gap: 4px;
   }
   .fr-tools {
@@ -463,9 +466,7 @@
     font-size: 14px;
     gap: 5px;
   }
-  .fr-wide {
-    display: none;
-  }
+
   .fr-search {
     height: 40px;
   }
@@ -543,5 +544,110 @@
   .fr-page .lh-sheet .fr-person,
   .fr-page .lh-sheet .fr-open {
     gap: 5px;
+  }
+}
+
+.fr-page .lh-step svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+.fr-page .lh-plot .lh-switch button {
+  min-width: 70px;
+}
+.fr-page .pg-best svg {
+  margin-right: 3px;
+}
+.fr-page .fr-search input::placeholder {
+  font-weight: 400;
+  color: #72727d;
+}
+.fr-page .fr-order {
+  padding: 0;
+}
+.fr-page .lh-sheet .lh-action {
+  background: var(--app-accent);
+  margin-top: 0;
+  padding: 11px 15px;
+}
+.fr-page .lh-sheet > .fr-open {
+  padding: 12px 0 18px;
+  font-size: 18px;
+}
+.fr-page .lh-sheet > .lh-row .lh-step {
+  border: none;
+  font-weight: 400;
+  font-size: 23px;
+}
+.fr-page .lh-sheet {
+  padding-block: 14px max(22px, env(safe-area-inset-bottom));
+}
+.fr-page .lh-dialog::backdrop {
+  background: #14112666;
+  backdrop-filter: none;
+}
+.fr-page .lh-sheet .fr-all {
+  padding: 15px 0 2px;
+  text-align: center;
+  width: 100%;
+  font-size: 15px;
+  color: var(--app-accent);
+}
+.fr-page .fr-chart .fr-avatar {
+  --player-level-avatar-scale: clamp(0.98, calc(12cqi / 48px), 1.292) !important;
+}
+.fr-page .fr-person .fr-avatar {
+  --player-level-avatar-scale: 1.1667 !important;
+}
+.fr-page .fr-tabs button:last-child {
+  flex: 1.17;
+}
+.fr-page .fr-list > .fr-tools {
+  margin-bottom: 6px;
+}
+.fr-page .fr-tools + div > .fr-person {
+  border-top: 0;
+}
+.fr-page .fr-split .lh-row:last-child {
+  font-size: 15px;
+}
+.fr-list .fr-tools .fr-order {
+  min-height: 0;
+}
+@media (max-width: 540px) {
+  .fr-page .lh-plot .lh-switch button {
+    min-width: 61px;
+  }
+  .fr-page .fr-chart .fr-avatar {
+    --player-level-avatar-scale: clamp(0.958, calc(12.5cqi / 48px), 1.1875) !important;
+  }
+  .fr-page .lh-sheet .fr-person .fr-avatar {
+    --player-level-avatar-scale: 1 !important;
+  }
+}
+@container friends-list (width < 452px) {
+  .fr-page .fr-person .fr-avatar {
+    --player-level-avatar-scale: 1.0625 !important;
+  }
+  .fr-page .fr-open {
+    min-height: 73px;
+  }
+  .fr-page .fr-list > .fr-tools {
+    margin-bottom: 3px;
+  }
+}
+@container friends-list (width < 342px) {
+  .fr-page .fr-person .fr-avatar {
+    --player-level-avatar-scale: 0.958 !important;
+  }
+}
+@media (max-width: 374px) {
+  .fr-page .lh-plot .lh-switch button {
+    min-width: 56px;
+  }
+  .fr-page .lh-readout {
+    gap: 2px;
   }
 }

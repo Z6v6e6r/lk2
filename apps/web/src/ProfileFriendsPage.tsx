@@ -87,6 +87,7 @@ function useDirectory(gateway: AuthGateway, query: FriendQuery, revision: number
 function Avatar({ p, size = 52 }: { p: FriendPlayer; size?: number }) {
   return (
     <PlayerLevelAvatar
+      className="fr-avatar"
       size={size}
       variant="participant"
       alt={p.displayName}
@@ -133,7 +134,7 @@ function Stats({
   const count = (p: FriendPlayer) => p.record[mode].wins + p.record[mode].losses;
   const maximum = Math.max(1, ...list.map(count));
   function step(delta: number) {
-    const next = active && list[(list.indexOf(active) + delta + list.length) % list.length];
+    const next = active && list[list.indexOf(active) + delta];
     if (next) pick(next.userId);
   }
   return (
@@ -216,11 +217,13 @@ function Stats({
             <div className="lh-readout">
               <button
                 className="lh-step"
-                disabled={list.length === 1}
+                disabled={active === list[0]}
                 aria-label="Предыдущий игрок"
                 onClick={() => step(-1)}
               >
-                ‹
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m15 5-7 7 7 7" />
+                </svg>
               </button>
               <button
                 className="lh-selected"
@@ -246,11 +249,13 @@ function Stats({
               </button>
               <button
                 className="lh-step"
-                disabled={list.length === 1}
+                disabled={active === list.at(-1)}
                 aria-label="Следующий игрок"
                 onClick={() => step(1)}
               >
-                ›
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m9 5 7 7-7 7" />
+                </svg>
               </button>
             </div>
           </>
@@ -354,13 +359,14 @@ function People({
                   aria-label={'Позвать в игру · ' + p.displayName}
                   onClick={() => manage.open({ kind: 'invite', player: p })}
                 >
-                  Позвать<span className="fr-wide"> в игру</span>
+                  Позвать
                 </button>
               ) : incoming ? (
                 <>
                   <button
                     className="fr-mini"
                     disabled={manage.busy}
+                    aria-label={'Принять · ' + p.displayName}
                     onClick={() => manage.run(p, 'accept')}
                   >
                     Принять
@@ -378,6 +384,7 @@ function People({
                 <button
                   className="fr-mini"
                   disabled={manage.busy}
+                  aria-label={'Добавить · ' + p.displayName}
                   onClick={() => manage.run(p, 'add')}
                 >
                   Добавить
@@ -386,6 +393,7 @@ function People({
                 <button
                   className="fr-mini"
                   disabled={manage.busy}
+                  aria-label={'Отозвать · ' + p.displayName}
                   onClick={() => manage.run(p, 'withdraw')}
                 >
                   Отозвать
@@ -503,7 +511,15 @@ function Details({
   return (
     <>
       <a className="fr-open" href={'/profile/' + p.userId}>
-        <Person p={p} partial={partial} />
+        <Avatar p={p} size={64} />
+        <span className="fr-who">
+          <b>{p.displayName}</b>
+          <small>
+            {[p.record.venue, p.levelLabel ? 'Уровень ' + p.levelLabel : null]
+              .filter(Boolean)
+              .join(' · ')}
+          </small>
+        </span>
       </a>
       <button className="lh-action" onClick={invite}>
         Позвать в игру
@@ -515,24 +531,29 @@ function Details({
           <div key={mode} className="fr-split">
             <div className="lh-row">
               <b>{mode === 'pair' ? 'В паре' : 'Друг против друга'}</b>
-              <b>{percentage(record)}</b>
+              <small>{gameCount(n, partial)}</small>
             </div>
             <div className="fr-ratio">
               <i style={{ width: n ? percentage(record) : '0', background: 'var(--fr-win)' }} />
               <i style={{ width: n ? (100 * record.losses) / n + '%' : '0' }} />
             </div>
             <div className="lh-row">
-              <small>{gameCount(n, partial)}</small>
               <small>
                 {n ? (
                   <>
-                    <span className="fr-win">Победы {record.wins}</span> ·{' '}
-                    <span className="fr-loss">Поражения {record.losses}</span>
+                    <span className="fr-win">
+                      {record.wins} {noun(record.wins, 'победа', 'победы', 'побед')}
+                    </span>{' '}
+                    ·{' '}
+                    <span className="fr-loss">
+                      {record.losses} {noun(record.losses, 'поражение', 'поражения', 'поражений')}
+                    </span>
                   </>
                 ) : (
                   'Нет решённых исходов'
                 )}
               </small>
+              <b>{percentage(record)}</b>
             </div>
           </div>
         );
@@ -547,8 +568,8 @@ function Details({
         <Later data={data} />
       ) : (
         history.length > 3 && (
-          <button className="lh-more" onClick={() => show(true)}>
-            Показать все встречи
+          <button className="fr-all" aria-label="Показать все встречи" onClick={() => show(true)}>
+            Показать все встречи ({p.record.games})
           </button>
         )
       )}
@@ -719,20 +740,33 @@ export function ProfileFriendsPage({ gateway }: Props) {
     working(true);
     notify('');
     try {
-      if (action === 'add') await gateway.addProfileFriend(p.userId);
-      else if (!p.requestId) throw new Error('STALE_REQUEST');
-      else if (action === 'withdraw')
-        await gateway.actOnFriend!({ recipient: p.userId, action: 'WITHDRAW', id: p.requestId });
-      else if (action === 'accept') await gateway.acceptProfileFriendRequest(p.requestId);
-      else await gateway.declineProfileFriendRequest(p.requestId);
-      notify(
-        {
-          add: 'Заявка отправлена',
-          accept: 'Теперь вы друзья',
-          decline: 'Заявка отклонена',
-          withdraw: 'Заявка отозвана',
-        }[action],
-      );
+      if (action === 'withdraw') {
+        if (!p.requestId) throw new Error('STALE_REQUEST');
+        const result = await gateway.actOnFriend!({
+          recipient: p.userId,
+          action: 'WITHDRAW',
+          id: p.requestId,
+        });
+        if (result.status !== 'WITHDRAWN') throw new Error('STALE_REQUEST');
+        notify('Заявка отозвана');
+      } else {
+        if (action !== 'add' && !p.requestId) throw new Error('STALE_REQUEST');
+        const result =
+          action === 'add'
+            ? await gateway.addProfileFriend(p.userId)
+            : action === 'accept'
+              ? await gateway.acceptProfileFriendRequest(p.requestId!)
+              : await gateway.declineProfileFriendRequest(p.requestId!);
+        notify(
+          {
+            FRIEND: 'Теперь вы друзья',
+            PENDING_OUTGOING: 'Заявка отправлена',
+            PENDING_INCOMING: 'У вас есть входящая заявка',
+            PENDING_DEFERRED: 'Заявка будет доставлена, когда игрок войдёт в ЛК',
+            NONE: action === 'decline' ? 'Заявка отклонена' : 'Заявка больше не активна',
+          }[result.status],
+        );
+      }
     } catch {
       notify('Не удалось подтвердить действие. Проверьте список и повторите попытку.');
     } finally {

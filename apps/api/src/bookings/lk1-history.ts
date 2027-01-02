@@ -15,9 +15,9 @@ type Viewer = { readonly tenantId: string; readonly userId: string };
 
 type Slot = { id: string; key: string | null; start: number; end: number; venue: string };
 
-function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
+export function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[], requireFull = false) {
   return withTenantTransaction(pool, viewer.tenantId, async (client) => {
-    const profile = await findArchiveMapping(client, viewer);
+    const profile = await findArchiveMapping(client, viewer, requireFull);
     if (!profile) return;
     const keyed = slots.filter((slot) => slot.key !== null);
     const bookings = new Map<string, string>();

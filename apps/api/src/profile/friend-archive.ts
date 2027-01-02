@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { FriendArchive } from '@phub/database';
-import { withTenantTransaction } from '@phub/database';
 import { readArchivedGames } from '@phub/legacy-games-adapter';
 import type { Pool } from 'pg';
-import { findArchiveMapping } from '../bookings/lk1-history.js';
+import { archiveViewer } from '../bookings/lk1-history.js';
 
 // The private history reader issues opaque player association keys. Discard names, grades
 // and photos immediately. Every use revalidates the mappings against the current tenant.
@@ -13,10 +12,7 @@ export function createFriendArchive(pool: Pool, onFailure: () => void): FriendAr
   let retryAt = 0;
   return async (tenantId, userId, slots, extend) => {
     const matches: Page = new Map();
-    const mapping = () =>
-      withTenantTransaction(pool, tenantId, (c) =>
-        findArchiveMapping(c, { tenantId, userId }, true),
-      );
+    const mapping = () => archiveViewer(pool, { tenantId, userId }, slots, true);
     const viewer = await mapping();
     const empty = { owner: '', matches: new Map(), remaining: false };
     if (!viewer || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(viewer.external_id))
@@ -24,7 +20,10 @@ export function createFriendArchive(pool: Pool, onFailure: () => void): FriendAr
     let budget = extend ? 4 : 1;
     let remaining = false;
     for (let offset = 0; offset < slots.length; offset += 32) {
-      const batch = slots.slice(offset, offset + 32);
+      const batch = slots.slice(offset, offset + 32).map((slot) => {
+        const booking = viewer.bookings.get(slot.id);
+        return booking ? { ...slot, booking } : slot;
+      });
       const key = createHash('sha256')
         .update(JSON.stringify([tenantId, userId, viewer, batch]))
         .digest('hex');
@@ -59,7 +58,12 @@ export function createFriendArchive(pool: Pool, onFailure: () => void): FriendAr
       for (const [id, score] of cached.page) matches.set(id, score);
     }
     const current = await mapping();
-    if (current?.id !== viewer.id || current.external_id !== viewer.external_id) return empty;
+    if (
+      current?.id !== viewer.id ||
+      current.external_id !== viewer.external_id ||
+      slots.some((s) => viewer.bookings.get(s.id) !== current.bookings.get(s.id))
+    )
+      return empty;
     return { owner: viewer.id, matches, remaining };
   };
 }

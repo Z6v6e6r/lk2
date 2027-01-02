@@ -811,6 +811,88 @@ describe('health endpoints', () => {
     expect(updateInput?.requestHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('binds the private directory and game messages to the active principal and permissions', async () => {
+    const directory = vi.fn().mockResolvedValue({ items: [] });
+    const gamesForFriend = vi.fn().mockResolvedValue([]);
+    const act = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'SENT', replayed: true })
+      .mockResolvedValue(null);
+    const app = await buildApp({
+      config,
+      logger: createLogger('api-test', 'silent'),
+      pool: fakePool(),
+      profileFriendshipRepository: {
+        remove: vi.fn(),
+        list: vi.fn(),
+        directory,
+        act,
+        gamesForFriend,
+        get: vi.fn(),
+        listIncoming: vi.fn(),
+        listOutgoing: vi.fn(),
+        deliverDeferredFriendRequests: vi.fn(),
+        hasPendingDeferredRequests: vi.fn().mockResolvedValue(false),
+        deliverDeferredFriendRequestsForPlayerKeys: vi
+          .fn()
+          .mockResolvedValue({ delivered: 0, pending: 0 }),
+        request: vi.fn(),
+        respond: vi.fn(),
+      },
+    });
+    apps.push(app);
+
+    const root = '/user/api/v1/local-padel/profile/';
+    const url = root + 'friend-directory';
+    const headers = { authorization: 'Bearer ' + (await accessToken()) };
+    const actor = '49d4e88c-7d52-4c1c-8f80-2fc99b42f9ca';
+    const recipient = '6a81e965-c508-4321-812c-4be323606a70';
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ url: url + '?actor=' + recipient, headers })).statusCode).toBe(400);
+    expect((await app.inject({ url: url + '?tab=players&search=x', headers })).statusCode).toBe(
+      400,
+    );
+    expect(directory).not.toHaveBeenCalled();
+    expect((await app.inject({ url, headers })).headers['cache-control']).toBe('no-store');
+    expect(directory).toHaveBeenCalledWith(
+      tenantId,
+      actor,
+      { tab: 'friends', sort: 'games' },
+      false,
+    );
+    const games = root + 'friends/' + recipient + '/games';
+    expect((await app.inject({ url: games, headers })).statusCode).toBe(403);
+    const payload = { action: 'SEND', recipient, id: '18f7c9a6-8a1b-4c27-9d0e-3e34bb4c2b91' };
+    const command = { method: 'POST' as const, url: root + 'friend-actions', payload };
+    const key = 'profile-friend-message-test-0001';
+    expect(
+      (await app.inject({ ...command, headers: { ...headers, 'idempotency-key': key } }))
+        .statusCode,
+    ).toBe(403);
+    const allowed = {
+      authorization: 'Bearer ' + (await accessToken([tenantId], ['profile.read', 'games.play'])),
+      'idempotency-key': key,
+    };
+    expect((await app.inject({ url: games, headers: allowed })).statusCode).toBe(200);
+    expect(gamesForFriend).toHaveBeenCalledWith(tenantId, actor, recipient);
+    expect(
+      (
+        await app.inject({
+          ...command,
+          headers: allowed,
+          payload: { ...payload, actor: recipient },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(act).not.toHaveBeenCalled();
+    const response = await app.inject({ ...command, headers: allowed });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-idempotent-replayed']).toBe('true');
+    expect(response.json()).toEqual({ status: 'SENT' });
+    expect(act).toHaveBeenCalledWith(expect.objectContaining({ ...payload, key, actor, tenantId }));
+    expect((await app.inject({ ...command, headers: allowed })).statusCode).toBe(409);
+  });
+
   it('lists friends from the authenticated LOCAL_ONLY profile aggregate', async () => {
     const list = vi.fn<ProfileFriendshipRepository['list']>().mockResolvedValue({
       items: [

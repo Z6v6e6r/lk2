@@ -239,6 +239,20 @@ const examples = [
   },
 ] as const;
 describe('shared matches', () => {
+  it('does not certify zero on an owner-only imported roster', () => {
+    const stats = friendMatches('V', new Set(['A']));
+    stats.add({
+      kind: 'GAME',
+      status: 'COMPLETED',
+      id: 'legacy',
+      date: '2026-01-02',
+      venue: null,
+      confirmed: false,
+      participants: ['V'],
+      sets: [],
+    });
+    expect(stats.result.partial).toBe(true);
+  });
   it.each(examples)('$label', ({ friends, records, expected }) => {
     const stats = friendMatches('V', new Set(friends), 'A');
     for (const match of records) {

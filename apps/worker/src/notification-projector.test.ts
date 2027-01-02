@@ -662,6 +662,38 @@ describe('notification intent projector', () => {
     ).toHaveLength(2);
   });
 
+  it('suppresses a withdrawn request before queuing any notification', async () => {
+    const requestId = '76666666-6666-4666-8666-666666666666';
+    const friendRequestEvent: NotificationSourceEvent = {
+      id: '74444444-4444-4444-8444-444444444445',
+      type: 'profile.friend_request.created.v1',
+      aggregateId: requestId,
+      tenantId,
+      occurredAt: '2026-09-20T12:00:00.000Z',
+      correlationId: 'friendship-request-worker-test',
+      payload: {
+        requestId,
+        requesterUserId: '88888888-8888-4888-8888-888888888888',
+        targetUserId: userId,
+        recipientUserIds: [userId],
+        createdAt: '2026-09-20T12:00:00.000Z',
+      },
+    };
+    const query = vi.fn((text: string) =>
+      Promise.resolve({
+        rows: [],
+        rowCount: text.includes('insert into audit.inbox_events') ? 1 : 0,
+      }),
+    );
+    const pool = { connect: vi.fn().mockResolvedValue({ query, release: vi.fn() }) };
+    await expect(
+      applyNotificationSourceEvent({ pool: pool as never, event: friendRequestEvent }),
+    ).resolves.toEqual({ outcome: 'stale' });
+    expect(query.mock.calls.some(([sql]) => sql.includes('insert into notifications.'))).toBe(
+      false,
+    );
+  });
+
   it('queues an in-app and a push delivery for an incoming friend request', async () => {
     const requestId = '76666666-6666-4666-8666-666666666666';
     const friendRequestEvent: NotificationSourceEvent = {

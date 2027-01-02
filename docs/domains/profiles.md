@@ -396,3 +396,37 @@ Disable request admission first on rollback. Keep the compatible worker for expi
 cleanup, verify no pending addresses or proofs remain after expiry and keep schema,
 receipts and confirmed data. After any manual upload, roll back only to a compatible
 API and worker that preserve owner-selected mappings. Legacy writers can replace them.
+
+## Profile friends and shared games
+
+The protected PADEL page at `/profile/friends` reads `GET /profile/friend-directory`.
+The server derives the tenant and viewer from the authenticated request. Search and sort
+precede pagination. Each page contains at most 24 players or meetings. The summary and
+both rankings use all visible current friends, independent of the selected tab or filter.
+A shared game counts once on the cover and once per participant. Each confirmed set uses
+the viewer's actual side. A rotation can yield one decision per role, and a tie yields
+no decision. The club is the latest shared venue when known. A partial response supplies
+lower bounds and never certifies a zero.
+
+The database streams native history in batches of 256. With the existing LK1 history
+reader enabled, the server can load 32 old protocols initially and up to four further
+batches per explicit request. Only scores and opaque player keys are cached for five
+minutes. Recheck the owner, booking and all four tenant mappings on use. A conflicting
+or unavailable archive leaves the response partial. The browser never receives provider
+identifiers. The numeric level requires extended profile permission.
+
+`GET /profile/friends/{userId}/games` lists the organizer's upcoming public PADEL games.
+`POST /profile/friend-actions` requires an idempotency key. SEND checks current friendship,
+blocks, eligibility, availability, projection revision and inbox settings again. It creates
+a single in-app message per game and recipient. REVOKE dismisses that message and removes
+the link. A revoked invitation cannot send a second notification. Joining still uses the
+standard roster command. Neither operation grants game access, reserves a seat or starts
+payment. The existing `games.friend_invitations` table continues to govern restricted games.
+WITHDRAW closes only the sender's pending request by ID, including pending deferred requests.
+The ledger and audit distinguish withdrawal from a rejection.
+
+Apply migration 0147 before rolling out API, worker and web. Check tenant policies and
+runtime grants on both new tables, inbox item updates and the worker's request row lock.
+Watch archive failures and `PROFILE_FRIEND_*` audit actions. If rollback is needed, restore
+the previous clients and services and retain the additive tables and deduplication history.
+Previously delivered notifications can remain visible after a service rollback.
