@@ -253,31 +253,69 @@ class UnconfirmedProcessGroup extends Error {
   }
 }
 
+class IncompleteProcessSnapshot extends UnconfirmedProcessGroup {
+  constructor(readonly sawLive: boolean) {
+    super();
+  }
+}
+
 export function hasLiveGroupMembers(snapshot: string, pgid: number): boolean {
   if (!Number.isSafeInteger(pgid) || pgid <= 1) throw new UnconfirmedProcessGroup();
-  const rows = snapshot
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const match = /^\s*([0-9]+)\s+([A-Za-z][^\s]*)\s*$/.exec(line);
-      if (!match) throw new UnconfirmedProcessGroup();
-      return { group: Number(match[1]), state: match[2]! };
-    });
-  // Linux orphan zombies can remain visible until PID1 reaps them. They cannot
-  // execute or reconnect; kill(0) alone would misclassify them as live workers.
-  return rows.some((row) => row.group === pgid && !/^[ZX]/.test(row.state));
+  if (!snapshot.trim()) throw new UnconfirmedProcessGroup();
+  let incomplete = false;
+  let live = false;
+  for (const line of snapshot.trim().split('\n').filter(Boolean)) {
+    // macOS ps can show ?E transiently while an unrelated process exits.
+    const match = /^\s*([0-9]+)\s+([A-Za-z][^\s]*|\?E)\s*$/.exec(line);
+    if (!match) {
+      const owner = /^\s*([0-9]+)(?:\s|$)/.exec(line);
+      if (owner && Number(owner[1]) === pgid) throw new UnconfirmedProcessGroup();
+      incomplete = true;
+      continue;
+    }
+    const group = Number(match[1]);
+    if (!Number.isSafeInteger(group) || (group === pgid && match[2] === '?E'))
+      throw new UnconfirmedProcessGroup();
+    // Linux zombies can remain visible until PID1 reaps them, but cannot reconnect.
+    if (group === pgid && !/^[ZX]/.test(match[2]!)) live = true;
+  }
+  if (incomplete) throw new IncompleteProcessSnapshot(live);
+  return live;
+}
+
+// macOS can return a malformed row during concurrent process teardown. Discard
+// the entire incomplete sample. Only a fresh, fully parsed snapshot can prove
+// absence. Never retry an ambiguous owned state or a failed ps invocation.
+export function readGroupState(pgid: number, read: () => string): boolean {
+  let sawLive = false;
+  for (let attempt = 0; ; attempt++) {
+    const snapshot = read();
+    try {
+      const live = hasLiveGroupMembers(snapshot, pgid);
+      // A descendant was observed after close. Neither signal a stale group
+      // nor certify a clean exit from a later snapshot that missed it.
+      if (sawLive && !live) throw new UnconfirmedProcessGroup();
+      return live;
+    } catch (error) {
+      if (!(error instanceof IncompleteProcessSnapshot) || attempt >= 2) throw error;
+      sawLive ||= error.sawLive;
+    }
+  }
 }
 
 export function ownedGroupIsLive(pgid: number): boolean {
-  const snapshot = spawnSync('ps', ['-eo', 'pgid=,stat='], {
-    encoding: 'utf8',
-    timeout: 1000,
-    maxBuffer: 1_000_000,
+  const deadline = Date.now() + 1000;
+  return readGroupState(pgid, () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new UnconfirmedProcessGroup();
+    const snapshot = spawnSync('ps', ['-eo', 'pgid=,stat='], {
+      encoding: 'utf8',
+      timeout: remaining,
+      maxBuffer: 1_000_000,
+    });
+    if (snapshot.error || snapshot.status !== 0) throw new UnconfirmedProcessGroup();
+    return snapshot.stdout;
   });
-  if (snapshot.error || snapshot.status !== 0 || !snapshot.stdout.trim())
-    throw new UnconfirmedProcessGroup();
-  return hasLiveGroupMembers(snapshot.stdout, pgid);
 }
 
 // Every process has its own process group. Timeout/cancellation never targets another

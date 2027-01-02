@@ -6,6 +6,7 @@ import {
   failureCodes,
   hasLiveGroupMembers,
   ownedGroupIsLive,
+  readGroupState,
   fixtureName,
   main,
   requireDatabaseOwnership,
@@ -313,8 +314,44 @@ describe('required physical game CI boundary', () => {
     ).rejects.toThrow('PROCESS_GROUP_UNCONFIRMED');
     expect(cleanup).not.toHaveBeenCalled();
   });
+  it('keeps an unrelated macOS ?E row from interrupting the owned group check', () => {
+    expect(hasLiveGroupMembers('  456   ?E  \n123 S+', 123)).toBe(true);
+    expect(hasLiveGroupMembers('123 Z\n456 ?E', 123)).toBe(false);
+    expect(hasLiveGroupMembers('456 ?E', 123)).toBe(false);
+    for (const row of ['123 ?E', '0123 ?E', '456 ?', '456 ?E extra', 'broken ?E']) {
+      expect(() => hasLiveGroupMembers(`123 S\n${row}`, 123)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    }
+  });
+  it('discards an incomplete process snapshot and requires a complete replacement', () => {
+    const read = vi.fn().mockReturnValueOnce('456 ?+').mockReturnValueOnce('123 S+\n456 Z');
+    expect(readGroupState(123, read)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    const gone = vi.fn().mockReturnValueOnce('456 ?').mockReturnValueOnce('456 S');
+    expect(readGroupState(123, gone)).toBe(false);
+    const unknown = vi.fn(() => '456 ?+');
+    expect(() => readGroupState(123, unknown)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    expect(unknown).toHaveBeenCalledTimes(3);
+  });
+  it('never loses a live descendant observed in a discarded snapshot', () => {
+    const read = vi.fn().mockReturnValueOnce('123 S\n456 ?+').mockReturnValue('456 S');
+    expect(() => readGroupState(123, read)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('refuses ambiguous owned states, empty snapshots and read errors without retry', () => {
+    for (const row of ['123 ?E', '0123 ?+', '456 ?\n123 ?E', '123', '', '  ']) {
+      const read = vi.fn().mockReturnValueOnce(row).mockReturnValue('456 S');
+      expect(() => readGroupState(123, read)).toThrow('PROCESS_GROUP_UNCONFIRMED');
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+    const fail = vi.fn(() => {
+      throw new Error('ps failed');
+    });
+    expect(() => readGroupState(123, fail)).toThrow('ps failed');
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
   it('waits for the TERM-ignoring grandchild after the direct parent closes its stdio', async () => {
-    const descendant = `process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000);`;
+    // Outlive the test deadline, but eventually exit if the test runner itself dies.
+    const descendant = `process.on('SIGTERM', () => {}); process.send('ready'); setTimeout(() => process.exit(1), 15000);`;
     const parent = `const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }); child.on('message', () => console.log(JSON.stringify({ pgid: process.pid, descendant: child.pid })));`;
     const started = Date.now();
     const result = await command([process.execPath, '-e', parent], process.env, 1000);
