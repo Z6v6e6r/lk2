@@ -1,20 +1,22 @@
-// Stand-only one-shot sender for a single synthetic invitation. Never imported
+// Stand-only one-shot sender for one invitation or one cancelled organizer order. Never imported
 // by the app. All readers are bound to the same authenticated D07 principal.
 // No client-selected recipient, command port, persistent queue or external transport.
 import { isId, saleTime } from '../game-sales/order-status.js';
 import { belongs, type Access } from './open-game.js';
 import type { OpenGameHost } from './open-game-sdk.js';
-import { boundedNoticeRead, type OrderNotices } from './order-notice.js';
+import { boundedNoticeRead, type OrderDestination, type OrderNotices } from './order-notice.js';
 import { readSeat, type SeatJournal } from './seat-journal.js';
 
 type Scope = { access: Access; stationId: string; day: string };
-type Invitation = { gameId: string; orderId: string; applicationId: string };
+type Selection = { gameId: string; orderId: string } & OrderDestination;
 type Source = {
   environment: 'test';
   current: () => Scope | null;
   directory: NonNullable<OpenGameHost['directory']>;
   roster: OpenGameHost['client']['roster'];
   read: SeatJournal['read'];
+  // Normal stand context bound to the same authenticated player and revision.
+  context?: OpenGameHost['context'];
 };
 type Ref = NonNullable<Awaited<ReturnType<OrderNotices['resolve']>>>;
 
@@ -35,7 +37,7 @@ function requireScope(valid: unknown): asserts valid {
 
 export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
   requireScope(slot === undefined || (slot && Object.isFrozen(slot)));
-  const { current, directory, roster, read } = source;
+  const { current, directory, roster, read, context } = source;
   const scope = current();
   requireScope(
     source.environment === 'test' &&
@@ -88,13 +90,23 @@ export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
         source.directory === directory &&
         source.roster === roster &&
         source.read === read &&
+        source.context === context &&
         authorized,
     );
     if (record) slot?.verify(claimed);
   }
-  async function evidence(input: Invitation, live: () => boolean) {
+  async function evidence(input: Selection, live: () => boolean) {
     const { gameId, orderId, applicationId } = input;
-    const ids = [gameId, orderId, applicationId, stationId, tenantId, userId, grantId];
+    const cancelled = input.purpose === 'cancelled-organizer';
+    const ids = [
+      gameId,
+      orderId,
+      ...(cancelled ? [] : [input.applicationId]),
+      stationId,
+      tenantId,
+      userId,
+      grantId,
+    ];
     requireScope(ids.every(isId) && new Set(ids.map((id) => id.toLowerCase())).size === ids.length);
     verify(live);
     const index = await directory();
@@ -123,12 +135,15 @@ export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
         r.rosterVersion === rosterVersion &&
         starts >= midnight &&
         starts < midnight + 86400000 &&
-        r.myApplication === undefined &&
-        r.myOrders.length === 1,
+        withinLimit(r.myOrders),
     );
-    const order = r.myOrders[0];
+    if (!cancelled) requireScope(r.myApplication === undefined && r.myOrders.length === 1);
+    const [order, ...others] = r.myOrders.filter(
+      (o) => o.orderId.toLowerCase() === orderId.toLowerCase(),
+    );
     requireScope(
       order?.orderId === orderId &&
+        others.length === 0 &&
         Number.isSafeInteger(order.orderVersion) &&
         order.orderVersion > 0 &&
         Number.isSafeInteger(order.amountMinor) &&
@@ -139,6 +154,33 @@ export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
         order.seats[0]! <= 4,
     );
     const orderVersion = order.orderVersion;
+    if (cancelled) {
+      requireScope(r.status === 'cancelled' && context);
+      const c = await context(r);
+      verify(live);
+      const until = Math.min(validUntil, saleTime(c.freshUntil));
+      requireScope(
+        c.organizer === true &&
+          c.gameId === gameId &&
+          c.rosterVersion === rosterVersion &&
+          belongs(access, c.access) &&
+          until > Date.now(),
+      );
+      return {
+        validUntil: until,
+        rosterVersion,
+        orderVersion,
+        proof: JSON.stringify([
+          day,
+          input.purpose,
+          order.kind,
+          order.seats,
+          order.amountMinor,
+          order.paymentStatus,
+          order.documentIds,
+        ]),
+      };
+    }
     const original = await readSeat(
       { read },
       {
@@ -222,11 +264,20 @@ export function createTestOrderDelivery(source: Source, slot?: TestNoticeSlot) {
     notices: Object.freeze(notices),
     dispose,
     revoke,
-    async publish({ gameId, orderId, applicationId }: Invitation) {
+    async publish(selection: Selection) {
       if (disposed || attempted || !listener) return false;
       attempted = true;
       try {
-        const input = { gameId, orderId, applicationId };
+        const { gameId, orderId } = selection;
+        requireScope(
+          selection.purpose === 'cancelled-organizer'
+            ? !Object.hasOwn(selection, 'applicationId')
+            : selection.purpose === undefined && isId(selection.applicationId),
+        );
+        const input: Selection =
+          selection.purpose === 'cancelled-organizer'
+            ? { gameId, orderId, purpose: selection.purpose }
+            : { gameId, orderId, applicationId: selection.applicationId };
         const { proof, validUntil, rosterVersion, orderVersion } = await boundedNoticeRead((live) =>
           evidence(input, live),
         );

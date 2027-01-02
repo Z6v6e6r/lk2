@@ -560,9 +560,11 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
             checkScope();
             const validUntil = saleTime(index.freshUntil);
             check(belongs(index.access, access) && validUntil > Date.now() && bounded(index.games));
-            const [item, ...others] = index.games.filter((g) => g.gameId === gameId);
+            const [item, ...others] = index.games.filter(
+              (g) => g.gameId.toLowerCase() === gameId.toLowerCase(),
+            );
             check(
-              item &&
+              item?.gameId === gameId &&
                 !others.length &&
                 version(item.rosterVersion) &&
                 item.rosterVersion >=
@@ -583,29 +585,44 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
           verify();
           const row = project(r, c, access, true);
           const expires = Math.min(validUntil, saleTime(row.freshUntil));
-          check(expires > Date.now() && !row.game.mine.organizer);
+          check(expires > Date.now());
           checkedFeed(
             { access, freshUntil: row.freshUntil, entries: [row.game] },
             access,
             Date.now(),
           );
-          const previous =
-            joining && belongs(joining.access, access) ? joining.games.get(gameId) : undefined;
-          const record = await readSeat(journal, row.game, stationId, previous);
-          verify();
-          const expected = row.game.mine.myOrders?.[0];
+          const cancelled = target.purpose === 'cancelled-organizer';
+          const expected = row.game.mine.myOrders?.find((o) => o.orderId === orderId);
           check(
-            record?.state === 'recorded' &&
-              record.closedInvitation &&
-              record.applicationId === applicationId &&
-              expected?.orderId === orderId &&
-              (target.orderVersion === undefined ||
-                expected.orderVersion === target.orderVersion) &&
-              record.closedInvitation === expected.paymentStatus &&
-              target.noticeId !== record.operationKey &&
-              target.noticeId !== record.receiptId &&
-              expires > Date.now(),
+            expected &&
+              (target.orderVersion === undefined || expected.orderVersion === target.orderVersion),
           );
+          if (cancelled) {
+            // This signal is only a pointer. Require the current organizer's exact
+            // cancelled game and personal order, never an invitation fallback.
+            check(
+              row.game.mine.organizer === true &&
+                row.game.status === 'cancelled' &&
+                target.rosterVersion === versionAtRead &&
+                target.orderVersion === expected.orderVersion,
+            );
+          } else {
+            check(!row.game.mine.organizer);
+            const previous =
+              joining && belongs(joining.access, access) ? joining.games.get(gameId) : undefined;
+            const record = await readSeat(journal, row.game, stationId, previous);
+            verify();
+            check(
+              record?.state === 'recorded' &&
+                record.closedInvitation &&
+                record.applicationId === applicationId &&
+                row.game.mine.myOrders?.[0] === expected &&
+                record.closedInvitation === expected.paymentStatus &&
+                target.noticeId !== record.operationKey &&
+                target.noticeId !== record.receiptId &&
+                expires > Date.now(),
+            );
+          }
           const order = sanitizeOrder(await client.order(gameId, orderId));
           verify();
           check(JSON.stringify(order) === JSON.stringify(sanitizeOrder(expected)));

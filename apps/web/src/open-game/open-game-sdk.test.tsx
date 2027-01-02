@@ -2112,3 +2112,147 @@ it('does not treat technical claims as payment while the top-up is being reviewe
   expect(screen.queryByText('оплачено организатором')).toBeNull();
   expect(x.writes()).toHaveLength(0);
 });
+
+function organizerDelivery(kind: 'seat' | 'topup' = 'topup') {
+  const x = cancelledOrders();
+  const scope = { access: { ...access }, stationId: x.r.stationId, day: '2030-01-16' };
+  const read = vi.fn<SeatJournal['read']>();
+  const reserve = vi.fn<SeatJournal['reserve']>();
+  const source = {
+    environment: 'test' as const,
+    current: () => scope,
+    directory: x.directory,
+    roster: () => Promise.resolve(structuredClone(x.r)),
+    read,
+    context: x.host.context,
+  };
+  const delivery = createTestOrderDelivery(source);
+  x.host.seatJournal = { read, reserve, notices: delivery.notices };
+  const preview = createOpenGamePreview(x.host);
+  const target = {
+    gameId: x.r.gameId,
+    orderId: kind === 'seat' ? id(12) : id(13),
+    purpose: 'cancelled-organizer' as const,
+  };
+  const publish = () => delivery.publish(target);
+  const privateReads = () =>
+    x.request.mock.calls.filter(([url]) => String(url).includes('/orders/'));
+  const checkNoCommand = () => {
+    expect(x.writes()).toHaveLength(0);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
+  };
+  return { ...x, scope, source, delivery, preview, publish, target, privateReads, checkNoCommand };
+}
+
+it.each(['seat', 'topup'] as const)(
+  'opens only the cancelled organizer %s after an explicit click',
+  async (kind) => {
+    const x = organizerDelivery(kind);
+    if (kind === 'seat') {
+      x.r.myOrders[0]!.paymentStatus = 'captured';
+      x.r.myOrders[0]!.documentIds = [];
+    } else delete x.r.myApplication;
+    render(<OpenGamesPage preview={x.preview} returning />);
+    await screen.findByText('Игра отменена');
+    await act(async () => {
+      expect(await x.publish()).toBe(true);
+    });
+    const trigger = await screen.findByRole('button', { name: 'Открыть заказ' });
+    expect(x.privateReads()).toHaveLength(0);
+    expect(screen.queryByText(/Заказ №|Документ №/)).toBeNull();
+    fireEvent.click(trigger);
+    const title = await screen.findByRole('heading', { name: 'Заказ отменённой игры' });
+    expect(title).toHaveFocus();
+    expect(screen.getByText('Заказ № ' + x.target.orderId)).toBeVisible();
+    expect(screen.getByText(kind === 'seat' ? 'Оплачено' : 'Возвращено полностью')).toBeVisible();
+    if (kind === 'seat') expect(screen.queryByText(/Возвращено полностью|Документ №/)).toBeNull();
+    else expect(screen.getByText('Документ № ' + id(62))).toBeVisible();
+    expect(screen.queryByText(/Приглашение закрыто/)).toBeNull();
+    expect(screen.queryByText('Заказ № ' + (kind === 'seat' ? id(13) : id(12)))).toBeNull();
+    expect(x.privateReads()).toHaveLength(1);
+    x.scope.day = '2030-01-17';
+    await waitFor(() => expect(screen.queryByText(/Заказ №|Документ №/)).toBeNull(), {
+      timeout: 2600,
+    });
+    x.checkNoCommand();
+  },
+);
+it.each(['state', 'organizer', 'station', 'order', 'duplicate', 'day', 'purpose'] as const)(
+  'declines an organizer signal with invalid %s before delivery',
+  async (fault) => {
+    const x = organizerDelivery();
+    const listener = vi.fn();
+    const stop = x.preview.subscribeOrderNotices!(listener);
+    if (fault === 'state') x.r.status = 'reconciling';
+    if (fault === 'organizer') x.ctx.organizer = false;
+    if (fault === 'station') x.scope.stationId = id(87);
+    if (fault === 'order') x.target.orderId = id(73);
+    if (fault === 'duplicate') x.r.myOrders.push({ ...x.extra });
+    if (fault === 'day') x.scope.day = '2030-01-17';
+    if (fault === 'purpose') Object.assign(x.target, { applicationId: id(90) });
+    expect(await x.publish()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+    expect(x.privateReads()).toHaveLength(0);
+    x.checkNoCommand();
+    stop();
+  },
+);
+it.each([
+  'version',
+  'grant',
+  'roster',
+  'docs',
+  'scope',
+  'station',
+  'drift',
+  'late',
+  'access',
+] as const)('withdraws a cancelled order pointer across %s changes', async (fault) => {
+  const x = organizerDelivery();
+  const events = vi.fn<(evt: OrderNotice) => void>();
+  const stop = x.preview.subscribeOrderNotices!(events);
+  expect(await x.publish()).toBe(true);
+  await waitFor(() => expect(events).toHaveBeenCalledOnce());
+  const signal = events.mock.calls[0]![0];
+  expect(Object.keys(signal)).toEqual(['noticeId']);
+  if (fault === 'version') x.extra.orderVersion++;
+  if (fault === 'grant') x.scope.access.grantId = id(87);
+  if (fault === 'roster') x.index.games[0]!.rosterVersion++;
+  if (fault === 'docs') x.extra.documentIds.reverse();
+  if (fault === 'scope') x.source.current = () => x.scope;
+  if (fault === 'station') x.r.stationId = id(91);
+  if (fault === 'access') x.host.active = () => null;
+  const delayed = fault === 'late' || fault === 'drift';
+  if (delayed)
+    x.request.mockResolvedValueOnce(x.r).mockImplementationOnce(() => {
+      const data = structuredClone(x.extra);
+      if (fault === 'late') x.index.games.length = 0;
+      else data.documentIds.reverse();
+      return Promise.resolve(data);
+    });
+  await expect(x.preview.openOrderNotice!(signal)).rejects.toThrow();
+  expect(x.privateReads()).toHaveLength(delayed ? 1 : 0);
+  expect(x.preview.orderNoticeActive!()).toBeNull();
+  await expect(x.preview.openOrderNotice!(signal)).rejects.toThrow();
+  x.checkNoCommand();
+  stop();
+});
+it('allows exactly one claim of a cancelled organizer notice', async () => {
+  const x = organizerDelivery();
+  const events = vi.fn<(event: OrderNotice) => void>();
+  const stop = x.preview.subscribeOrderNotices!(events);
+  expect(await x.publish()).toBe(true);
+  await waitFor(() => expect(events).toHaveBeenCalledOnce());
+  const evt = events.mock.calls[0]![0];
+  const attempts = await Promise.allSettled([
+    x.preview.openOrderNotice!(evt),
+    x.preview.openOrderNotice!(evt),
+  ]);
+  expect(attempts.map((t) => t.status).sort()).toEqual(['fulfilled', 'rejected']);
+  expect(await x.delivery.notices.claim!(evt.noticeId)).toBeNull();
+  expect(x.privateReads()).toHaveLength(1);
+  x.checkNoCommand();
+  stop();
+});

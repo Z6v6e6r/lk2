@@ -440,7 +440,11 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
       <section className="open-games" aria-label="Исходный заказ">
         <header>
           <h1 ref={heading} tabIndex={-1}>
-            Заказ по приглашению
+            {view.state !== 'order'
+              ? 'Проверка заказа'
+              : view.result.cancelledGame
+                ? 'Заказ отменённой игры'
+                : 'Заказ по приглашению'}
           </h1>
           <button type="button" className="og-alt" onClick={() => void refresh()}>
             К списку игр
@@ -448,7 +452,11 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
         </header>
         {view.state === 'order' ? (
           <>
-            <p role="status">Приглашение закрыто. Вы не участвуете в игре.</p>
+            <p role="status">
+              {view.result.cancelledGame
+                ? 'Игра отменена. Ниже указан статус выбранного заказа.'
+                : 'Приглашение закрыто. Вы не участвуете в игре.'}
+            </p>
             <Order order={view.result.order} expanded />
           </>
         ) : (
@@ -497,7 +505,7 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
       </header>
       {openOrder && (
         <aside aria-label="Уведомление о состоянии заказа" className="og-order">
-          <p role="status">Есть обновление по заказу за место.</p>
+          <p role="status">Есть обновление по вашему заказу.</p>
           <div className="og-head">
             <button type="button" onClick={() => void openOrder()}>
               Открыть заказ

@@ -4,18 +4,21 @@ import { belongs, type Access, type PersonalOrder } from './open-game.js';
 // Only this opaque reference may cross the synthetic notification channel.
 // The trusted server resolves its current recipient independently of the event.
 export type OrderNotice = Readonly<{ noticeId: string }>;
-type Target = OrderNotice & {
-  access: Access;
-  stationId: string;
-  gameId: string;
-  orderId: string;
-  applicationId: string;
-  // Present together on an independently delivered, revision-bound notice.
-  rosterVersion?: number;
-  orderVersion?: number;
-  issuedAt: string;
-  expiresAt: string;
-};
+export type OrderDestination =
+  | { applicationId: string; purpose?: never }
+  | { purpose: 'cancelled-organizer'; applicationId?: never };
+type Target = OrderNotice &
+  OrderDestination & {
+    access: Access;
+    stationId: string;
+    gameId: string;
+    orderId: string;
+    // Present together on an independently delivered, revision-bound notice.
+    rosterVersion?: number;
+    orderVersion?: number;
+    issuedAt: string;
+    expiresAt: string;
+  };
 export type OrderNotices = {
   subscribe: (listener: (message: unknown) => void) => () => void;
   resolve: (noticeId: string) => Promise<Target | null>;
@@ -23,7 +26,12 @@ export type OrderNotices = {
   // Read-only checks continue to use resolve. Legacy local hints have no revisions.
   claim?: (noticeId: string) => Promise<Target | null>;
 };
-export type OriginalOrder = { access: Access; freshUntil: string; order: PersonalOrder };
+export type OriginalOrder = {
+  access: Access;
+  freshUntil: string;
+  order: PersonalOrder;
+  cancelledGame?: true;
+};
 export interface NoticeActions {
   orderNoticeActive(): Access | null;
   recheckOrderNotice(): Promise<boolean>;
@@ -101,17 +109,19 @@ export function orderNotices(
     const ref = await (take && claim ? claim : resolve).call(source, id);
     verify();
     requireNotice(ref && ref.noticeId === id && belongs(owner, ref.access));
-    const {
-      stationId,
-      gameId,
-      orderId,
-      applicationId,
-      issuedAt,
-      expiresAt,
-      rosterVersion,
-      orderVersion,
-    } = ref;
-    if (claim !== undefined || rosterVersion !== undefined || orderVersion !== undefined) {
+    const { stationId, gameId, orderId, issuedAt, expiresAt, rosterVersion, orderVersion } = ref;
+    const cancelled = ref.purpose === 'cancelled-organizer';
+    requireNotice(
+      cancelled
+        ? !Object.hasOwn(ref, 'applicationId')
+        : ref.purpose === undefined && isId(ref.applicationId),
+    );
+    if (
+      cancelled ||
+      claim !== undefined ||
+      rosterVersion !== undefined ||
+      orderVersion !== undefined
+    ) {
       requireNotice(
         typeof claim === 'function' &&
           claim !== resolve &&
@@ -129,24 +139,27 @@ export function orderNotices(
       stationId,
       gameId,
       orderId,
-      applicationId,
+      ...(cancelled ? [] : [ref.applicationId]),
       owner.tenantId,
       owner.userId,
       owner.grantId,
     ];
     requireNotice(
       ids.every(isId) &&
-        new Set(ids).size === ids.length &&
+        new Set(ids.map((value) => value.toLowerCase())).size === ids.length &&
         saleTime(issuedAt) <= Date.now() &&
         Date.now() < saleTime(expiresAt),
     );
+    const destination: OrderDestination = cancelled
+      ? { purpose: 'cancelled-organizer' }
+      : { applicationId: ref.applicationId };
     return {
       noticeId: id,
       access: owner,
       stationId,
       gameId,
       orderId,
-      applicationId,
+      ...destination,
       issuedAt,
       expiresAt,
       ...(rosterVersion && orderVersion ? { rosterVersion, orderVersion } : {}),
@@ -266,7 +279,12 @@ export function orderNotices(
               return JSON.stringify(recipientNow) === JSON.stringify(target);
             }),
         };
-        return { access: owner, freshUntil: new Date(end).toISOString(), order };
+        return {
+          access: owner,
+          freshUntil: new Date(end).toISOString(),
+          order,
+          ...(target.purpose === 'cancelled-organizer' ? { cancelledGame: true as const } : {}),
+        };
       })
         .catch(() => {
           throw Error('OPEN_GAME_NOTICE_UNAVAILABLE');
