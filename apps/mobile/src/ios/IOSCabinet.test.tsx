@@ -62,7 +62,10 @@ afterEach(() => {
 
 describe('iOS cabinet with the real shared screens and one native session', () => {
   it.each(['Игры', 'Турниры'])('opens %s history from the player profile', async (kind) => {
-    const session = syntheticSession(async (input) => Promise.resolve(fixtureReply(input)));
+    const request = vi.fn<IOSSessionPlugin['request']>(
+      async (input) => await Promise.resolve(fixtureReply(input)),
+    );
+    const session = syntheticSession(request);
     await session.restore();
     render(<IOSAuthApp session={session} />);
     await screen.findByRole('main', { name: 'Главная' });
@@ -80,6 +83,23 @@ describe('iOS cabinet with the real shared screens and one native session', () =
       expect(await screen.findByRole('heading', { name: 'Игры' })).toBeVisible();
       expect(window.location.pathname).toBe('/profile/games');
       expect(screen.queryByText('Предстоящие')).toBeNull();
+    } else {
+      expect(await screen.findByRole('heading', { name: 'Лиги' })).toBeVisible();
+      expect(window.location.pathname).toBe('/profile/leagues');
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: 'read',
+          resource: 'history',
+          query: { kind: 'TOURNAMENT', status: 'COMPLETED', limit: '50' },
+        }),
+      );
+      fireEvent.click(screen.getByRole('link', { name: 'Назад в профиль' }));
+      await screen.findByRole('region', { name: 'Показатели игрока' });
+      expect(window.location.pathname).toBe('/profile');
+      act(() => {
+        window.history.pushState(null, '', '/bookings?scope=history&kind=TOURNAMENT');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
     }
     expect(await screen.findByRole('button', { name: kind })).toHaveAttribute(
       'aria-pressed',
