@@ -172,6 +172,41 @@ it.skipIf(!url)(
         'update games.card_projections set aggregate_revision=aggregate_revision-1 where tenant_id=$1 and game_id=$2',
         [tenant, game],
       );
+      const rejected = async () => {
+        expect(await gameChoices(pool, tenant, actor, recipient)).toEqual([]);
+        expect(await friendAction(pool, command)).toBeNull();
+      };
+      await pool.query(
+        'update games.games set lk1_rating_from=300000,lk1_rating_until=400000 where tenant_id=$1 and id=$2',
+        [tenant, game],
+      );
+      await rejected();
+      await pool.query(
+        'update games.games set lk1_rating_from=null,lk1_rating_until=null where tenant_id=$1 and id=$2',
+        [tenant, game],
+      );
+      await pool.query(
+        "insert into games.participations(tenant_id,game_id,user_id,role) select $1,$2,id,'PLAYER' from unnest($3::uuid[]) id",
+        [tenant, game, friends.slice(1, 5)],
+      );
+      await rejected();
+      await pool.query('delete from games.participations where tenant_id=$1 and game_id=$2', [
+        tenant,
+        game,
+      ]);
+      await pool.query(
+        "update identity.user_access_profiles set permissions=array['profile.read'] where tenant_id=$1 and user_id=$2",
+        [tenant, recipient],
+      );
+      await rejected();
+      await pool.query(
+        "update identity.user_access_profiles set permissions=array['profile.read','games.play'] where tenant_id=$1 and user_id=$2",
+        [tenant, recipient],
+      );
+      expect(
+        (await pool.query('select 1 from notifications.inbox_items where tenant_id=$1', [tenant]))
+          .rowCount,
+      ).toBe(0);
       const sends = await Promise.all(
         [command, command, { ...command, key: randomUUID() }].map((c) => friendAction(pool, c)),
       );

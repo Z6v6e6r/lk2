@@ -78,19 +78,23 @@ it('discards late results after a principal change', async () => {
   expect(await screen.findByText('Добавьте первого друга')).toBeVisible();
   expect(screen.queryByText('Игрок')).toBeNull();
 });
-it('handles incoming requests and refreshes the counts after the server response', async () => {
+it.each([
+  ['FRIEND', 'Теперь вы друзья'],
+  ['NONE', 'Заявка больше не активна'],
+])('refreshes incoming requests after the server returns %s', async (status, message) => {
   const incoming = { ...player, status: 'PENDING_INCOMING', requestId: 'req' };
   const load = vi
     .fn()
     .mockResolvedValueOnce({ ...page, incoming: 1 })
     .mockResolvedValueOnce({ ...page, incoming: 1, items: [incoming] })
     .mockResolvedValue({ ...page, items: [] });
-  const accept = vi.fn().mockResolvedValue({ status: 'FRIEND' });
+  const accept = vi.fn().mockResolvedValue({ status });
   render(<ProfileFriendsPage gateway={{ ...gateway(load), acceptProfileFriendRequest: accept }} />);
   fireEvent.click(await screen.findByText('Заявки'));
   const button = await screen.findByText('Принять');
   fireEvent.click(button);
   fireEvent.click(button);
   expect(await screen.findByText('Заявок пока нет')).toBeVisible();
+  expect(screen.getByText(message)).toBeVisible();
   expect(accept).toHaveBeenCalledExactlyOnceWith('req');
 });

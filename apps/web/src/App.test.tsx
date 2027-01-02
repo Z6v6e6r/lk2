@@ -1960,20 +1960,18 @@ describe('PadlHub web authentication', () => {
 
   it('links the authenticated own profile to the lazy friends route and restores it directly', async () => {
     window.history.replaceState({}, '', '/profile');
-    const getFriendDirectory = vi
-      .fn()
-      .mockResolvedValue({
-        friends: 0,
-        total: 0,
-        incoming: 0,
-        items: [],
-        pair: [],
-        vs: [],
-        history: [],
-        partial: false,
-        moreArchive: false,
-        next: null,
-      });
+    const getFriendDirectory = vi.fn().mockResolvedValue({
+      friends: 0,
+      total: 0,
+      incoming: 0,
+      items: [],
+      pair: [],
+      vs: [],
+      history: [],
+      partial: false,
+      moreArchive: false,
+      next: null,
+    });
     const gateway = createGateway({
       restoreSession: vi.fn().mockResolvedValue(session),
       getFriendDirectory,
