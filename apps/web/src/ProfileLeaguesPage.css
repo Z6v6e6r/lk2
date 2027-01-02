@@ -930,7 +930,7 @@
   font-size: 1.01rem;
   letter-spacing: -0.025em;
   cursor: pointer;
-  grid-template-rows: 34px auto;
+  grid-template-rows: minmax(34px, auto) auto;
   row-gap: 2px;
 }
 .pl-page .pl-result + .pl-result {
@@ -1283,7 +1283,7 @@
   .pl-page .pl-result {
     padding: 7px 0 10px;
     min-height: 68px;
-    grid-template-rows: 32px auto;
+    grid-template-rows: minmax(32px, auto) auto;
   }
   .pl-page .pl-result .pl-points {
     gap: 2px;
@@ -1454,9 +1454,6 @@
 }
 .pl-page .pl-result .pl-points {
   white-space: normal;
-}
-.pl-page .pl-result {
-  grid-template-rows: minmax(34px, auto) auto;
 }
 .pl-page .pl-choices button i {
   flex: none;

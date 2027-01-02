@@ -1,6 +1,7 @@
 import {
   useId,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -148,12 +149,15 @@ function Sheet({
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const trigger = document.activeElement;
     const dialog = ref.current!;
     if (dialog.showModal) dialog.showModal();
     else dialog.open = true;
     return () => {
       if (dialog.open) dialog.close?.();
+      if (trigger instanceof HTMLElement && trigger.isConnected)
+        trigger.focus({ preventScroll: true });
     };
   }, []);
   return (

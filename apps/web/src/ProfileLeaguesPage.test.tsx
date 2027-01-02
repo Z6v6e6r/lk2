@@ -113,3 +113,17 @@ it('preserves unknown results and discloses partial coverage even when sharing',
   expect(screen.getByRole('dialog')).toHaveTextContent('По загруженным турнирам');
   expect(screen.getByRole('dialog')).not.toHaveTextContent('За всё время');
 });
+
+it('returns keyboard focus to the medal when the dialog is dismissed', async () => {
+  render(
+    <ProfileLeaguesPage userId="viewer" loadHistory={() => Promise.resolve(page([event(0)]))} />,
+  );
+  const trigger = await screen.findByRole('button', { name: /Золото,/ });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole('dialog');
+  within(dialog).getByRole('button', { name: 'Закрыть' }).focus();
+  fireEvent(dialog, new Event('cancel', { bubbles: false, cancelable: true }));
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
