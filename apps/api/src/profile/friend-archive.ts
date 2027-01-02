@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FriendArchive } from '@phub/database';
+import type { FriendArchive } from '@phub/database/profile-friends';
 import { readArchivedGames } from '@phub/legacy-games-adapter';
 import type { Pool } from 'pg';
 import { archiveViewer } from '../bookings/lk1-history.js';

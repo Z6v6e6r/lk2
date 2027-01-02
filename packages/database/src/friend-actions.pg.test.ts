@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import { it, expect } from 'vitest';
 import { readDirectory } from './friend-directory.js';
 import { friendAction, gameChoices } from './friend-actions.js';
-import { createProfileFriendshipRepository } from './profile-friendship-repository.js';
+import { createProfileFriendsRepository } from './profile-friends.js';
 import { createProfileCountersRepository } from './profile-counters-repository.js';
 import { readGameFriendInvitation } from './game-repository.js';
 import { withTenantTransaction } from './connection.js';
@@ -26,7 +26,7 @@ it.skipIf(!url)(
     const friends = [recipient, other, ...Array.from({ length: 29 }, () => randomUUID())];
     const roster = [actor, recipient, other, outsider];
     const query = { tab: 'friends', sort: 'name' } as const;
-    const repo = createProfileFriendshipRepository(pool);
+    const repo = createProfileFriendsRepository(pool);
     const command = {
       tenantId: tenant,
       actor,
@@ -55,7 +55,7 @@ it.skipIf(!url)(
  select $1,id,case when i=32 then 'Ясень' else 'Друг '||i end,'+7999000'||lpad(i::text,4,'0') from unnest($2::uuid[]) with ordinality as players(id,i)`,
         [tenant, users],
       );
-      const page = () => readDirectory(pool, tenant, actor, query, false);
+      const page = () => repo.directory(tenant, actor, query, false);
       expect((await page())?.friends).toBe(0);
       for (const [start, end] of [
         [0, 1],
@@ -139,7 +139,7 @@ it.skipIf(!url)(
         'insert into notifications.tenant_runtime_settings(tenant_id,in_app_enabled) values($1,true)',
         [tenant],
       );
-      expect(await gameChoices(pool, tenant, actor, recipient)).toMatchObject([
+      expect(await repo.gamesForFriend(tenant, actor, recipient)).toMatchObject([
         { status: 'AVAILABLE' },
       ]);
       expect(await friendAction(pool, { ...command, recipient: outsider })).toBeNull();
@@ -208,7 +208,7 @@ it.skipIf(!url)(
           .rowCount,
       ).toBe(0);
       const sends = await Promise.all(
-        [command, command, { ...command, key: randomUUID() }].map((c) => friendAction(pool, c)),
+        [command, command, { ...command, key: randomUUID() }].map((c) => repo.act(c)),
       );
       expect(sends.filter((s) => s && !s.replayed)).toHaveLength(1);
       expect(sends.every((s) => s?.status === 'SENT')).toBe(true);

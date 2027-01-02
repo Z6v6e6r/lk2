@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
-import { readDirectory, type FriendArchive, type DirectoryQuery } from './friend-directory.js';
-import { friendAction, gameChoices, type FriendAction } from './friend-actions.js';
+import type { readDirectory, DirectoryQuery } from './friend-directory.js';
+import type { friendAction, gameChoices, FriendAction } from './friend-actions.js';
 import { queryOne, withTenantTransaction } from './connection.js';
 import { profileReachableSql } from './profile-reachability-repository.js';
 
@@ -633,15 +633,8 @@ function requestPendingFriendship(
   })();
 }
 
-export function createProfileFriendshipRepository(
-  pool: Pool,
-  archive?: FriendArchive,
-): ProfileFriendshipRepository {
+export function createProfileFriendshipRepository(pool: Pool): ProfileFriendshipRepository {
   return {
-    directory: (tenant, viewer, q, extended) =>
-      readDirectory(pool, tenant, viewer, q, extended, archive),
-    gamesForFriend: (tenant, viewer, peer) => gameChoices(pool, tenant, viewer, peer),
-    act: (cmd) => friendAction(pool, cmd),
     get(tenantId, viewerUserId, targetUserId) {
       if (viewerUserId === targetUserId) {
         return Promise.resolve(state(targetUserId, 'NONE', null));
