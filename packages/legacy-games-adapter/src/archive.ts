@@ -86,6 +86,7 @@ export interface ArchiveSlot {
   readonly end: number;
   readonly venue: string;
   readonly key: string | null;
+  readonly booking?: string;
 }
 
 export function requestArchivePage(payload: string): Promise<string> {
@@ -113,14 +114,22 @@ export async function readArchivedGames(
   input: { readonly viewerId: string; readonly slots: readonly ArchiveSlot[] },
   transport = requestArchivePage,
 ): Promise<ReadonlyMap<string, ArchivedGame>> {
-  const slots = input.slots.map(({ start, end, venue, key }) => ({
+  const withBooking = input.slots.some((slot) => slot.booking !== undefined);
+  const slots = input.slots.map(({ start, end, venue, key, booking }) => ({
     start,
     end,
     key,
+    ...(withBooking ? { booking: booking ?? null } : {}),
     venue: createHash('sha256').update(venue.trim().toLowerCase()).digest('hex'),
   }));
   const response: unknown = JSON.parse(
-    await transport(JSON.stringify({ viewerId: input.viewerId, slots, format: 'SCORECARD_V1' })),
+    await transport(
+      JSON.stringify({
+        viewerId: input.viewerId,
+        slots,
+        format: withBooking ? 'SCORECARD_V2' : 'SCORECARD_V1',
+      }),
+    ),
   );
   if (!Array.isArray(response) || response.length !== slots.length)
     throw new Error('archive response');

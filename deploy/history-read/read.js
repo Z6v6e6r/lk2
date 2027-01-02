@@ -13,11 +13,10 @@ function publicMemberKey(key) {
   return 'rm_' + (hash >>> 0).toString(36);
 }
 
-function scorecard(game, row) {
+function scorecard(game, row, pairings = row.effectiveSetPairings) {
   const roster = row.resultRosterSnapshot;
   const members = roster.members;
   const published = row.rosterSnapshot?.members;
-  const pairings = row.effectiveSetPairings;
   if (
     members.length !== 4 ||
     !Array.isArray(published) ||
@@ -67,7 +66,41 @@ function playing(game, roster, id) {
     : game.organizer?.id === id && roster.organizerInMatch === true;
 }
 
-function latestScore(game, rows, viewerId, withCard) {
+// A V1 submission has no V2 review or revision envelope. Missing or invalid
+// V2 fields alone are never evidence that a result is V1.
+function originalSubmission(row, game, slot) {
+  const exercise = game.booking.vivaExerciseId;
+  return (
+    slot.key !== null &&
+    row.deleted === false &&
+    row.source == null &&
+    (row.resultModelVersion === undefined || row.resultModelVersion === 1) &&
+    row.effectiveState === undefined &&
+    row.review === undefined &&
+    row.lineageRootResultId === undefined &&
+    row.supersedesResultId === undefined &&
+    row.scoreRevision === undefined &&
+    !row.disputedBy &&
+    !row.disputedAt &&
+    !row.disputedAtTs &&
+    !row.correctionContext &&
+    typeof row.resultSignature === 'string' &&
+    row.resultSignature.length > 0 &&
+    row.submittedAtTs >= slot.end &&
+    row.submittedAtTs <= Date.now() &&
+    (row.status === 'CONFIRMED'
+      ? Number.isSafeInteger(row.confirmedAtTs) &&
+        row.confirmedAtTs >= row.submittedAtTs &&
+        row.confirmedAtTs <= Date.now()
+      : row.status === 'PENDING_REVIEW' &&
+        row.confirmedAtTs == null &&
+        !row.confirmedAt &&
+        !row.confirmedBy) &&
+    (exercise === null ? row.vivaExerciseId === null : row.vivaExerciseId === exercise)
+  );
+}
+
+function latestScore(game, rows, viewerId, withCard, slot) {
   const versions = rows.filter(
     (r) => r.gameId === game.id && r.tenantKey === null && r.deleted !== true,
   );
@@ -84,8 +117,6 @@ function latestScore(game, rows, viewerId, withCard) {
     row.lifecycleState !== status ||
     game.resultStatus !== status ||
     game.resultLifecycleState !== status ||
-    row.effectiveState !== 'EFFECTIVE' ||
-    !(status === 'CONFIRMED' || (status === 'PENDING_REVIEW' && row.review?.state === 'OPEN')) ||
     !Array.isArray(roster?.members) ||
     roster.members.filter((m) => m?.id === viewerId).length !== 1 ||
     !number(row.score?.teamA) ||
@@ -97,7 +128,26 @@ function latestScore(game, rows, viewerId, withCard) {
   )
     return null;
   if (!playing(game, roster, viewerId)) return null;
-  const card = withCard ? scorecard(game, row) : undefined;
+  const legacy = row.effectiveState === undefined;
+  let card;
+  if (legacy) {
+    if (!withCard || versions.length !== 1 || !originalSubmission(row, game, slot)) return null;
+    card = scorecard(
+      game,
+      row,
+      row.effectiveSetPairings === undefined ? row.setPairings : row.effectiveSetPairings,
+    );
+    if (!card) return null;
+  } else {
+    if (
+      game.booking.vivaExerciseId == null ||
+      game.booking.vivaExerciseId !== game.metadata?.vivaExerciseId ||
+      row.effectiveState !== 'EFFECTIVE' ||
+      !(status === 'CONFIRMED' || (status === 'PENDING_REVIEW' && row.review?.state === 'OPEN'))
+    )
+      return null;
+    if (withCard) card = scorecard(game, row);
+  }
   return {
     status,
     ...(card ? { card } : {}),
@@ -291,10 +341,39 @@ async function readLevels(client, input) {
   }
 }
 
+function matchesOccurrence(game, slot, withCard) {
+  const exercise = game.booking.vivaExerciseId;
+  const metadata = game.metadata?.vivaExerciseId;
+  if (typeof exercise === 'string' && uuid.test(exercise)) {
+    if (metadata !== exercise && !(withCard && slot.key && metadata === undefined)) return false;
+    return (
+      slot.key === null ||
+      slot.key === digest('phub-local-public-clone-v1:viva-exercise:' + exercise.toLowerCase())
+    );
+  }
+  // Early bookings lack an exercise ID. Only a server-bound exact booking
+  // can match them. A present but conflicting exercise always wins a veto.
+  const ids = game.metadata?.bookingIds;
+  return (
+    withCard &&
+    exercise === null &&
+    metadata === undefined &&
+    !!slot.key &&
+    !!slot.booking &&
+    Array.isArray(ids) &&
+    ids.filter(
+      (id) =>
+        typeof id === 'string' &&
+        uuid.test(id) &&
+        digest('phub-history:booking:' + id.toLowerCase()) === slot.booking,
+    ).length === 1
+  );
+}
+
 async function read(client, input) {
   if (input?.format === 'LEVEL_CHANGES_V1') return readLevels(client, input);
   const { viewerId, slots, format } = input;
-  const withCard = format === 'SCORECARD_V1';
+  const withCard = format === 'SCORECARD_V1' || format === 'SCORECARD_V2';
   if (
     typeof viewerId !== 'string' ||
     !uuid.test(viewerId) ||
@@ -302,7 +381,10 @@ async function read(client, input) {
     !slots.length ||
     slots.length > 50 ||
     !slots.every(
-      ({ start, end, venue, key }) =>
+      ({ start, end, venue, key, booking }) =>
+        (format === 'SCORECARD_V2'
+          ? booking === null || (typeof booking === 'string' && /^[a-f0-9]{64}$/.test(booking))
+          : booking === undefined) &&
         Number.isSafeInteger(start) &&
         Number.isSafeInteger(end) &&
         start > 0 &&
@@ -339,10 +421,12 @@ async function read(client, input) {
         $or: [{ 'participants.id': viewerId }, { 'organizer.id': viewerId }],
       },
       'id source createdByFlow tenantKey status archived booking.startTs booking.endTs booking.timeFromIso booking.timeToIso booking.studioName booking.vivaExerciseId metadata.vivaExerciseId participants.id participants.status organizer.id resultId resultStatus resultLifecycleState' +
-        (withCard ? ' settings.ratingGame' : ''),
+        (withCard ? ' settings.ratingGame' : '') +
+        (format === 'SCORECARD_V2' ? ' metadata.bookingIds' : ''),
       100,
     );
-    const matches = slots.map(({ start, end, venue, key }) => {
+    const matches = slots.map((slot) => {
+      const { start, end, venue } = slot;
       const candidates = games.filter((g) => {
         const b = g.booking;
         return (
@@ -361,12 +445,7 @@ async function read(client, input) {
           Date.parse(b.timeToIso) === end &&
           typeof b.studioName === 'string' &&
           digest(b.studioName.trim().toLowerCase()) === venue &&
-          typeof b.vivaExerciseId === 'string' &&
-          uuid.test(b.vivaExerciseId) &&
-          b.vivaExerciseId === g.metadata?.vivaExerciseId &&
-          (key === null ||
-            key ===
-              digest('phub-local-public-clone-v1:viva-exercise:' + b.vivaExerciseId.toLowerCase()))
+          matchesOccurrence(g, slot, withCard)
         );
       });
       return candidates.length === 1 ? candidates[0] : null;
@@ -376,16 +455,17 @@ async function read(client, input) {
       ? await fetchRows(
           'lk_game_results',
           { tenantKey: { $type: 'null' }, gameId: { $in: ids }, deleted: { $ne: true } },
-          'id gameId tenantKey deleted source status lifecycleState effectiveState review.state submittedAtTs resultRosterSnapshot.members.id resultRosterSnapshot.organizerInMatch score.teamA score.teamB sets.left sets.right' +
+          'id gameId tenantKey deleted source status lifecycleState effectiveState review submittedAtTs resultRosterSnapshot.members.id resultRosterSnapshot.organizerInMatch score.teamA score.teamB sets.left sets.right' +
             (withCard
-              ? ' resultRosterSnapshot.members.memberKey rosterSnapshot.members.memberKey rosterSnapshot.members.name rosterSnapshot.members.ratingNumeric effectiveSetPairings.setIndex effectiveSetPairings.teamSlots.memberKey'
+              ? ' resultRosterSnapshot.members.memberKey rosterSnapshot.members.memberKey rosterSnapshot.members.name rosterSnapshot.members.ratingNumeric effectiveSetPairings.setIndex effectiveSetPairings.teamSlots.memberKey' +
+                ' resultModelVersion scoreRevision lineageRootResultId supersedesResultId disputedAt disputedAtTs disputedBy correctionContext resultSignature confirmedAt confirmedAtTs confirmedBy vivaExerciseId setPairings.setIndex setPairings.teamSlots.memberKey'
               : ''),
           500,
         )
       : [];
-    return matches.map((g) =>
+    return matches.map((g, index) =>
       g && ids.filter((id) => id === g.id).length === 1
-        ? latestScore(g, rows, viewerId, withCard)
+        ? latestScore(g, rows, viewerId, withCard, slots[index])
         : null,
     );
   } finally {

@@ -5,6 +5,24 @@ const input = {
   slots: [{ id: 'viewer-item', start: 1, end: 2, venue: 'Station Name', key: null }],
 };
 describe('private archive channel', () => {
+  it('keeps 50 booking proofs within the socket budget and never sends local row ids', async () => {
+    const slots = Array.from({ length: 50 }, () => ({
+      ...input.slots[0]!,
+      start: 1800000000000,
+      end: 1800003600000,
+      key: 'a'.repeat(64),
+      booking: 'b'.repeat(64),
+    }));
+    await readArchivedGames({ ...input, slots }, (payload) => {
+      expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(16384);
+      expect(payload).not.toMatch(/Station Name|viewer-item/);
+      expect(JSON.parse(payload)).toMatchObject({
+        format: 'SCORECARD_V2',
+        slots: Array(50).fill({ booking: 'b'.repeat(64) }),
+      });
+      return Promise.resolve(JSON.stringify(Array(50).fill(null)));
+    });
+  });
   it('exchanges only bounded lookup hints and scores', async () => {
     const row = { status: 'PENDING_REVIEW', result: '1:6, 6:3, 2:5' };
     const send = vi
@@ -12,6 +30,7 @@ describe('private archive channel', () => {
       .mockResolvedValue(JSON.stringify([row]));
     expect((await readArchivedGames(input, send)).get('viewer-item')).toEqual(row);
     expect(send.mock.calls[0]?.[0]).not.toMatch(/Station Name|viewer-item/);
+    expect(send.mock.calls[0]?.[0]).toContain('SCORECARD_V1');
   });
   it.each([
     'null',

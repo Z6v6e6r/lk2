@@ -31,7 +31,11 @@ function harness(...responses: unknown[][]) {
   const query = vi.fn((sql: string) =>
     Promise.resolve({
       rows:
-        sql.includes('select p.external_id') || sql.includes('photo_key') ? responses.shift() : [],
+        sql.includes('select p.external_id') ||
+        sql.includes('photo_key') ||
+        sql.includes('booking_key')
+          ? responses.shift()
+          : [],
     }),
   );
   const pool = { connect: () => Promise.resolve({ query, release: vi.fn() }) } as unknown as Pool;
@@ -104,6 +108,45 @@ describe('LK1 history viewer binding', () => {
       expect((await harness(rows).read(input)).size).toBe(0);
     }
     expect(readArchivedGames).not.toHaveBeenCalled();
+  });
+  it('binds booking hints to the authenticated projection and drops stale links', async () => {
+    const key = 'a'.repeat(64);
+    const booking = 'b'.repeat(64);
+    const page = { ...input, items: [{ ...input.items[0]!, details: { occurrenceKey: key } }] };
+    const hint = [{ id: 'row', booking_key: booking }];
+    const archive = new Map([['row', { status: 'PENDING_REVIEW' as const, result: '6:3' }]]);
+    vi.mocked(readArchivedGames).mockResolvedValue(archive);
+    const { read, query } = harness([mapping], hint, [mapping], hint);
+    const scores = await read(page);
+    expect(scores).toEqual(archive);
+    expect(JSON.stringify([...scores])).not.toContain(booking);
+    expect(readArchivedGames).toHaveBeenCalledWith({
+      viewerId: mapping.external_id,
+      slots: [expect.objectContaining({ key, booking })],
+    });
+    const sql = query.mock.calls.find(([text]) => text.includes('booking_key'))?.[0];
+    for (const clause of [
+      'm.id=h.source_mapping_id',
+      'm.internal_id=h.id',
+      'h.tenant_id=$1',
+      'h.user_id=$2',
+      "m.entity_type='booking_history'",
+      "m.sync_status='synced'",
+      "h.details->>'occurrenceKey'=s.key",
+      'hs.source_revision',
+    ])
+      expect(sql).toContain(clause);
+    expect((await harness([mapping], hint, [mapping], []).read(page)).size).toBe(0);
+    expect(
+      (
+        await harness(
+          [mapping],
+          hint,
+          [mapping],
+          [{ id: 'row', booking_key: 'c'.repeat(64) }],
+        ).read(page)
+      ).size,
+    ).toBe(0);
   });
   it('discards the archive if the viewer link changes during a read', async () => {
     const archive = new Map([['row', { status: 'CONFIRMED' as const, result: '6:4' }]]);
