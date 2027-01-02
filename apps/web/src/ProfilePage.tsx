@@ -48,17 +48,14 @@ import squashLevelCPlusBackground from './assets/profile-sports/squash/squash-le
 import squashLevelDBackground from './assets/profile-sports/squash/squash-level-d.webp';
 import squashLevelDPlusBackground from './assets/profile-sports/squash/squash-level-d-plus.webp';
 
-interface HistoryCounts {
-  readonly games: string;
-  readonly tournaments: string;
-}
-
 interface ProfilePageProps {
   readonly editorApi?: AuthGateway['profileEditor'];
   readonly onProfileEdited?: (
     profile: Pick<ProfileEditor, 'userId' | 'firstName' | 'lastName' | 'avatarUrl'>,
   ) => void;
-  readonly historyCounts?: HistoryCounts;
+  readonly onOpenFriends?: () => void;
+  readonly onOpenCommunities?: () => void;
+  readonly onOpenPreferences?: () => void;
   readonly levelPending?: boolean;
   readonly onReloadLevel?: () => void;
   readonly navigation?: ReactNode;
@@ -971,16 +968,20 @@ function ProfileDirectorySheet({
   );
 }
 
+function activityTotal(count: number | null | undefined, complete: boolean | undefined): string {
+  return complete && count != null ? String(count) : '—';
+}
+
 function ProfileOverview({
   onLeagues,
-  historyCounts,
+  counters,
   friends,
   communities,
   friendsAvailable,
   onFriends,
   onCommunities,
 }: {
-  readonly historyCounts?: HistoryCounts;
+  readonly counters: PlayerProfileView['counters'];
   readonly friends?: ProfileFriendPage | null;
   readonly communities?: CommunityMembershipPage | null;
   readonly friendsAvailable: boolean;
@@ -988,36 +989,28 @@ function ProfileOverview({
   readonly onFriends: () => void;
   readonly onCommunities: () => void;
 }): React.JSX.Element {
-  const loadedFriends = friends?.items.length;
-  const loadedCommunities = communities?.items.length;
-  const games = historyCounts?.games ?? '—';
-  const describeCount = (value: string) =>
-    value === '—'
-      ? 'число пока недоступно'
-      : value.endsWith('+')
-        ? `не менее ${value.slice(0, -1)}`
-        : value;
-  const friendCount =
-    loadedFriends === undefined || !friendsAvailable
-      ? '—'
-      : String(friends?.totalCount ?? (loadedFriends ? `${loadedFriends}+` : 0));
-  const communityCount =
-    loadedCommunities === undefined
-      ? '—'
-      : String(
-          communities?.totalCount ?? `${loadedCommunities}${communities?.nextCursor ? '+' : ''}`,
-        );
-  const leagues = String(communities?.leagueCount ?? '—');
+  const describeCount = (value: string) => (value === '—' ? 'число пока недоступно' : value);
+  const activityLabel = (value: string) =>
+    counters?.historyComplete === false ? 'история пока неполная' : describeCount(value);
+  const games = activityTotal(counters?.games, counters?.historyComplete);
+  const friendCount = !friendsAvailable
+    ? '—'
+    : String(friends?.totalCount ?? counters?.friends ?? (friends?.items.length === 0 ? 0 : '—'));
+  const communityCount = String(
+    communities?.totalCount ??
+      counters?.communities ??
+      (communities && !communities.nextCursor ? communities.items.length : '—'),
+  );
+  const leagues = activityTotal(counters?.tournaments, counters?.historyComplete);
   return (
     <section className="profile-v2-metrics" aria-label="Показатели игрока">
-      <a href="/bookings?scope=history&amp;kind=GAME" aria-label={`Игры: ${describeCount(games)}`}>
+      <a href="/profile/games" aria-label={`Игры: ${activityLabel(games)}`}>
         <strong>{games}</strong>
         <span>Игры</span>
       </a>
-      {/* Tournament history is not a league membership count. */}
       <button
         type="button"
-        aria-label={`Лиги: ${describeCount(leagues)}`}
+        aria-label={`Лиги: ${activityLabel(leagues)}`}
         aria-haspopup="dialog"
         onClick={onLeagues}
       >
@@ -2257,7 +2250,9 @@ export function ProfilePage({
   onProfileEdited,
   initialCity,
   preliminaryLevel,
-  historyCounts,
+  onOpenFriends,
+  onOpenCommunities,
+  onOpenPreferences,
   levelPending,
   onReloadLevel,
   padelLevel,
@@ -2388,6 +2383,11 @@ export function ProfilePage({
         : '#eeeaff'
       : (levelSoftTones[levelKey] ?? levelSoftTones.A ?? '#eeeaff'),
   };
+
+  useEffect(() => {
+    if (!isSelf || isIndependentSport) return;
+    if (activeSettings === 'preferences') onOpenPreferences?.();
+  }, [activeSettings, isSelf, isIndependentSport, onOpenPreferences]);
 
   useEffect(() => {
     if (!isSelf || isIndependentSport) return;
@@ -2654,12 +2654,18 @@ export function ProfilePage({
             <div className="profile-summary">
               <ProfileOverview
                 onLeagues={() => setActiveDirectory('leagues')}
-                {...(historyCounts ? { historyCounts } : {})}
+                counters={view.counters}
                 friendsAvailable={friendsAvailable}
                 {...(friends !== undefined ? { friends } : {})}
                 {...(communities !== undefined ? { communities } : {})}
-                onFriends={() => setActiveDirectory('friends')}
-                onCommunities={() => setActiveDirectory('communities')}
+                onFriends={() => {
+                  onOpenFriends?.();
+                  setActiveDirectory('friends');
+                }}
+                onCommunities={() => {
+                  onOpenCommunities?.();
+                  setActiveDirectory('communities');
+                }}
               />
               {!hasLevel && onReloadLevel ? (
                 <div className="profile-level-status">
@@ -2757,20 +2763,15 @@ export function ProfilePage({
 
           {isSelf && !isIndependentSport && activeDirectory === 'leagues' ? (
             <ProfileDirectorySheet title="Лиги" onClose={() => setActiveDirectory(null)}>
-              <p>
-                {communities?.leagueCount === undefined
-                  ? 'Данные об участии в лигах пока недоступны.'
-                  : communities.leagueCount === 0
-                    ? 'Вы пока не вступили ни в одну лигу.'
-                    : `Лиг среди ваших сообществ: ${communities.leagueCount}`}
-              </p>
+              <p>Здесь учитывается каждое участие в завершённом турнире.</p>
               <div className="profile-menu">
                 <a href="/bookings?scope=history&amp;kind=TOURNAMENT">
                   <ProfileIcon name="trophy" />
                   <span>
                     <strong>История турниров</strong>
                     <small>
-                      Сыграно: {historyCounts?.tournaments ?? UNKNOWN_VALUE_PLACEHOLDER}
+                      Участий в турнирах:{' '}
+                      {activityTotal(view.counters?.tournaments, view.counters?.historyComplete)}
                     </small>
                   </span>
                   <ProfileChevron />

@@ -150,6 +150,8 @@ describe('legacy community experience repository', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
+              hasMore: false,
+              nextBeforeTs: 1710000000000,
               messages: [
                 {
                   id: 'legacy-message-1',
@@ -157,7 +159,6 @@ describe('legacy community experience repository', () => {
                   createdAt: '2026-08-11T10:00:00.000Z',
                   authorName: 'Viewer',
                   authorId: 'legacy-viewer',
-                  authorPhone: '79990000001',
                 },
               ],
             }),
@@ -202,7 +203,9 @@ describe('legacy community experience repository', () => {
         new Map([['99999999-9999-4999-8999-999999999999', { label: 'C', value: 3.12345 }]]),
       );
     const subject = repository(fetchImplementation, bridge(), readCupLevels);
-    await expect(subject.getChat({ ...input, limit: 1 })).resolves.toMatchObject({
+    const result = await subject.getChat({ ...input, limit: 1 });
+    expect(result.nextCursor).toBeUndefined();
+    expect(result).toMatchObject({
       items: [{ isViewer: true, author: { displayName: 'Viewer' } }],
     });
     await expect(

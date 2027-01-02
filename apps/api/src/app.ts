@@ -1,5 +1,6 @@
 import type { BotNotificationRepository } from '@phub/database/bot-notifications';
 import type { ProfileEditorRepository } from '@phub/database/profile-editor';
+import type { ProfileCountersRepository } from '@phub/database/profile-counters';
 import { registerProfileEditorRoutes } from './profile/profile-editor-routes.js';
 import type { ProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import { redactPlayerNames } from './profile/public-player-names.js';
@@ -18,6 +19,7 @@ import type { MonthlyPurchaseRuntime } from './subscriptions/monthly-purchase-ru
 import { registerTournamentChatRoutes } from './tournaments/tournament-chat-routes.js';
 import type { TournamentChatOwner } from './tournaments/tournament-chat-owner-client.js';
 import { registerStationStreamRoutes } from './communities/station-stream-routes.js';
+import { pilotActor } from './communities/community-chat-pilot.js';
 import type { StationStreamOwner } from './communities/station-stream-owner-client.js';
 import {
   registerOrganizerProfileLookup,
@@ -162,6 +164,7 @@ import {
   type EventCatalogItem,
 } from './bookings/booking-recommendation-routes.js';
 import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
+import type { CupHomeEvents } from './bookings/cup-home-events.js';
 import type { EventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import {
   registerActivityHistoryRoutes,
@@ -446,6 +449,7 @@ export interface BuildAppOptions {
   readonly profileEditorRepository?: ProfileEditorRepository;
   readonly profileOnboardingRepository?: ProfileOnboardingRepository;
   readonly profilePrivacyRepository?: ProfilePrivacyRepository;
+  readonly profileCountersRepository?: Pick<ProfileCountersRepository, 'get'>;
   readonly profileFriendshipRepository?: ProfileFriendshipRepository;
   readonly profileReachabilityRepository?: ProfileReachabilityRepository;
   readonly levelChanges?: LevelChanges;
@@ -505,6 +509,7 @@ export interface BuildAppOptions {
   readonly activityHistoryRefresher?: ActivityHistoryRefreshService;
   readonly activityHistoryArchive?: ActivityHistoryArchive;
   readonly activityHistoryProjector?: ActivityHistoryProjectionService;
+  readonly historyAdminSync?: boolean;
   /**
    * Current viewer game cards for history entries. History rows store the card snapshot taken at
    * sync time, so a result submitted afterwards would otherwise stay invisible in the list.
@@ -518,6 +523,7 @@ export interface BuildAppOptions {
   readonly eventAvatarMedia?: EventAvatarMedia;
   readonly trainerAvatarRepository?: TrainerAvatarRepository;
   readonly trainerAvatarMediaStore?: TrainerAvatarMediaStore;
+  readonly cupHomeEvents?: Pick<CupHomeEvents, 'read'>;
   readonly exerciseRecommendationSource?: Pick<
     VivaExerciseRecommendationSourceAdapter,
     'readDate'
@@ -613,6 +619,33 @@ async function readCupProfileLevels(
   } catch (error) {
     if (error instanceof PlayerLevelProjectionConflictError) throw error;
     throw new ProfileLevelProjectionUnavailable('CUP_PROFILE_LEVEL_READ_FAILED');
+  }
+}
+
+// Never read or cache another player's private counts, even for an extended viewer.
+async function ownerCounters(
+  options: BuildAppOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  target: string,
+) {
+  const tenantId = request.tenantId;
+  const viewer = request.padlHubClaims;
+  if (
+    !tenantId ||
+    !viewer ||
+    target !== viewer.sub ||
+    !viewer.permissions.includes('profile.read') ||
+    !options.profileCountersRepository
+  )
+    return {};
+  reply.header('Cache-Control', 'private, no-store');
+  try {
+    const counters = await options.profileCountersRepository.get(tenantId, viewer.sub);
+    return counters ? { counters } : {};
+  } catch {
+    request.log.warn({ code: 'PROFILE_COUNTERS_UNAVAILABLE' }, 'Profile totals unavailable');
+    return {};
   }
 }
 
@@ -1222,6 +1255,17 @@ export async function buildApp(options: BuildAppOptions) {
         })
       : remoteEventAvatarMedia);
 
+  const pilot = options.config.COMMUNITY_CHAT_PILOT;
+  const chatPilotFor = (tenantId: string, userId: string) =>
+    Boolean(
+      pilot &&
+      options.config.COMMUNITIES_READ_MODE === 'local' &&
+      options.config.VIVA_OAUTH_ENABLED &&
+      options.communityDirectory &&
+      options.stationStreamOwner &&
+      options.stationMessageOwner &&
+      pilotActor(pilot, { tenantId, userId }),
+    );
   const userRuntimeCapabilities = {
     ...(options.profileEditorRepository && options.config.PROFILE_EDITOR_ENABLED
       ? { profileEditor: true }
@@ -1374,6 +1418,9 @@ export async function buildApp(options: BuildAppOptions) {
         : undefined,
       (session, tenantKey) => ({
         ...userRuntimeCapabilities,
+        ...(chatPilotFor(session.user.tenantId, session.user.id)
+          ? { communityReadChat: true }
+          : {}),
         ...(cupSupportAvailable(tenantKey, session.user.id, session.roles)
           ? { cupSupport: true }
           : {}),
@@ -1603,6 +1650,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   registerCommunityRoutes(app as unknown as FastifyInstance, {
     ...(options.communityDirectory ? { service: options.communityDirectory } : {}),
+    ...(pilot ? { chatPilotFor } : {}),
     ...(options.communityCreateService ? { createService: options.communityCreateService } : {}),
     ...(options.communityMembershipPinService
       ? { membershipPinService: options.communityMembershipPinService }
@@ -1926,6 +1974,7 @@ export async function buildApp(options: BuildAppOptions) {
     handlers: [authenticate, authorizeGamesPlayer, resolveTenant],
   });
   registerBookingRecommendationRoutes(app as unknown as FastifyInstance, {
+    ...(options.cupHomeEvents ? { homeEvents: options.cupHomeEvents } : {}),
     tournamentStations: tournamentStationBindings(options.config),
     getTrainingRoutingRevision: async (tenantId, userId, tenantKey) => {
       if (!options.config.VIVA_DIRECT_READ_ENABLED) return undefined;
@@ -2010,6 +2059,7 @@ export async function buildApp(options: BuildAppOptions) {
       ? { clientAssistedJobStore: options.bookingScreenReadJobStore }
       : {}),
     ...(options.activityHistoryArchive ? { readArchive: options.activityHistoryArchive } : {}),
+    adminSync: options.historyAdminSync === true,
     ...(options.activityHistoryProjector ? { projector: options.activityHistoryProjector } : {}),
     ...(options.activityHistoryGameCards
       ? { viewerGameCards: options.activityHistoryGameCards }
@@ -2454,6 +2504,7 @@ export async function buildApp(options: BuildAppOptions) {
         permissions: request.padlHubClaims?.permissions,
         runtimeCapabilities: {
           ...userRuntimeCapabilities,
+          ...(chatPilotFor(tenantId, userId) ? { communityReadChat: true } : {}),
           ...(cupConversationRecipient(request) ? { cupSupport: true } : {}),
         },
       };
@@ -2478,14 +2529,17 @@ export async function buildApp(options: BuildAppOptions) {
 
       if (options.config.HOME_READ_MODE === 'mock') {
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return buildMockHomeDashboard({
-          tenantId,
-          userId,
-          displayName: user?.displayName ?? 'Игрок ПадлхАБ',
-          phoneLast4: user?.phoneLast4 ?? '0000',
-          roles: request.padlHubClaims?.roles ?? [],
-          permissions: request.padlHubClaims?.permissions ?? [],
-        }).profile;
+        return {
+          ...buildMockHomeDashboard({
+            tenantId,
+            userId,
+            displayName: user?.displayName ?? 'Игрок ПадлхАБ',
+            phoneLast4: user?.phoneLast4 ?? '0000',
+            roles: request.padlHubClaims?.roles ?? [],
+            permissions: request.padlHubClaims?.permissions ?? [],
+          }).profile,
+          ...(await ownerCounters(options, request, reply, userId)),
+        };
       }
 
       const projection = await options.homeDashboardRepository?.get(tenantId, userId);
@@ -2522,27 +2576,30 @@ export async function buildApp(options: BuildAppOptions) {
               )
             : undefined;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
-        return withOwnCupLevel(
-          options,
-          request,
-          reply,
-          buildLocalHomeProfile({
-            userId,
-            displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
-            ...(summary
-              ? {
-                  avatarUrl: stableProfilePhotoUrl({
-                    tenantId,
-                    userId,
-                    currentUrl: summary.avatarUrl,
-                    deliveryIds,
-                  }),
-                }
-              : {}),
-            ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
-            ...(observation ? { observation } : {}),
-          }),
-        );
+        return {
+          ...(await withOwnCupLevel(
+            options,
+            request,
+            reply,
+            buildLocalHomeProfile({
+              userId,
+              displayName: summary?.displayName?.trim() || user?.displayName || 'Игрок ПадлхАБ',
+              ...(summary
+                ? {
+                    avatarUrl: stableProfilePhotoUrl({
+                      tenantId,
+                      userId,
+                      currentUrl: summary.avatarUrl,
+                      deliveryIds,
+                    }),
+                  }
+                : {}),
+              ...(level ? { levelLabel: level.label, levelValue: level.value } : {}),
+              ...(observation ? { observation } : {}),
+            }),
+          )),
+          ...(await ownerCounters(options, request, reply, userId)),
+        };
       }
       const parsedDashboard = homeDashboardSchema.safeParse(
         await normalizeProjectedHomeDashboard({
@@ -2586,7 +2643,10 @@ export async function buildApp(options: BuildAppOptions) {
           ? 'private, max-age=0, stale-while-revalidate=45'
           : 'private, max-age=15, stale-while-revalidate=45',
       );
-      return withOwnCupLevel(options, request, reply, parsedDashboard.data.profile);
+      return {
+        ...(await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile)),
+        ...(await ownerCounters(options, request, reply, userId)),
+      };
     },
   );
 
@@ -2657,6 +2717,7 @@ export async function buildApp(options: BuildAppOptions) {
         }).profile;
         reply.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=45');
         return buildPlayerProfileView({
+          ...(await ownerCounters(options, request, reply, targetUserId)),
           profile,
           viewerUserId,
           permissions,
@@ -2746,6 +2807,7 @@ export async function buildApp(options: BuildAppOptions) {
           : 'private, max-age=15, stale-while-revalidate=45',
       );
       return buildPlayerProfileView({
+        ...(await ownerCounters(options, request, reply, targetUserId)),
         profile: await withOwnCupLevel(options, request, reply, parsedDashboard.data.profile),
         viewerUserId,
         permissions,

@@ -1,3 +1,4 @@
+import type { ProfileCounters } from '@phub/database/profile-counters';
 import { DEFAULT_PROFILE_PRIVACY_SETTINGS, type ProfilePrivacySettings } from '@phub/domain';
 
 import type { HomeDashboard } from '../home/home-dashboard-schema.js';
@@ -8,6 +9,7 @@ export const DIRECT_CHAT_PERMISSION = 'chat.direct.create';
 
 type ProfileSource = HomeDashboard['profile'];
 export interface PlayerProfileViewInput {
+  readonly counters?: ProfileCounters;
   readonly profile: ProfileSource;
   readonly viewerUserId: string;
   readonly permissions: readonly string[];
@@ -32,6 +34,7 @@ export interface ProfileActionCapability {
 }
 
 export interface PlayerProfileView {
+  readonly counters?: ProfileCounters;
   readonly profile: {
     readonly userId: string;
     readonly displayName: string;
@@ -148,6 +151,7 @@ export function buildPlayerProfileView(input: PlayerProfileViewInput): PlayerPro
     reachable,
     ...(isSelf
       ? {
+          ...(input.counters ? { counters: input.counters } : {}),
           privateAccount: {
             ...(input.profile.phoneLast4 ? { phoneLast4: input.profile.phoneLast4 } : {}),
             ...(input.profile.balanceMinor === undefined

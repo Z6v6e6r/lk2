@@ -19,18 +19,19 @@ import {
 } from '../share-settlement/obligations.js';
 import { openLedger, protection, state, storedStatus } from './book.js';
 import { assertCancellation } from './cancellations.js';
+import { assertLateTopUp, settledTopUp } from './late-topup.js';
 import { assertLateInvite, type LateCapture } from './late-invite.js';
 import { changeSeat, saveOrder } from './commands.js';
 import { principal, type OpenOptions, type Principal } from './contract.js';
 import { inStore, type Loaded, type Store } from './store.js';
 
 type RefundObservation = { prepayment: ShareReceipt; refund: RefundRow; receipt: ShareReceipt };
-type LateInviteObservation = RefundObservation & { capture: LateCapture };
+type LateObservation = RefundObservation & { capture: LateCapture };
 type Work =
   | {
-      op: 'lateInviteRefund';
+      op: 'lateInviteRefund' | 'lateTopUpRefund';
       orderId: string;
-      read: (order: PersonalOrder) => Promise<LateInviteObservation>;
+      read: (order: PersonalOrder) => Promise<LateObservation>;
     }
   | { op: 'expireInvites' }
   | { op: 'observe'; orderId: string; read: (payment: PaymentOrder) => Promise<AlfaAttempt> }
@@ -111,11 +112,15 @@ async function refund(
   o: PersonalOrder,
   source: RefundObservation,
   late?: LateCapture,
+  topUp = false,
 ) {
-  if (late !== undefined) await assertLateInvite(db, s, tx, o, late);
+  if (topUp) {
+    requireSale(late);
+    await assertLateTopUp(db, s, tx, o, late);
+  } else if (late !== undefined) await assertLateInvite(db, s, tx, o, late);
   const a = o.assignment;
   requireSale(
-    a.kind === 'seat' &&
+    (topUp ? a.kind === 'topup' : a.kind === 'seat') &&
       (late !== undefined ||
         o.detached === 'leave' ||
         (tx.book.cancelled && (o.detached === 'cancel' || o.detached === 'late'))) &&
@@ -131,8 +136,7 @@ async function refund(
   recordRefund(tx, actor, o.payment, source.refund);
   recordReceipt(tx, actor, o.payment, o.contactId, amt, source.receipt);
   requireSale(o.advanceId && o.refund?.documentId && o.refund.bankConfirmed);
-  const entry = s.apps.find((x) => x.id === a.applicationId);
-  requireSale(entry?.state === 'pending' && entry.playerId === o.payerId && entry.seat === a.seat);
+
   await db.db.query("select set_config('app.open_payer_id',$1,true)", [o.payerId]);
   for (const [doc, kind] of [
     [o.advanceId, 'prepayment'],
@@ -144,6 +148,13 @@ async function refund(
     );
   }
   await saveOrder(db, tx, o);
+  if (topUp) {
+    requireSale(settledTopUp(tx, o));
+    return;
+  }
+  requireSale(a.kind === 'seat');
+  const entry = s.apps.find((x) => x.id === a.applicationId);
+  requireSale(entry?.state === 'pending' && entry.playerId === o.payerId && entry.seat === a.seat);
   await db.app(s.r, { ...entry, state: 'left', revision: entry.revision + 1 });
   changeSeat(s, a.seat);
 }
@@ -157,6 +168,12 @@ async function reconcile(
   const p = principal.parse(worker);
   const authorize = async () => {
     requireSale((await options.authorizeWorker(p)) === true, 'FORBIDDEN');
+    if (work.op === 'lateTopUpRefund')
+      requireSale(
+        (await options.authorizeLateTopUpRefund?.(p, id.parse(gameId), id.parse(work.orderId))) ===
+          true,
+        'FORBIDDEN',
+      );
     if (work.op === 'lateInviteRefund')
       requireSale(
         (await options.authorizeLateInviteRefund?.(p, id.parse(gameId), id.parse(work.orderId))) ===
@@ -208,6 +225,7 @@ async function reconcile(
     work.op === 'observe' && original?.order
       ? await work.read(structuredClone(original.order.payment))
       : null;
+  if (work.op === 'refund') requireSale(original?.order?.assignment.kind === 'seat');
   // D06 keeps the original departure reason even if the whole game is later cancelled.
   if (
     work.op === 'refund' &&
@@ -215,19 +233,18 @@ async function reconcile(
     (original.cancelled !== false || original.order.detached !== 'leave')
   )
     await assertCancellation(options, p, gameId);
-  if (work.op === 'lateInviteRefund') {
+  const delayed = work.op === 'lateInviteRefund' || work.op === 'lateTopUpRefund';
+  if (delayed) {
     requireSale(
-      original?.cancelled === false &&
+      original?.order?.assignment.kind === (work.op === 'lateTopUpRefund' ? 'topup' : 'seat') &&
+        original?.cancelled === false &&
         original.order?.detached === 'late' &&
         original.order.paymentStatus === 'captured' &&
         !original.order.refund,
     );
     await authorize();
   }
-  const late =
-    work.op === 'lateInviteRefund' && original?.order
-      ? await work.read(structuredClone(original.order))
-      : null;
+  const late = delayed && original?.order ? await work.read(structuredClone(original.order)) : null;
   const documents =
     work.op === 'refund' && original?.order
       ? await work.read(structuredClone(original.order))
@@ -269,9 +286,9 @@ async function reconcile(
       changed = await recordObservation(db, s, tx, actor, order, payment);
     } else if (order && documents) {
       const capture = late?.capture;
-      if (work.op === 'lateInviteRefund') requireSale(capture && !tx.book.cancelled);
+      if (delayed) requireSale(capture && !tx.book.cancelled);
       if (tx.book.cancelled) await assertCancellation(options, p, gameId);
-      await refund(db, s, tx, actor, order, documents, capture);
+      await refund(db, s, tx, actor, order, documents, capture, work.op === 'lateTopUpRefund');
       changed = true;
     } else throw Error('MISSING_JOURNAL_OBSERVATION');
     if (changed) {
@@ -329,7 +346,19 @@ export function refundLateInvite(
   gameId: string,
   orderId: string,
   key: string,
-  read: (order: PersonalOrder) => Promise<LateInviteObservation>,
+  read: (order: PersonalOrder) => Promise<LateObservation>,
 ) {
   return reconcile(options, worker, gameId, key, { op: 'lateInviteRefund', orderId, read });
+}
+
+// Records already verified facts only. No charge, refund request or automatic cancellation.
+export function recordLateTopUpRefund(
+  options: OpenOptions,
+  worker: Principal,
+  gameId: string,
+  orderId: string,
+  key: string,
+  read: (order: PersonalOrder) => Promise<LateObservation>,
+) {
+  return reconcile(options, worker, gameId, key, { op: 'lateTopUpRefund', orderId, read });
 }

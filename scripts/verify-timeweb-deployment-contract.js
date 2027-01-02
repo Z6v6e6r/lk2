@@ -1035,6 +1035,33 @@ export function validateTimewebFcmEnvironment(api, worker) {
   return apiEnabled;
 }
 
+// Optional for predecessor validation. The Home release additionally requires a
+// successful authenticated read and complete coverage before switching Home.
+export function validateTimewebHomeEvents(environments) {
+  const token = environments.api.CUP_HOME_EVENTS_TOKEN;
+  if (token === undefined) return;
+  if (
+    environments.api.TENANT_KEY !== 'local-padel' ||
+    typeof token !== 'string' ||
+    !/^[A-Za-z0-9_-]{43}$/u.test(token) ||
+    new Set(token).size < 12 ||
+    Buffer.from(token, 'base64url').toString('base64url') !== token
+  )
+    reject('env_cup_home_events_configuration');
+  const bytes = Buffer.from(token, 'base64url');
+  for (const [service, values] of Object.entries(environments)) {
+    for (const [name, value] of Object.entries(values)) {
+      if (service === 'api' && name === 'CUP_HOME_EVENTS_TOKEN') continue;
+      if (
+        value === token ||
+        bytes.equals(Buffer.from(value, 'utf8')) ||
+        bytes.equals(Buffer.from(value, 'base64url'))
+      )
+        reject('env_cup_home_events_key_reused');
+    }
+  }
+}
+
 export function validateTimewebCupSupportHandoffEnvironment(api) {
   const enabled = api.CUP_SUPPORT_STAGING_HANDOFF_ENABLED ?? 'false';
   const encoded = api.CUP_SUPPORT_STAGING_HANDOFF_SECRET;
@@ -1125,6 +1152,7 @@ export function validateRuntimeEnvironments(environments, contract, target) {
       if (values[key] !== 'OFF') reject(`env_${serviceName}_mode`);
   }
   validateTimewebFcmEnvironment(environments.api, environments.worker);
+  validateTimewebHomeEvents(environments);
   validateTimewebCupSupportHandoffEnvironment(environments.api);
   validateTimewebPlayerLookup(environments);
   validateTimewebCommercialRuntime(environments.api, (reason) => reject(`env_${reason}`));

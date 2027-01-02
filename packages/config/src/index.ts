@@ -19,6 +19,26 @@ export const giftCertificateLegacyBitrixWebhookBaseSchema = z
   .string()
   .regex(/^https:\/\/[a-z\d][a-z\d-]*\.bitrix24\.ru\/rest\/\d+\/[A-Za-z0-9_-]+\/$/i);
 
+// One tenant and group. Both formats keep the actor allowlist explicit and non-empty.
+const pilotId = z.string().uuid().toLowerCase();
+const pilotDigest = z.string().regex(/^[0-9a-f]{64}$/);
+const communityChatPilot = z
+  .string()
+  .max(180)
+  .transform((value) => value.split(':'))
+  .pipe(
+    z.union([
+      z.tuple([pilotId, pilotId, pilotDigest]),
+      z.tuple([pilotId, pilotId, pilotId, pilotDigest]),
+    ]),
+  )
+  .transform((parts) => ({
+    tenantId: parts[0],
+    userIds: parts.slice(1, -1),
+    groupDigest: parts.length === 3 ? parts[2] : parts[3],
+  }))
+  .refine(({ tenantId, userIds }) => new Set([tenantId, ...userIds]).size === userIds.length + 1);
+
 const approvedPublicGames = z
   .array(
     z.strictObject({
@@ -494,6 +514,8 @@ const environmentSchema = z.object({
     .default('ADVISORY'),
   ACTIVITY_HISTORY_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_SYNC_ENABLED: booleanFromEnvironment,
+  ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED: booleanFromEnvironment,
+  VIVA_PROFILE_RECOVERY_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_GAME_BACKFILL_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: booleanFromEnvironment,
   ACTIVITY_HISTORY_FRESH_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
@@ -605,6 +627,7 @@ const environmentSchema = z.object({
     .default(120_000),
   PLATFORM_HOME_SYNC_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
   COMMUNITIES_READ_MODE: z.enum(['mock', 'legacy', 'local']).default('mock'),
+  COMMUNITY_CHAT_PILOT: communityChatPilot.optional(),
   COMMUNITY_LEGACY_READ_DETAIL_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_FEED_ENABLED: booleanFromEnvironment,
   COMMUNITY_LEGACY_READ_CHAT_ENABLED: booleanFromEnvironment,
@@ -1556,6 +1579,38 @@ export function loadConfig(
     );
   }
   if (
+    parsed.data.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED &&
+    (!parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED ||
+      !parsed.data.VIVA_API_URL ||
+      parsed.data.VIVA_AUTH_TENANT_KEY !== 'iSkq6G' ||
+      !(
+        parsed.data.VIVA_API_KEY ||
+        (parsed.data.VIVA_SERVICE_TOKEN_URL &&
+          parsed.data.VIVA_SERVICE_CLIENT_ID &&
+          parsed.data.VIVA_SERVICE_USERNAME &&
+          parsed.data.VIVA_SERVICE_PASSWORD)
+      ))
+  )
+    throw new Error(
+      'ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED requires history sync and bound Viva Admin credentials',
+    );
+  if (
+    parsed.data.VIVA_PROFILE_RECOVERY_ENABLED &&
+    (parsed.data.APP_ENV !== 'production' ||
+      parsed.data.VIVA_MODE !== 'production' ||
+      parsed.data.VIVA_TIMEOUT_MS > 5000 ||
+      !parsed.data.ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED ||
+      !parsed.data.VIVA_PROFILE_PHONE_LINK_ENABLED ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_PRIVATE_KEYS ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_ACTIVE_KEY_ID ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_ISSUER ||
+      !parsed.data.SUBSCRIPTION_RUNTIME_DELEGATION_AUDIENCE ||
+      parsed.data.VIVA_API_URL !== 'https://api.vivacrm.ru')
+  )
+    throw new Error(
+      'VIVA_PROFILE_RECOVERY_ENABLED requires production Viva Admin, verified phone linking and the LK1 signer',
+    );
+  if (
     parsed.data.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
     !parsed.data.ACTIVITY_HISTORY_SYNC_ENABLED
   ) {
@@ -2283,6 +2338,17 @@ export function loadConfig(
   ) {
     throw new Error('Published legal document versions are required in production');
   }
+  if (
+    parsed.data.COMMUNITY_CHAT_PILOT &&
+    (parsed.data.COMMUNITIES_READ_MODE !== 'local' ||
+      !parsed.data.VIVA_OAUTH_ENABLED ||
+      parsed.data.VIVA_MODE !== 'production' ||
+      parsed.data.COMMUNITY_HOME_SYNC_ENABLED ||
+      parsed.data.COMMUNITIES_LEGACY_BASE_URL !== 'https://padlhub.su')
+  )
+    throw new Error(
+      'COMMUNITY_CHAT_PILOT requires local mode, Viva, the LK1 owner and Home sync off',
+    );
   if (parsed.data.APP_ENV === 'production' && parsed.data.COMMUNITIES_READ_MODE === 'mock') {
     throw new Error('COMMUNITIES_READ_MODE=mock is forbidden in production');
   }

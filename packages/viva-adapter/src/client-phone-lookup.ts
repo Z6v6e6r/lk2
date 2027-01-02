@@ -26,6 +26,7 @@ export class VivaClientPhoneLookupError extends Error {
     public readonly code: VivaClientPhoneLookupErrorCode,
     public readonly retryable = false,
     public readonly status?: number,
+    public readonly retryAfterMs?: number,
   ) {
     super(code);
     this.name = 'VivaClientPhoneLookupError';
@@ -244,6 +245,58 @@ export class VivaClientPhoneLookupAdapter {
     return { kind: 'MATCHED', providerClientId: exact[0] as string };
   }
 
+  /** Background recovery requires explicit complete pagination even for a single candidate.
+   * Keep the two reads sequential. A relevance search alone cannot establish uniqueness. */
+  public async lookupUniqueActive(input: {
+    readonly phoneE164: string;
+    readonly correlationId: string;
+  }): Promise<VivaClientPhoneLookupResult> {
+    if (this.options.mode !== 'sandbox' && this.options.mode !== 'production')
+      throw new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_DISABLED');
+    if (!RU_E164_PATTERN.test(input.phoneE164))
+      throw new VivaClientPhoneLookupError('CLIENT_PHONE_LOOKUP_PHONE_INVALID');
+    const wanted = vivaPhoneDigits(input.phoneE164);
+    const url = new URL('/api/v1/clients', this.options.apiBaseUrl);
+    url.searchParams.set('phone', wanted);
+    url.searchParams.set('page', '0');
+    url.searchParams.set('size', '2');
+    const result = await this.getJson(url, 'client_search', input.correlationId);
+    const page = uniquePhonePage.safeParse(result);
+    if (!page.success) {
+      const empty = z.object({
+        first: z.literal(true),
+        last: z.literal(true),
+        number: z.literal(0),
+        size: z.literal(2),
+        totalElements: z.literal(0),
+        numberOfElements: z.literal(0),
+        totalPages: z.literal(0),
+        empty: z.literal(true),
+        content: z.tuple([]),
+      });
+      return empty.safeParse(result).success ? { kind: 'NOT_FOUND' } : { kind: 'AMBIGUOUS' };
+    }
+    const [owner] = page.data.content;
+    const exact = (phone: string | null) =>
+      !!phone && /^[+0-9 ()-]+$/.test(phone) && normalizeVivaPhone(phone) === wanted;
+    if (!exact(owner.phone)) return { kind: 'AMBIGUOUS' };
+    const card = cardSchema.safeParse(
+      await this.getJson(
+        new URL('/api/v1/clients/' + owner.id, this.options.apiBaseUrl),
+        'client_card',
+        input.correlationId,
+      ),
+    );
+    if (
+      !card.success ||
+      card.data.deleted !== false ||
+      card.data.id !== owner.id ||
+      !exact(card.data.phone)
+    )
+      return { kind: 'AMBIGUOUS' };
+    return { kind: 'MATCHED', providerClientId: owner.id };
+  }
+
   private emit(metric: VivaClientPhoneLookupMetric): void {
     try {
       this.options.onMetric?.(metric);
@@ -298,10 +351,16 @@ export class VivaClientPhoneLookupAdapter {
           },
         });
         if (!response.ok) {
+          const retry = response.status === 429 ? response.headers.get('retry-after') : null;
+          const after =
+            retry && /^\d+$/.test(retry)
+              ? Number(retry) * 1000
+              : Date.parse(retry ?? '') - this.now();
           throw new VivaClientPhoneLookupError(
             'CLIENT_PHONE_LOOKUP_UNAVAILABLE',
             isRetryableStatus(response.status),
             response.status,
+            Number.isSafeInteger(after) && after > 0 ? after : undefined,
           );
         }
         let payload: unknown;

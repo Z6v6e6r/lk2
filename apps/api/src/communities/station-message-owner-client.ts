@@ -31,6 +31,11 @@ export class StationMessageOwnerClient implements StationMessageOwner {
       readonly timeoutMs: number;
       readonly token: LegacyCommunityToken;
       readonly bridge: CommunityLegacyBridgeRepository;
+      readonly allowActor?: (actor: { tenantId: string; userId: string }) => boolean;
+      readonly hasOpenMembership?: (
+        actor: LegacyCommunityActor,
+        bearer: string,
+      ) => Promise<boolean>;
       readonly fetchImplementation?: typeof fetch;
     },
   ) {
@@ -65,6 +70,8 @@ export class StationMessageOwnerClient implements StationMessageOwner {
       !stationMessageRequestSchema.shape.requestId.safeParse(requestId).success
     )
       throw new StationMessageOwnerError();
+    if (this.options.allowActor && !this.options.allowActor(actor))
+      throw new StationMessageOwnerError(403);
     const externalId = await this.options.bridge.getCommunityExternalId?.(
       actor.tenantId,
       actor.communityId,
@@ -80,6 +87,8 @@ export class StationMessageOwnerClient implements StationMessageOwner {
     }
     if (!token) throw new StationMessageOwnerError();
     try {
+      if (this.options.hasOpenMembership && !(await this.options.hasOpenMembership(actor, token)))
+        throw new StationMessageOwnerError(403);
       const path = `/lk/communities/${encodeURIComponent(externalId)}/message-requests${request ? '' : `/${encodeURIComponent(requestId)}`}`;
       const response = await this.transport(new URL(path, this.base), {
         method: request ? 'POST' : 'GET',

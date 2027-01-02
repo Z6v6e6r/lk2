@@ -103,6 +103,8 @@ function ledger() {
   const trace: string[] = [];
   let queue = Promise.resolve();
   let failEvent = '';
+  let databaseTime = now;
+  let afterOutbox: ((event: string, data: State) => void) | undefined;
   const pool = {
     async connect() {
       let unlock = () => {};
@@ -111,11 +113,27 @@ function ledger() {
         unlock = resolve;
       });
       await ready;
-      const state = structuredClone(durable);
+      let state = structuredClone(durable);
+      let savepoint: State | undefined;
       function execute(query: string, p: unknown[] = []) {
         const sql = query.trim().replace(/\s+/g, ' ');
         trace.push(sql);
         if (sql === 'begin' || sql === 'rollback') return result();
+        if (sql === 'savepoint sale_confirmation') {
+          expect(savepoint).toBeUndefined();
+          savepoint = structuredClone(state);
+          return result();
+        }
+        if (sql === 'rollback to savepoint sale_confirmation') {
+          if (!savepoint) throw Error('missing savepoint');
+          state = structuredClone(savepoint);
+          return result();
+        }
+        if (sql === 'release savepoint sale_confirmation') {
+          expect(savepoint).toBeDefined();
+          savepoint = undefined;
+          return result();
+        }
         if (sql === 'commit') {
           durable = structuredClone(state);
           return result();
@@ -138,7 +156,7 @@ function ledger() {
             p[2] === b.contactId &&
             (p[3] === b.bookingId ||
               (p[4] === hold.holdId && p[5] === offer.quoteId && p[6] === payerId))
-            ? result(b)
+            ? result(structuredClone(b))
             : result();
         }
         if (sql.startsWith('select revision')) return result(state.proof);
@@ -263,6 +281,7 @@ function ledger() {
         if (sql.startsWith('insert into audit.outbox_events')) {
           if (p[2] === failEvent) throw new Error('test outbox failure');
           state.events.push(p[5] as { type: string });
+          afterOutbox?.(String(p[2]), state);
           return result(1);
         }
         if (sql.startsWith('insert into audit.inbox_events')) {
@@ -286,7 +305,9 @@ function ledger() {
         release: unlock,
         query: (sql: string, args: unknown[]) =>
           Promise.resolve(
-            sql.includes('clock_timestamp() as now') ? result({ now }) : execute(sql, args),
+            sql.includes('clock_timestamp() as now')
+              ? result({ now: databaseTime })
+              : execute(sql, args),
           ),
       };
     },
@@ -296,6 +317,13 @@ function ledger() {
     trace,
     get data() {
       return durable;
+    },
+    afterOutbox: (event: string, at: Date, update?: (data: State) => void) => {
+      afterOutbox = (type, data) => {
+        if (type !== event) return;
+        databaseTime = at;
+        update?.(data);
+      };
     },
     fail: (event: string) => {
       failEvent = event;
@@ -393,6 +421,47 @@ function setup() {
 }
 
 describe('L08 transactional game payment journal', () => {
+  it.each(['verifiedAt', 'validUntil'] as const)(
+    'refuses PostgreSQL infinity in %s without losing a late capture',
+    async (field) => {
+      // The PostgreSQL driver decodes non-finite timestamptz as numbers.
+      const value = field === 'verifiedAt' ? -Infinity : Infinity;
+      const fresh = setup();
+      Object.assign(fresh.db.data.proof, { [field]: value });
+      await expect(fresh.make()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+      expect(fresh.db.data.order).toBeUndefined();
+      expect(fresh.request).not.toHaveBeenCalled();
+
+      const { db, services, running } = setup();
+      const key = await running();
+      Object.assign(db.data.proof, { [field]: value });
+      await reconcile(services, worker, key);
+      expect(await resumeGameOrder(services, actor, key.orderId)).toMatchObject({
+        bookingStatus: 'review',
+        paymentStatus: 'captured',
+        receiptStatus: 'pending',
+      });
+    },
+  );
+  it('checks the complete isolation lifetime again at order and payment admission', async () => {
+    const { db, request, make, start } = setup();
+    const expiry = (ms: number) => new Date(now.getTime() + ms);
+    db.data.proof.validUntil = expiry(300_001);
+    await expect(make()).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(db.data.order).toBeUndefined();
+    expect(db.data.events).toEqual([]);
+
+    db.data.proof.validUntil = expiry(300_000);
+    const order = await make();
+    const before = structuredClone(db.data.events);
+    db.data.proof.validUntil = expiry(900_000);
+    await expect(start(order.orderId)).rejects.toThrow('SALE_PROTECTION_UNVERIFIED');
+    expect(db.data.events).toEqual(before);
+    expect(request).not.toHaveBeenCalled();
+    db.data.proof.validUntil = expiry(60_000);
+    await start(order.orderId);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it('filters foreign station and seller before limit=1, rotates a broken row and reaches the next attempt after restart', async () => {
     const { services, db, running, request } = setup();
     await running();
@@ -561,7 +630,7 @@ describe('L08 transactional game payment journal', () => {
     expect(await pollGamePayments(services, worker)).toEqual({ processed: 1, failed: 0 });
     expect(db.data.prepayments).toBe(1);
   });
-  it.each(['released', 'expired', 'lost'])(
+  it.each(['released', 'expired', 'lost', 'extended proof'])(
     'accounts for late capture without taking capacity back (%s)',
     async (mode) => {
       const { db, services, running } = setup();
@@ -569,6 +638,7 @@ describe('L08 transactional game payment journal', () => {
       if (mode === 'released') db.data.booking.bookingState = 'released';
       if (mode === 'expired') db.data.booking.holdExpiresAt = now;
       if (mode === 'lost') db.data.proof.state = 'LOST';
+      if (mode === 'extended proof') db.data.proof.validUntil = new Date(now.getTime() + 300_001);
       await reconcile(services, worker, key);
       expect(db.data.booking.bookingState).toBe(mode === 'released' ? 'released' : 'review');
       expect(db.data.events.slice(-2).map((e) => e.type)).toEqual([
@@ -612,6 +682,88 @@ describe('L08 transactional game payment journal', () => {
     expect(next.attemptId).not.toBe(key.attemptId);
     expect((await start(key.orderId)).attemptId).toBe(key.attemptId);
     expect(db.data.attempts).toHaveLength(2);
+  });
+  it.each(['hold', 'quote', 'coverage', 'replacement'])(
+    'blocks registration when %s changes while recording the claim',
+    async (mode) => {
+      const { db, make, start, request } = setup();
+      const { orderId } = await make();
+      const end = new Date(now.getTime() + 100);
+      if (mode === 'hold') db.data.booking.holdExpiresAt = end;
+      if (mode === 'quote') db.data.booking.quoteExpiresAt = end;
+      if (mode === 'coverage') db.data.proof.validUntil = end;
+      const before = structuredClone(db.data);
+      db.afterOutbox('attempt.unknown', end, (data) => {
+        if (mode === 'replacement')
+          data.proof = { ...data.proof, revision: 2, evidenceId: uuid(405) };
+      });
+      await expect(start(orderId)).rejects.toThrow(
+        mode === 'hold'
+          ? 'SALE_HOLD_EXPIRED'
+          : mode === 'quote'
+            ? 'SALE_QUOTE_EXPIRED'
+            : 'SALE_PROTECTION_UNVERIFIED',
+      );
+      expect(request).not.toHaveBeenCalled();
+      expect(db.data).toEqual(before);
+    },
+  );
+
+  it.each([-1, 0, 1])(
+    'keeps one capture when booking confirmation is recorded %i ms from expiry',
+    async (offset) => {
+      const { db, services, running, start, request } = setup();
+      const key = await running();
+      db.data.booking.holdExpiresAt = new Date(now.getTime() + 100);
+      db.afterOutbox('booking.confirmed', new Date(now.getTime() + 100 + offset));
+      await expect(reconcile(services, worker, key)).resolves.toMatchObject({
+        paymentStatus: 'captured',
+      });
+      await reconcile(services, worker, key);
+      expect((await start(key.orderId)).attemptId).toBe(key.attemptId);
+      expect(db.data.booking.bookingState).toBe(offset < 0 ? 'confirmed' : 'review');
+      expect(db.data.order?.capturedMinor).toBe(offer.amountMinor);
+      expect(db.data.prepayments).toBe(1);
+      expect(db.data.events.filter((e) => e.type === 'payment.captured')).toHaveLength(1);
+      expect(db.data.events.slice(-2).map((e) => e.type)).toEqual([
+        'payment.captured',
+        offset < 0 ? 'booking.confirmed' : 'reconciliation.required',
+      ]);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        'register.do',
+        'getOrderStatusExtended.do',
+        'getOrderStatusExtended.do',
+      ]);
+    },
+  );
+
+  it('keeps the order locked when a weaker poll arrives at the confirmation deadline', async () => {
+    const { db, services, running, request } = setup();
+    const key = await running();
+    const end = new Date(now.getTime() + 10);
+    db.data.booking.holdExpiresAt = end;
+    let competing: ReturnType<typeof reconcile> | undefined;
+    db.afterOutbox('booking.confirmed', end, () => {
+      request.mockResolvedValue(null);
+      competing = reconcile(services, worker, key);
+    });
+    await reconcile(services, worker, key);
+    expect(competing).toBeDefined();
+    await expect(competing).resolves.toMatchObject({ paymentStatus: 'captured' });
+    const checkpoint = db.trace.indexOf('savepoint sale_confirmation');
+    const release = db.trace.indexOf('release savepoint sale_confirmation');
+    expect(checkpoint).toBeGreaterThan(-1);
+    expect(release).toBeGreaterThan(checkpoint);
+    const interval = db.trace.slice(checkpoint, release);
+    expect(interval).toContain('rollback to savepoint sale_confirmation');
+    expect(interval).not.toContain('commit');
+    expect(interval).not.toContain('rollback');
+    expect(interval).not.toContain('begin');
+    expect(db.data.prepayments).toBe(1);
+    expect(db.data.booking.bookingState).toBe('review');
+    expect(db.data.events.filter((e) => e.type === 'booking.confirmed')).toHaveLength(0);
+    expect(db.data.events.filter((e) => e.type === 'payment.captured')).toHaveLength(1);
+    expect(request).toHaveBeenCalledTimes(3);
   });
   it('rolls back both the claim and capture on outbox failure and permits only reconciliation of ambiguous payments', async () => {
     const { db, services, make, start, request } = setup();

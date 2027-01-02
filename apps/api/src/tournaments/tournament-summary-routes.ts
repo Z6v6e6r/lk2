@@ -13,6 +13,7 @@ const DETAIL_QUERY_KEYS = new Set(['dateFrom', 'dateTo']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface TournamentSummarySource {
+  readonly peekFreshDate?: (date: string) => readonly PublicTournamentSummary[] | undefined;
   readonly readDate: (date: string) => Promise<readonly PublicTournamentSummary[]>;
   /** One-way integration association key resolved to a PadlHub location before any client DTO. */
   readonly readStationExternalId?: (summaryId: string, expectedName?: string) => string | undefined;

@@ -303,3 +303,17 @@ it('native custody appearing during hashing blocks a new operation and retains i
   expect(p.send).not.toHaveBeenCalled();
   expect(Object.values(localStorage)).toEqual([metadata]);
 });
+
+it('keeps the phone layout stable until a single click submits after a refresh', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)' }));
+  const p = props();
+  render(<StationMessageComposer {...p} />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Синтетическое сообщение' } });
+  const button = screen.getByRole('button', { name: 'Отправить' });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(fireEvent.mouseDown(button, { button: 0 })).toBe(false);
+  fireEvent.mouseUp(button);
+  expect(p.send).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(p.send).toHaveBeenCalledOnce());
+});

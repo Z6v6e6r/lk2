@@ -273,6 +273,46 @@ describe('VivaClientPhoneLookupAdapter', () => {
     empty: false,
   };
 
+  it('recovery requires a complete unique filter and independently checks the active card', async () => {
+    const read = (source: ReturnType<typeof viva>) =>
+      adapter(source.fetchImplementation, { maxAttempts: 1 }).lookupUniqueActive({
+        phoneE164: PHONE,
+        correlationId: 'test',
+      });
+    const ok = viva({ search: [], filtered: page, cards: { [OWNER]: exact } });
+    expect(await read(ok)).toEqual({ kind: 'MATCHED', providerClientId: OWNER });
+    expect(ok.calls).toHaveLength(2);
+    for (const filtered of [
+      { ...page, last: false },
+      { ...page, totalElements: 2 },
+      { ...page, content: [exact, exact] },
+      { ...page, content: [{ ...exact, deleted: true }] },
+    ]) {
+      const source = viva({ search: [], filtered });
+      expect(await read(source)).toEqual({ kind: 'AMBIGUOUS' });
+      expect(source.calls).toHaveLength(1);
+    }
+    for (const card of [
+      { ...exact, deleted: true },
+      { ...exact, phone: '79990000000' },
+      { ...exact, id: NEAR_A },
+      { id: OWNER, phone: PHONE },
+    ]) {
+      expect(await read(viva({ search: [], filtered: page, cards: { [OWNER]: card } }))).toEqual({
+        kind: 'AMBIGUOUS',
+      });
+    }
+    const limited = viva({
+      search: [],
+      filtered: page,
+      cards: {
+        [OWNER]: () => new Response(null, { status: 429, headers: { 'retry-after': '90' } }),
+      },
+    });
+    await expect(read(limited)).rejects.toMatchObject({ status: 429, retryAfterMs: 90000 });
+    expect(limited.calls).toHaveLength(2);
+  });
+
   it.each([6, CLIENT_SEARCH_PAGE_LIMIT])(
     'verifies a complete phone filter and the owner card for %i candidates',
     async (count) => {

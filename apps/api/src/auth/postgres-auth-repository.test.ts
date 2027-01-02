@@ -7,6 +7,43 @@ const userId = 'ccac6bfe-c489-4c71-8adf-cc736f49d48f';
 const sessionFamilyId = 'a46bcff8-d5a9-4bf0-98a8-daa8c7f80e5c';
 
 describe('PostgresAuthRepository Viva delegations', () => {
+  it.each([0, 1, 2])(
+    'checks an exact active CUP phone identity without updating it (%i rows)',
+    async (rowCount) => {
+      const query = vi.fn().mockResolvedValue({ rows: [], rowCount });
+      const repository = new PostgresAuthRepository({
+        connect: () => Promise.resolve({ query, release: vi.fn() }),
+      } as never);
+      const ok = await repository.matchesAdminPhoneIdentity({
+        binding: {
+          tenantId,
+          tenantKey: 'local-padel',
+          provider: 'VIVA',
+          providerTenantKey: 'tenant',
+        },
+        userId,
+        phoneE164: '+79990000001',
+        issuer: 'issuer',
+        subject: 'subject',
+      });
+      expect(ok).toBe(rowCount === 1);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("u.status = 'ACTIVE'"), [
+        tenantId,
+        userId,
+        '+79990000001',
+        'VIVA',
+        'issuer',
+        'subject',
+      ]);
+      const sql = query.mock.calls.map(([text]) => String(text)).join(' ');
+      expect(sql).toContain('e.tenant_id = u.tenant_id and e.user_id = u.id');
+      expect(sql).toContain(
+        'p.phone_e164 = $3 and e.provider = $4 and e.issuer = $5 and e.subject = $6',
+      );
+      expect(sql).not.toMatch(/\b(insert|update|delete)\b/iu);
+    },
+  );
+
   it('transfers a repeated issuer/subject delegation to the canonical user', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 1 });
     const release = vi.fn();

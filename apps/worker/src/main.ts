@@ -1,3 +1,4 @@
+import { startBotLoginDelivery } from './bot-login-delivery.js';
 import { readBotSenders, startBotSender } from './bot-notifications.js';
 import { customerProjection } from './customer-projection.js';
 import { TournamentMessageNotificationRepository } from '@phub/database/tournament-message-notifications';
@@ -55,6 +56,7 @@ import {
   createProfileFriendshipRepository,
 } from '@phub/database';
 import { claimProfileEmail, recordProfileDelivery } from '@phub/database/profile-editor';
+import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createSupportTicketRepository } from '@phub/database/support-tickets';
 import { createLk1ResultBridgeRepository } from '@phub/database/lk1-result-bridge';
 import { LegacyGamesMongoAdapter, LegacyGamesPublicAdapter } from '@phub/legacy-games-adapter';
@@ -173,10 +175,12 @@ const gameRosterRepository = createGameRosterRepository(pool, {
 });
 const messagingRepository = createMessagingRepository(pool);
 const participationCommandRepository = createParticipationCommandRepository(pool);
+const profileCounters = createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE);
 const profileFriendshipRepository = createProfileFriendshipRepository(pool);
 const supportTicketRepository = createSupportTicketRepository(pool);
 const SUPPORT_TICKET_AUTOCLOSE_INTERVAL_MS = 60_000;
 const SUPPORT_TICKET_AUTOCLOSE_BATCH_SIZE = 100;
+let stopBotLoginDelivery: (() => void) | undefined;
 const gamesProcessManagerWorkerId = `games-process-manager-${randomUUID()}`;
 const COMMUNITY_DIRECT_INVITE_EXPIRY_INTERVAL_MS = 60_000;
 const DEFERRED_FRIEND_REQUEST_DELIVERY_INTERVAL_MS = 60_000;
@@ -287,6 +291,13 @@ const communityHome = (() => {
     });
   } else {
     repository = new LegacyCommunityReadRepository({
+      onMembershipTotal: (...args) => {
+        void profileCounters
+          .observeLegacy(...args)
+          .catch(() =>
+            logger.warn({ code: 'PROFILE_LEGACY_TOTAL_FAILED' }, 'Membership total deferred'),
+          );
+      },
       baseUrl: config.COMMUNITIES_LEGACY_BASE_URL,
       timeoutMs: config.COMMUNITIES_LEGACY_TIMEOUT_MS,
       maxAttempts: config.COMMUNITIES_LEGACY_MAX_ATTEMPTS,
@@ -1003,6 +1014,31 @@ const runSupportTicketAutocloseCycle = async (): Promise<void> => {
       setTimeout(() => void runSupportTicketAutocloseCycle(), SUPPORT_TICKET_AUTOCLOSE_INTERVAL_MS);
   }
 };
+
+async function runProfileCounters(): Promise<void> {
+  if (shuttingDown) return;
+  try {
+    const tenants = await pool.query<{ id: string }>(
+      'select id from identity.tenants where active = true order by id',
+    );
+    for (const { id } of tenants.rows) {
+      if (shuttingDown) break;
+      try {
+        const updated = await profileCounters.refreshBatch(id);
+        if (updated) logger.info({ updated }, 'Profile counters refreshed');
+      } catch {
+        logger.warn(
+          { code: 'PROFILE_COUNTERS_REFRESH_FAILED' },
+          'Profile counters refresh deferred',
+        );
+      }
+    }
+  } catch {
+    logger.warn({ code: 'PROFILE_COUNTERS_TENANTS_FAILED' }, 'Profile counters cycle deferred');
+  } finally {
+    if (!shuttingDown) setTimeout(() => void runProfileCounters(), 10_000).unref();
+  }
+}
 
 const runDeferredFriendRequestDeliveryCycle = async (): Promise<void> => {
   if (shuttingDown) return;
@@ -1788,6 +1824,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   shuttingDown = true;
   rabbitReady = false;
   logger.info({ signal, exitCode }, 'shutting down');
+  stopBotLoginDelivery?.();
   healthServer.close();
   const forcedExit = setTimeout(() => process.exit(exitCode), 5_000);
   forcedExit.unref();
@@ -1958,6 +1995,16 @@ async function runTournamentNotifications(): Promise<void> {
 }
 if (process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE) {
   const senders = await readBotSenders(process.env.BOT_NOTIFICATIONS_CREDENTIAL_FILE);
+  if (config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS) {
+    stopBotLoginDelivery = startBotLoginDelivery(
+      pool,
+      senders,
+      config.REDIS_URL,
+      config.NOTIFICATION_ENDPOINT_ENCRYPTION_KEYS,
+      config.NOTIFICATION_ENDPOINT_ACTIVE_KEY_ID,
+      () => logger.warn({ code: 'BOT_LOGIN_DELIVERY_HELD' }, 'bot login delivery paused'),
+    );
+  }
   for (const sender of senders)
     startBotSender(
       pool,
@@ -1982,6 +2029,7 @@ void runGiftCertificateDeliveryCycle();
 void runCommunityDirectInviteExpiryCycle();
 void runParticipationCommandExpiryCycle();
 void runSupportTicketAutocloseCycle();
+void runProfileCounters();
 void runDeferredFriendRequestDeliveryCycle();
 if (canonicalCommunityWorkerEnabled) {
   void runCommunityMemberCountReconciliation();

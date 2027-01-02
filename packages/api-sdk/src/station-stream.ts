@@ -124,7 +124,27 @@ export function parseStationStreamSummaries(
       return fail();
     seen.add(item.communityId);
     if (item.availability === 'AVAILABLE') {
-      if (!exact(item, ['communityId', 'availability', ...stateKeys]) || !state(item))
+      const preview = item.lastMessage;
+      if (
+        preview !== undefined &&
+        (!record(preview) ||
+          !exact(preview, ['body', 'sentAt']) ||
+          typeof preview.body !== 'string' ||
+          preview.body.length < 1 ||
+          preview.body.length > 120 ||
+          typeof preview.sentAt !== 'string' ||
+          !Number.isFinite(Date.parse(preview.sentAt)))
+      )
+        return fail();
+      if (
+        !exact(item, [
+          'communityId',
+          'availability',
+          ...stateKeys,
+          ...(preview === undefined ? [] : ['lastMessage']),
+        ]) ||
+        !state(item)
+      )
         return fail();
     } else if (
       !['UNADOPTED', 'NOT_STATION'].includes(

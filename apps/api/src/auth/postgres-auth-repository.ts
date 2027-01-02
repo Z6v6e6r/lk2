@@ -1,4 +1,9 @@
-import { createIdentityAuthRepository, type IdentityAuthRepository } from '@phub/database';
+import {
+  createIdentityAuthRepository,
+  readBotLoginRecipient,
+  type BotLoginProof,
+  type IdentityAuthRepository,
+} from '@phub/database';
 import type { Pool, PoolClient } from 'pg';
 
 import type {
@@ -93,6 +98,7 @@ export class PostgresAuthRepository implements AuthRepository {
   }
 
   public resolveBotAuthUser(input: {
+    readonly phoneTag: string;
     readonly tenantId: string;
     readonly provider: 'MAX' | 'TELEGRAM';
     readonly issuer: string;
@@ -108,7 +114,15 @@ export class PostgresAuthRepository implements AuthRepository {
     return this.repository.resolveBotAuthUser(input);
   }
 
+  public getBotLoginBinding(tenantId: string, phone: string, phoneTag: string) {
+    return this.withTenant(
+      tenantId,
+      async (client) => (await readBotLoginRecipient(client, tenantId, phone, phoneTag))?.binding,
+    );
+  }
+
   public async createRefreshSession(input: {
+    readonly botLogin?: BotLoginProof;
     readonly sessionId: string;
     readonly tenantId: string;
     readonly userId: string;
@@ -117,6 +131,7 @@ export class PostgresAuthRepository implements AuthRepository {
     readonly correlationId: string;
   }): Promise<void> {
     await this.repository.createRefreshSession({
+      ...(input.botLogin ? { botLogin: input.botLogin } : {}),
       sessionId: input.sessionId,
       tenantId: input.tenantId,
       userId: input.userId,
@@ -357,6 +372,29 @@ export class PostgresAuthRepository implements AuthRepository {
         ],
       );
       return { roles, permissions };
+    });
+  }
+
+  public matchesAdminPhoneIdentity(
+    input: Parameters<NonNullable<AuthRepository['matchesAdminPhoneIdentity']>>[0],
+  ): Promise<boolean> {
+    return this.withTenant(input.binding.tenantId, async (client) => {
+      const result = await client.query(
+        `select 1 from identity.users u
+          join profile.user_summaries p on p.tenant_id = u.tenant_id and p.user_id = u.id
+          join integration.external_identity_map e on e.tenant_id = u.tenant_id and e.user_id = u.id
+         where u.tenant_id = $1 and u.id = $2 and u.status = 'ACTIVE'
+           and p.phone_e164 = $3 and e.provider = $4 and e.issuer = $5 and e.subject = $6`,
+        [
+          input.binding.tenantId,
+          input.userId,
+          input.phoneE164,
+          input.binding.provider,
+          input.issuer,
+          input.subject,
+        ],
+      );
+      return result.rowCount === 1;
     });
   }
 

@@ -13,6 +13,7 @@ import { useGameOrders, type GameOrders } from './game-sales/useGameOrders.js';
 import type {
   ActivityHistoryPage,
   ActivityHistoryQuery,
+  BookingPreferences,
   BookingRecommendationPage,
   CommunityMembershipPage,
   HomeBase,
@@ -24,12 +25,13 @@ import type {
 } from './auth-gateway.js';
 import { ActivityHistoryModal } from './ActivityHistory.js';
 import { ChatIcon, EventCalendarIcon, EventLocationIcon } from './ActivityCardIcons.js';
+import type { HomeEventCache } from './home-event-cache.js';
 import { BookingRecommendations } from './BookingRecommendations.js';
 import { useChatsUnreadCount } from './chats-unread.js';
 import { GameTypeBadge } from './GameTypeBadge.js';
 import locationSeligerUrl from './assets/home/location-seliger.png';
 import promotionHeroFallbackUrl from './assets/home/promotion-hero-fallback.png';
-import bookingRecommendationsLoaderUrl from './assets/loaders/booking-recommendations.gif';
+import { RallyLine } from './RallyLoader.js';
 import { locationCourtLabel } from './location-court-label.js';
 import promoUrl from './assets/home/promo.png';
 import { ParticipantAvatarStack } from './ParticipantAvatarStack.js';
@@ -40,7 +42,8 @@ interface HomeDashboardPageProps {
   readonly navigation?: ReactNode;
   readonly notificationsAvailable?: boolean;
   readonly dateRecommendationsAvailable?: boolean;
-  readonly dashboard: HomeBase;
+  readonly dashboard: HomeBase | null;
+  readonly homePreferences?: BookingPreferences | null;
   readonly viewerFallback: {
     readonly id: string;
     readonly displayName: string;
@@ -66,6 +69,11 @@ interface HomeDashboardPageProps {
     limit?: number,
   ) => Promise<CommunityMembershipPage>;
   readonly communityPageSize?: number;
+  readonly earlyRecommendations?: {
+    readonly cache?: HomeEventCache | null;
+    readonly preview: Promise<HomeBookingRecommendationPage | null>;
+    readonly initial: Promise<HomeBookingRecommendationPage | null>;
+  };
   readonly loadBookingRecommendations?: (
     input?: HomeBookingRecommendationFilters,
   ) => Promise<HomeBookingRecommendationPage>;
@@ -78,6 +86,7 @@ interface HomeDashboardPageProps {
   readonly error?: string | null;
   readonly onRetryViewer: () => void;
   readonly onActivateUpcoming?: () => void;
+  readonly onDeactivateUpcoming?: () => void;
   readonly onRetryUpcoming: () => void;
   readonly onLogout: () => void;
 }
@@ -106,6 +115,7 @@ function appendRecommendationPage(
   const existing = new Set(current.items.map(recommendationItemKey));
   return {
     ...next,
+    ...(current.incomplete ? { incomplete: true } : {}),
     items: [
       ...current.items,
       ...next.items.filter((item) => !existing.has(recommendationItemKey(item))),
@@ -691,7 +701,7 @@ function DirectoryLink({ clubs }: { readonly clubs: boolean }): React.JSX.Elemen
           <rect x="14" y="14" width="7" height="7" rx="1.5" />
         </svg>
       </span>
-      <span>{clubs ? 'Все клубы' : 'Все'}</span>
+      {clubs && <span>Все клубы</span>}
     </a>
   );
 }
@@ -1403,6 +1413,7 @@ export function HomeDashboardPage({
   notificationsAvailable = true,
   dateRecommendationsAvailable = true,
   dashboard,
+  homePreferences,
   viewerFallback,
   viewer,
   viewerPadelLevel,
@@ -1417,6 +1428,7 @@ export function HomeDashboardPage({
   notificationUnreadCount,
   loadCommunityPage,
   communityPageSize = 10,
+  earlyRecommendations,
   loadBookingRecommendations = () =>
     Promise.resolve({
       version: '0'.repeat(64),
@@ -1432,11 +1444,12 @@ export function HomeDashboardPage({
   error,
   onRetryViewer,
   onActivateUpcoming = () => undefined,
+  onDeactivateUpcoming = () => undefined,
   onRetryUpcoming,
   onLogout,
 }: HomeDashboardPageProps): React.JSX.Element {
   const actionRoute = (id: HomeBase['quickActions'][number]['id'], fallback: string): string =>
-    dashboard.quickActions.find((action) => action.id === id)?.route ?? fallback;
+    dashboard?.quickActions.find((action) => action.id === id)?.route ?? fallback;
   const actions = [
     { id: 'games', label: 'Играть', icon: 'games', route: actionRoute('play', '/games') },
     {
@@ -1456,6 +1469,7 @@ export function HomeDashboardPage({
   );
   const [bookingRecommendations, setBookingRecommendations] =
     useState<BookingRecommendationPage | null>(null);
+  const [preview, setPreview] = useState<BookingRecommendationPage | null>(null);
   const {
     page: visibleRecommendations,
     loading: dateSearchLoading,
@@ -1463,7 +1477,7 @@ export function HomeDashboardPage({
     loadMore: loadDateRecommendations,
   } = useHomeDateRecommendations(
     recommendationDateKey,
-    bookingRecommendations,
+    bookingRecommendations ?? preview,
     loadBookingRecommendations,
   );
   const [bookingRecommendationsLoading, setBookingRecommendationsLoading] = useState(true);
@@ -1473,11 +1487,60 @@ export function HomeDashboardPage({
   );
   const initialBookingRecommendationsLoader = useRef(loadBookingRecommendations);
   const initialBookingRecommendationLimit = useRef(layoutVariant === 'v3' ? 14 : 6);
-  const bookingRecommendationsRequestStarted = useRef(true);
+  const earlyRead = useRef(earlyRecommendations);
+  const cache = earlyRecommendations?.cache;
+  const snapshot = cache?.snapshot;
+  const [deviceTime, setDeviceTime] = useState(Date.now);
+  const saved =
+    !bookingRecommendations &&
+    !recommendationDateKey &&
+    !logoutBusy &&
+    snapshot &&
+    cache.current() &&
+    deviceTime < snapshot.expires &&
+    (!homePreferences || snapshot.preferencesVersion === homePreferences.version)
+      ? snapshot.cards.filter(
+          (card) =>
+            Date.parse(card.kind === 'GAME' ? card.game.startsAt : card.activity.startsAt) >
+            deviceTime,
+        )
+      : [];
+  useEffect(() => {
+    if (!snapshot || bookingRecommendations) return;
+    const update = () => setDeviceTime(Date.now());
+    const next = Math.min(
+      snapshot.expires,
+      ...snapshot.cards
+        .map((card) =>
+          Date.parse(card.kind === 'GAME' ? card.game.startsAt : card.activity.startsAt),
+        )
+        .filter((at) => at > deviceTime),
+    );
+    const timer =
+      deviceTime < next ? window.setTimeout(update, Math.max(1, next - Date.now())) : undefined;
+    window.addEventListener('storage', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('storage', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [bookingRecommendations, deviceTime, snapshot]);
+  const [completedFirstPage, setCompletedFirstPage] = useState<BookingRecommendationPage | null>(
+    null,
+  );
+  useEffect(() => {
+    if (completedFirstPage && homePreferences && !logoutBusy)
+      cache?.save(completedFirstPage, homePreferences);
+  }, [cache, completedFirstPage, homePreferences, logoutBusy]);
+  const shownPage = saved.length
+    ? { device: true as const, items: saved, nextCursor: null }
+    : visibleRecommendations;
+  const [recommendationAttempt, setRecommendationAttempt] = useState(0);
+  const weeklyGeneration = useRef(0);
   const bookingRecommendationsLoadMoreStarted = useRef(false);
   const bookingRecommendationsLoadMoreFailed = useRef(false);
   const [bookingRecommendationsMoreError, setBookingRecommendationsMoreError] = useState(false);
-  const bookingRecommendationsExpansionStarted = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const heroRef = useRef<HTMLElement>(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -1516,6 +1579,7 @@ export function HomeDashboardPage({
     });
   }
   const viewerMatches =
+    dashboard !== null &&
     viewerFallback.id === dashboard.viewerUserId &&
     (!viewer || viewer.state === 'UNAVAILABLE' || viewer.value.userId === dashboard.viewerUserId);
   const orders = useGameOrders(gameOrders, viewerMatches ? dashboard.viewerUserId : null);
@@ -1525,8 +1589,8 @@ export function HomeDashboardPage({
   const legacyGames =
     gameOrders &&
     gameOrders.state !== 'signed_out' &&
-    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
     viewerMatches &&
+    (gameOrders.state !== 'ready' || gameOrders.active?.userId === dashboard.viewerUserId) &&
     upcoming?.state === 'READY' &&
     upcoming.value.state === 'READY' &&
     legacyGameAccess?.viewerUserId === dashboard.viewerUserId &&
@@ -1585,10 +1649,12 @@ export function HomeDashboardPage({
     .filter(Boolean)
     .join(' ');
   const communities =
-    dashboard.communities.status === 'UNAVAILABLE' ? null : dashboard.communities.value;
+    !dashboard || dashboard.communities.status === 'UNAVAILABLE'
+      ? null
+      : dashboard.communities.value;
   const promotionSlots =
-    dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
-  const heroCommunities = dashboard.capabilities.canViewCommunities ? (
+    !dashboard || dashboard.promotions.status === 'UNAVAILABLE' ? null : dashboard.promotions.value;
+  const heroCommunities = dashboard?.capabilities.canViewCommunities ? (
     <HomeCommunityCarousel
       locations={layoutVariant === 'default' ? dashboard.locations : undefined}
       initialItems={communities ?? []}
@@ -1604,29 +1670,13 @@ export function HomeDashboardPage({
       <HomeHeroPromotionFallback />
     );
 
-  const requestBookingRecommendations = useCallback((): void => {
-    setBookingRecommendationsError(null);
-    if (bookingRecommendations || bookingRecommendationsRequestStarted.current) return;
-    bookingRecommendationsRequestStarted.current = true;
-    setBookingRecommendationsLoading(true);
-    void loadBookingRecommendations({ limit: layoutVariant === 'v3' ? 14 : 6 }).then(
-      (page) => {
-        setBookingRecommendations(page);
-        setBookingRecommendationsLoading(false);
-      },
-      () => {
-        bookingRecommendationsRequestStarted.current = false;
-        setBookingRecommendationsError('Не удалось загрузить рекомендации.');
-        setBookingRecommendationsLoading(false);
-      },
-    );
-  }, [bookingRecommendations, layoutVariant, loadBookingRecommendations]);
-
   const loadMoreBookingRecommendations = useCallback(
     (retry = false): void => {
+      const generation = weeklyGeneration.current;
       const cursor = bookingRecommendations?.nextCursor;
       if (
         !cursor ||
+        bookingRecommendationsLoading ||
         bookingRecommendationsLoadMoreStarted.current ||
         (bookingRecommendationsLoadMoreFailed.current && !retry)
       )
@@ -1637,13 +1687,17 @@ export function HomeDashboardPage({
       setBookingRecommendationsMoreError(false);
       void loadBookingRecommendations({ limit: 12, cursor }).then(
         (page) => {
+          if (generation !== weeklyGeneration.current) return;
           setBookingRecommendations((current) =>
-            current ? appendRecommendationPage(current, page) : page,
+            current?.nextCursor === cursor && current.version === page.version
+              ? appendRecommendationPage(current, page)
+              : current,
           );
           bookingRecommendationsLoadMoreStarted.current = false;
           setBookingRecommendationsLoadingMore(false);
         },
         () => {
+          if (generation !== weeklyGeneration.current) return;
           bookingRecommendationsLoadMoreStarted.current = false;
           setBookingRecommendationsLoadingMore(false);
           bookingRecommendationsLoadMoreFailed.current = true;
@@ -1651,62 +1705,112 @@ export function HomeDashboardPage({
         },
       );
     },
-    [bookingRecommendations?.nextCursor, loadBookingRecommendations],
+    [bookingRecommendations?.nextCursor, bookingRecommendationsLoading, loadBookingRecommendations],
   );
 
   useEffect(() => {
     let active = true;
-    void initialBookingRecommendationsLoader
-      .current({ limit: initialBookingRecommendationLimit.current })
-      .then(
-        (page) => {
-          if (!active) return;
-          setBookingRecommendations(page);
-          setBookingRecommendationsLoading(false);
-        },
-        () => {
-          if (!active) return;
-          bookingRecommendationsRequestStarted.current = false;
-          setBookingRecommendationsError('Не удалось загрузить рекомендации.');
-          setBookingRecommendationsLoading(false);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (
-      !bookingRecommendations ||
-      bookingRecommendationsLoading ||
-      bookingRecommendationsExpansionStarted.current
-    ) {
-      return;
+    let showingCards = false;
+    let retryTimer: number | undefined;
+    let partial: BookingRecommendationPage | undefined;
+    function finishPartial() {
+      if (partial) {
+        setBookingRecommendations(partial);
+        setPreview(null);
+      }
+      setBookingRecommendationsError('Часть расписания пока недоступна.');
+      setBookingRecommendationsLoading(false);
     }
-    bookingRecommendationsExpansionStarted.current = true;
-    let active = true;
-    void loadBookingRecommendations({
-      limit: initialBookingRecommendationLimit.current,
-      phase:
-        bookingRecommendations.items.length < HOME_RECOMMENDATION_EXPANSION_THRESHOLD
-          ? 'EXPANDED'
-          : 'TOURNAMENTS',
-    }).then(
-      (page) => {
-        if (active) setBookingRecommendations(page);
-      },
-      () => {
-        // The initial three-day recommendation slice remains usable.
-      },
-    );
+    const early = recommendationAttempt === 0 ? earlyRead.current : undefined;
+    const load = initialBookingRecommendationsLoader.current;
+    const limit = initialBookingRecommendationLimit.current;
+    // Keep the first useful slice until the final feed arrives. HOME_INITIAL
+    // omits tournaments, so swapping it in over a warm preview would flash cards.
+    function showFirst(page: BookingRecommendationPage | null) {
+      if (!active || showingCards || !page?.items.length) return;
+      showingCards = true;
+      setPreview({ ...page, nextCursor: null });
+    }
+    void early?.preview.then(showFirst);
+
+    async function read(retry = 0): Promise<void> {
+      const first = await (early && !retry ? early.initial : load({ limit }).catch(() => null));
+      if (!active) return;
+      if (!first) {
+        if (partial) return finishPartial();
+        setBookingRecommendationsError('Не удалось загрузить рекомендации.');
+        setBookingRecommendationsLoading(false);
+        return;
+      }
+      if (first.incomplete) {
+        // Cold CUP days recover independently of the visitor. Keep the first useful
+        // cards on screen, then retry only this PadlHub GET with bounded delays.
+        if (first.items.length && (!partial || first.items.length >= partial.items.length)) {
+          partial = first;
+          showingCards = true;
+          setPreview({ ...first, nextCursor: null });
+        }
+        const delay = [6000, 17000, 45000][retry];
+        if (delay !== undefined) {
+          retryTimer = window.setTimeout(() => {
+            void read(retry + 1);
+          }, delay);
+          return;
+        }
+        return finishPartial();
+      }
+      let final = first;
+      if (!first.homeComplete) {
+        const keepPreviewOnError = showingCards;
+        showFirst(first);
+        try {
+          final = await load({
+            limit,
+            phase:
+              first.items.length < HOME_RECOMMENDATION_EXPANSION_THRESHOLD
+                ? 'EXPANDED'
+                : 'TOURNAMENTS',
+          });
+        } catch {
+          // A failed refresh must not displace a useful preview or signal a false empty state.
+          if (keepPreviewOnError || !first.items.length) {
+            if (active) {
+              setBookingRecommendationsError('Не удалось загрузить рекомендации.');
+              setBookingRecommendationsLoading(false);
+            }
+            return;
+          }
+        }
+      }
+      if (!active) return;
+      showingCards = true;
+      setBookingRecommendations(final);
+      if (final.homeComplete) setCompletedFirstPage(final);
+      setPreview(null);
+      setBookingRecommendationsLoading(false);
+    }
+    void read();
     return () => {
       active = false;
+      window.clearTimeout(retryTimer);
     };
-  }, [bookingRecommendations, bookingRecommendationsLoading, loadBookingRecommendations]);
+  }, [recommendationAttempt]);
+
+  function requestBookingRecommendations(): void {
+    if (!bookingRecommendationsError || bookingRecommendationsLoading) return;
+    setBookingRecommendationsError(null);
+    setBookingRecommendationsLoading(true);
+    weeklyGeneration.current += 1;
+    bookingRecommendationsLoadMoreStarted.current = false;
+    bookingRecommendationsLoadMoreFailed.current = false;
+    setBookingRecommendationsLoadingMore(false);
+    setBookingRecommendationsMoreError(false);
+    setRecommendationAttempt((value) => value + 1);
+  }
 
   function showBookingRecommendations(): void {
     setBookingTab('FOR_ME');
+    onDeactivateUpcoming();
     requestBookingRecommendations();
   }
 
@@ -1824,10 +1928,7 @@ export function HomeDashboardPage({
             )}
             {bookingTab === 'MY' ? (
               upcoming === null ? (
-                <div className="fh-section-state" role="status">
-                  <span className="loader" aria-hidden="true" />
-                  <strong>Загружаем мои записи…</strong>
-                </div>
+                <RallyLine label="Загружаем мои записи…" />
               ) : upcoming.state === 'UNAVAILABLE' ? (
                 <div className="fh-section-state is-unavailable" role="alert">
                   <strong>
@@ -1934,41 +2035,38 @@ export function HomeDashboardPage({
                 {(recommendationDateKey &&
                   dateSearchLoading &&
                   !visibleRecommendations?.items.length) ||
-                (bookingRecommendationsLoading && !bookingRecommendations) ? (
-                  <div
-                    className={`fh-for-me-loader${layoutVariant === 'v3' ? ' fh-for-me-loader--pulse' : ''}`}
-                    role="status"
-                    aria-label={
+                (!recommendationDateKey &&
+                  bookingRecommendationsLoading &&
+                  !saved.length &&
+                  !visibleRecommendations) ? (
+                  <RallyLine
+                    label={
                       recommendationDateKey && dateSearchLoading
                         ? 'Загружаем события на выбранную дату'
                         : 'Подбираем игры'
                     }
-                  >
-                    {layoutVariant === 'v3' ? (
-                      <span className="fh-loader-pulse" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : (
-                      <img src={bookingRecommendationsLoaderUrl} alt="" />
-                    )}
-                  </div>
+                  />
                 ) : null}
-                {bookingRecommendationsError ? (
-                  <p role="alert">{bookingRecommendationsError}</p>
+                {bookingRecommendationsError &&
+                !recommendationDateKey &&
+                (!visibleRecommendations || visibleRecommendations.incomplete) ? (
+                  <p role="alert">
+                    {bookingRecommendationsError}{' '}
+                    <button type="button" onClick={requestBookingRecommendations}>
+                      Повторить загрузку
+                    </button>
+                  </p>
                 ) : null}
-                {visibleRecommendations &&
-                (!recommendationDateKey || visibleRecommendations.items.length > 0) ? (
+                {shownPage && (!recommendationDateKey || shownPage.items.length > 0) ? (
                   <BookingRecommendations
-                    page={visibleRecommendations}
+                    page={shownPage}
                     compact
                     compactActionVariant={usesRecommendationCards ? 'mini-create' : 'default'}
                     compactMetadataVariant={usesRecommendationCards ? 'station-time' : 'default'}
                     compactRosterVariant={usesRecommendationCards ? 'host-slots' : 'default'}
                     compactVisualVariant={usesRecommendationCards ? 'photo-grid' : 'default'}
                     showCompactReasonBadges={!usesRecommendationCards}
-                    hasMore={Boolean(visibleRecommendations.nextCursor)}
+                    hasMore={Boolean(shownPage.nextCursor)}
                     loadingMore={
                       recommendationDateKey ? dateSearchLoading : bookingRecommendationsLoadingMore
                     }
@@ -2017,7 +2115,7 @@ export function HomeDashboardPage({
             )}
           </section>
 
-          {layoutVariant === 'v3' && bookingTab === 'MY' ? (
+          {dashboard && layoutVariant === 'v3' && bookingTab === 'MY' ? (
             <section className="fh-v3-my-extras" aria-label="Сервисы клуба">
               <HomeStandardPromotionSection promotions={dashboard.promotions} />
               <HomeLocationsSection
@@ -2028,7 +2126,7 @@ export function HomeDashboardPage({
             </section>
           ) : null}
 
-          {layoutVariant === 'v3' || bookingTab === 'FOR_ME' ? null : (
+          {!dashboard || layoutVariant === 'v3' || bookingTab === 'FOR_ME' ? null : (
             <>
               <HomeStandardPromotionSection promotions={dashboard.promotions} />
 

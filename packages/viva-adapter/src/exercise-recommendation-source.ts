@@ -243,7 +243,10 @@ const TRAINING_TYPE_IDS = new Set(['605', '847', '963', '1208']);
 const TOURNAMENT_TYPE_IDS = new Set(['839', '1013']);
 const TOURNAMENT_DIRECTION_IDS = new Set(['2617', '3284', '4769', '5278']);
 
-function classifyExercise(item: Record<string, unknown>): VivaExerciseRecommendationKind | null {
+function classifyExercise(
+  item: Record<string, unknown>,
+  publicSplit = false,
+): VivaExerciseRecommendationKind | null {
   const type = namedElement(item.type);
   const direction = namedElement(item.direction);
   if (
@@ -264,8 +267,10 @@ function classifyExercise(item: Record<string, unknown>): VivaExerciseRecommenda
     return 'TOURNAMENT';
   }
   if (
-    markers.some((marker) =>
-      ['трен', 'training', 'coach', 'групп', 'group'].some((word) => marker.includes(word)),
+    markers.some(
+      (marker) =>
+        (publicSplit && /сплит|split/u.test(marker)) ||
+        ['трен', 'training', 'coach', 'групп', 'group'].some((word) => marker.includes(word)),
     )
   ) {
     return 'TRAINING';
@@ -356,10 +361,13 @@ function exerciseArray(payload: unknown): readonly unknown[] {
   return [];
 }
 
-function normalizeExercise(value: unknown): VivaExerciseRecommendation | undefined {
+function normalizeExercise(
+  value: unknown,
+  publicSplit = false,
+): VivaExerciseRecommendation | undefined {
   const item = recordValue(value);
   if (!item) return undefined;
-  const kind = classifyExercise(item);
+  const kind = classifyExercise(item, publicSplit);
   const externalId = stringValue(item.id);
   const type = namedElement(item.type);
   const direction = namedElement(item.direction);
@@ -516,6 +524,8 @@ export function normalizeVivaExerciseRecommendationPayload(
      * Provider identifiers must never be copied into the returned public recommendation DTO.
      */
     readonly onExerciseExternalId?: (activityId: string, externalId: string) => void;
+    /** CUP publishes public split sessions without a numeric category. */
+    readonly publicSplit?: boolean;
     /** Integration-only station identity; never infer identity from a display name. */
     readonly onStationExternalId?: (activityId: string, externalId: string) => void;
   } = {},
@@ -523,7 +533,7 @@ export function normalizeVivaExerciseRecommendationPayload(
   return exerciseArray(payload)
     .slice(0, 500)
     .flatMap((item) => {
-      const normalized = normalizeExercise(item);
+      const normalized = normalizeExercise(item, options.publicSplit);
       const sourceItem = recordValue(item);
       const avatarSourceUrl =
         normalized && sourceItem

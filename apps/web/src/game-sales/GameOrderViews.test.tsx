@@ -255,10 +255,15 @@ const independent = {
   upcomingVersion: upcoming.version,
   bookingIds: ['00000000-0000-4000-8000-000000000042'],
 };
-function home(gameOrders: GameOrders, available = true, access = independent) {
+function home(
+  gameOrders: GameOrders,
+  available = true,
+  access = independent,
+  base: typeof dashboard | null = dashboard,
+) {
   return (
     <HomeDashboardPage
-      dashboard={dashboard}
+      dashboard={base}
       viewerFallback={{ id: active.userId, displayName: 'Игрок' }}
       viewer={null}
       tenantName="Учебный клуб"
@@ -277,6 +282,21 @@ function home(gameOrders: GameOrders, available = true, access = independent) {
     />
   );
 }
+it('hides both game feeds until the home viewer is known and clears them when the viewer resets', () => {
+  const source = ready(entry);
+  const view = render(home(source, true, independent, null));
+  fireEvent.click(screen.getByRole('tab', { name: 'Мои записи' }));
+  const expectHidden = () => {
+    expect(screen.queryByRole('article', { name: /Корт 2/ })).toBeNull();
+    expect(screen.queryByText('Отдельная старая игра')).toBeNull();
+  };
+  expectHidden();
+  view.rerender(home(source));
+  expect(screen.getByRole('article', { name: /Корт 2/ })).toBeVisible();
+  expect(screen.getByText('Отдельная старая игра')).toBeVisible();
+  view.rerender(home(source, true, independent, null));
+  expectHidden();
+});
 it('keeps upcoming orders, next training and a previous game with no score in separate positions even after staleness', async () => {
   const source = ready(previous, entry);
   render(home(source));

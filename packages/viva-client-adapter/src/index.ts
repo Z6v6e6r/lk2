@@ -222,6 +222,15 @@ const normalizedAvatarUrlSchema = z
   );
 
 const normalizedProfileSchema = z.object({
+  counters: z
+    .object({
+      games: z.number().int().nonnegative().nullable(),
+      tournaments: z.number().int().nonnegative().nullable(),
+      historyComplete: z.boolean(),
+      friends: z.number().int().nonnegative().nullable(),
+      communities: z.number().int().nonnegative().nullable(),
+    })
+    .optional(),
   userId: z.string().uuid(),
   displayName: z.string().min(1).max(200),
   firstName: z.string().max(100).nullish(),

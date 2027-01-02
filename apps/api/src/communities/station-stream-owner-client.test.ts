@@ -244,3 +244,23 @@ it('accepts fifty legal escaped-control messages above old2M cap; history alone 
   other.transport.mockImplementation(() => Promise.resolve(new Response(' '.repeat(2_000_001))));
   await expect(other.client.summaries(actor, [id])).rejects.toThrow();
 });
+
+it('maps one bounded owner preview and rejects extra private fields', async () => {
+  const lastMessage = { body: 'Привет', sentAt: '2026-09-10T00:00:00.000Z' };
+  const reply = (value: unknown) => ({
+    ...fixture.summary,
+    items: [{ ...fixture.summary.items[0]!, lastMessage: value }],
+  });
+  const h = setup(reply(lastMessage));
+  const page = await h.client.summaries(actor, [id]);
+  expect(page.items[0]).toMatchObject({ communityId: id, lastMessage });
+  expect(h.transport.mock.calls[0]?.[1]?.headers).toMatchObject({
+    'X-PadlHub-Community-Preview': 'v1',
+  });
+  for (const value of [
+    { ...lastMessage, authorPhone: 'private' },
+    { ...lastMessage, body: 'x'.repeat(121) },
+  ]) {
+    await expect(setup(reply(value)).client.summaries(actor, [id])).rejects.toThrow();
+  }
+});

@@ -89,5 +89,55 @@ written mappings stay valid canonical rows and need no cleanup.
   disabled, unverified phone); PostgreSQL tests on a disposable database (link/idempotent,
   client conflict, user conflict, concurrent claim, invalid id).
 - PROVIDER (pending): a stand readback of one `MATCHED` login with the server key.
-- Not covered: users who never log in again by OTP stay unmapped; a backfill from stored verified
-  phones is a separate follow-up.
+
+## Background recovery
+
+The LK2 API team owns `VIVA_PROFILE_RECOVERY_ENABLED`. It defaults to off. Enable on the API
+only after reviewing the verified phone population, LK1 response completeness, Viva credential
+scope, body and header redaction on both systems, provider capacity and an isolated rehearsal
+with synthetic data and a substitute transport. Review the flag after the initial backlog drains.
+Require the Admin history reader, phone linking and existing LK1 service signer. The fixed
+production origin is allowed only with production API and Viva. Verify the API role can lock
+the user, tenant, provider binding and summary rows and write the mapping and audit together.
+Install and verify the LK1 read handler first, including its source, latency, miss and refusal
+paths. Neither game backfill nor LK1 database credentials are required. No schema change is required.
+
+The server scans active users in UUID order without a session or last-login condition. It
+requires a verified login phone from migration 0091 and a supported external identity. A browser
+viewer phone, login subject, claimed name, consent record or level-only association cannot unlock
+a profile. The API skips existing mappings including suspended ones, local test logins and
+player links. Cases without verified contact need verification through the existing login flow.
+The recycled-number risk described above also applies to previously verified phones.
+
+Recovery checks the complete first and last filtered Viva page and then the same active card,
+with an exact phone in both responses. Send one signed POST to
+`https://padlhub.su/lk/integrations/v1/viva-profile-recovery-checks` over TLS without redirects.
+The v1 body contains only contractVersion, fresh operationId, verified phoneE164 and providerClientId.
+Bind the exact body, correlation, tenant, method, path and operation in a separate RS256 service
+token (scope `viva.profile.recovery.check`, lifetime at most 30 seconds). No player session is used.
+The only accepted reply is compact JSON in order contractVersion, operationId, verdict. Require
+the current operation and CLEAR. LK1 checks all matching organizer and participant IDs locally
+before truncation or deduplication. A complete empty result permits the independent Viva proof. A conflict, unclear
+identity or incomplete response (including over 500 games) leaves the profile unlinked.
+No contacts or identifiers enter outcome logs. Recheck ownership, tenant, verified phone,
+LK1 bindings and active status in the canonical mapping transaction. Inspect
+`VIVA_PROFILE_RECOVERED`, `VIVA_PROFILE_RECOVERY_DECLINED` and phone-link conflict audit events.
+There is no merge, transfer of accounts, permission change or write to either provider.
+
+The history lease admits at most one recovery candidate per minute across replicas. Read at
+most two Viva endpoints and one LK1 result per candidate. Failed candidates do not block
+later ones. After the last candidate the next pass waits an hour. On Viva 429 share the history
+backoff. LK1 has a 3.5 s deadline without retries. Transport or protocol failure pauses recovery
+for five minutes across replicas (longer Retry-After up to 24 h). Track LK1_RECOVERY_UNAVAILABLE,
+LK1_RECOVERY_RATE_LIMITED, LK1_CONFLICT and LK1_INCOMPLETE. Ordinary history continues.
+On 401/403 stop only recovery and report `RECOVERY_AUTH_STOPPED`. After an approved
+credential repair, verify access and clear the stopped `viva:profile-recovery:local-padel`
+marker only with operations approval. Redis stores a disposable internal UUID cursor.
+On success the reader prioritizes page zero in the same window. Subsequent windows resume
+the existing coverage protocol. On crash the normal history scan discovers the saved mapping.
+The worker recomputes counters from persisted pages even without an active session.
+Verify complete coverage and the counter timestamp before reporting exact totals.
+
+Disable the recovery flag to stop new attempts. Existing links remain in place and the history
+reader continues. Review an incorrect link under the identity incident procedure before any
+separately approved correction.

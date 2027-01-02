@@ -53,6 +53,11 @@ export type Application = {
   coveredBy: string | null;
 };
 export type OrderRecord = {
+  kind: 'seat' | 'topup';
+  offerId: string;
+  detached: PersonalOrder['detached'];
+  paymentRevision: number;
+  bankId: string | null;
   id: string;
   payerId: string;
   contactId: string;
@@ -287,6 +292,7 @@ export class Store {
       await this.db.query<OrderRecord>(
         `select o.id,o.payer_id "payerId",o.receipt_contact_id "contactId",o.amount_minor "amountMinor",
  o.state,o.revision,t.attempt_id "attemptId",t.snapshot,
+ o.kind,o.offer_id "offerId",t.detached,t.payment_revision "paymentRevision",t.bank_id "bankId",
  array(select d.id from games.open_share_documents d where d.tenant_id=o.tenant_id and d.order_id=o.id and d.payer_id=$3 order by d.id) "documentIds"
  from games.open_share_orders o left join games.open_attempts t on t.tenant_id=o.tenant_id and t.order_id=o.id
  where o.tenant_id=$1 and o.game_id=$2 order by o.roster_version,o.id for update of o`,

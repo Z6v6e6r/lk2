@@ -277,7 +277,7 @@ describe('Home club and community switch', () => {
     expect(within(track).getByText('Лига')).toBeVisible();
     const all = screen.getByRole('link', { name: 'Все сообщества' });
     expect(all).toHaveAttribute('href', '/communities');
-    expect(all).toHaveTextContent('Все');
+    expect(all).not.toHaveTextContent(/\S/);
     expect(all.querySelectorAll('rect')).toHaveLength(4);
     expect(track).not.toContainElement(all);
     track.scrollLeft = 30;
@@ -289,7 +289,9 @@ describe('Home club and community switch', () => {
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
     ).toEqual([club.route, `/locations/${secondId}`]);
-    expect(screen.getByRole('link', { name: 'Все клубы' })).toHaveAttribute('href', '/locations');
+    const allClubs = screen.getByRole('link', { name: 'Все клубы' });
+    expect(allClubs).toHaveAttribute('href', '/locations');
+    expect(allClubs).toHaveTextContent('Все клубы');
     expect(screen.queryByRole('link', { name: 'Все сообщества' })).toBeNull();
     expect(
       within(track).getByRole('link', { name: 'Открыть клуб «Парк»' }).querySelector('img'),
@@ -592,7 +594,7 @@ describe('Home progressive navigation', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('shows the booking recommendations GIF while the personalized feed loads', () => {
+  it('shows the rally line while the personalized feed loads', () => {
     const loadBookingRecommendations = vi.fn(
       () => new Promise<BookingRecommendationPage>(() => undefined),
     );
@@ -609,13 +611,11 @@ describe('Home progressive navigation', () => {
     );
 
     const loader = screen.getByRole('status', { name: 'Подбираем игры' });
-    expect(loader.querySelector('img')).toHaveAttribute(
-      'src',
-      expect.stringMatching(/booking-recommendations\.gif$/),
-    );
+    expect(loader).toHaveClass('rally-line');
+    expect(loader.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
-  it('uses the pulse preloader for Home V3 recommendations', () => {
+  it('uses the same rally line for Home V3 recommendations', () => {
     const loadBookingRecommendations = vi.fn(
       () => new Promise<BookingRecommendationPage>(() => undefined),
     );
@@ -633,9 +633,8 @@ describe('Home progressive navigation', () => {
     );
 
     const loader = screen.getByRole('status', { name: 'Подбираем игры' });
-    expect(loader).toHaveClass('fh-for-me-loader--pulse');
-    expect(loader.querySelector('.fh-loader-pulse')).toBeInTheDocument();
-    expect(loader.querySelectorAll('.fh-loader-pulse i')).toHaveLength(3);
+    expect(loader).toHaveClass('rally-line');
+    expect(loader.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(loader.querySelector('img')).not.toBeInTheDocument();
   });
 
@@ -849,7 +848,7 @@ describe('Home progressive navigation', () => {
       fireEvent.click(lastDay);
       expect(
         screen.getByRole('status', { name: 'Загружаем события на выбранную дату' }),
-      ).toHaveClass('fh-for-me-loader--pulse');
+      ).toHaveClass('rally-line');
       if (failOnce) {
         await screen.findByRole('button', { name: 'Повторить поиск' });
         expect(loader.mock.calls.filter(([input]) => input?.localDate)).toHaveLength(1);
@@ -1018,6 +1017,90 @@ describe('Home progressive navigation', () => {
     expect(screen.queryByRole('region', { name: 'Сервисы клуба' })).not.toBeInTheDocument();
   });
 
+  it('quietly retries partial CUP days and keeps the larger page and its cursor after bounded attempts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const observer = stubIntersectionObserver();
+    const page: BookingRecommendationPage = {
+      version: 'display-test',
+      generatedAt: '2026-07-18T09:00:00.000Z',
+      staleAt: '2026-07-18T09:05:00.000Z',
+      personalization: 'BASIC',
+      items: [
+        {
+          kind: 'TRAINING',
+          reasons: [],
+          activity: {
+            id: '55555555-5555-4555-8555-555555555555',
+            kind: 'TRAINING',
+            title: 'Тренировка для проверки отображения',
+            startsAt: '2026-07-20T09:00:00.000Z',
+            endsAt: '2026-07-20T10:00:00.000Z',
+            timezone: 'Europe/Moscow',
+            station: {
+              id: '60000000-0000-4000-8000-000000000001',
+              name: 'Тестовая станция',
+              shortAddress: null,
+            },
+            levelRange: null,
+            capacity: { total: 4, open: 2 },
+            host: null,
+            route: '/trainings/55555555-5555-4555-8555-555555555555',
+          },
+        },
+      ],
+      nextCursor: 'next-page',
+    };
+
+    const one = page.items[0]!;
+    if (one.kind !== 'TRAINING') throw Error('fixture');
+    const extra = {
+      ...one,
+      activity: {
+        ...one.activity,
+        id: '55555555-5555-4555-8555-555555555556',
+        title: 'Второе событие',
+      },
+    };
+    const initial = { ...page, items: [one, extra], incomplete: true, homeComplete: true };
+    const load = vi.fn().mockResolvedValue(initial);
+    const view = render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={homeBase}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        earlyRecommendations={{ preview: Promise.resolve(page), initial: Promise.resolve(initial) }}
+        loadBookingRecommendations={load}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText('Второе событие')).toBeVisible();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90000);
+      });
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('Второе событие')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Повторить загрузку' })).toBeVisible();
+      load.mockResolvedValueOnce({ ...page, items: [], nextCursor: null });
+      await act(async () => {
+        observer.triggerLoadMoreSentinel();
+        await Promise.resolve();
+      });
+      expect(load).toHaveBeenLastCalledWith({ limit: 12, cursor: 'next-page' });
+      expect(screen.getByRole('button', { name: 'Повторить загрузку' })).toBeVisible();
+    } finally {
+      view.unmount();
+      observer.restore();
+      vi.useRealTimers();
+    }
+  });
+
   it('stops scroll retries after pagination failure and resumes only on explicit retry', async () => {
     const observer = stubIntersectionObserver();
     const page: BookingRecommendationPage = {
@@ -1085,6 +1168,57 @@ describe('Home progressive navigation', () => {
     expect(loadBookingRecommendations).toHaveBeenCalledTimes(4);
     observer.restore();
   });
+  it('keeps an empty preview provisional and retries a failed full read', async () => {
+    const page: BookingRecommendationPage = {
+      version: 'test',
+      generatedAt: '2026-07-18T09:00:00Z',
+      staleAt: '2099-07-18T09:05:00Z',
+      personalization: 'BASIC',
+      items: [],
+      nextCursor: null,
+    };
+    let fail!: (result: null) => void;
+    const initial = new Promise<null>((resolve) => {
+      fail = resolve;
+    });
+    const load = vi.fn().mockResolvedValue({ ...page, homeComplete: true });
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={homeBase}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        earlyRecommendations={{ preview: Promise.resolve(page), initial }}
+        loadBookingRecommendations={load}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText('Подбираем игры')).toBeVisible();
+    expect(screen.queryByText(/Пока нет подходящих событий/)).toBeNull();
+    fail(null);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(/Пока нет подходящих событий/);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('does not request a second expansion for a complete server page', async () => {
+    const load = vi.fn().mockResolvedValue({ items: [], nextCursor: null, homeComplete: true });
+    render(
+      <HomeDashboardPage
+        {...independentSectionProps}
+        dashboard={homeBase}
+        tenantName="ПадлхАБ"
+        notificationUnreadCount={0}
+        loadBookingRecommendations={load}
+        logoutBusy={false}
+        onLogout={vi.fn()}
+      />,
+    );
+    await screen.findByText(/Пока нет подходящих событий/);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it('expands a sparse initial recommendation slice once and does not reload on the active tab', async () => {
     const loadBookingRecommendations = vi.fn().mockResolvedValue({
       version: 'a'.repeat(64),

@@ -85,6 +85,32 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   uncovered provider range. A short-lived `/activity-history-read-jobs` command lets the browser
   relay one bounded Viva page; PadlHub validates and persists it before serving the projection.
   API and worker processes never call Viva End User history routes.
+- The API owns the optional `ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED` reader (off by default).
+  Enable only after verifying Admin PAST pagination, credential scope, shared provider capacity
+  and staging on the bound tenant. Review the flag when retiring browser history relay.
+  Active users with a unique, synced Viva profile are eligible even without a session. Only
+  the server resolves the account. A Redis lease admits one history window across replicas
+  with a cooldown. A 429 defers the fleet for Retry-After plus jitter. On 401/403 the reader
+  stops and reports `HISTORY_ADMIN_AUTH_STOPPED`. After a separately authorized credential fix,
+  verify Admin reads and clear only the stopped marker `viva:history:admin1` under operations
+  approval. Disable the flag to return to the browser reader from page zero.
+- Each Admin window uses the existing history classifier. Past personal, non-cancelled game
+  and tournament bookings qualify, independent of check-in. Family bookings never count.
+  Training, other services and cancellations do not contribute to either metric. The
+  integration revision records the binding digest, generation, opaque booking digests,
+  boundaries with equal start times and the next request. Only a stable, complete set of
+  distinct bookings closes coverage. Repair boundary gaps with overlapping windows. A changed
+  total or unrecoverable gap restarts from the head. Alternate head updates with a rotating
+  older window for late cancellations. An exhaustive pass reconciles only mapped provider
+  history rows. Local game aggregates and rosters are not imported by the background reader.
+  When sources or accounts change, the first committed page replaces the previous provider rows.
+  A stale writer or revoked binding cannot commit a page. Watch PARTIAL/COMPLETE progression,
+  HISTORY_SCAN_CHANGED and HISTORY_ADMIN_SYNC_FAILED. Failed pages retain the last checkpoint.
+- Completed personal games need an exact start and end for the viewer's archive lookup.
+  The Admin reader uses the booking's `exerciseDateTo` or, when absent, adds its elapsed
+  `exerciseDuration` to `exerciseDate`. If the interval cannot be established, the game
+  stays visible without an archive lookup. A subsequent head or older page refresh can
+  repair that same projection row. Scores and rosters remain in the archive.
 - A provider game is replaced by its canonical Games card only when the authenticated viewer can
   read that game and the server can correlate both sources. The primary correlation is the
   one-way Viva exercise association in integration storage; start time plus normalized station is
@@ -108,21 +134,42 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   the current settings. Old clients and old profile commands remain compatible.
   A photo-settings read failure records `recommendation_photo_read_failed` without raw database
   errors and retains the legacy covers; public station directory reads do not depend on this table.
-- Home's client-assisted recommendation read is progressive: three Viva schedule dates produce the
-  first visible slice, and the remaining four dates run on the same job only when that slice has
-  fewer than six eligible items. The first visible slice does not wait for tournament I/O; a dense
-  slice is then recompleted with two tournament dates, while a sparse expansion uses the full
-  accepted tournament range.
-- Selecting a Home calendar day uses optional `localDate` on the `FOR_ME` read job. It is a
-  Moscow date bounded to today through today + 14 days, matching the visible calendar. The job
-  reads only that day's schedule and tournaments; game candidates are date-bounded before the
-  database candidate limit. Ranking and cursor pagination operate on this dated feed, whose
-  version includes the date. Omitted dates preserve the progressive weekly behavior.
-- The calendar immediately displays matching warm Home items without reusing their weekly cursor.
-  Per-date state isolates concurrent responses and reuses fresh visited days during the mounted Home
-  session; revisiting after `staleAt` refreshes that day while retaining visible cards. A dated partial read retains available cards and exposes retry instead of a final empty
-  state; retry restarts the same day. Backend support must precede the new Web client; older clients
-  remain supported. Rolling the Web client back restores weekly reads without a data migration.
+- After session admission Web Home can display a small device preview while base, settings
+  and a fresh weekly GET are pending. Web keeps one localStorage slot keyed by an opaque
+  digest of API base, tenant, viewer and limit. Only the public event label, time, station,
+  kind and PadlHub IDs of the first page are retained. Public discovery games use generic
+  labels. HTTP responses remain private and no-store. Never persist credentials, profiles,
+  rosters, capacity, actions, cursors, personalized reasons, media URLs or deep links here.
+  Expire at the earlier of server staleAt and five minutes after generation, skip started
+  events and discard on logout, explicit sign-in, principal change or preference update.
+  A partial or failed read cannot replace the stored selection. A complete empty page clears
+  it. A selected date always uses the live date flow.
+- On a device miss Web Home requests a cursorless `preview=true` page together with the full
+  `surface=HOME` GET. A preview uses local Games and fresh CUP data already in the API
+  process. Only the authenticated tenant, viewer preferences, level, history and friends
+  determine the final ranking. The browser uses the local PadlHub profile for Home.
+  A selected calendar date is a Moscow day between today and today + 14 inclusive.
+  Native iOS and Android recommendation GETs retain their existing query allowlist.
+- The API reads one CUP range for `local-padel` at
+  `https://padlhub.su/api/internal/home-events`. No client receives the integration token.
+  Set a unique server-side `CUP_HOME_EVENTS_TOKEN` in CUP and the local-padel API only.
+  Timeweb requires a random 32-byte value encoded as unpadded base64url. Older releases
+  may omit it. Reject reuse across services. Before switching, verify a complete read
+  from the API host and retain the prior credential set for rollback. The request
+  uses the dedicated header, rejects redirects, and has a 2.5 s deadline and 5 MiB cap.
+  After three failures the circuit opens for 30 s. Cache only the normalized schedule by
+  tenant and date range for up to 15 s, or 5 s for partial coverage. Concurrent viewers
+  share an in-flight read. The user's ranked result stays private and separate.
+- A cold or unavailable CUP cannot start a provider read or a client-assisted job on Home.
+  Keep available cards and mark a missing day as `incomplete`. Web retries the same PadlHub
+  read after 6, 17 and 45 seconds. Leaving Home cancels pending retries. A complete weekly
+  result can be reused for 60 s in memory, invalidated on principal or preference changes.
+  The calendar does not reuse a weekly cursor. The My Bookings read requires tab activation.
+- Release order is CUP projection and credential, LK2 API, then Web. Verify day coverage,
+  `cup_home_events` outcomes, browser network calls and the absence of provider reads before
+  switching traffic. Keep Web and API on compatible versions. Roll back Web first if needed.
+  Other screens, explicit sign-in, availability checks and booking commands keep their own
+  provider policies. The read projection grants no booking rights.
 - Unconfigured or failed recommendation dependencies return
   `BOOKING_RECOMMENDATIONS_UNAVAILABLE`; Home keeps the upcoming tab usable.
 - Opening a recommendation performs a fresh viewer-aware Games detail read. Join commands still

@@ -13,12 +13,14 @@ import {
 } from '@phub/legacy-games-adapter';
 import type { VivaBookingHistoryPage, VivaBookingHistorySourcePort } from '@phub/viva-adapter';
 
+import type { AdminProgress } from './history-scan.js';
 import type { ActivityHistoryRefreshService } from './activity-history-routes.js';
 
 export type ActivityHistoryRefreshReason = 'UNCOVERED' | 'STALE' | 'NEXT_PAGE';
 
 export interface ActivityHistoryProjectionCoordinatorOptions {
   readonly repository: ActivityHistoryRepository;
+  readonly adminSync?: boolean;
   readonly freshSeconds: number;
   readonly backfillGames?: (input: {
     readonly tenantId: string;
@@ -345,15 +347,21 @@ export class ActivityHistoryProjectionCoordinator {
     readonly correlationId: string;
     readonly reason: ActivityHistoryRefreshReason;
     readonly page: VivaBookingHistoryPage;
+    readonly admin?: AdminProgress;
   }): Promise<void> {
     const state = await this.options.repository.getSyncState({
       tenantId: input.tenantId,
       userId: input.userId,
     });
-    const expectedPage = providerPage(state, input.reason);
+    const admin = input.admin;
+    if (admin && admin.expectedRevision !== state.sourceRevision)
+      throw new Error('ACTIVITY_HISTORY_SUPERSEDED');
+    const wasAdmin = state.sourceRevision?.startsWith('admin1:');
+    if (!admin && wasAdmin && this.options.adminSync) return;
+    const expectedPage = admin ? input.page.page : wasAdmin ? 0 : providerPage(state, input.reason);
     if (input.page.page !== expectedPage) throw new Error('ACTIVITY_HISTORY_PAGE_MISMATCH');
     const fetchedAt = this.now();
-    const sourceRevision = revision(input.page);
+    const sourceRevision = admin?.generation ?? revision(input.page);
     const tournamentResults = await this.readTournamentResults(input);
     const items: PersistActivityHistoryItemInput[] = [];
     const supersededItemIds = new Set<string>();
@@ -367,7 +375,7 @@ export class ActivityHistoryProjectionCoordinator {
           ]
         : [],
     );
-    if (this.options.backfillGames && exerciseOccurrences.length > 0) {
+    if (!admin && this.options.backfillGames && exerciseOccurrences.length > 0) {
       await this.options.backfillGames({
         tenantId: input.tenantId,
         userId: input.userId,
@@ -431,6 +439,10 @@ export class ActivityHistoryProjectionCoordinator {
       const tournamentResult = record.sourceRef.exerciseRef
         ? tournamentResults.get(record.sourceRef.exerciseRef)
         : undefined;
+      const tournamentKey =
+        record.kind === 'TOURNAMENT' && record.sourceRef.exerciseRef
+          ? createHash('sha256').update(record.sourceRef.exerciseRef).digest('hex')
+          : undefined;
       items.push({
         id: mapping.internalId,
         kind: record.kind,
@@ -446,12 +458,14 @@ export class ActivityHistoryProjectionCoordinator {
               tournamentId: tournamentResult.tournamentId,
               details: {
                 ...(subtitle ? { subtitle } : {}),
+                ...(tournamentKey ? { tournamentKey } : {}),
                 tournamentResult: tournamentResult.details,
               },
             }
           : {
               details: {
                 ...(subtitle ? { subtitle } : {}),
+                ...(tournamentKey ? { tournamentKey } : {}),
                 ...(ambiguous.has(record)
                   ? { archiveBlocked: true }
                   : keys.get(record)?.[0]
@@ -480,19 +494,37 @@ export class ActivityHistoryProjectionCoordinator {
         syncedAt: fetchedAt.toISOString(),
       });
     }
+    const sync = syncInput({
+      state,
+      page: input.page,
+      reason: admin || wasAdmin ? 'UNCOVERED' : input.reason,
+      now: fetchedAt,
+      freshSeconds: this.options.freshSeconds,
+      sourceRevision: admin?.revision ?? sourceRevision,
+    });
     await this.options.repository.persistPage({
       tenantId: input.tenantId,
       userId: input.userId,
       items,
       ...(supersededItemIds.size > 0 ? { supersededItemIds: [...supersededItemIds] } : {}),
-      sync: syncInput({
-        state,
-        page: input.page,
-        reason: input.reason,
-        now: fetchedAt,
-        freshSeconds: this.options.freshSeconds,
-        sourceRevision,
-      }),
+      expectedRevision: state.sourceRevision,
+      ...(admin
+        ? {
+            adminTarget: admin.target,
+            ...(admin.exhaustive ? { completedGeneration: admin.generation } : {}),
+          }
+        : {}),
+      sync: !admin
+        ? sync
+        : admin.next
+          ? { ...sync, coverageStatus: 'PARTIAL', nextProviderCursor: String(admin.next.page) }
+          : {
+              coverageStatus: 'COMPLETE',
+              sourceRevision: admin.revision,
+              lastSuccessAt: sync.lastSuccessAt,
+              staleAt: sync.staleAt,
+              ...(sync.oldestSyncedAt ? { oldestSyncedAt: sync.oldestSyncedAt } : {}),
+            },
     });
   }
 }

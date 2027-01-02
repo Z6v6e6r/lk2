@@ -114,3 +114,24 @@ describe('station stream public route boundary', () => {
     }
   });
 });
+
+it('only returns a private preview to clients opting into it', async () => {
+  const { app, owner } = setup();
+  try {
+    const lastMessage = { body: 'Test', sentAt: '2026-09-10T00:00:00.000Z' };
+    owner.summaries.mockResolvedValue({
+      items: [{ communityId: id, availability: 'AVAILABLE', lastMessage }],
+    });
+    const url = base + '/station-stream-summaries?communityIds=' + id;
+    const old = await app.inject({ method: 'GET', url });
+    expect(old.statusCode).toBe(200);
+    expect(old.body).not.toContain('lastMessage');
+    const preview = await app.inject({ method: 'GET', url: url + '&preview=1' });
+    expect(preview.json<{ items: { lastMessage: unknown }[] }>().items[0]?.lastMessage).toEqual(
+      lastMessage,
+    );
+    expect(preview.headers['cache-control']).toBe('no-store');
+  } finally {
+    await app.close();
+  }
+});

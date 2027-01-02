@@ -1,3 +1,4 @@
+import { settledTopUp } from './late-topup.js';
 import { randomUUID as uuid } from 'node:crypto';
 import { z } from 'zod';
 import { command, id, requireSale, type Actor } from '../local-orders/order.js';
@@ -29,7 +30,10 @@ export function outcome(tx: LockedBook, s: Loaded) {
   // Never cancel when outstanding claims might make up the whole game.
   const possible = tx.book.orders.filter((o) => !o.detached && o.paymentStatus !== 'declined');
   if (
-    tx.book.orders.some((o) => o.assignment.kind === 'topup' && o.paymentStatus !== 'declined') ||
+    tx.book.orders.some(
+      (o) =>
+        o.assignment.kind === 'topup' && o.paymentStatus !== 'declined' && !settledTopUp(tx, o),
+    ) ||
     possible.length >= 4
   )
     return 'review';
@@ -121,7 +125,24 @@ async function processOne(options: OpenOptions, p: Principal, gameId: string) {
     requireSale(!prior || tx.book.cancelled);
     const changed = status === 'cancelled' && !tx.book.cancelled;
     if (changed) await cancel(db, s, tx, actor);
-    const obligations = status === 'cancelled' ? unfinished(tx, actor) : [];
+    // A captured but detached top-up is a separate liability. Show only its
+    // original document task in review. This grants no refund or cancellation.
+    const obligations =
+      status === 'cancelled'
+        ? unfinished(tx, actor)
+        : status === 'review'
+          ? unfinished(tx, actor).filter((task) =>
+              tx.book.orders.some(
+                (o) =>
+                  o.assignment.kind === 'topup' &&
+                  o.paymentStatus === 'captured' &&
+                  o.detached === 'late' &&
+                  !o.refund?.documentId &&
+                  o.payment.orderId === task.orderId &&
+                  o.payment.attemptId === task.attemptId,
+              ),
+            )
+          : [];
     const result = {
       gameId,
       status,
@@ -172,6 +193,10 @@ export async function runOpenCancellations(
                 and c.actor_id=r.organizer_id and c.operation='open.declineTopUp')
               or exists(select 1 from games.open_share_orders o where o.tenant_id=r.tenant_id and o.game_id=r.game_id
                 and o.kind='topup' and o.state='declined')
+              or exists(select 1 from games.open_share_orders o
+                join games.open_attempts a on a.tenant_id=o.tenant_id and a.order_id=o.id and a.payer_id=o.payer_id
+                where o.tenant_id=r.tenant_id and o.game_id=r.game_id and o.kind='topup'
+                  and o.state='captured' and a.detached='late')
             ))
         )
         order by r.game_id limit $5`,
@@ -181,6 +206,8 @@ export async function runOpenCancellations(
   });
   const cases = [];
   for (const gameId of ids.slice(0, limit)) cases.push(await processOne(options, p, gameId));
+  // Processing later games must not expose an earlier case after its grant was revoked.
+  await Promise.all(cases.map((item) => assertCancellation(options, p, item.gameId)));
   requireSale((await options.authorizeWorker(p)) === true, 'FORBIDDEN');
   return { cases, nextAfterGameId: ids.length > limit ? ids[limit - 1]! : null };
 }

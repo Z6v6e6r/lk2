@@ -145,6 +145,21 @@ describe('Timeweb beta runtime secret provisioner', () => {
     expect(() => validateTimewebRuntimeEnvironments(environments, { host, tenantKey })).toThrow();
   });
 
+  it('validates a dedicated CUP Home token before provisioning the API', () => {
+    const env = safeRuntimeEnvironments();
+    const verify = () => validateTimewebRuntimeEnvironments(env, { host, tenantKey });
+    for (const weak of ['bad', 'x'.repeat(43), ' '.repeat(43)]) {
+      env.api!.CUP_HOME_EVENTS_TOKEN = weak;
+      expect(verify).toThrow('env_cup_home_events_configuration');
+    }
+    const token = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 6)).toString('base64url');
+    env.api!.CUP_HOME_EVENTS_TOKEN = token;
+    expect(verify).not.toThrow();
+    expect(JSON.stringify(loadConfig(env.api))).not.toContain(token);
+    env.api!.OTEL_SERVICE_INSTANCE_ID = token;
+    expect(verify).toThrow('env_cup_home_events_key_reused');
+  });
+
   it('accepts an isolated player lookup key only in the matching API and rejects reuse across services', () => {
     const env = safeRuntimeEnvironments();
     const credential = 'synthetic-player-card-lookup-credential';

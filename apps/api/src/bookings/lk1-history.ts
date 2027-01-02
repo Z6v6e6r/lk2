@@ -37,7 +37,7 @@ export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
 
 type ArchiveCard = NonNullable<ArchivedGame['card']>;
 export interface HistoryScore extends Pick<ArchivedGame, 'status' | 'result'> {
-  readonly card?: Pick<ArchiveCard, 'kind' | 'sets'> & {
+  readonly card?: Pick<ArchiveCard, 'kind' | 'sets' | 'viewerSlot'> & {
     readonly players: readonly {
       readonly displayName: string;
       readonly levelValue: number | null;
@@ -99,7 +99,18 @@ async function displayScores(
       level: levelValue === null ? null : numericPlayerGrade(levelValue),
       avatarUrl: photos.get(photoKey) ?? null,
     }));
-    scores.set(id, { result, status, card: { kind: card.kind, players, sets: card.sets } });
+    scores.set(id, {
+      result,
+      status,
+      card: {
+        kind: card.kind,
+        players,
+        sets: card.sets,
+        ...(status === 'CONFIRMED' && card.viewerSlot !== undefined
+          ? { viewerSlot: card.viewerSlot }
+          : {}),
+      },
+    });
   }
   return scores;
 }

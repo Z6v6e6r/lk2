@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, type CSSProperties } from 'react';
 
 import type { HomeRecommendationPromotionDeck } from '@phub/home-projection';
 
+import type { GridItem } from './home-event-cache.js';
 import type { BookingRecommendationPage } from './auth-gateway.js';
 import {
   bookingCardBackground,
@@ -405,11 +406,11 @@ export function BookingActivityCard({
   );
 }
 
-function recommendationKey(item: RecommendationItem): string {
+function recommendationKey(item: GridItem): string {
   return item.kind === 'GAME' ? `game-${item.game.id}` : `${item.kind}-${item.activity.id}`;
 }
 
-function recommendationBackgroundKind(item: RecommendationItem): BookingCardBackgroundKind {
+function recommendationBackgroundKind(item: GridItem): BookingCardBackgroundKind {
   if (item.kind === 'TRAINING' && isCoachGameActivity(item.activity)) {
     return 'COACH_GAME';
   }
@@ -523,7 +524,8 @@ export function BookingRecommendations({
   advertisingLayout = 'vertical',
   onAdvertisingEngagement,
 }: {
-  readonly page: BookingRecommendationPage;
+  readonly page:
+    BookingRecommendationPage | { readonly device: true; readonly items: readonly GridItem[] };
   readonly compact?: boolean;
   readonly compactActionVariant?: CompactActionVariant;
   readonly compactMetadataVariant?: CompactMetadataVariant;
@@ -576,6 +578,7 @@ export function BookingRecommendations({
 
   return (
     <div
+      data-home-preview={'device' in page ? 'device' : undefined}
       className={
         compact
           ? `booking-recommendations is-compact${
@@ -607,6 +610,22 @@ export function BookingRecommendations({
             >
               {usesPhotoGridCard ? (
                 <RecommendationGridCard item={item} />
+              ) : !('reasons' in item) ? (
+                <article className="game-card is-compact">
+                  <a className="game-card__title" href={'/games/' + item.game.id}>
+                    {item.game.title}
+                  </a>
+                  <time dateTime={item.game.startsAt}>
+                    {new Date(item.game.startsAt).toLocaleString('ru-RU', {
+                      timeZone: item.game.timezone,
+                      day: 'numeric',
+                      month: 'long',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </time>
+                  <span>{item.game.station.name}</span>
+                </article>
               ) : (
                 <>
                   {!compact ? <BookingRecommendationReasonChips reasons={item.reasons} /> : null}
