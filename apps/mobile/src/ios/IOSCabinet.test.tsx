@@ -62,7 +62,37 @@ afterEach(() => {
 
 describe('iOS cabinet with the real shared screens and one native session', () => {
   it.each(['Игры', 'Турниры'])('opens %s history from the player profile', async (kind) => {
-    const session = syntheticSession(async (input) => Promise.resolve(fixtureReply(input)));
+    const session = syntheticSession(async (input) => {
+      if (kind === 'Турниры' && input.operation === 'read' && input.resource === 'history') {
+        const startsAt = '2027-01-02T09:00:00Z';
+        return await Promise.resolve(
+          nativeResult({
+            freshness: 'FRESH',
+            coverage: 'COMPLETE',
+            generatedAt: startsAt,
+            nextCursor: null,
+            items: [
+              {
+                id: '33333333-3333-4333-8333-333333333333',
+                kind: 'TOURNAMENT',
+                status: 'COMPLETED',
+                startsAt,
+                occurredAt: startsAt,
+                title: 'Парный турнир',
+                venue: 'Клуб',
+                league: {
+                  paired: true,
+                  eventId: '22222222-2222-4222-8222-222222222222',
+                  place: 1,
+                  pointsDiff: 12,
+                },
+              },
+            ],
+          }),
+        );
+      }
+      return await Promise.resolve(fixtureReply(input));
+    });
     await session.restore();
     render(<IOSAuthApp session={session} />);
     await screen.findByRole('main', { name: 'Главная' });
@@ -80,6 +110,16 @@ describe('iOS cabinet with the real shared screens and one native session', () =
       expect(await screen.findByRole('heading', { name: 'Игры' })).toBeVisible();
       expect(window.location.pathname).toBe('/profile/games');
       expect(screen.queryByText('Предстоящие')).toBeNull();
+    } else {
+      expect(await screen.findByRole('heading', { name: 'Лиги' })).toBeVisible();
+      expect(window.location.pathname).toBe('/profile/leagues');
+      expect(await screen.findByRole('button', { name: 'Золото, 1 турнир' })).toBeVisible();
+      expect(screen.getByRole('button', { name: /игровая разница \+12.*Подробнее/ })).toBeVisible();
+      // Existing deep links still open the filtered booking archive.
+      act(() => {
+        window.history.pushState(null, '', '/bookings?scope=history&kind=TOURNAMENT');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
     }
     expect(await screen.findByRole('button', { name: kind })).toHaveAttribute(
       'aria-pressed',
