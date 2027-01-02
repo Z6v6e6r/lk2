@@ -205,6 +205,18 @@ export type ProfileOnboarding = components['schemas']['ProfileOnboarding'];
 export type OnboardingUpdate = components['schemas']['OnboardingUpdate'];
 export type ProfilePrivacySettings = components['schemas']['ProfilePrivacySettings'];
 export type ProfilePrivacyUpdateRequest = components['schemas']['ProfilePrivacyUpdateRequest'];
+export type FriendDirectory = components['schemas']['FriendDirectory'];
+export type FriendPlayer = components['schemas']['FriendPlayer'];
+export type FriendMeeting = components['schemas']['FriendMeeting'];
+export type FriendGameList = components['schemas']['FriendGameList'];
+export type FriendQuery = {
+  tab?: 'friends' | 'requests' | 'recent' | 'players';
+  sort?: 'games' | 'date' | 'name';
+  search?: string;
+  after?: string;
+  friend?: string;
+  archive?: boolean;
+};
 export type ProfileFriendship = components['schemas']['ProfileFriendship'];
 export type ProfileFriendSummary = components['schemas']['ProfileFriendSummary'];
 export type ProfileFriendPage = components['schemas']['ProfileFriendPage'];
@@ -1301,6 +1313,30 @@ export class PadlHubApiClient {
 
   public getProfilePrivacySettings(): Promise<ProfilePrivacySettings> {
     return this.request<ProfilePrivacySettings>('/profile/privacy');
+  }
+
+  public getFriendDirectory(query: FriendQuery = {}): Promise<FriendDirectory> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, String(value));
+    return this.request<FriendDirectory>('/profile/friend-directory?' + params.toString());
+  }
+  public getFriendGames(userId: string): Promise<FriendGameList> {
+    return this.request<FriendGameList>(
+      '/profile/friends/' + encodeURIComponent(userId) + '/games',
+    );
+  }
+  public actOnFriend(input: components['schemas']['FriendAction']) {
+    const idempotencyKey = createCorrelationId();
+    const generation = this.sessionGeneration;
+    return this.retryOnceOnNetworkFailure(() => {
+      this.assertSessionGeneration(generation);
+      return this.request<components['schemas']['FriendActionResult']>('/profile/friend-actions', {
+        method: 'POST',
+        idempotencyKey,
+        body: jsonRequestBody(input),
+      });
+    });
   }
 
   public listProfileFriends(limit = 8): Promise<ProfileFriendPage> {

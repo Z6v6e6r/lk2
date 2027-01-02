@@ -106,3 +106,5 @@ export type {
 export * from './tournament-local-repository.js';
 
 export { readBotLoginRecipient, type BotLoginBinding } from './bot-login.js';
+
+export type { FriendArchive, DirectoryQuery } from './friend-directory.js';

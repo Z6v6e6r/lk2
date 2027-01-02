@@ -59,7 +59,7 @@ function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
   });
 }
 
-export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
+export async function findArchiveMapping(client: PoolClient, viewer: Viewer, requireFull = false) {
   const { rows } = await client.query<{ external_id: string; id: string }>(
     `
       select p.external_id, p.id from integration.external_entity_map p
@@ -68,7 +68,7 @@ export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
       join integration.identity_provider_bindings b on b.tenant_id=p.tenant_id
         and b.provider='VIVA' and b.provider_tenant_key='iSkq6G'
       where p.tenant_id=$1 and p.internal_id=$2 and p.external_system='VIVA' and p.entity_type='viva_profile'
-        and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
+        and ${requireFull ? "p.external_version is distinct from 'level-only-v1'" : 'true'} and p.sync_status='synced' and p.sync_error_code is null and p.last_synced_at is not null
         and not exists (select 1 from integration.external_entity_map other
           where other.tenant_id=p.tenant_id and other.external_system=p.external_system
             and other.entity_type=p.entity_type and other.id<>p.id

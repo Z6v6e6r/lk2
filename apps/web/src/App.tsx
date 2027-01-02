@@ -167,6 +167,9 @@ const SubscriptionsPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('./ProfilePage.js').then((module) => ({ default: module.ProfilePage })),
 );
+const ProfileFriendsPage = lazy(() =>
+  import('./ProfileFriendsPage.js').then((m) => ({ default: m.ProfileFriendsPage })),
+);
 const ProfileGamesPage = lazy(() =>
   import('./ProfileGamesPage.js').then((module) => ({ default: module.ProfileGamesPage })),
 );
@@ -195,6 +198,7 @@ type ProtectedRoute =
   | { readonly kind: 'home-v2' }
   | { readonly kind: 'home-v3' }
   | { readonly kind: 'profile'; readonly userId?: string }
+  | { readonly kind: 'profile-friends' }
   | { readonly kind: 'profile-games' }
   | { readonly kind: 'profile-level-history' }
   | { readonly kind: 'bookings' }
@@ -236,6 +240,7 @@ function resolveProtectedRoute(pathname: string): ProtectedRoute {
   if (normalizedPath === '/home-v2') return { kind: 'home-v2' };
   if (normalizedPath === '/home-v3') return { kind: 'home-v3' };
   if (normalizedPath === '/profile') return { kind: 'profile' };
+  if (normalizedPath === '/profile/friends') return { kind: 'profile-friends' };
   if (normalizedPath === '/profile/games') return { kind: 'profile-games' };
   if (normalizedPath === '/profile/level-history') return { kind: 'profile-level-history' };
   const profileMatch = normalizedPath.match(
@@ -1337,6 +1342,7 @@ export function App({
     'legacy-game',
     'profile',
     'profile-games',
+    'profile-friends',
     'profile-level-history',
     'support',
     'bookings',
@@ -3581,6 +3587,11 @@ export function App({
         <CupSupportHandoffPage draft={cupDraft} issue={gateway.issueCupSupportStagingHandoff} />
       );
     }
+    if (protectedRoute.kind === 'profile-friends') {
+      return (
+        <ProfileFriendsPage key={context.tenant.id + ':' + context.user.id} gateway={gateway} />
+      );
+    }
     if (protectedRoute.kind === 'profile-games') {
       return (
         <ProfileGamesPage
@@ -3661,6 +3672,7 @@ export function App({
             ? { preliminaryLevel: checked.preliminaryLevel }
             : {})}
           {...(showingOwnProfile && checked?.city ? { initialCity: checked.city } : {})}
+          friendsPage={Boolean(gateway.getFriendDirectory)}
           onOpenFriends={() => setFriendsRevision((r) => r + 1)}
           onOpenCommunities={() => setCommunitiesRevision((r) => r + 1)}
           onOpenPreferences={requestStations}

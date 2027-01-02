@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PadlHub User API
-  version: 1.32.0
+  version: 1.33.0
   description: Canonical user-facing API. Public identifiers are PadlHub UUIDs.
   license:
     name: Proprietary
@@ -2519,6 +2519,122 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProfilePrivacySettings'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/friend-directory:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getFriendDirectory
+      summary: Read a page of visible players, viewer statistics or shared matches
+      parameters:
+        - name: tab
+          in: query
+          schema: { type: string, enum: [friends, recent, requests, players] }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [games, date, name] }
+        - name: search
+          in: query
+          description: Name or shared venue. Player discovery requires at least two characters.
+          schema: { type: string, maxLength: 80 }
+        - name: after
+          in: query
+          description: Last visible player UUID or last meeting UUID for the same filter.
+          schema: { type: string, format: uuid }
+        - name: friend
+          in: query
+          schema: { type: string, format: uuid }
+        - name: archive
+          in: query
+          description: Read another bounded batch of older protocols.
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Current viewer-scoped result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendDirectory'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/friends/{userId}/games:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    get:
+      tags: [profiles]
+      operationId: getFriendGames
+      summary: Read eligible games and addressed invitation states
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current viewer-scoped result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendGameList'
+        '400':
+          $ref: ../../common/components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ../../common/components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../../common/components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: '#/components/responses/CommandConflict'
+        '429':
+          $ref: ../../common/components.yaml#/components/responses/TooManyRequests
+        '503':
+          $ref: ../../common/components.yaml#/components/responses/ServiceUnavailable
+  /{tenantKey}/profile/friend-actions:
+    parameters:
+      - $ref: ../../common/components.yaml#/components/parameters/TenantKey
+      - $ref: ../../common/components.yaml#/components/parameters/CorrelationId
+    post:
+      tags: [profiles]
+      operationId: actOnFriend
+      summary: Withdraw an outgoing request or send or revoke an inbox invitation
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FriendAction'
+      responses:
+        '200':
+          description: Current viewer-scoped result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendActionResult'
         '400':
           $ref: ../../common/components.yaml#/components/responses/BadRequest
         '401':
@@ -8281,6 +8397,111 @@ components:
           type: string
           pattern: '^/'
           description: Present only when the action is available and its server-authorized PadlHub route is mounted.
+    FriendAction:
+      type: object
+      additionalProperties: false
+      required: [action, recipient, id]
+      properties:
+        action: { type: string, enum: [SEND, REVOKE, WITHDRAW] }
+        recipient: { type: string, format: uuid }
+        id:
+          {
+            type: string,
+            format: uuid,
+            description: Game UUID or outgoing request UUID for WITHDRAW.,
+          }
+    FriendActionResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [SENT, REVOKED, WITHDRAWN] }
+    FriendGameList:
+      type: array
+      items:
+        type: object
+        required: [id, title, startsAt, status]
+        properties:
+          id: { type: string, format: uuid }
+          title: { type: string }
+          startsAt: { type: string, format: date-time }
+          status: { type: string, enum: [AVAILABLE, SENT, REVOKED] }
+    FriendRole:
+      type: object
+      required: [wins, losses, last]
+      properties:
+        wins: { type: integer }
+        losses: { type: integer }
+        last: { type: string }
+    FriendPlayer:
+      type: object
+      additionalProperties: false
+      required: [userId, displayName, avatarUrl, levelLabel, levelValue, status, requestId, record]
+      properties:
+        userId: { type: string, format: uuid }
+        displayName: { type: string }
+        avatarUrl: { type: [string, 'null'] }
+        levelLabel: { type: [string, 'null'] }
+        levelValue: { type: [number, 'null'] }
+        status:
+          {
+            type: string,
+            enum: [NONE, FRIEND, PENDING_INCOMING, PENDING_OUTGOING, PENDING_DEFERRED],
+          }
+        requestId: { type: [string, 'null'], format: uuid }
+        record:
+          type: object
+          required: [games, last, venue, pair, vs]
+          properties:
+            games: { type: integer }
+            last: { type: string }
+            venue: { type: [string, 'null'] }
+            pair: { $ref: '#/components/schemas/FriendRole' }
+            vs: { $ref: '#/components/schemas/FriendRole' }
+    FriendMeeting:
+      type: object
+      required: [id, date, venue, role, pair, vs, scores]
+      properties:
+        id: { type: string, format: uuid }
+        date: { type: string, format: date-time }
+        venue: { type: [string, 'null'] }
+        role: { type: string, enum: [pair, vs, rotation, unknown] }
+        pair: { type: [string, 'null'], enum: [W, L, null] }
+        vs: { type: [string, 'null'], enum: [W, L, null] }
+        scores:
+          type: array
+          items:
+            type: object
+            required: [own, other, partner]
+            properties:
+              own: { type: integer }
+              other: { type: integer }
+              partner: { type: boolean }
+    FriendDirectory:
+      type: object
+      required: [friends, total, partial, moreArchive, incoming, items, pair, vs, history, next]
+      properties:
+        friends: { type: integer }
+        total: { type: integer }
+        partial: { type: boolean }
+        moreArchive: { type: boolean }
+        incoming: { type: integer }
+        items:
+          type: array
+          maxItems: 24
+          items: { $ref: '#/components/schemas/FriendPlayer' }
+        pair:
+          type: array
+          maxItems: 5
+          items: { $ref: '#/components/schemas/FriendPlayer' }
+        vs:
+          type: array
+          maxItems: 5
+          items: { $ref: '#/components/schemas/FriendPlayer' }
+        history:
+          type: array
+          maxItems: 24
+          items: { $ref: '#/components/schemas/FriendMeeting' }
+        next: { type: [string, 'null'], format: uuid }
     ProfileFriendship:
       type: object
       additionalProperties: false

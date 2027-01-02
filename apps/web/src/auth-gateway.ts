@@ -592,6 +592,9 @@ export interface AuthGateway {
   readonly updateProfilePrivacy: (
     input: ProfilePrivacyUpdateRequest,
   ) => Promise<ProfilePrivacySettings>;
+  readonly getFriendDirectory?: PadlHubApiClient['getFriendDirectory'];
+  readonly getFriendGames?: PadlHubApiClient['getFriendGames'];
+  readonly actOnFriend?: PadlHubApiClient['actOnFriend'];
   readonly listProfileFriends: (limit?: number) => Promise<ProfileFriendPage>;
   readonly getProfileFriendship: (userId: string) => Promise<ProfileFriendship>;
   readonly removeProfileFriend: (
@@ -2876,6 +2879,9 @@ export function createBrowserAuthGateway(options: BrowserAuthGatewayOptions): Au
       return settings;
     },
 
+    getFriendDirectory: (query) => client.getFriendDirectory(query),
+    getFriendGames: (id) => client.getFriendGames(id),
+    actOnFriend: (input) => client.actOnFriend(input),
     listProfileFriends(limit) {
       return client.listProfileFriends(limit);
     },

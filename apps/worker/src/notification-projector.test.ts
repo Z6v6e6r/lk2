@@ -688,6 +688,8 @@ describe('notification intent projector', () => {
       if (text.includes('insert into audit.inbox_events')) {
         return Promise.resolve({ rows: [{ event_id: friendRequestEvent.id }], rowCount: 1 });
       }
+      if (text.includes('from profile.friend_requests r'))
+        return Promise.resolve({ rows: [{ target_user_id: userId }], rowCount: 1 });
       if (text.includes('from notifications.tenant_runtime_settings')) {
         return Promise.resolve({
           rows: [{ in_app_enabled: true, web_push_enabled: true }],

@@ -1,0 +1,210 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { it, expect } from 'vitest';
+import { readDirectory } from './friend-directory.js';
+import { friendAction, gameChoices } from './friend-actions.js';
+import { createProfileFriendshipRepository } from './profile-friendship-repository.js';
+import { createProfileCountersRepository } from './profile-counters-repository.js';
+import { readGameFriendInvitation } from './game-repository.js';
+import { withTenantTransaction } from './connection.js';
+
+const url = process.env.FRIENDS_TEST_DATABASE_URL;
+it.skipIf(!url)(
+  'runs the shared directory, request and concurrent invitation flow on disposable PG16',
+  async () => {
+    const endpoint = new URL(url!);
+    if (endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/friends228')
+      throw new Error('Disposable localhost database required');
+    const pool = new Pool({ connectionString: url });
+    const tenant = randomUUID(),
+      actor = randomUUID(),
+      recipient = randomUUID(),
+      outsider = randomUUID(),
+      other = randomUUID(),
+      game = randomUUID(),
+      past = randomUUID();
+    const friends = [recipient, other, ...Array.from({ length: 29 }, () => randomUUID())];
+    const roster = [actor, recipient, other, outsider];
+    const query = { tab: 'friends', sort: 'name' } as const;
+    const repo = createProfileFriendshipRepository(pool);
+    const command = {
+      tenantId: tenant,
+      actor,
+      recipient,
+      id: game,
+      action: 'SEND' as const,
+      key: randomUUID(),
+      correlation: randomUUID(),
+    };
+    try {
+      await pool.query(
+        "insert into identity.tenants(id,tenant_key,display_name) values($1,$2,'test')",
+        [tenant, 'friends-' + tenant],
+      );
+      const users = [actor, ...friends, outsider];
+      await pool.query(
+        "insert into identity.users(tenant_id,id,status) select $1,id,'ACTIVE' from unnest($2::uuid[]) id",
+        [tenant, users],
+      );
+      await pool.query(
+        "insert into identity.user_access_profiles(tenant_id,user_id,permissions) select $1,id,array['profile.read','games.play'] from unnest($2::uuid[]) id",
+        [tenant, users],
+      );
+      await pool.query(
+        `insert into profile.user_summaries(tenant_id,user_id,display_name,phone_e164)
+ select $1,id,case when i=32 then 'Ясень' else 'Друг '||i end,'+7999000'||lpad(i::text,4,'0') from unnest($2::uuid[]) with ordinality as players(id,i)`,
+        [tenant, users],
+      );
+      const page = () => readDirectory(pool, tenant, actor, query, false);
+      expect((await page())?.friends).toBe(0);
+      await pool.query(
+        'insert into profile.friendships(tenant_id,left_user_id,right_user_id,created_by) select $1,least($2::uuid,id),greatest($2::uuid,id),$2 from unnest($3::uuid[]) id',
+        [tenant, actor, friends],
+      );
+      const first = await page();
+      expect(first?.items).toHaveLength(24);
+      expect(first?.partial).toBe(true);
+      expect(
+        (await readDirectory(pool, tenant, actor, { ...query, after: first!.next! }, false))?.items,
+      ).toHaveLength(7);
+      expect(
+        (await readDirectory(pool, tenant, actor, { ...query, search: 'Ясень' }, false))?.items[0]
+          ?.userId,
+      ).toBe(friends.at(-1));
+      expect(
+        (await createProfileCountersRepository(pool, 'mock').get(tenant, actor))?.friends,
+      ).toBe(31);
+      await pool.query(
+        `insert into games.games(tenant_id,id,organizer_user_id,title,kind,visibility,lifecycle_state,station_id,starts_at,ends_at,timezone,capacity,payment_mode)
+ values ($1,$2,$3,'Open','FRIENDLY','PUBLIC','SCHEDULED',gen_random_uuid(),now()+interval '2 days',now()+interval '2 days 1 hour','Europe/Moscow',4,'NO_PAYMENT')`,
+        [tenant, game, actor],
+      );
+      await pool.query(
+        `insert into games.games(tenant_id,id,organizer_user_id,title,kind,visibility,lifecycle_state,station_id,created_at,starts_at,ends_at,started_at,finished_at,timezone,capacity,payment_mode,result_state)
+ values ($1,$2,$3,'Played','FRIENDLY','PUBLIC','FINISHED',gen_random_uuid(),now()-interval '4 days',now()-interval '3 days',now()-interval '3 days'+interval '1 hour',now()-interval '3 days',now()-interval '2 days','Europe/Moscow',4,'NO_PAYMENT','CONFIRMED')`,
+        [tenant, past, actor],
+      );
+      await pool.query(
+        `insert into games.participations(tenant_id,game_id,user_id,role) select $1,$2,id,'PLAYER' from unnest($3::uuid[]) id`,
+        [tenant, past, roster],
+      );
+      const sub = randomUUID(),
+        result = randomUUID();
+      await pool.query(
+        `insert into games.result_submissions(tenant_id,game_id,id,submitted_by_user_id,state,score_payload,roster_snapshot,terminal_at) values($1,$2,$3,$4,'CONFIRMED','{}','{}',now())`,
+        [tenant, past, sub, actor],
+      );
+      await pool.query(
+        "insert into games.results(tenant_id,game_id,id,submission_id,score_payload) values($1,$2,$3,$4,'{}')",
+        [tenant, past, result, sub],
+      );
+      await pool.query('insert into games.result_sets values ($1,$2,$3,1,6,2),($1,$2,$3,2,2,6)', [
+        tenant,
+        past,
+        result,
+      ]);
+      for (const [i, ids] of [roster, [actor, other, recipient, outsider]].entries()) {
+        await pool.query(
+          `insert into games.result_set_players select $1,$2,$3,$4,id,case when i<3 then 'A' else 'B' end,(i-1)%2+1 from unnest($5::uuid[]) with ordinality as p(id,i)`,
+          [tenant, past, result, i + 1, ids],
+        );
+      }
+      const detail = await readDirectory(
+        pool,
+        tenant,
+        actor,
+        { ...query, friend: recipient },
+        false,
+      );
+      expect(detail?.history[0]).toMatchObject({ role: 'rotation', pair: 'W', vs: 'L' });
+      expect(detail?.total).toBe(1);
+      expect(
+        (
+          await readDirectory(pool, tenant, actor, { tab: 'recent', sort: 'date' }, false)
+        )?.items.map((p) => p.userId),
+      ).toEqual([outsider]);
+      await pool.query(
+        `insert into games.card_projections(tenant_id,game_id,aggregate_revision,projection_revision,lifecycle_state,visibility,starts_at,ends_at,base_payload)
+ select tenant_id,id,revision,1,lifecycle_state,visibility,starts_at,ends_at,'{}' from games.games where tenant_id=$1 and id=$2`,
+        [tenant, game],
+      );
+      await pool.query(
+        'insert into notifications.tenant_runtime_settings(tenant_id,in_app_enabled) values($1,true)',
+        [tenant],
+      );
+      expect(await gameChoices(pool, tenant, actor, recipient)).toMatchObject([
+        { status: 'AVAILABLE' },
+      ]);
+      expect(await friendAction(pool, { ...command, recipient: outsider })).toBeNull();
+      expect(await friendAction(pool, { ...command, actor: other })).toBeNull();
+      expect(await friendAction(pool, { ...command, tenantId: randomUUID() })).toBeNull();
+      const sends = await Promise.all(
+        [command, command, { ...command, key: randomUUID() }].map((c) => friendAction(pool, c)),
+      );
+      expect(sends.filter((s) => s && !s.replayed)).toHaveLength(1);
+      expect(sends.every((s) => s?.status === 'SENT')).toBe(true);
+      const verify = async () => {
+        expect(
+          await withTenantTransaction(pool, tenant, (c) =>
+            readGameFriendInvitation(c, tenant, game, outsider),
+          ),
+        ).toEqual({ restricted: false, invited: false });
+        for (const table of ['participations', 'seat_reservations', 'friend_invitations'])
+          expect(
+            (
+              await pool.query(
+                'select 1 from games.' + table + ' where tenant_id=$1 and game_id=$2',
+                [tenant, game],
+              )
+            ).rowCount,
+          ).toBe(0);
+        expect(
+          (
+            await pool.query('select user_id from notifications.inbox_items where tenant_id=$1', [
+              tenant,
+            ])
+          ).rows,
+        ).toEqual([{ user_id: recipient }]);
+      };
+      await verify();
+      expect(await friendAction(pool, { ...command, action: 'REVOKE' })).toBeNull();
+      expect(
+        (await friendAction(pool, { ...command, key: randomUUID(), action: 'REVOKE' }))?.status,
+      ).toBe('REVOKED');
+      expect((await gameChoices(pool, tenant, actor, recipient))[0]?.status).toBe('REVOKED');
+      expect(await friendAction(pool, { ...command, key: randomUUID() })).toBeNull();
+      await verify();
+      const requested = await repo.request({
+        actorUserId: actor,
+        targetUserId: outsider,
+        tenantId: tenant,
+        idempotencyKey: randomUUID(),
+        requestHash: 'a'.repeat(64),
+        correlationId: randomUUID(),
+      });
+      if (requested.outcome !== 'applied') throw new Error(requested.outcome);
+      const withdraw = {
+        ...command,
+        action: 'WITHDRAW' as const,
+        id: requested.friendship.requestId!,
+        recipient: outsider,
+        key: randomUUID(),
+      };
+      expect(await friendAction(pool, { ...withdraw, actor: other })).toBeNull();
+      expect((await friendAction(pool, withdraw))?.status).toBe('WITHDRAWN');
+      expect((await repo.listIncoming(tenant, outsider, 10)).items).toEqual([]);
+      await pool.query(
+        'insert into messaging.user_blocks(tenant_id,blocker_user_id,blocked_user_id) values($1,$2,$3)',
+        [tenant, other, actor],
+      );
+      expect(await gameChoices(pool, tenant, actor, other)).toEqual([]);
+      expect((await page())?.friends).toBe(30);
+      expect(
+        await readDirectory(pool, tenant, actor, { ...query, friend: other }, false),
+      ).toBeNull();
+    } finally {
+      await pool.end();
+    }
+  },
+  30000,
+);

@@ -1,3 +1,4 @@
+import { ProfileHistorySheet } from './ProfileHistorySheet.js';
 import {
   useCallback,
   useEffect,
@@ -79,39 +80,6 @@ function useGames(load: ActivityHistoryLoader): ProfileGameHistory {
   }, [load, revision]);
   const request = useCallback(() => retry((x) => x + 1), []);
   return { page, loading, error, request };
-}
-
-function GamesSheet({ sheet, close }: { sheet: Sheet; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    if (dialog.showModal) dialog.showModal();
-    else dialog.open = true;
-    return () => {
-      if (dialog.open) dialog.close?.();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="lh-dialog"
-      aria-label={sheet.title}
-      onCancel={close}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div className="lh-sheet">
-        <div className="lh-row">
-          <h2>{sheet.title}</h2>
-          <button type="button" className="lh-step" onClick={close} aria-label="Закрыть">
-            ×
-          </button>
-        </div>
-        {sheet.content}
-      </div>
-    </dialog>
-  );
 }
 
 function SummaryText({ text }: { text: string }) {
@@ -418,7 +386,7 @@ export function ProfileGamesPage({ userId, loadHistory }: Props) {
           />
         </section>
       </div>
-      {sheet && <GamesSheet sheet={sheet} close={() => show(null)} />}
+      {sheet && <ProfileHistorySheet sheet={sheet} close={() => show(null)} />}
     </main>
   );
 }

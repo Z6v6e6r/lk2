@@ -423,6 +423,34 @@ async function applyNotificationSourceEventInTransaction(options: {
       return { outcome: 'duplicate' };
     }
 
+    if (event.type === 'profile.friend_request.created.v1') {
+      const active = await client.query(
+        `select target_user_id from profile.friend_requests r
+      where r.tenant_id=$1 and r.id=$2 and r.state='PENDING' and r.target_user_id=$3 and r.requester_user_id=$4
+      and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and ((b.blocker_user_id=$3 and b.blocked_user_id=$4)
+      or (b.blocker_user_id=$4 and b.blocked_user_id=$3))) for share of r`,
+        [
+          event.tenantId,
+          event.aggregateId,
+          event.payload.targetUserId,
+          event.payload.requesterUserId,
+        ],
+      );
+      if (
+        !active.rowCount ||
+        !Array.isArray(event.payload.recipientUserIds) ||
+        event.payload.recipientUserIds.length !== 1 ||
+        event.payload.recipientUserIds[0] !== event.payload.targetUserId
+      ) {
+        await client.query(
+          'update audit.inbox_events set processed_at=now() where consumer_name=$1 and event_id=$2',
+          [CONSUMER_NAME, event.id],
+        );
+        await client.query('commit');
+        return { outcome: 'stale' };
+      }
+    }
+
     if (isBookingNotificationEvent(event)) {
       const fenceOutcome = await applyBookingNotificationFence({ client, event });
       if (fenceOutcome !== 'accepted') {

@@ -748,7 +748,7 @@ async function loadCapacity(
 
 async function loadRosterFacts(
   client: PoolClient,
-  input: GameRosterUserCommandInput,
+  input: Pick<GameRosterUserCommandInput, 'tenantId' | 'gameId' | 'actorUserId'>,
 ): Promise<RosterFactsRow> {
   const row = await queryOne<RosterFactsRow>(
     client,
@@ -811,24 +811,52 @@ function commandFacts(game: LockedGameRow, facts: RosterFactsRow): GameRosterCom
   };
 }
 
-async function evaluateGameParticipationEligibility(
+// Preview uses the JOIN policy without granting a personal bypass, recording a decision
+// or consuming anything. The real join still repeats its checks under the game lock.
+export async function canReceiveGameMessage(
+  client: PoolClient,
+  tenantId: string,
+  gameId: string,
+  recipient: string,
+) {
+  const game = await queryOne<LockedGameRow>(
+    client,
+    `select g.*,clock_timestamp()::text as database_now from games.games g where tenant_id=$1 and id=$2`,
+    [tenantId, gameId],
+  );
+  if (
+    !game ||
+    game.visibility !== 'PUBLIC' ||
+    game.sport_code !== 'PADEL' ||
+    isRestrictedGameTestCourt(tenantId, game.court_id)
+  )
+    return false;
+  const facts = await loadRosterFacts(client, { tenantId, gameId, actorUserId: recipient });
+  try {
+    assertCanJoinGameFacts(commandFacts(game, facts), timestamp(game.database_now));
+  } catch (error) {
+    if (error instanceof GameDomainError) return false;
+    throw error;
+  }
+  const { decision } = await gameLevelDecision(
+    client,
+    { tenantId, gameId, playerId: recipient, action: 'JOIN' },
+    game,
+  );
+  return decision.outcome !== 'FAIL';
+}
+
+async function gameLevelDecision(
   client: PoolClient,
   input: {
-    readonly tenantId: string;
-    readonly gameId: string;
-    readonly playerId: string;
-    readonly invitationId?: string;
-    readonly action: 'JOIN' | 'JOIN_WAITLIST' | 'PROMOTE_WAITLIST';
-    readonly correlationId: string;
+    tenantId: string;
+    gameId: string;
+    playerId: string;
+    invitationId?: string;
+    action: 'JOIN' | 'JOIN_WAITLIST' | 'PROMOTE_WAITLIST';
   },
   game: LockedGameRow,
-  onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void,
-): Promise<{
-  readonly decisionId: string;
-  readonly deniedCode?: LevelEligibilityReasonCode;
-  readonly validatedInvitationId?: string;
-  readonly waitlistInvitationId?: string;
-}> {
+) {
   const facts = await queryOne<EligibilityFactsRow>(
     client,
     `select
@@ -901,7 +929,7 @@ async function evaluateGameParticipationEligibility(
            and expires_at > now()
            and use_count < max_uses
          limit 1
-         for update
+         ${input.invitationId ? 'for update' : ''}
       ) invitation on $8::uuid is not null`,
     [
       input.tenantId,
@@ -994,6 +1022,28 @@ async function evaluateGameParticipationEligibility(
     },
     policy,
   );
+  return { facts, decision, policy, source };
+}
+
+async function evaluateGameParticipationEligibility(
+  client: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly gameId: string;
+    readonly playerId: string;
+    readonly invitationId?: string;
+    readonly action: 'JOIN' | 'JOIN_WAITLIST' | 'PROMOTE_WAITLIST';
+    readonly correlationId: string;
+  },
+  game: LockedGameRow,
+  onEligibilityDecision?: (event: LevelEligibilityDecisionTelemetry) => void,
+): Promise<{
+  readonly decisionId: string;
+  readonly deniedCode?: LevelEligibilityReasonCode;
+  readonly validatedInvitationId?: string;
+  readonly waitlistInvitationId?: string;
+}> {
+  const { facts, decision, policy, source } = await gameLevelDecision(client, input, game);
   const decisionId = randomUUID();
   const usedInvitationId =
     decision.reasonCode === 'PERSONAL_INVITE_BYPASS' ? facts.valid_invitation_id : null;

@@ -164,6 +164,7 @@ import { startHistorySync } from './bookings/history-background.js';
 import { recoverProfileWindow } from './bookings/profile-recovery.js';
 import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
+import { createFriendArchive } from './profile/friend-archive.js';
 import { createLk1HistoryReader } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';
@@ -1685,7 +1686,14 @@ const app = await buildApp({
   ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
   profileCountersRepository: createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE),
-  profileFriendshipRepository: createProfileFriendshipRepository(pool),
+  profileFriendshipRepository: createProfileFriendshipRepository(
+    pool,
+    config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
+      ? createFriendArchive(pool, () =>
+          logger.warn({ event: 'friend_archive_read_failed' }, 'LK1 history unavailable'),
+        )
+      : undefined,
+  ),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),
   profileLevelHistoryRepository: createProfileLevelHistoryRepository(pool),
   profileProviderObservationRepository: createProfileProviderObservationRepository(pool),

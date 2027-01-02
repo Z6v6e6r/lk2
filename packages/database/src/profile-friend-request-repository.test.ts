@@ -562,6 +562,8 @@ describe('profile friend request repository', () => {
           rowCount: 1,
         });
       }
+      if (text.includes('select id from profile.deferred_friend_requests d'))
+        return Promise.resolve({ rows: [{ id: deferredId }], rowCount: 1 });
       if (text.includes("set state = 'DELIVERED'")) {
         settlements.push(values ? [...values] : []);
         return Promise.resolve({ rows: [], rowCount: 1 });
@@ -638,6 +640,8 @@ describe('profile friend request repository', () => {
           rowCount: 1,
         });
       }
+      if (text.includes('select id from profile.deferred_friend_requests d'))
+        return Promise.resolve({ rows: [{ id: deferredId }], rowCount: 1 });
       if (text.includes("set state = 'DELIVERED'")) {
         settlements.push(values ? [...values] : []);
         return Promise.resolve({ rows: [], rowCount: 1 });
@@ -713,6 +717,8 @@ describe('profile friend request repository', () => {
           rowCount: 1,
         });
       }
+      if (text.includes('select id from profile.deferred_friend_requests d'))
+        return Promise.resolve({ rows: [{ id: deferredId }], rowCount: 1 });
       if (text.includes("set state = 'DELIVERED'")) {
         settlements.push(values ? [...values] : []);
         return Promise.resolve({ rows: [], rowCount: 1 });
@@ -801,6 +807,8 @@ describe('profile friend request repository', () => {
           rowCount: 1,
         });
       }
+      if (text.includes('select id from profile.deferred_friend_requests d'))
+        return Promise.resolve({ rows: [{ id: deferredId }], rowCount: 1 });
       if (text.includes('from profile.friend_request_commands')) {
         return Promise.resolve({ rows: [], rowCount: 0 });
       }

@@ -63,6 +63,7 @@ interface ProfilePageProps {
   readonly notificationsAvailable?: boolean;
   readonly supportAvailable?: boolean;
   readonly friendsAvailable?: boolean;
+  readonly friendsPage?: boolean;
   readonly subscriptionRenewalAvailable?: boolean;
   readonly profile: PlayerProfileView;
   readonly initialCity?: ProfileCity;
@@ -978,6 +979,7 @@ function ProfileOverview({
   friends,
   communities,
   friendsAvailable,
+  friendsPage,
   onFriends,
   onCommunities,
 }: {
@@ -985,6 +987,7 @@ function ProfileOverview({
   readonly friends?: ProfileFriendPage | null;
   readonly communities?: CommunityMembershipPage | null;
   readonly friendsAvailable: boolean;
+  readonly friendsPage: boolean;
   readonly onLeagues: () => void;
   readonly onFriends: () => void;
   readonly onCommunities: () => void;
@@ -1017,15 +1020,22 @@ function ProfileOverview({
         <strong>{leagues}</strong>
         <span>Лиги</span>
       </button>
-      <button
-        type="button"
-        disabled={!friendsAvailable}
-        onClick={onFriends}
-        aria-label={`Открыть друзей: ${friendCount === '—' ? 'число неизвестно' : describeCount(friendCount)}`}
-      >
-        <strong>{friendCount}</strong>
-        <span>Друзья</span>
-      </button>
+      {friendsPage && friendsAvailable ? (
+        <a href="/profile/friends" aria-label={`Открыть друзей: ${describeCount(friendCount)}`}>
+          <strong>{friendCount}</strong>
+          <span>Друзья</span>
+        </a>
+      ) : (
+        <button
+          type="button"
+          disabled={!friendsAvailable}
+          onClick={onFriends}
+          aria-label={`Открыть друзей: ${friendCount === '—' ? 'число неизвестно' : describeCount(friendCount)}`}
+        >
+          <strong>{friendCount}</strong>
+          <span>Друзья</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={onCommunities}
@@ -2244,6 +2254,7 @@ export function ProfilePage({
   notificationsAvailable = true,
   supportAvailable = true,
   friendsAvailable = true,
+  friendsPage = false,
   subscriptionRenewalAvailable = true,
   profile: view,
   editorApi,
@@ -2656,6 +2667,7 @@ export function ProfilePage({
                 onLeagues={() => setActiveDirectory('leagues')}
                 counters={view.counters}
                 friendsAvailable={friendsAvailable}
+                friendsPage={friendsPage}
                 {...(friends !== undefined ? { friends } : {})}
                 {...(communities !== undefined ? { communities } : {})}
                 onFriends={() => {
