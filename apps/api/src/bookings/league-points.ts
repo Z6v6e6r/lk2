@@ -1,3 +1,4 @@
+import type { AppConfig } from '@phub/config';
 import type { LegacyCommunityToken } from '@phub/communities';
 import type { ActivityHistoryItem } from '@phub/database';
 import { readBoundedResponseText } from '../communities/legacy-community-experience-repository.js';
@@ -17,6 +18,32 @@ export interface LeaguePointsSource {
   readonly timeoutMs: number;
   readonly fetch?: typeof fetch;
 }
+
+// Local communities still use LK1 as the authority for tournament history.
+// Keep the directory local and limit delegation to the already enabled history owner.
+export function leaguePointsEnabled(
+  config: Pick<
+    AppConfig,
+    | 'VIVA_MODE'
+    | 'VIVA_OAUTH_ENABLED'
+    | 'COMMUNITIES_READ_MODE'
+    | 'COMMUNITY_LEGACY_READ_RATING_ENABLED'
+    | 'ACTIVITY_HISTORY_LK1_RESULTS_ENABLED'
+    | 'COMMUNITIES_LEGACY_BASE_URL'
+    | 'LEGACY_GAMES_PUBLIC_BASE_URL'
+  >,
+) {
+  if (!config.VIVA_OAUTH_ENABLED) return false;
+  if (config.COMMUNITIES_READ_MODE === 'legacy') return config.COMMUNITY_LEGACY_READ_RATING_ENABLED;
+  return (
+    config.COMMUNITIES_READ_MODE === 'local' &&
+    config.VIVA_MODE === 'production' &&
+    config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED &&
+    config.COMMUNITIES_LEGACY_BASE_URL === 'https://padlhub.su' &&
+    config.LEGACY_GAMES_PUBLIC_BASE_URL === config.COMMUNITIES_LEGACY_BASE_URL
+  );
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

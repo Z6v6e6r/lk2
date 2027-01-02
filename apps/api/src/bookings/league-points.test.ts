@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ActivityHistoryItem } from '@phub/database';
 import { activityLeague, publicationKey } from './activity-league.js';
-import { leaguePoints, type LeaguePointsSource } from './league-points.js';
+import { leaguePoints, leaguePointsEnabled, type LeaguePointsSource } from './league-points.js';
 
 const actor = {
   userId: 'viewer',
@@ -242,4 +242,34 @@ it('bounds transport and credentials failures and keeps history without stale sc
     expect(result.size).toBe(0);
     expect(warn).toHaveBeenCalledTimes(1);
   }
+});
+
+it('keeps local memberships and uses only the configured LK1 history owner for personal points', () => {
+  const local = {
+    COMMUNITIES_READ_MODE: 'local',
+    VIVA_MODE: 'production',
+    VIVA_OAUTH_ENABLED: true,
+    ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: true,
+    COMMUNITY_LEGACY_READ_RATING_ENABLED: false,
+    LEGACY_GAMES_PUBLIC_BASE_URL: 'https://padlhub.su',
+    COMMUNITIES_LEGACY_BASE_URL: 'https://padlhub.su',
+  } as const;
+  expect(leaguePointsEnabled(local)).toBe(true);
+  for (const change of [
+    { VIVA_MODE: 'sandbox' as const },
+    { VIVA_OAUTH_ENABLED: false },
+    { ACTIVITY_HISTORY_LK1_RESULTS_ENABLED: false },
+    { COMMUNITIES_READ_MODE: 'mock' as const },
+    { COMMUNITIES_LEGACY_BASE_URL: 'https://example.test' },
+    { LEGACY_GAMES_PUBLIC_BASE_URL: 'https://example.test' },
+    { COMMUNITIES_READ_MODE: 'legacy' as const },
+  ])
+    expect(leaguePointsEnabled({ ...local, ...change })).toBe(false);
+  expect(
+    leaguePointsEnabled({
+      ...local,
+      COMMUNITIES_READ_MODE: 'legacy',
+      COMMUNITY_LEGACY_READ_RATING_ENABLED: true,
+    }),
+  ).toBe(true);
 });

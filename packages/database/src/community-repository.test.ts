@@ -361,3 +361,18 @@ describe('read-only station stream batch mappings', () => {
     expect(query).not.toHaveBeenCalled();
   });
 });
+
+it('retains the unique LK1 history link alongside a local-only community, excluding global aliases', async () => {
+  const ids = [userId, '11111111-1111-4111-8111-111111111111'];
+  const { pool } = poolWithQueries((sql, values) => {
+    expect(values).toEqual([tenantId, ids]);
+    expect(sql).toContain('m.tenant_id = $1 and m.internal_id = any($2::uuid[])');
+    expect(sql).toContain('other.tenant_id = m.tenant_id');
+    expect(sql).toContain('other.internal_id = m.internal_id or other.external_id = m.external_id');
+    expect(sql).toContain('not exists');
+    expect(sql).toContain('limit 50');
+    return { rows: [{ internal_id: userId, external_id: 'one' }] };
+  });
+  const reader = createCommunityLegacyBridgeRepository(pool, { leagueHistory: true });
+  expect(await reader.getCommunityExternalIds!(tenantId, ids)).toEqual(new Map([[userId, 'one']]));
+});

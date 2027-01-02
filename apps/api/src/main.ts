@@ -164,6 +164,7 @@ import { startHistorySync } from './bookings/history-background.js';
 import { recoverProfileWindow } from './bookings/profile-recovery.js';
 import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
+import { leaguePointsEnabled } from './bookings/league-points.js';
 import { createLk1HistoryReader, findArchiveMapping } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';
@@ -1730,10 +1731,7 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryRepository ? { activityHistoryRepository } : {}),
-  ...(activityHistoryRepository &&
-  config.VIVA_OAUTH_ENABLED &&
-  config.COMMUNITIES_READ_MODE === 'legacy' &&
-  config.COMMUNITY_LEGACY_READ_RATING_ENABLED
+  ...(activityHistoryRepository && leaguePointsEnabled(config)
     ? {
         leaguePointsSource: {
           token: communityActorToken,

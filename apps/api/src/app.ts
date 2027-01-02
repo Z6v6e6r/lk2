@@ -2030,7 +2030,7 @@ export async function buildApp(options: BuildAppOptions) {
       ? {
           leagueDirectory: {
             directory: options.communityDirectory,
-            bridge: createCommunityLegacyBridgeRepository(options.pool),
+            bridge: createCommunityLegacyBridgeRepository(options.pool, { leagueHistory: true }),
           },
         }
       : {}),

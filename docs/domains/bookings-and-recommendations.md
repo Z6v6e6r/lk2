@@ -86,7 +86,10 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   relay one bounded Viva page; PadlHub validates and persists it before serving the projection.
   API and worker processes never call Viva End User history routes.
 - League history reads optional personal awards from the LK1 v2 monthly rating reader
-  (`viewerPoints=1`) when legacy community ratings and Viva OAuth are enabled. The adapter
+  (`viewerPoints=1`) with Viva OAuth. Legacy directory mode requires the legacy ratings
+  flag. Local mode keeps membership checks local, excludes sandbox sessions and requires `ACTIVITY_HISTORY_LK1_RESULTS_ENABLED`
+  and both LK1 origins pinned to `https://padlhub.su`. The authenticated LK1 reader checks
+  membership independently. The adapter
   recognizes the completed inner FPR 6×25 protocol behind the legacy waiting status only
   with a matching publication and six to eight closed rounds. A shared podium without
   three unique ranks cannot be represented by the existing confirmed-result contract.
