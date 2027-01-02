@@ -85,6 +85,19 @@ Recommendation ranking remains exclusive to `FOR_ME` and must not be used as a c
   uncovered provider range. A short-lived `/activity-history-read-jobs` command lets the browser
   relay one bounded Viva page; PadlHub validates and persists it before serving the projection.
   API and worker processes never call Viva End User history routes.
+- League history reads optional personal awards from the LK1 v2 monthly rating reader
+  (`viewerPoints=1`) when legacy community ratings and Viva OAuth are enabled. The adapter
+  recognizes the completed inner FPR 6×25 protocol behind the legacy waiting status only
+  with a matching publication and six to eight closed rounds. A shared podium without
+  three unique ranks cannot be represented by the existing confirmed-result contract.
+- The API checks the active profile mapping before and after the read. It matches the
+  tournament UUID, Moscow month, visible publication, start, place, difference and
+  protocol revision. January 2027 is the first eligible month. The per-event value
+  excludes monthly bonuses and remains visible outside the top six. A page reads up
+  to 16 community/month combinations, three concurrently, within three seconds.
+  A stale snapshot, unsupported reader, mismatch or unavailable service leaves the
+  score absent. Monitor `HISTORY_LEAGUE_POINTS_UNAVAILABLE`. No personal awards are
+  written to the projection. Rollback to the previous reader needs no data migration.
 - The API owns the optional `ACTIVITY_HISTORY_ADMIN_SYNC_ENABLED` reader (off by default).
   Enable only after verifying Admin PAST pagination, credential scope, shared provider capacity
   and staging on the bound tenant. Review the flag when retiring browser history relay.

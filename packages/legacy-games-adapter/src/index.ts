@@ -1,4 +1,5 @@
 import {
+  completedFpr,
   confirmedDifference,
   excludedStanding,
   leagueProtocol,
@@ -1606,9 +1607,11 @@ function completedTournamentResult(
     (summary.finished === true ||
       Boolean(stringValue(summary.finishedAt)) ||
       Boolean(stringValue(summary.completedAt)));
+  const fpr = tournament.tournamentType === 'fpr_6x25';
   if (
-    !paramsCompleted ||
-    !summaryCompleted ||
+    (fpr
+      ? !completedFpr(tournament, params, summary, exerciseExternalId)
+      : !paramsCompleted || !summaryCompleted) ||
     !Array.isArray(tournament.standings) ||
     tournament.standings.length > 200
   ) {
@@ -1617,16 +1620,12 @@ function completedTournamentResult(
 
   if (!tournament.standings.every((v) => v && typeof v === 'object' && !Array.isArray(v)))
     return null;
-  const protocol = leagueProtocol(
-    tournament,
-    params,
-    tournament.standings as Record<string, unknown>[],
-  );
+  const rows = tournament.standings as Record<string, unknown>[];
+  const eligible = fpr ? rows.filter((row) => row.status === 'active') : rows;
+  const protocol = leagueProtocol(tournament, params, eligible);
   const seenPlaces = new Set<number>();
   const standings: LegacyTournamentResultStanding[] = [];
-  for (const value of tournament.standings) {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-    const row = value as Record<string, unknown>;
+  for (const row of eligible) {
     const externalParticipantId = stringValue(row.id);
     const displayName = stringValue(row.name)?.slice(0, 120);
     const place = numericValue(row.rank);
@@ -1638,7 +1637,7 @@ function completedTournamentResult(
       !Number.isInteger(place) ||
       place < 1 ||
       place > 10_000 ||
-      seenPlaces.has(place)
+      (!fpr && seenPlaces.has(place))
     ) {
       return null;
     }

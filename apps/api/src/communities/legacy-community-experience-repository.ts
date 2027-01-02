@@ -38,7 +38,10 @@ const maxRatingProviderBytes = 8 * 1024 * 1024;
 const maxRows = 100;
 const maxSummaryCommunities = 1_000;
 
-async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

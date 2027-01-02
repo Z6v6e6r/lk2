@@ -8,7 +8,7 @@ export type LeagueDirectory = {
   directory: CommunityDirectoryService;
   bridge: CommunityLegacyBridgeRepository;
 };
-type Actor = {
+export type LeagueActor = {
   tenantId: string;
   userId: string;
   tenantKey: string;
@@ -29,7 +29,11 @@ export function publicationKey(id: string) {
 
 // Names come from the viewer's directory at read time. Never use a label
 // supplied by a protocol or keep visibility across a change of membership.
-export async function visiblePublications(service: LeagueDirectory, actor: Actor) {
+export async function visiblePublications(
+  service: LeagueDirectory,
+  actor: LeagueActor,
+  externalIds?: Map<string, string>,
+) {
   const visible = new Map<string, Community>();
   let cursor: string | undefined;
   if (!service.bridge.getCommunityExternalIds) return visible;
@@ -46,33 +50,15 @@ export async function visiblePublications(service: LeagueDirectory, actor: Actor
     );
     for (const item of page.items) {
       const external = ids.get(item.id);
-      if (external && uuid.test(item.id) && item.title.trim() && item.title.length <= 160)
+      if (external && uuid.test(item.id) && item.title.trim() && item.title.length <= 160) {
+        externalIds?.set(item.id, external);
         visible.set(publicationKey(external), { id: item.id, name: item.title.trim() });
+      }
     }
     cursor = page.nextCursor;
     if (!cursor) break;
   }
   return visible;
-}
-function contribution(raw: unknown, place: number | null, diff: unknown, startsAt: string) {
-  if (
-    !record(raw) ||
-    place === null ||
-    !integer(diff) ||
-    raw.version !== 'community-rating-v2.0.0' ||
-    !(Date.parse(startsAt) >= Date.parse('2027-01-01T00:00:00+03:00')) ||
-    raw.participation !== 150 ||
-    raw.placeBonus !== ([0, 300, 200, 100][place] ?? 0) ||
-    !integer(raw.total) ||
-    raw.total !== raw.participation + diff + raw.placeBonus
-  )
-    return;
-  return {
-    version: raw.version,
-    participation: raw.participation,
-    placeBonus: raw.placeBonus,
-    total: raw.total,
-  };
 }
 export function activityLeague(
   item: ActivityHistoryItem,
@@ -102,7 +88,6 @@ export function activityLeague(
     ? new Set<unknown>(raw.publicationKeys)
     : new Set();
   const communities = [...visible].filter(([key]) => keys.has(key)).map(([, value]) => value);
-  const score = contribution(raw.score, place, raw.pointsDiff, item.startsAt);
   return {
     ...event,
     place,
@@ -110,6 +95,5 @@ export function activityLeague(
     ...(communities.length ? { communities } : {}),
     ...(format ? { format } : {}),
     ...(size ? { fieldSize: size } : {}),
-    ...(score ? { score } : {}),
   };
 }

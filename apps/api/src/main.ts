@@ -164,7 +164,7 @@ import { startHistorySync } from './bookings/history-background.js';
 import { recoverProfileWindow } from './bookings/profile-recovery.js';
 import { createRecoveryCheck } from './bookings/lk1-recovery-check.js';
 import { ActivityHistoryProjectionCoordinator } from './bookings/activity-history-refresh.js';
-import { createLk1HistoryReader } from './bookings/lk1-history.js';
+import { createLk1HistoryReader, findArchiveMapping } from './bookings/lk1-history.js';
 import { ActivityHistoryGameBackfill } from './bookings/activity-history-game-backfill.js';
 import { LegacyViewerAssociationProof } from './profile/legacy-viewer-association-proof.js';
 import { RedisBookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
@@ -1730,6 +1730,22 @@ const app = await buildApp({
       }
     : {}),
   ...(activityHistoryRepository ? { activityHistoryRepository } : {}),
+  ...(activityHistoryRepository &&
+  config.VIVA_OAUTH_ENABLED &&
+  config.COMMUNITIES_READ_MODE === 'legacy' &&
+  config.COMMUNITY_LEGACY_READ_RATING_ENABLED
+    ? {
+        leaguePointsSource: {
+          token: communityActorToken,
+          mapping: (actor) =>
+            withTenantTransaction(pool, actor.tenantId, (client) =>
+              findArchiveMapping(client, actor),
+            ),
+          baseUrl: config.COMMUNITIES_LEGACY_BASE_URL,
+          timeoutMs: config.COMMUNITIES_LEGACY_TIMEOUT_MS,
+        },
+      }
+    : {}),
   ...(config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
     ? {
         activityHistoryArchive: createLk1HistoryReader(pool, () =>

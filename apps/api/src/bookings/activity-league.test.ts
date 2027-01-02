@@ -59,7 +59,7 @@ it('does not invent credits, apply a new season retroactively, or add an attenda
     total: -50,
   };
   const withScore = { ...item, details: { league: { pointsDiff: -200, score } } };
-  expect(activityLeague(withScore, 4, new Map())).toMatchObject({ score });
+  expect(activityLeague(withScore, 4, new Map())).not.toHaveProperty('score');
   expect(
     activityLeague({ ...withScore, startsAt: '2026-12-31T20:59:59Z' }, 4, new Map()),
   ).not.toHaveProperty('score');

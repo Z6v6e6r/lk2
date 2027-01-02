@@ -1,3 +1,4 @@
+import { leaguePoints, type LeaguePointsSource } from './league-points.js';
 import { activityLeague, visiblePublications, type LeagueDirectory } from './activity-league.js';
 import { randomUUID } from 'node:crypto';
 
@@ -377,6 +378,7 @@ export function registerActivityHistoryRoutes(
   app: FastifyInstance,
   options: {
     readonly leagueDirectory?: LeagueDirectory;
+    readonly leaguePointsSource?: LeaguePointsSource;
     readonly repository?: ActivityHistoryRepository;
     readonly refresher?: ActivityHistoryRefreshService;
     readonly clientAssistedJobStore?: BookingScreenReadJobStore;
@@ -795,6 +797,13 @@ export function registerActivityHistoryRoutes(
       const lastItem = page.items.at(-1);
       const sid = (request as FastifyRequest & { padlHubClaims?: { sid?: string } }).padlHubClaims
         ?.sid;
+      const externalIds = new Map<string, string>();
+      const actor = {
+        ...current,
+        tenantKey: (request.params as { tenantKey: string }).tenantKey,
+        correlationId: request.id,
+        ...(sid ? { sessionId: sid } : {}),
+      };
       const visible =
         options.leagueDirectory &&
         page.items.some(
@@ -805,12 +814,7 @@ export function registerActivityHistoryRoutes(
             typeof item.details.league === 'object' &&
             'publicationKeys' in item.details.league,
         )
-          ? await visiblePublications(options.leagueDirectory, {
-              ...current,
-              tenantKey: (request.params as { tenantKey: string }).tenantKey,
-              correlationId: request.id,
-              ...(sid ? { sessionId: sid } : {}),
-            }).catch(() => {
+          ? await visiblePublications(options.leagueDirectory, actor, externalIds).catch(() => {
               request.log.warn(
                 { code: 'HISTORY_COMMUNITIES_UNAVAILABLE' },
                 'Tournament publications unavailable',
@@ -841,18 +845,37 @@ export function registerActivityHistoryRoutes(
             : state.coverageStatus === 'PARTIAL'
               ? encodeCursor({ type: 'COVERAGE' })
               : null;
-      return {
-        items: page.items.map((item) =>
-          activityItem(
-            item,
-            current.tenantId,
-            current.userId,
-            visible,
-            deliveryIds,
-            liveGameFor(item, liveGames),
-            archive?.get(item.id),
-          ),
+      const items = page.items.map((item) =>
+        activityItem(
+          item,
+          current.tenantId,
+          current.userId,
+          visible,
+          deliveryIds,
+          liveGameFor(item, liveGames),
+          archive?.get(item.id),
         ),
+      );
+      const scores = options.leaguePointsSource
+        ? await leaguePoints(
+            options.leaguePointsSource,
+            actor,
+            items,
+            page.items,
+            externalIds,
+            () => {
+              request.log.warn(
+                { code: 'HISTORY_LEAGUE_POINTS_UNAVAILABLE' },
+                'Personal tournament points unavailable',
+              );
+            },
+          )
+        : undefined;
+      return {
+        items: items.map((item, index) => {
+          const score = scores?.get(index);
+          return score && item.league ? { ...item, league: { ...item.league, score } } : item;
+        }),
         nextCursor,
         ...(page.completedGameCount === undefined
           ? {}

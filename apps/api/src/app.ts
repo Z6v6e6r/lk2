@@ -167,6 +167,7 @@ import {
   type EventCatalogItem,
 } from './bookings/booking-recommendation-routes.js';
 import type { BookingScreenReadJobStore } from './bookings/booking-screen-read-job-store.js';
+import type { LeaguePointsSource } from './bookings/league-points.js';
 import type { CupHomeEvents } from './bookings/cup-home-events.js';
 import type { EventCatalogSnapshotStore } from './bookings/event-catalog-snapshot-store.js';
 import {
@@ -505,6 +506,7 @@ export interface BuildAppOptions {
   readonly eventCatalogSnapshotStore?: EventCatalogSnapshotStore<EventCatalogItem>;
   readonly bookingScreenMappingRepository?: BookingScreenMappingRepository;
   readonly upcomingBookingsRepository?: UpcomingBookingsRepository;
+  readonly leaguePointsSource?: LeaguePointsSource;
   readonly activityHistoryRepository?: ActivityHistoryRepository;
   readonly activityHistoryRefresher?: ActivityHistoryRefreshService;
   readonly activityHistoryArchive?: ActivityHistoryArchive;
@@ -2032,6 +2034,7 @@ export async function buildApp(options: BuildAppOptions) {
           },
         }
       : {}),
+    ...(options.leaguePointsSource ? { leaguePointsSource: options.leaguePointsSource } : {}),
     ...(options.activityHistoryRepository ? { repository: options.activityHistoryRepository } : {}),
     ...(options.activityHistoryRefresher ? { refresher: options.activityHistoryRefresher } : {}),
     ...(options.bookingScreenReadJobStore

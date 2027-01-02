@@ -1143,3 +1143,78 @@ describe('LK1 quarter admission import', () => {
     expect(map(0)?.lk1RatingRange).toBeUndefined();
   });
 });
+
+it('accepts only a final, published FPR league protocol behind the generic waiting status', async () => {
+  const exercise = 'physical';
+  const publication = { communityId: 'club', publicationId: 'post' };
+  const finishedAt = '2027-01-01T12:00:00Z';
+  const state = {
+    version: 'fpr-6x25-1.1.0',
+    testMode: false,
+    status: 'completed',
+    tournamentId: exercise,
+    finishedAt,
+    attempts: Array.from({ length: 6 }, (_, i) => ({ round: i + 1, status: 'closed' })),
+    communityRating: {
+      policy: 'community-tournament-v1',
+      sourceExerciseId: exercise,
+      ...publication,
+    },
+  };
+  const waiting = 'awaiting_league_rules';
+  const protocol = {
+    tournamentId: exercise,
+    tournamentType: 'fpr_6x25',
+    updatedAt: finishedAt,
+    publishedCommunities: [publication],
+    params: {
+      status: waiting,
+      leagueResultStatus: 'pending_community_recalculation',
+      sourceExerciseId: exercise,
+      fpr6x25: state,
+    },
+    summary: { status: waiting, finished: false },
+    standings: [90, 80, 70, 60].map((pointsFor, i) => ({
+      name: 'Test ' + i,
+      id: 'p' + i,
+      pointsFor,
+      pointsAgainst: 150 - pointsFor,
+      matchesPlayed: 6,
+      status: 'active',
+      rank: i + 1,
+    })),
+  };
+  const read = (raw: unknown) =>
+    new LegacyTournamentResultAdapter({
+      fetchImplementation: () => Promise.resolve(Response.json([raw])),
+    }).read(exercise);
+  const result = await read(protocol);
+  expect(result?.id).toBe('853cca61-4df4-4d99-9d22-3906a886ec41');
+  expect(result?.standings[1]).toMatchObject({ place: 2, pointsDiff: 10 });
+  expect(result?.publicationIds).toEqual(['club']);
+  const withdrawn = { ...protocol.standings[0], id: 'out', status: 'DNF', rank: null };
+  expect(
+    (await read({ ...protocol, standings: [...protocol.standings, withdrawn] }))?.standings,
+  ).toHaveLength(4);
+  expect(
+    await read({ ...protocol, standings: [...protocol.standings, { ...withdrawn, rank: 5 }] }),
+  ).toBeNull();
+  for (const change of [
+    { testMode: true },
+    { status: 'in_progress' },
+    { tournamentId: 'foreign' },
+    { finishedAt: null },
+    { attempts: state.attempts.slice(1) },
+    { communityRating: { ...state.communityRating, publicationId: 'other' } },
+  ])
+    expect(
+      await read({ ...protocol, params: { ...protocol.params, fpr6x25: { ...state, ...change } } }),
+    ).toBeNull();
+  for (const change of [
+    { publishedCommunities: [] },
+    { archived: true },
+    { state: 'cancelled' },
+    { tournamentType: 'americano' },
+  ])
+    expect(await read({ ...protocol, ...change })).toBeNull();
+});
