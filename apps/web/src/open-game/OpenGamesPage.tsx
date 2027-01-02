@@ -11,6 +11,7 @@ import {
   type OpenGamePreview,
 } from './open-game.js';
 import { alreadySent, useOpenGames } from './useOpenGames.js';
+import { CancelledDocuments, type Review } from './CancelledDocuments.js';
 import './OpenGamesPage.css';
 
 const labels: Record<Intent, string> = {
@@ -256,7 +257,15 @@ const paymentLabel = {
   refunded: 'Возвращено полностью',
 } satisfies Record<PersonalOrder['paymentStatus'], string>;
 
-function Order({ order: o, expanded }: { order: PersonalOrder; expanded?: boolean }) {
+function Order({
+  order: o,
+  expanded,
+  review,
+}: {
+  order: PersonalOrder;
+  expanded?: boolean;
+  review?: Review | undefined;
+}) {
   const name =
     o.kind === 'topup'
       ? 'Ваша доплата'
@@ -275,21 +284,35 @@ function Order({ order: o, expanded }: { order: PersonalOrder; expanded?: boolea
       ) : (
         o.paymentStatus === 'partially_refunded' && <p>Уточняем сумму возврата.</p>
       )}
-      <details open={expanded}>
-        <summary>Заказ и чеки · {o.documentIds.length}</summary>
-        <p>Заказ № {o.orderId}</p>
-        <p>Места · {o.seats.join(', ')}</p>
-        {o.documentIds.length === 0 ? (
-          <p>Документов пока нет.</p>
-        ) : (
-          o.documentIds.map((id) => <p key={id}>Документ № {id}</p>)
-        )}
-      </details>
+      {review ? (
+        <CancelledDocuments review={review} order={o} />
+      ) : (
+        <details open={expanded}>
+          <summary>Заказ и чеки · {o.documentIds.length}</summary>
+          <p>Заказ № {o.orderId}</p>
+          <p>Места · {o.seats.join(', ')}</p>
+          {o.documentIds.length === 0 ? (
+            <p>Документов пока нет.</p>
+          ) : (
+            o.documentIds.map((id) => <p key={id}>Документ № {id}</p>)
+          )}
+        </details>
+      )}
     </section>
   );
 }
 
-function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send }) {
+function Card({
+  game: g,
+  now,
+  send,
+  preview,
+}: {
+  game: OpenGame;
+  now: number;
+  send: Send;
+  preview: OpenGamePreview;
+}) {
   const m = g.mine,
     app = m.myApplication,
     o = m.myOrder;
@@ -319,20 +342,33 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         <h2>{g.station}</h2>
         <p>{g.court} · Падел 2×2</p>
       </div>
-      <ol aria-label="Состав">
-        {g.seats.map((s) => (
-          <li key={s.seat} data-seat={s.state}>
-            <strong>
-              {app?.seat === s.seat &&
-              ['held', 'invited', 'paid', 'pending'].includes(app.state) &&
-              app.state === s.state
-                ? 'Вы'
-                : '№' + s.seat}
-            </strong>
-            <span>{states[s.state]}</span>
-          </li>
-        ))}
-      </ol>
+      {g.status !== 'cancelled' && (
+        <ol aria-label="Состав">
+          {g.seats.map((s) => (
+            <li
+              key={s.seat}
+              data-seat={
+                s.state === 'covered' && g.status !== 'confirmed' && g.status !== 'converted'
+                  ? 'pending'
+                  : s.state
+              }
+            >
+              <strong>
+                {app?.seat === s.seat &&
+                ['held', 'invited', 'paid', 'pending'].includes(app.state) &&
+                app.state === s.state
+                  ? 'Вы'
+                  : '№' + s.seat}
+              </strong>
+              <span>
+                {s.state === 'covered' && g.status !== 'confirmed' && g.status !== 'converted'
+                  ? 'на сверке'
+                  : states[s.state]}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       {help && <p>{help}</p>}
       {!m.closedInvitation && expires > now && !uncertain(g) && g.status !== 'cancelled' && (
         <p className="og-timer" role="timer">
@@ -352,7 +388,11 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         </p>
       )}
       {m.myOrders?.map((q) => (
-        <Order key={q.orderId} order={q} />
+        <Order
+          key={q.orderId}
+          order={q}
+          review={g.status === 'cancelled' ? { game: g, preview } : undefined}
+        />
       ))}
       {!m.myOrders && o && o.paymentStatus !== 'not_started' && (
         <div className="og-price">
@@ -360,16 +400,20 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
           <strong>{rubles(o.amountMinor)}</strong>
         </div>
       )}
-      <details>
-        <summary>Условия участия и возврата</summary>
-        <p>
-          Набор до {clock.format(saleTime(g.recruitmentClosesAt))} МСК, за 2 часа до игры. Если
-          состав неполный, у организатора будет 15 минут на добровольную доплату. Иначе игра
-          отменится.
-        </p>
-        <p>{m.terms}</p>
-      </details>
-      <Actions g={g} now={now} send={send} />
+      {g.status !== 'cancelled' && (
+        <>
+          <details>
+            <summary>Условия участия и возврата</summary>
+            <p>
+              Набор до {clock.format(saleTime(g.recruitmentClosesAt))} МСК, за 2 часа до игры. Если
+              состав неполный, у организатора будет 15 минут на добровольную доплату. Иначе игра
+              отменится.
+            </p>
+            <p>{m.terms}</p>
+          </details>
+          <Actions g={g} now={now} send={send} />
+        </>
+      )}
     </article>
   );
 }
@@ -489,6 +533,7 @@ function Listing({ preview, returning, back }: OpenGamesProps) {
               <Card
                 key={view.revision + '-' + game.gameId}
                 game={game}
+                preview={preview}
                 now={view.now}
                 send={(c) => {
                   if (filter === 'Создать') setFilter('Мои');

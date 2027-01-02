@@ -235,3 +235,18 @@
   outline: 3px solid #6848c7;
   outline-offset: 3px;
 }
+
+.open-games .og-documents {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+  font-size: 13px;
+}
+.open-games .og-reference {
+  background: white;
+  border: 1px solid var(--og-line);
+  border-radius: 10px;
+  padding: 10px;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}

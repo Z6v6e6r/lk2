@@ -225,8 +225,11 @@ it.each(['queue', 'leave', 'acceptInvite', 'acceptTopUp', 'declineTopUp'] as con
 );
 
 it('keeps the seat and top-up after exit with independent documents and an exact partial return', async () => {
-  const x = stand();
+  const x = withDirectory();
   x.orders();
+  x.request.mockImplementation((path) =>
+    Promise.resolve(String(path).includes('/orders/') ? x.r.myOrders[1] : x.r),
+  );
   x.r.status = 'cancelled';
   delete x.r.myApplication;
   x.ctx.organizer = false;
@@ -238,7 +241,7 @@ it('keeps the seat and top-up after exit with independent documents and an exact
   expect(within(extra).getByText(/Возвращено 2,50/)).toBeVisible();
   expect(within(extra).getByText(/Частичный возврат/)).toBeVisible();
   fireEvent.click(within(extra).getByText(/Заказ и чеки/));
-  expect(within(extra).getByText(new RegExp(id(62)))).toBeVisible();
+  expect(await within(extra).findByText(new RegExp(id(62)))).toBeVisible();
   expect(within(extra).queryByText(new RegExp(id(60)))).toBeNull();
   expect(screen.getByRole('button', { name: 'Мои' })).toHaveAttribute('aria-pressed', 'true');
   expect(x.writes()).toHaveLength(0);
@@ -1985,3 +1988,127 @@ it.each(['missing claim', 'same reader', 'long validity'] as const)(
     stop();
   },
 );
+
+function cancelledOrders() {
+  const x = withDirectory();
+  x.orders();
+  x.r.status = 'cancelled';
+  x.r.seats[0]!.state = 'pending';
+  x.r.seats[2]!.state = x.r.seats[3]!.state = 'covered';
+  x.r.myOrders[0]!.documentIds.push(id(63));
+  for (const o of x.r.myOrders) o.paymentStatus = 'refunded';
+  const extra = x.r.myOrders[1]!;
+  x.request.mockImplementation((path) =>
+    Promise.resolve(
+      String(path).includes('/orders/')
+        ? x.r.myOrders.find((o) => String(path).endsWith(o.orderId))
+        : x.r,
+    ),
+  );
+  return { ...x, extra };
+}
+
+it('opens only the selected returned order and returns to My games without buying or persisting', async () => {
+  const x = cancelledOrders();
+  render(<OpenGamesPage preview={x.preview} returning />);
+  await screen.findByText('Игра отменена');
+  expect(screen.queryByRole('list', { name: 'Состав' })).toBeNull();
+  expect(screen.queryByText(/оплачено организатором|доплата добровольная/i)).toBeNull();
+  expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull();
+  const extra = screen.getByRole('region', { name: 'Ваша доплата' });
+  const trigger = within(extra).getByRole('button', { name: /Заказ и чеки/ });
+  fireEvent.click(trigger);
+  expect(await screen.findByText('Документ № ' + id(62))).toBeVisible();
+  expect(screen.getByText('Документ № ' + id(61))).toBeVisible();
+  expect(screen.queryByText('Документ № ' + id(60))).toBeNull();
+  expect(x.request.mock.calls.at(-1)?.[0]).toBe(
+    '/game-sales/open-games/' + x.r.gameId + '/orders/' + id(13),
+  );
+  fireEvent.click(within(extra).getByRole('button', { name: 'К заказам' }));
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Мои' })).toHaveAttribute('aria-pressed', 'true');
+  expect(x.writes()).toHaveLength(0);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it.each(['day', 'grant', 'document', 'order', 'version', 'unavailable'] as const)(
+  'hides cancelled order references on %s drift',
+  async (change) => {
+    const x = cancelledOrders();
+    render(<OpenGamesPage preview={x.preview} returning />);
+    const extra = await screen.findByRole('region', { name: 'Ваша доплата' });
+    const original = structuredClone(x.extra);
+    x.request.mockImplementationOnce(() => {
+      if (change === 'day') x.index.games.length = 0;
+      if (change === 'grant') x.host.active = () => ({ ...access, grantId: id(100) });
+      if (change === 'document') original.documentIds[0] = id(92);
+      if (change === 'order') original.orderId = id(12);
+      if (change === 'version') original.orderVersion++;
+      if (change === 'unavailable') return Promise.reject(Error('offline'));
+      return Promise.resolve(original);
+    });
+    fireEvent.click(within(extra).getByRole('button', { name: /Заказ и чеки/ }));
+    await screen.findByText(/Не удалось сверить заказ/);
+    expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull();
+    expect(x.writes()).toHaveLength(0);
+  },
+);
+
+it('withdraws an open document list after the day silently changes', async () => {
+  const x = cancelledOrders();
+  render(<OpenGamesPage preview={x.preview} returning />);
+  const extra = await screen.findByRole('region', { name: 'Ваша доплата' });
+  fireEvent.click(within(extra).getByRole('button', { name: /Заказ и чеки/ }));
+  await screen.findByText('Документ № ' + id(62));
+  x.index.games[0]!.rosterVersion++;
+  await waitFor(() => expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull(), {
+    timeout: 2500,
+  });
+  expect(x.writes()).toHaveLength(0);
+});
+
+it('drops a delayed personal response across a change of viewer and never opens a second order', async () => {
+  const x = cancelledOrders();
+  render(<OpenGamesPage preview={x.preview} returning />);
+  const extra = await screen.findByRole('region', { name: 'Ваша доплата' });
+  let done!: (value: unknown) => void;
+  x.request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        done = resolve;
+      }),
+  );
+  fireEvent.click(within(extra).getByRole('button', { name: /Заказ и чеки/ }));
+  await waitFor(() => expect(done).toBeDefined());
+  x.host.active = () => ({ ...access, userId: id(100) });
+  await act(async () => {
+    x.notify();
+    done(x.extra);
+    await Promise.resolve();
+  });
+  await screen.findByText(/Не удалось проверить доступ/);
+  expect(screen.queryByText(/Документ №|Заказ №|Возвращено полностью/)).toBeNull();
+  expect(x.writes()).toHaveLength(0);
+});
+
+it('does not make the personal read after loss of directory membership', async () => {
+  const x = cancelledOrders();
+  render(<OpenGamesPage preview={x.preview} returning />);
+  const extra = await screen.findByRole('region', { name: 'Ваша доплата' });
+  x.index.games.length = 0;
+  fireEvent.click(within(extra).getByRole('button', { name: /Заказ и чеки/ }));
+  await screen.findByText(/Не удалось сверить заказ/);
+  expect(x.request).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/Документ №|Заказ №/)).toBeNull();
+});
+
+it('does not treat technical claims as payment while the top-up is being reviewed', async () => {
+  const x = cancelledOrders();
+  x.r.status = 'reconciling';
+  render(<OpenGamesPage preview={x.preview} returning />);
+  await screen.findByRole('article');
+  expect(screen.getAllByText('на сверке')).toHaveLength(2);
+  expect(screen.queryByText('оплачено организатором')).toBeNull();
+  expect(x.writes()).toHaveLength(0);
+});

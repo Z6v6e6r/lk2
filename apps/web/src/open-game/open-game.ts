@@ -99,6 +99,15 @@ export interface OpenGamePreview extends Partial<NoticeActions> {
   active(): Access | null;
   subscribe(invalidate: () => void): () => void;
   read(): Promise<OpenGameFeed>;
+  // References only. A roster snapshot cannot supply a fiscal file or receipt URL.
+  cancelledDocuments?(
+    gameId: string,
+    orderId: string,
+  ): Promise<{
+    order: PersonalOrder;
+    expires: number;
+    recheck: () => Promise<boolean>;
+  }>;
   // No redirect URL or untrusted payment result enters the component.
   send(command: OpenGameCommand): Promise<void>;
 }

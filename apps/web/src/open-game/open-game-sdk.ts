@@ -280,7 +280,8 @@ type Row = ReturnType<typeof project>;
 export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
   order(gameId: string, orderId: string): Promise<Order>;
 } {
-  const directory = host.directory?.bind(host);
+  const { directory: source, client: originalClient } = host;
+  const directory = source?.bind(host);
   const journal = host.seatJournal;
   const read = journal?.read;
   const reserve = journal?.reserve;
@@ -464,6 +465,58 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
         saleTime(row.freshUntil) > Date.now(),
     );
     return { snapshot, row };
+  }
+  async function readOrder(gameId: string, orderId: string) {
+    const { snapshot, row } = selected(gameId);
+    const expected = row.game.mine.myOrders?.find((o) => o.orderId === orderId);
+    check(expected);
+    const read = sanitizeOrder(await host.client.order(gameId, orderId));
+    check(
+      selected(gameId).snapshot === snapshot &&
+        JSON.stringify(read) === JSON.stringify(sanitizeOrder(expected)),
+    );
+    return read;
+  }
+  async function cancelledDocuments(gameId: string, orderId: string) {
+    const { snapshot, row } = selected(gameId);
+    check(
+      directory &&
+        row.game.status === 'cancelled' &&
+        row.game.mine.myOrders?.some((o) => o.orderId === orderId),
+    );
+    const readDay = directory;
+    let expires = snapshot.expires;
+    const valid = () => {
+      check(
+        host.directory === source &&
+          host.client === originalClient &&
+          selected(gameId).snapshot === snapshot &&
+          expires > Date.now(),
+      );
+    };
+    async function checkDay() {
+      valid();
+      const index = await readDay();
+      valid();
+      check(belongs(index.access, snapshot.access) && bounded(index.games));
+      const [game, ...duplicates] = index.games.filter((g) => g.gameId === gameId);
+      check(game && duplicates.length === 0 && game.rosterVersion === row.game.rosterVersion);
+      expires = Math.min(expires, saleTime(index.freshUntil));
+      valid();
+      return true;
+    }
+    await checkDay();
+    valid();
+    const order = await readOrder(gameId, orderId);
+    await checkDay();
+    valid();
+    return {
+      order,
+      get expires() {
+        return expires;
+      },
+      recheck: checkDay,
+    };
   }
   function bindNotices(): Partial<NoticeActions> {
     // A broken optional source must not take down normal D09 reads.
@@ -653,17 +706,8 @@ export function createOpenGamePreview(host: OpenGameHost): OpenGamePreview & {
       };
       return feed;
     },
-    async order(gameId, orderId) {
-      const { snapshot, row } = selected(gameId);
-      const expected = row.game.mine.myOrders?.find((o) => o.orderId === orderId);
-      check(expected);
-      const read = sanitizeOrder(await host.client.order(gameId, orderId));
-      check(
-        selected(gameId).snapshot === snapshot &&
-          JSON.stringify(read) === JSON.stringify(sanitizeOrder(expected)),
-      );
-      return read;
-    },
+    order: readOrder,
+    ...(directory ? { cancelledDocuments } : {}),
     async send(action) {
       const { snapshot, row } = selected(action.gameId);
       const original = command(row.game, action.intent, Date.now());
