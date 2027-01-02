@@ -189,6 +189,39 @@ suite('profile counters on the existing disposable CI database', () => {
         games: 0,
         historyComplete: true,
       });
+      // A missed read must preserve the matching protocol, while a correction
+      // replaces it atomically, even if an older response arrives later.
+      const tournamentId = randomUUID();
+      const tournamentKey = createHash('sha256').update(tournamentId).digest('hex');
+      const attempt = { tournamentKey, leagueAttempt: syncedAt };
+      const save = (details: Record<string, unknown>, confirmed = false) =>
+        repo.persistPage({
+          ...base,
+          items: [{ ...item, ...(confirmed ? { tournamentId } : {}), details }],
+          expectedRevision: revision,
+        });
+      const result = (place: number, protocolAt: string, pointsDiff: number) => ({
+        ...attempt,
+        tournamentResult: { status: 'CONFIRMED', viewer: { profileId: userId, place } },
+        league: { protocolAt, pointsDiff },
+      });
+      const first = result(1, '2027-01-02T10:00:00.000Z', 11);
+      const corrected = result(4, '2027-01-02T10:01:00.000Z', -3);
+      const current = async () => (await repo.list({ tenantId, userId, limit: 10 })).items[0];
+      await save(first, true);
+      await save(attempt);
+      expect(await current()).toMatchObject({ tournamentId, details: first });
+      const attempts = await repo.tournamentAttempts!({ tenantId, userId, keys: [tournamentKey] });
+      expect(attempts.get(tournamentKey)).toBe(syncedAt);
+      await save(corrected, true);
+      await save(first, true);
+      expect(await current()).toMatchObject({ tournamentId, details: corrected });
+      await save({ ...attempt, leagueInvalidated: true });
+      expect((await current())?.details).not.toHaveProperty('league');
+      await save(first, true);
+      await save({ ...attempt, tournamentKey: 'other' });
+      expect(await current()).toMatchObject({ tournamentId: null });
+      expect((await current())?.details).not.toHaveProperty('tournamentResult');
       await repo.persistPage({
         ...base,
         items: [],

@@ -60,9 +60,13 @@ function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
 }
 
 export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
-  const { rows } = await client.query<{ external_id: string; id: string }>(
+  const { rows } = await client.query<{
+    external_id: string;
+    id: string;
+    external_version: string | null;
+  }>(
     `
-      select p.external_id, p.id from integration.external_entity_map p
+      select p.external_id, p.id, p.external_version from integration.external_entity_map p
       join identity.tenants t on t.id=p.tenant_id and t.active and t.tenant_key='local-padel'
       join identity.users u on u.tenant_id=p.tenant_id and u.id=p.internal_id and u.status='ACTIVE'
       join integration.identity_provider_bindings b on b.tenant_id=p.tenant_id

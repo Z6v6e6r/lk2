@@ -1,3 +1,10 @@
+import {
+  completedFpr,
+  confirmedDifference,
+  excludedStanding,
+  leagueProtocol,
+  type LeagueFormat,
+} from './league-protocol.js';
 import { numericPlayerGrade } from './discovery-fields.js';
 import { createHash } from 'node:crypto';
 
@@ -1482,6 +1489,8 @@ function publicTournamentParticipantId(externalId: string): string {
 }
 
 export interface LegacyTournamentResultStanding {
+  readonly pointsDiff?: number;
+  readonly pairPlace?: number | null;
   /** Private provider identity. It is consumed only by the API mapping boundary. */
   readonly externalParticipantId: string;
   readonly displayName: string;
@@ -1489,6 +1498,10 @@ export interface LegacyTournamentResultStanding {
 }
 
 export interface LegacyTournamentResult {
+  readonly format?: LeagueFormat;
+  readonly fieldSize?: number;
+  /** Private identifiers. Match only via the tenant's authorized community directory. */
+  readonly publicationIds?: readonly string[];
   /** Stable PadlHub tournament UUID derived from the private legacy identity. */
   readonly id: string;
   readonly status: 'CONFIRMED';
@@ -1594,20 +1607,25 @@ function completedTournamentResult(
     (summary.finished === true ||
       Boolean(stringValue(summary.finishedAt)) ||
       Boolean(stringValue(summary.completedAt)));
+  const fpr = tournament.tournamentType === 'fpr_6x25';
   if (
-    !paramsCompleted ||
-    !summaryCompleted ||
+    (fpr
+      ? !completedFpr(tournament, params, summary, exerciseExternalId)
+      : !paramsCompleted || !summaryCompleted) ||
     !Array.isArray(tournament.standings) ||
     tournament.standings.length > 200
   ) {
     return null;
   }
 
+  if (!tournament.standings.every((v) => v && typeof v === 'object' && !Array.isArray(v)))
+    return null;
+  const rows = tournament.standings as Record<string, unknown>[];
+  const eligible = fpr ? rows.filter((row) => row.status === 'active') : rows;
+  const protocol = leagueProtocol(tournament, params, eligible);
   const seenPlaces = new Set<number>();
   const standings: LegacyTournamentResultStanding[] = [];
-  for (const value of tournament.standings) {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-    const row = value as Record<string, unknown>;
+  for (const row of eligible) {
     const externalParticipantId = stringValue(row.id);
     const displayName = stringValue(row.name)?.slice(0, 120);
     const place = numericValue(row.rank);
@@ -1619,12 +1637,23 @@ function completedTournamentResult(
       !Number.isInteger(place) ||
       place < 1 ||
       place > 10_000 ||
-      seenPlaces.has(place)
+      (!fpr && seenPlaces.has(place))
     ) {
       return null;
     }
     seenPlaces.add(place);
-    standings.push({ externalParticipantId, displayName, place });
+    const pointsDiff = confirmedDifference(row);
+    standings.push({
+      externalParticipantId,
+      displayName,
+      place,
+      ...(pointsDiff !== undefined ? { pointsDiff } : {}),
+      ...(excludedStanding(row)
+        ? { pairPlace: null }
+        : protocol.paired
+          ? { pairPlace: protocol.pairRanks?.get(externalParticipantId) ?? null }
+          : {}),
+    });
   }
   standings.sort((left, right) => left.place - right.place);
   const podium = standings.slice(0, 3);
@@ -1634,6 +1663,11 @@ function completedTournamentResult(
   const sourceUpdatedAt = stringValue(tournament.updatedAt);
   return {
     id: publicTournamentId(exerciseExternalId),
+    ...(protocol.format ? { format: protocol.format } : {}),
+    ...(protocol.fieldSize && standings.every((s, i) => s.place === i + 1)
+      ? { fieldSize: protocol.fieldSize }
+      : {}),
+    publicationIds: protocol.publicationIds,
     status: 'CONFIRMED',
     podium: [podium[0]!, podium[1]!, podium[2]!],
     standings,

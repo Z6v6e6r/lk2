@@ -288,6 +288,13 @@ describe('activity history routes', () => {
                 gameId: null,
                 tournamentId: '33333333-3333-4333-8333-333333333333',
                 details: {
+                  league: {
+                    pointsDiff: 0,
+                    exerciseRef: 'private-source',
+                    providerId: 'internal',
+                    communities: [{ name: 'not authorized' }],
+                    score: { total: 999 },
+                  },
                   tournamentResult: {
                     status: 'CONFIRMED',
                     podium: [
@@ -340,6 +347,7 @@ describe('activity history routes', () => {
     expect(response.json()).toMatchObject({
       items: [
         {
+          league: { tournamentId: '33333333-3333-4333-8333-333333333333', place: 5, pointsDiff: 0 },
           tournamentResult: {
             status: 'CONFIRMED',
             podium: [
@@ -352,7 +360,9 @@ describe('activity history routes', () => {
         },
       ],
     });
-    expect(response.body).not.toMatch(/tournamentId|external|provider|viva/i);
+    expect(response.body).not.toMatch(
+      /exerciseRef|private-source|not authorized|external|provider|viva|"score"/i,
+    );
     expect(response.body).toContain(
       `/public/api/v1/media/profile-photos/${tenantId}/${deliveryId}`,
     );

@@ -72,7 +72,7 @@ function timestamp(value: Date | string): string {
 
 export function createCommunityLegacyBridgeRepository(
   pool: Pool,
-  options: { readonly stableLogoDeliveryEnabled?: boolean } = {},
+  options: { readonly stableLogoDeliveryEnabled?: boolean; readonly leagueHistory?: boolean } = {},
 ): CommunityLegacyBridgeRepository {
   return {
     getViewerIdentity(tenantId, userId) {
@@ -148,6 +148,23 @@ export function createCommunityLegacyBridgeRepository(
       )
         return Promise.reject(new Error('COMMUNITY_MAPPING_INVALID'));
       return withTenantTransaction(pool, tenantId, async (client) => {
+        // A local-only membership must not suppress the rest of the viewer's history.
+        // Exclude collisions even when the other alias is outside this directory page.
+        if (options.leagueHistory) {
+          const { rows } = await client.query<CommunityMappingRow>(
+            `select m.external_id, m.internal_id from integration.external_entity_map m
+             where m.tenant_id = $1 and m.internal_id = any($2::uuid[])
+               and m.external_system = 'LK_LEGACY' and m.entity_type = 'community'
+               and not exists (
+                 select 1 from integration.external_entity_map other
+                 where other.tenant_id = m.tenant_id and other.external_system = m.external_system
+                   and other.entity_type = m.entity_type and other.id <> m.id
+                   and (other.internal_id = m.internal_id or other.external_id = m.external_id)
+               ) limit 50`,
+            [tenantId, communityIds],
+          );
+          return new Map(rows.map((row) => [row.internal_id, row.external_id]));
+        }
         const rows = (
           await client.query<CommunityMappingRow>(
             `select external_id, internal_id from integration.external_entity_map

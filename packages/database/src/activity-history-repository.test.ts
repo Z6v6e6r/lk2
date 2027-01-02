@@ -281,6 +281,17 @@ describe('Activity history repository', () => {
     );
     expect(String(itemCall?.[0])).toContain('on conflict (tenant_id, user_id, id) do update');
     expect(String(itemCall?.[0])).toContain('excluded.synced_at >=');
+    for (const guard of [
+      'old.starts_at=excluded.starts_at',
+      'old.source_mapping_id=excluded.source_mapping_id',
+      "old.details->>'tournamentKey'=excluded.details->>'tournamentKey'",
+      "'profileId'=excluded.user_id::text",
+      "'protocolAt' > excluded.details",
+      "'leagueInvalidated'",
+      "'league',old.details->'league'",
+    ]) {
+      expect(String(itemCall?.[0])).toContain(guard);
+    }
     expect(itemCall?.[1]?.slice(0, 2)).toEqual([tenantId, userId]);
     const deleteCall = query.mock.calls.find(([text]) =>
       String(text).includes('delete from booking.activity_history_projection'),
@@ -365,4 +376,15 @@ describe('Activity history repository', () => {
     ).rejects.toThrow('ACTIVITY_HISTORY_EXTERNAL_IDENTIFIER_FORBIDDEN');
     expect(query).not.toHaveBeenCalled();
   });
+});
+
+it('scopes tournament continuation to the current tenant, viewer and candidate keys', async () => {
+  const { repository } = repositoryWithQueries((sql, args) => {
+    expect(sql).toContain('tenant_id=$1 and user_id=$2');
+    expect(args).toEqual([tenantId, userId, ['key']]);
+    return { rows: [{ key: 'key', attempt: syncedAt }] };
+  });
+  expect(await repository.tournamentAttempts!({ tenantId, userId, keys: ['key'] })).toEqual(
+    new Map([['key', syncedAt]]),
+  );
 });

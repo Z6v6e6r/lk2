@@ -563,7 +563,7 @@ describe('ProfilePage', () => {
     const sheet = screen.getByRole('dialog', { name: 'Лиги' });
     expect(within(sheet).getByRole('link', { name: /История турниров/ })).toHaveAttribute(
       'href',
-      '/bookings?scope=history&kind=TOURNAMENT',
+      '/profile/leagues',
     );
     expect(within(sheet).getByText('Участий в турнирах: 3')).toBeVisible();
   });

@@ -133,9 +133,15 @@ export function historyOwnerAllowed(): string {
 }
 
 const sameTournament = `excluded.kind='TOURNAMENT' and excluded.status='COMPLETED'
-  and excluded.tournament_id is null and old.tournament_id is not null
+  and old.tournament_id is not null
+  and (excluded.tournament_id is null or (
+    excluded.tournament_id=old.tournament_id
+    and old.details->'league'->>'protocolAt' > excluded.details->'league'->>'protocolAt'
+  ))
   and old.kind='TOURNAMENT' and old.status='COMPLETED' and old.starts_at=excluded.starts_at
   and old.source_mapping_id=excluded.source_mapping_id
+  and not (excluded.details ? 'leagueInvalidated')
+  and old.details->'tournamentResult'->'viewer'->>'profileId'=excluded.user_id::text
   and old.details->>'tournamentKey'=excluded.details->>'tournamentKey'`;
 
 // One tenant is bound to this Admin origin. Never accept a client-selected tenant or client ID.
@@ -169,6 +175,11 @@ export async function nextHistoryAdminTarget(
 }
 
 export interface ActivityHistoryRepository {
+  tournamentAttempts?(input: {
+    tenantId: string;
+    userId: string;
+    keys: readonly string[];
+  }): Promise<ReadonlyMap<string, string>>;
   resolveVivaExerciseGameAssociations(input: {
     readonly tenantId: string;
     readonly associationIds: readonly string[];
@@ -384,6 +395,19 @@ function serializedItems(items: readonly PersistActivityHistoryItemInput[]): str
 
 export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepository {
   return {
+    tournamentAttempts(input) {
+      return withTenantTransaction(pool, input.tenantId, async (client) => {
+        const { rows } = await client.query<{ key: string; attempt: string }>(
+          `select details->>'tournamentKey' as key, max(details->>'leagueAttempt') as attempt
+ from booking.activity_history_projection
+ where tenant_id=$1 and user_id=$2 and kind='TOURNAMENT' and status='COMPLETED'
+ and details->>'tournamentKey'=any($3::text[]) and details ? 'leagueAttempt'
+ group by details->>'tournamentKey'`,
+          [input.tenantId, input.userId, input.keys],
+        );
+        return new Map(rows.map((row) => [row.key, row.attempt]));
+      });
+    },
     resolveVivaExerciseGameAssociations(input) {
       const associationIds = [...new Set(input.associationIds.filter(Boolean))];
       if (associationIds.length === 0) return Promise.resolve([]);
@@ -598,7 +622,9 @@ export function createActivityHistoryRepository(pool: Pool): ActivityHistoryRepo
                game_id = excluded.game_id,
                tournament_id = case when ${sameTournament} then old.tournament_id else excluded.tournament_id end,
                source_mapping_id = excluded.source_mapping_id,
-               details = case when ${sameTournament} then excluded.details || jsonb_build_object('tournamentResult',old.details->'tournamentResult') else excluded.details end,
+               details = case when ${sameTournament} then excluded.details || jsonb_build_object('tournamentResult',old.details->'tournamentResult')
+                  || case when old.details ? 'league' then jsonb_build_object('league',old.details->'league') else '{}'::jsonb end
+                  else excluded.details end,
                source_revision = excluded.source_revision,
                synced_at = excluded.synced_at,
                updated_at = now()
