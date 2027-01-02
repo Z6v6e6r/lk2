@@ -327,7 +327,9 @@ On the delegated identity route only, the client retains the existing identity a
 and reads the independent counters from the authenticated PadlHub profile with a short timeout.
 
 Migration 0146 adds the tenant-scoped `profile.player_counters` read model. A warm read uses
-the primary key. Before the first worker pass the same indexed calculation is limited to one
+the primary key for activity and community totals. It counts active, unblocked friends on
+every read so accepted requests and blocks take effect before the next refresh. Before
+the first worker pass the indexed calculation is limited to one
 owner. The worker checks active sessions and newly invalidated history snapshots every ten seconds in batches of up to 128 per tenant,
 oldest first. Rows are eligible again after one minute. A transaction advisory lock avoids
 overlapping runs. Failed batches leave the previous totals intact and are retried on later ticks.
