@@ -211,6 +211,129 @@ test('scorecards require four verified players, a public roster and complete ord
   ]);
 });
 
+test('pre-review score sheets require an exact occurrence, four players and one final revision', async () => {
+  const members = ['Лена', 'Женя', 'Анна', 'Глеб'].map((name, i) => ({
+    id: viewerId.replace(/^3/, String(i + 3)),
+    name,
+    memberKey: 'rm_' + i,
+  }));
+  const full = { ...game, participants: members.map(({ id }) => ({ id, status: 'PAID' })) };
+  const key = createHash('sha256')
+    .update('phub-local-public-clone-v1:viva-exercise:' + exercise)
+    .digest('hex');
+  const exact = { ...slot, key };
+  const pairings = [
+    [0, 2, 1, 3],
+    [1, 2, 3, 0],
+  ].map((order, setIndex) => ({
+    setIndex,
+    teamSlots: order.map((i) => ({ memberKey: members[i].memberKey })),
+  }));
+  const row = {
+    ...score,
+    effectiveState: undefined,
+    deleted: false,
+    resultSignature: 'v1',
+    submittedAtTs: slot.end + 1000,
+    confirmedAtTs: slot.end + 2000,
+    vivaExerciseId: exercise,
+    resultRosterSnapshot: { members },
+    rosterSnapshot: { members },
+    setPairings: pairings,
+  };
+  const lookup = (r, g = full, s = exact) => run([g], [r], [s], 'SCORECARD_V1');
+  const [value] = await lookup(row);
+  assert.equal(value.status, 'CONFIRMED');
+  assert.deepEqual(value.card.slots, [
+    [0, 2, 1, 3],
+    [1, 2, 3, 0],
+  ]);
+  assert.deepEqual(
+    await lookup({ ...row, effectiveSetPairings: pairings, setPairings: undefined }),
+    [value],
+  );
+  assert.deepEqual(await lookup(row, { ...full, metadata: {} }), [value]);
+  assert.deepEqual(await lookup(row, full, slot), [null]);
+  assert.deepEqual(await run([full], [row], [exact]), [null]);
+  assert.deepEqual(
+    await run([full], [row, { ...row, submittedAtTs: 1 }], [exact], 'SCORECARD_V1'),
+    [null],
+  );
+  const status = 'PENDING_REVIEW';
+  const pending = { ...row, status, lifecycleState: status, confirmedAtTs: null };
+  const pendingGame = { ...full, resultStatus: status, resultLifecycleState: status };
+  assert.equal((await lookup(pending, pendingGame))[0].status, status);
+  assert.deepEqual(await lookup({ ...pending, confirmedAt: '2026-12-10T09:00:00Z' }, pendingGame), [
+    null,
+  ]);
+  assert.deepEqual(await lookup({ ...pending, confirmedBy: { id: viewerId } }, pendingGame), [
+    null,
+  ]);
+  for (const change of [
+    { source: 'LK2' },
+    { deleted: true },
+    { review: {} },
+    { effectiveState: null },
+    { effectiveState: 'SUPERSEDED' },
+    { resultModelVersion: 2 },
+    { scoreRevision: 1 },
+    { lineageRootResultId: 'other' },
+    { supersedesResultId: 'other' },
+    { correctionContext: {} },
+    { disputedBy: {} },
+    { disputedAt: '2026-12-10T09:00:00Z' },
+    { disputedAtTs: 1 },
+    { confirmedAtTs: null },
+    { confirmedAtTs: 1 },
+    { resultSignature: '' },
+    { vivaExerciseId: null },
+    { vivaExerciseId: viewerId },
+    { setPairings: [] },
+    { effectiveSetPairings: [] },
+    { effectiveSetPairings: null },
+    { resultRosterSnapshot: { members: members.slice(0, 3) } },
+  ])
+    assert.deepEqual(await lookup({ ...row, ...change }), [null], Object.keys(change)[0]);
+  assert.deepEqual(await lookup(row, { ...full, metadata: { vivaExerciseId: viewerId } }), [null]);
+  assert.deepEqual(await lookup(row, { ...full, participants: full.participants.slice(0, 3) }), [
+    null,
+  ]);
+  assert.deepEqual(
+    await lookup({ ...row, effectiveState: 'EFFECTIVE' }, { ...full, metadata: {} }),
+    [null],
+  );
+
+  const bookingId = '51111111-2222-4111-8111-111111111111';
+  const booking = createHash('sha256')
+    .update('phub-history:booking:' + bookingId)
+    .digest('hex');
+  const proof = { ...exact, booking };
+  const early = {
+    ...full,
+    booking: { ...full.booking, vivaExerciseId: null },
+    metadata: { bookingIds: [bookingId] },
+  };
+  const original = { ...row, vivaExerciseId: null };
+  const byBooking = (games, r = original, s = proof) => run(games, [r], [s], 'SCORECARD_V2');
+  assert.deepEqual(await byBooking([early]), [value]);
+  assert.deepEqual(await byBooking([early], row), [null]);
+  assert.deepEqual(await byBooking([early], original, { ...proof, key: null }), [null]);
+  assert.deepEqual(await byBooking([early], original, { ...proof, booking: 'b'.repeat(64) }), [
+    null,
+  ]);
+  assert.deepEqual(await byBooking([early, full]), [null]);
+  assert.deepEqual(
+    await byBooking([{ ...early, metadata: { bookingIds: [bookingId, bookingId] } }]),
+    [null],
+  );
+  assert.deepEqual(
+    await byBooking([{ ...early, metadata: { ...early.metadata, vivaExerciseId: exercise } }]),
+    [null],
+  );
+  await assert.rejects(run([early], [original], [proof], 'SCORECARD_V1'));
+  await assert.rejects(byBooking([early], original, { ...proof, booking: { $ne: null } }));
+});
+
 test('level requests cannot choose a collection, inject operators or request more rows', async () => {
   const base = { format: 'LEVEL_CHANGES_V1', viewerId, after: null };
   const after = { at: '2026-10-11T00:00:00.000Z', id: 'rating_evt:123', binding: 'a'.repeat(32) };

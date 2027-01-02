@@ -26,8 +26,8 @@ is trusted to authenticate the requesting viewer and enforce the provider mappin
 ## Score sheets
 
 Deploy the bounded Timeweb proxy first, then the LK1 reader and entry point, then the API and Web.
-The existing unversioned request returns only status and score. Only the explicit `SCORECARD_V1`
-format requests the optional sheet. Both sockets cap responses at 64 KiB. No new key, role, port,
+The existing unversioned request returns only status and score. The explicit `SCORECARD_V1`
+and `SCORECARD_V2` formats request the optional sheet. Both sockets cap responses at 64 KiB. No new key, role, port,
 database query on LK1 or mount is needed. Verify old and new requests, invalid formats, unknown
 viewers and confirmed participation before switching. To roll back, restore the previous API/Web
 first. The updated reader remains compatible with its unversioned requests. Restore the original
@@ -37,6 +37,27 @@ The four verified participants are matched to the published result roster and ea
 key. Only short names, numeric levels, one-way photo association keys and set positions travel over
 the private channel. The API resolves existing local profile photo deliveries and removes association
 keys before responding. Never log the payload. Missing or ambiguous lineups retain the score only.
+
+### Early score sheets
+
+The original LK1 format predates the review and revision fields. Accept one active submission
+only when the game points to it, both lifecycle states agree, all four participants and every set
+are verified, and there is no dispute, correction, replacement or LK2 mirror. Use the submitted
+pairings only when the effective pairings field is absent. A pending result never contributes to
+streaks. The newer model keeps its effective-state and open-review checks.
+
+Require an exact exercise match for old submissions. If the game lacks the metadata copy, the
+booking and submission must agree on the exercise. When both lack it, only `SCORECARD_V2` may
+use a domain-separated digest of an exact booking in the game's metadata. The API verifies
+the synced owner and booking projection before and after the read. Times or names alone never
+establish a link. The 50-slot request remains within 16 KiB.
+
+For an approved upgrade capture file hashes, ownership and mode, then install `read.js` before
+`entry.py` on the archive host. Check the unversioned request, both scorecard formats, level
+history, malformed proofs, an unknown viewer and the approved linked viewer before switching
+the Timeweb API. An older entry point rejects V2 and causes a 30-second archive backoff.
+Watch lookup errors and latency. Roll back the API first, then entry point and reader with
+their original hashes and modes. No Web, proxy, database, service or credential change is needed.
 
 ## Player level pages
 

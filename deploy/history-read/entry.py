@@ -31,9 +31,12 @@ def main():
                 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z", pos["at"])):
             return 2
     elif ((set(request) != {"viewerId", "slots"} and
-            not (set(request) == {"viewerId", "slots", "format"} and request["format"] == "SCORECARD_V1"))
+            not (set(request) == {"viewerId", "slots", "format"} and
+                 request["format"] in ("SCORECARD_V1", "SCORECARD_V2")))
             or type(request["slots"]) is not list or not 1 <= len(request["slots"]) <= 50
-            or any(type(slot) is not dict or set(slot) != {"start", "end", "venue", "key"}
+            or any(type(slot) is not dict or set(slot) != (
+                       {"start", "end", "venue", "key", "booking"} if request.get("format") == "SCORECARD_V2"
+                       else {"start", "end", "venue", "key"})
                    for slot in request["slots"])):
         return 2
     with socket.socket(socket.AF_UNIX) as sock:

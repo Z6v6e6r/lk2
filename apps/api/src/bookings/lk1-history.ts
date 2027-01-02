@@ -1,4 +1,8 @@
-import { withTenantTransaction, type ActivityHistoryItem } from '@phub/database';
+import {
+  historyOwnerAllowed,
+  withTenantTransaction,
+  type ActivityHistoryItem,
+} from '@phub/database';
 import { profilePhotoDeliveryUrl } from '@phub/domain';
 import {
   numericPlayerGrade,
@@ -9,10 +13,50 @@ import type { Pool, PoolClient } from 'pg';
 
 type Viewer = { readonly tenantId: string; readonly userId: string };
 
-function archiveViewer(pool: Pool, viewer: Viewer) {
-  return withTenantTransaction(pool, viewer.tenantId, (client) =>
-    findArchiveMapping(client, viewer),
-  );
+type Slot = { id: string; key: string | null; start: number; end: number; venue: string };
+
+function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
+  return withTenantTransaction(pool, viewer.tenantId, async (client) => {
+    const profile = await findArchiveMapping(client, viewer);
+    if (!profile) return;
+    const keyed = slots.filter((slot) => slot.key !== null);
+    const bookings = new Map<string, string>();
+    if (keyed.length) {
+      // Bind the private booking hint to this exact historical projection.
+      // Never put the provider reference or its digest in the public response.
+      const { rows } = await client.query<{ id: string; booking_key: string }>(
+        `select h.id, encode(sha256(convert_to('phub-history:booking:' || lower(m.external_id), 'UTF8')), 'hex') as booking_key
+          from booking.activity_history_projection h
+          join integration.external_entity_map m on m.tenant_id=h.tenant_id
+            and m.id=h.source_mapping_id and m.internal_id=h.id
+          join jsonb_to_recordset($3::jsonb) as s(id uuid, key text, start_ms bigint, end_ms bigint, venue text)
+            on h.id=s.id and h.details->>'occurrenceKey'=s.key
+            and extract(epoch from h.starts_at)*1000=s.start_ms and extract(epoch from h.ends_at)*1000=s.end_ms
+            and h.venue_name=s.venue
+          where h.tenant_id=$1 and h.user_id=$2 and h.kind='GAME' and h.status='COMPLETED'
+            and h.game_id is null and not (h.details ? 'archiveBlocked')
+            and m.external_system='VIVA' and m.entity_type='booking_history'
+            and m.sync_status='synced' and m.sync_error_code is null and m.last_synced_at is not null
+            and m.external_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            and ${historyOwnerAllowed()}`,
+        [
+          viewer.tenantId,
+          viewer.userId,
+          JSON.stringify(
+            keyed.map(({ id, key, start, end, venue }) => ({
+              id,
+              key,
+              start_ms: start,
+              end_ms: end,
+              venue,
+            })),
+          ),
+        ],
+      );
+      for (const row of rows) bookings.set(row.id, row.booking_key);
+    }
+    return { ...profile, bookings };
+  });
 }
 
 export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
@@ -139,16 +183,24 @@ export function createLk1HistoryReader(pool: Pool, onFailure: () => void) {
         return [{ id: item.id, start, end, venue: item.venueName, key: key ?? null }];
       });
       if (!slots.length || slots.length > 50) return new Map();
-      const viewer = await archiveViewer(pool, input);
+      const viewer = await archiveViewer(pool, input, slots);
       if (!viewer || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(viewer.external_id))
         return new Map();
       const games = await readArchivedGames({
         viewerId: viewer.external_id,
-        slots,
+        slots: slots.map((slot) => {
+          const booking = viewer.bookings.get(slot.id);
+          return booking ? { ...slot, booking } : slot;
+        }),
       });
       const scores = await displayScores(pool, input.tenantId, games);
-      const current = await archiveViewer(pool, input);
-      if (current?.id === viewer.id && current.external_id === viewer.external_id) return scores;
+      const current = await archiveViewer(pool, input, slots);
+      if (
+        current?.id === viewer.id &&
+        current.external_id === viewer.external_id &&
+        slots.every(({ id }) => current.bookings.get(id) === viewer.bookings.get(id))
+      )
+        return scores;
     } catch {
       retryAfter = Date.now() + 30_000;
       onFailure();
