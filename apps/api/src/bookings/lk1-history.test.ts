@@ -1,3 +1,4 @@
+import { createFriendArchive } from '../profile/friend-archive.js';
 import { createLevelChanges } from '../profile/profile-level-changes.js';
 import { createCupLevelHistorySource, readArchivedGames } from '@phub/legacy-games-adapter';
 import type { ActivityHistoryItem } from '@phub/database';
@@ -45,6 +46,20 @@ function harness(...responses: unknown[][]) {
 
 describe('LK1 history viewer binding', () => {
   beforeEach(() => vi.resetAllMocks());
+  it('requires a full owner mapping before reading or reusing archived friend results', async () => {
+    const levelOnly = { ...mapping, external_version: 'level-only-v1' };
+    const { pool, onFailure } = harness([levelOnly], [mapping], [mapping], [levelOnly]);
+    const read = createFriendArchive(pool, onFailure);
+    const slots = [{ id: 'one', key: null, start: 1, end: 2, venue: 'Club', gameId: null }];
+    vi.mocked(readArchivedGames).mockResolvedValue(new Map());
+    expect((await read('tenant', 'viewer', slots, false)).owner).toBe('');
+    expect(readArchivedGames).not.toHaveBeenCalled();
+    expect((await read('tenant', 'viewer', slots, false)).owner).toBe(mapping.id);
+    expect((await read('tenant', 'viewer', slots, false)).owner).toBe('');
+    expect(readArchivedGames).toHaveBeenCalledOnce();
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
   it('checks canonical ownership before and after the private rating read', async () => {
     const list = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
     vi.mocked(createCupLevelHistorySource).mockReturnValue({ list });

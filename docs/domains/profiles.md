@@ -327,7 +327,9 @@ On the delegated identity route only, the client retains the existing identity a
 and reads the independent counters from the authenticated PadlHub profile with a short timeout.
 
 Migration 0146 adds the tenant-scoped `profile.player_counters` read model. A warm read uses
-the primary key. Before the first worker pass the same indexed calculation is limited to one
+the primary key for activity and community totals. It counts active, unblocked friends on
+every read so accepted requests and blocks take effect before the next refresh. Before
+the first worker pass the indexed calculation is limited to one
 owner. The worker checks active sessions and newly invalidated history snapshots every ten seconds in batches of up to 128 per tenant,
 oldest first. Rows are eligible again after one minute. A transaction advisory lock avoids
 overlapping runs. Failed batches leave the previous totals intact and are retried on later ticks.
@@ -396,3 +398,45 @@ Disable request admission first on rollback. Keep the compatible worker for expi
 cleanup, verify no pending addresses or proofs remain after expiry and keep schema,
 receipts and confirmed data. After any manual upload, roll back only to a compatible
 API and worker that preserve owner-selected mappings. Legacy writers can replace them.
+
+## Profile friends and shared games
+
+The protected PADEL web page at `/profile/friends` reads `GET /profile/friend-directory`.
+The Android session bridge does not expose these routes. The Android profile keeps
+its supported friends sheet.
+The server derives the tenant and viewer from the authenticated request. Search and sort
+precede pagination. Each page contains at most 24 players or meetings. The summary and
+both rankings use all visible current friends, independent of the selected tab or filter.
+A shared game counts once on the cover and once per participant. Each confirmed set uses
+the viewer's actual side. A rotation can yield one decision per role, and a tie yields
+no decision. The club is the latest shared venue when known. A partial response supplies
+lower bounds and never certifies a zero.
+
+The database streams native history in batches of 256. With the existing LK1 history
+reader enabled, the server can load 32 old protocols initially and up to four further
+batches per explicit request. Only scores and opaque player keys are cached for five
+minutes. Recheck the owner, booking and all four tenant mappings on use. A conflicting
+or unavailable archive leaves the response partial. The browser never receives provider
+identifiers. The numeric level requires extended profile permission.
+
+`GET /profile/friends/{userId}/games` lists the organizer's upcoming public PADEL games.
+`POST /profile/friend-actions` requires an idempotency key. SEND checks current friendship,
+blocks, eligibility, availability, projection revision and inbox settings again. It creates
+a single in-app message per game and recipient. REVOKE dismisses that message and removes
+the link. A revoked invitation cannot send a second notification. Joining still uses the
+standard roster command. Neither operation grants game access, reserves a seat or starts
+payment. The existing `games.friend_invitations` table continues to govern restricted games.
+WITHDRAW closes only the sender's pending request by ID, including pending deferred requests.
+The ledger and audit distinguish withdrawal from a rejection.
+
+When a request is withdrawn, declined or accepted, the same transaction marks its
+inbox prompt as read and dismissed and removes the link. The projector checks for an
+active request under a shared lock. Pending push attempts check the request and
+blocks again before dispatch. Messages already handed to a provider cannot be recalled.
+Revocation of a game invitation requires an upcoming, scheduled game with signup open.
+
+Apply migration 0147 before rolling out the worker, then API and web. Check tenant policies and
+runtime grants on both new tables, inbox item updates and the worker's request row lock.
+Watch archive failures and `PROFILE_FRIEND_*` audit actions. If rollback is needed, restore
+the previous clients and services and retain the additive tables and deduplication history.
+Previously delivered notifications can remain visible after a service rollback.

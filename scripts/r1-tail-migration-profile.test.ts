@@ -67,6 +67,7 @@ describe('fixed R1 tail inventory and admission', () => {
       '0144_profile_editor.sql',
       '0145_bot_notifications.sql',
       '0146_profile_player_counters.sql',
+      '0147_profile_friend_actions.sql',
     ]);
     expect(r1PackagedInventory(frozen)).toEqual(frozen);
     expect(r1LedgerCount(frozen.map(({ filename, checksum }) => ({ checksum, filename })))).toBe(

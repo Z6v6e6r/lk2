@@ -22,6 +22,14 @@ export interface ProfileCountersRepository {
 // A single PostgreSQL snapshot for the batch. No card DTOs, provider calls or history pages.
 // History can include provider rows without a canonical game id. Never add two
 // overlapping totals. For incomplete history the larger confirmed set is a lower bound.
+function friendCount(viewer: string) {
+  return `(select count(*)::int from profile.friendships f
+   join identity.users u on u.tenant_id=f.tenant_id and u.id=case when f.left_user_id=${viewer} then f.right_user_id else f.left_user_id end and u.status='ACTIVE'
+   where f.tenant_id=$1 and (f.left_user_id=${viewer} or f.right_user_id=${viewer})
+   and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+    ((b.blocker_user_id=${viewer} and b.blocked_user_id=u.id) or (b.blocked_user_id=${viewer} and b.blocker_user_id=u.id))))`;
+}
+
 function totalsSql(local: boolean): string {
   const excludedCourts = GAME_TEST_COURT_SCOPE.courts
     .map((court) => `'${court.id}'::uuid`)
@@ -41,8 +49,7 @@ function totalsSql(local: boolean): string {
       where h.tenant_id=$1 and h.user_id=d.user_id and h.kind='TOURNAMENT'
         and h.status='COMPLETED') as tournament_participations,
     coalesce(s.coverage_status='COMPLETE' and played.known_games=played.linked,false) as history_complete,
-    (select count(*)::int from profile.friendships f
-      where f.tenant_id=$1 and (f.left_user_id=d.user_id or f.right_user_id=d.user_id)) as friends,
+    ${friendCount('d.user_id')} as friends,
     ${
       local
         ? `(select count(*)::int from communities.memberships m
@@ -86,7 +93,7 @@ export function createProfileCountersRepository(
         await client.query("set local statement_timeout = '500ms'");
         const fields = `case when (history_complete or completed_games>0) and allowed then completed_games end as games,
                  case when (history_complete or tournament_participations>0) and allowed then tournament_participations end as tournaments,
-                 (history_complete and allowed) as "historyComplete",friends,
+                 (history_complete and allowed) as "historyComplete",${friendCount('$2')} as friends,
                  ${local ? 'local_communities' : mode === 'legacy' ? 'legacy_communities' : 'null::int'} as communities`;
         const saved = await queryOne<ProfileCounters & Record<string, unknown>>(
           client,

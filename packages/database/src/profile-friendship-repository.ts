@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { publicPlayerName, profilePhotoDeliveryUrl } from '@phub/domain';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
+import type { readDirectory, DirectoryQuery } from './friend-directory.js';
+import type { friendAction, gameChoices, FriendAction } from './friend-actions.js';
 import { queryOne, withTenantTransaction } from './connection.js';
 import { profileReachableSql } from './profile-reachability-repository.js';
 
@@ -87,6 +89,14 @@ export type RespondFriendRequestResult =
   | { readonly outcome: 'idempotency_conflict' };
 
 export interface ProfileFriendshipRepository {
+  directory?(
+    tenant: string,
+    viewer: string,
+    q: DirectoryQuery,
+    extended: boolean,
+  ): ReturnType<typeof readDirectory>;
+  gamesForFriend?(tenant: string, viewer: string, peer: string): ReturnType<typeof gameChoices>;
+  act?(command: FriendAction): ReturnType<typeof friendAction>;
   get(tenantId: string, viewerUserId: string, targetUserId: string): Promise<FriendshipState>;
   list(tenantId: string, viewerUserId: string, limit: number): Promise<FriendPage>;
   listIncoming(tenantId: string, viewerUserId: string, limit: number): Promise<FriendRequestPage>;
@@ -226,22 +236,25 @@ async function classifyTarget(
   client: PoolClient,
   tenantId: string,
   targetUserId: string,
+  actor: string,
 ): Promise<'ok' | 'not_found' | 'unreachable'> {
   const reachable = await queryOne<QueryResultRow>(
     client,
     `select 1
        from identity.users
-      where tenant_id = $1 and id = $2 and status = 'ACTIVE'
+      where tenant_id = $1 and id = $2 and status = 'ACTIVE' and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+        ((b.blocker_user_id=$2 and b.blocked_user_id=$3) or (b.blocker_user_id=$3 and b.blocked_user_id=$2)))
         and ${profileReachableSql({ tenantParam: '$1', userParam: '$2' })}`,
-    [tenantId, targetUserId],
+    [tenantId, targetUserId, actor],
   );
   if (reachable) return 'ok';
   const active = await queryOne<QueryResultRow>(
     client,
     `select 1
        from identity.users
-      where tenant_id = $1 and id = $2 and status = 'ACTIVE'`,
-    [tenantId, targetUserId],
+      where tenant_id = $1 and id = $2 and status = 'ACTIVE' and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+        ((b.blocker_user_id=$2 and b.blocked_user_id=$3) or (b.blocker_user_id=$3 and b.blocked_user_id=$2)))`,
+    [tenantId, targetUserId, actor],
   );
   return active ? 'unreachable' : 'not_found';
 }
@@ -409,6 +422,9 @@ async function listPendingRequests(
       where request.tenant_id = $1
         and ${viewerColumn} = $2
         and request.state = 'PENDING'
+        and exists(select 1 from identity.users u where u.tenant_id=$1 and u.id=${peerColumn} and u.status='ACTIVE')
+        and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+          ((b.blocker_user_id=$2 and b.blocked_user_id=${peerColumn}) or (b.blocked_user_id=$2 and b.blocker_user_id=${peerColumn})))
       order by request.created_at desc
       limit $3`,
     [input.tenantId, input.viewerUserId, input.limit],
@@ -468,7 +484,12 @@ function requestPendingFriendship(
         replayed: true,
       };
     }
-    const targetState = await classifyTarget(client, input.tenantId, input.targetUserId);
+    const targetState = await classifyTarget(
+      client,
+      input.tenantId,
+      input.targetUserId,
+      input.actorUserId,
+    );
     if (targetState === 'not_found') return { outcome: 'target_not_found' };
     if (targetState === 'unreachable') {
       // The record belongs to somebody who never signed in, so a durable request row would be
@@ -550,6 +571,13 @@ function requestPendingFriendship(
                 set state = 'ACCEPTED', responded_at = now()
               where tenant_id = $1 and id = $2`,
         [input.tenantId, reciprocal.id],
+      );
+      await finishFriendRequestPrompt(
+        client,
+        input.tenantId,
+        reciprocal.id,
+        input.actorUserId,
+        'ACCEPTED',
       );
       const current = acceptedState(input.targetUserId, createdAt);
       await auditFriendRequest(client, {
@@ -695,6 +723,9 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
                from profile.friendships
               where tenant_id = $1
                 and (left_user_id = $2 or right_user_id = $2)
+                and exists(select 1 from identity.users u where u.tenant_id=$1 and u.status='ACTIVE' and u.id=case when left_user_id=$2 then right_user_id else left_user_id end)
+                and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+                 least(b.blocker_user_id,b.blocked_user_id)=left_user_id and greatest(b.blocker_user_id,b.blocked_user_id)=right_user_id)
               order by created_at desc
               limit $3
            )
@@ -895,6 +926,10 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
           `select id, requester_user_id, target_user_id, state
              from profile.friend_requests
             where tenant_id = $1 and id = $2
+            and exists(select 1 from identity.users u where u.tenant_id=$1 and u.id=requester_user_id and u.status='ACTIVE')
+            and not exists(select 1 from messaging.user_blocks b where b.tenant_id=$1 and
+              ((b.blocker_user_id=requester_user_id and b.blocked_user_id=target_user_id)
+              or (b.blocker_user_id=target_user_id and b.blocked_user_id=requester_user_id)))
             for update`,
           [input.tenantId, input.requestId],
         );
@@ -910,6 +945,13 @@ export function createProfileFriendshipRepository(pool: Pool): ProfileFriendship
         const [leftUserId, rightUserId] = orderedPair(
           request.requester_user_id,
           request.target_user_id,
+        );
+        await finishFriendRequestPrompt(
+          client,
+          input.tenantId,
+          request.id,
+          request.target_user_id,
+          input.action === 'DECLINE' ? 'DECLINED' : 'ACCEPTED',
         );
         if (input.action === 'DECLINE') {
           await client.query(
@@ -1049,28 +1091,44 @@ async function deliverDeferredCandidates(
   let delivered = 0;
   for (const candidate of candidates) {
     const requestId = `deferred-friend-request:${candidate.id}`;
-    const result = await withTenantTransaction(pool, tenantId, (client) =>
-      requestPendingFriendship(client, {
+    const settled = await withTenantTransaction(pool, tenantId, async (client) => {
+      // All writers take the live pair lock before a request row. A candidate from
+      // a previous scan may already have been withdrawn or delivered.
+      const [left, right] = orderedPair(candidate.requester_user_id, candidate.live_user_id);
+      if (left !== right)
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          `${tenantId}:${left}:${right}`,
+        ]);
+      const pending = await queryOne(
+        client,
+        `select id from profile.deferred_friend_requests d where d.tenant_id=$1 and d.id=$2
+      and d.requester_user_id=$3 and d.state='PENDING' and not exists(
+      select 1 from integration.legacy_game_player_bindings b where b.tenant_id=$1 and b.source_player_association_id=d.source_player_association_id and b.user_id<>$4)
+      for update`,
+        [tenantId, candidate.id, candidate.requester_user_id, candidate.live_user_id],
+      );
+      if (!pending) return false;
+      const result = await requestPendingFriendship(client, {
         tenantId,
         actorUserId: candidate.requester_user_id,
         targetUserId: candidate.live_user_id,
         idempotencyKey: requestId,
         requestHash: createHash('sha256').update(`DEFERRED:${candidate.id}`).digest('hex'),
         correlationId,
-      }),
-    );
-    const settlement = deferredSettlement(result);
-    if (!settlement) continue;
-    const settled = await withTenantTransaction(pool, tenantId, (client) =>
-      client.query(
+      });
+      const settlement = deferredSettlement(result);
+      if (!settlement) return false;
+      const updated = await client.query(
         `update profile.deferred_friend_requests
             set state = 'DELIVERED', settled_at = now(), settled_reason = $3,
                 delivered_request_id = $4
           where tenant_id = $1 and id = $2 and state = 'PENDING'`,
         [tenantId, candidate.id, settlement.reason, settlement.deliveredRequestId],
-      ),
-    );
-    if ((settled.rowCount ?? 0) > 0) delivered += 1;
+      );
+      if (updated.rowCount !== 1) throw new Error('DEFERRED_REQUEST_SETTLEMENT_LOST');
+      return true;
+    });
+    if (settled) delivered++;
   }
   return { delivered, pending: candidates.length - delivered };
 }
@@ -1178,6 +1236,34 @@ async function recordResponseCommand(
       input.action,
       JSON.stringify(result),
     ],
+  );
+}
+
+// The projector holds a shared lock on the request until its inbox write commits.
+// Called under the same request's write lock, this also covers a projection that won the race.
+export async function finishFriendRequestPrompt(
+  client: PoolClient,
+  tenant: string,
+  request: string,
+  recipient: string,
+  result: 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN',
+) {
+  const title = {
+    ACCEPTED: 'Заявка принята',
+    DECLINED: 'Заявка отклонена',
+    WITHDRAWN: 'Заявка отозвана',
+  }[result];
+  await client.query(
+    `update notifications.inbox_items i
+       set read_at=coalesce(i.read_at,now()), dismissed_at=now(), deep_link=null,
+           title=$4, body='Отвечать на эту заявку больше не нужно.'
+      from notifications.intents n
+      join notifications.trigger_rules r on r.tenant_id=n.tenant_id and r.id=n.trigger_rule_id
+     where i.tenant_id=$1 and i.user_id=$3 and i.dismissed_at is null
+       and n.tenant_id=i.tenant_id and n.id=i.intent_id and n.recipient_user_id=i.user_id
+       and r.source_event_type='profile.friend_request.created.v1'
+       and n.render_data->>'aggregateId'=$2`,
+    [tenant, request, recipient, title],
   );
 }
 

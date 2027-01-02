@@ -15,10 +15,10 @@ type Viewer = { readonly tenantId: string; readonly userId: string };
 
 type Slot = { id: string; key: string | null; start: number; end: number; venue: string };
 
-function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
+export function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[], requireFull = false) {
   return withTenantTransaction(pool, viewer.tenantId, async (client) => {
     const profile = await findArchiveMapping(client, viewer);
-    if (!profile) return;
+    if (!profile || (requireFull && profile.external_version === 'level-only-v1')) return;
     const keyed = slots.filter((slot) => slot.key !== null);
     const bookings = new Map<string, string>();
     if (keyed.length) {
@@ -60,9 +60,13 @@ function archiveViewer(pool: Pool, viewer: Viewer, slots: Slot[]) {
 }
 
 export async function findArchiveMapping(client: PoolClient, viewer: Viewer) {
-  const { rows } = await client.query<{ external_id: string; id: string }>(
+  const { rows } = await client.query<{
+    external_id: string;
+    id: string;
+    external_version: string | null;
+  }>(
     `
-      select p.external_id, p.id from integration.external_entity_map p
+      select p.external_id, p.id, p.external_version from integration.external_entity_map p
       join identity.tenants t on t.id=p.tenant_id and t.active and t.tenant_key='local-padel'
       join identity.users u on u.tenant_id=p.tenant_id and u.id=p.internal_id and u.status='ACTIVE'
       join integration.identity_provider_bindings b on b.tenant_id=p.tenant_id

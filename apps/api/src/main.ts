@@ -1,8 +1,10 @@
 import { createBotNotificationRepository } from '@phub/database/bot-notifications';
 import { customerObserver } from './admin/customer-display.js';
 import { startCustomerBridge } from './admin/customer-bridge.js';
+import { createFriendArchive } from './profile/friend-archive.js';
 import { createLevelChanges } from './profile/profile-level-changes.js';
 import { createProfileEditorRepository } from '@phub/database/profile-editor';
+import { createProfileFriendsRepository } from '@phub/database/profile-friends';
 import { createProfileCountersRepository } from '@phub/database/profile-counters';
 import { createProfileOnboardingRepository } from '@phub/database/profile-onboarding';
 import {
@@ -1685,7 +1687,14 @@ const app = await buildApp({
   ),
   profilePrivacyRepository: createProfilePrivacyRepository(pool),
   profileCountersRepository: createProfileCountersRepository(pool, config.COMMUNITIES_READ_MODE),
-  profileFriendshipRepository: createProfileFriendshipRepository(pool),
+  profileFriendshipRepository: createProfileFriendsRepository(
+    pool,
+    config.ACTIVITY_HISTORY_LK1_RESULTS_ENABLED
+      ? createFriendArchive(pool, () =>
+          logger.warn({ event: 'friend_archive_read_failed' }, 'LK1 history unavailable'),
+        )
+      : undefined,
+  ),
   profileReachabilityRepository: createProfileReachabilityRepository(pool),
   profileLevelHistoryRepository: createProfileLevelHistoryRepository(pool),
   profileProviderObservationRepository: createProfileProviderObservationRepository(pool),

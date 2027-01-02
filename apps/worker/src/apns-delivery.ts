@@ -1,3 +1,4 @@
+import { friendRequestPushEligible } from './ordinary-push-policy.js';
 import { GAME_RESULT_PUSH_ELIGIBILITY_SQL } from './game-result-notification-policy.js';
 import { lockScreenTitle, lockScreenTypeText } from './lock-screen-notification.js';
 import { withTenantTransaction } from '@phub/database';
@@ -40,6 +41,7 @@ interface DispatchRow {
   provider_status: string;
   user_status: string;
   ios_push_enabled: boolean;
+  source_event_type: string;
   rule_active: boolean;
   template_active: boolean;
   mandatory: boolean;
@@ -183,7 +185,7 @@ async function fence(
       `select e.provider_account_id,i.recipient_user_id,e.user_id endpoint_user_id,e.status endpoint_status,
          e.channel endpoint_channel,e.address_ciphertext,e.encryption_key_id,
          a.provider,a.platform,a.channel provider_channel,a.app_id,a.environment,a.credential_ref,a.status provider_status,
-         u.status user_status,r.ios_push_enabled,tr.active rule_active,t.active template_active,tr.mandatory,
+         u.status user_status,r.ios_push_enabled,tr.active rule_active,tr.source_event_type,t.active template_active,tr.mandatory,
          p.enabled preference_enabled,left(p.quiet_from::text,5) quiet_from,left(p.quiet_until::text,5) quiet_until,p.timezone,
          clock_timestamp() database_now, t.category,
          i.render_data->>'resultDeadlineAt' result_deadline_at,
@@ -220,6 +222,12 @@ async function fence(
           [options.tenantId, job.intent_id],
         )
       ).rows[0]?.eligible === true;
+    const requestEligible = await friendRequestPushEligible(
+      client,
+      options.tenantId,
+      job.intent_id,
+      row.source_event_type,
+    );
     let reason =
       row.provider_account_id !== job.provider_account_id ||
       row.endpoint_user_id !== row.recipient_user_id ||
@@ -233,6 +241,7 @@ async function fence(
       row.credential_ref !== options.credentialRef ||
       row.provider_status !== 'ACTIVE' ||
       row.user_status !== 'ACTIVE' ||
+      !requestEligible ||
       !scoreEligible ||
       row.ios_push_enabled !== true ||
       !row.rule_active ||

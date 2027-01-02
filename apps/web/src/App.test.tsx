@@ -1958,6 +1958,52 @@ describe('PadlHub web authentication', () => {
     expect(await screen.findByText('Не удалось загрузить друзей.')).toBeVisible();
   });
 
+  it('keeps the existing Android friends sheet when the native bridge lacks directory routes', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getFriendDirectory: vi.fn(),
+      listProfileFriends: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+    });
+    render(<App gateway={gateway} tenantKey="padlhub" clientPlatform="android" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Открыть друзей/ }));
+    await waitFor(() => expect(gateway.listProfileFriends).toHaveBeenCalledOnce());
+    expect(gateway.getFriendDirectory).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/profile');
+  });
+
+  it('links the authenticated own profile to the lazy friends route and restores it directly', async () => {
+    window.history.replaceState({}, '', '/profile');
+    const getFriendDirectory = vi.fn().mockResolvedValue({
+      friends: 0,
+      total: 0,
+      incoming: 0,
+      items: [],
+      pair: [],
+      vs: [],
+      history: [],
+      partial: false,
+      moreArchive: false,
+      next: null,
+    });
+    const gateway = createGateway({
+      restoreSession: vi.fn().mockResolvedValue(session),
+      getFriendDirectory,
+    });
+    const first = render(<App gateway={gateway} tenantKey="padlhub" />);
+    const link = await screen.findByRole('link', { name: /Открыть друзей/ });
+    expect(link).toHaveAttribute('href', '/profile/friends');
+    expect(getFriendDirectory).not.toHaveBeenCalled();
+    first.unmount();
+    window.history.replaceState({}, '', '/profile/friends');
+    render(<App gateway={gateway} tenantKey="padlhub" />);
+    expect(await screen.findByText('Добавьте первого друга')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Назад в профиль' })).toHaveAttribute(
+      'href',
+      '/profile',
+    );
+  });
+
   it('refreshes the confirmed count when an incoming friend request is accepted', async () => {
     window.history.replaceState({}, '', '/profile');
     const friend = {

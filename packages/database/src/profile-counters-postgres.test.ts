@@ -350,7 +350,16 @@ suite('profile counters on the existing disposable CI database', () => {
         ('GAME','COMPLETED',null),('GAME','CANCELLED',null),('TRAINING','COMPLETED',null)) t(kind,status,event_id)`,
         [tenant, owner, randomUUID()],
       );
+      // A warm history snapshot must not delay changes to visible friendships.
+      expect(await get()).toMatchObject({ friends: 1, communities: 0 });
+      await client.query('savepoint before_block');
+      await client.query(
+        'insert into messaging.user_blocks(tenant_id,blocker_user_id,blocked_user_id) values($1,$2,$3)',
+        [tenant, friend, owner],
+      );
       expect(await get()).toMatchObject({ friends: 0, communities: 0 });
+      await client.query('rollback to savepoint before_block');
+      expect(await get()).toMatchObject({ friends: 1, communities: 0 });
       await due();
       await legacy.observeLegacy(tenant, owner, 12, '2026-09-02T00:00:00Z');
       await legacy.observeLegacy(tenant, owner, 0, '2026-09-01T00:00:00Z');

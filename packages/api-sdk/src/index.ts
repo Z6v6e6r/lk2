@@ -205,6 +205,18 @@ export type ProfileOnboarding = components['schemas']['ProfileOnboarding'];
 export type OnboardingUpdate = components['schemas']['OnboardingUpdate'];
 export type ProfilePrivacySettings = components['schemas']['ProfilePrivacySettings'];
 export type ProfilePrivacyUpdateRequest = components['schemas']['ProfilePrivacyUpdateRequest'];
+export type FriendDirectory = components['schemas']['FriendDirectory'];
+export type FriendPlayer = components['schemas']['FriendPlayer'];
+export type FriendMeeting = components['schemas']['FriendMeeting'];
+export type FriendGameList = components['schemas']['FriendGameList'];
+export type FriendQuery = {
+  tab?: 'friends' | 'requests' | 'recent' | 'players';
+  sort?: 'games' | 'date' | 'name';
+  search?: string;
+  after?: string;
+  friend?: string;
+  archive?: boolean;
+};
 export type ProfileFriendship = components['schemas']['ProfileFriendship'];
 export type ProfileFriendSummary = components['schemas']['ProfileFriendSummary'];
 export type ProfileFriendPage = components['schemas']['ProfileFriendPage'];
@@ -1303,6 +1315,43 @@ export class PadlHubApiClient {
     return this.request<ProfilePrivacySettings>('/profile/privacy');
   }
 
+  public getFriendDirectory(query: FriendQuery = {}): Promise<FriendDirectory> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, String(value));
+    return this.request<FriendDirectory>('/profile/friend-directory?' + params.toString());
+  }
+  public getFriendGames(userId: string): Promise<FriendGameList> {
+    return this.request<FriendGameList>(
+      '/profile/friends/' + encodeURIComponent(userId) + '/games',
+    );
+  }
+  private friendCommand<T>(send: () => Promise<T>): Promise<T> {
+    const generation = this.sessionGeneration;
+    const token = this.getAccessToken();
+    const check = () => {
+      this.assertSessionGeneration(generation);
+      if (!this.ownsBrowserSession && token !== this.getAccessToken())
+        throw this.sessionChangedError();
+    };
+    return this.retryOnceOnNetworkFailure(async () => {
+      check();
+      const value = await send();
+      check();
+      return value;
+    });
+  }
+  public actOnFriend(input: components['schemas']['FriendAction']) {
+    const idempotencyKey = createCorrelationId();
+    return this.friendCommand(() => {
+      return this.request<components['schemas']['FriendActionResult']>('/profile/friend-actions', {
+        method: 'POST',
+        idempotencyKey,
+        body: jsonRequestBody(input),
+      });
+    });
+  }
+
   public listProfileFriends(limit = 8): Promise<ProfileFriendPage> {
     return this.request<ProfileFriendPage>(`/profile/friends?limit=${encodeURIComponent(limit)}`);
   }
@@ -1313,7 +1362,7 @@ export class PadlHubApiClient {
 
   public addProfileFriend(userId: string): Promise<ProfileFriendship> {
     const idempotencyKey = createCorrelationId();
-    return this.retryOnceOnNetworkFailure(() =>
+    return this.friendCommand(() =>
       this.request<ProfileFriendship>(`/profile/friends/${encodeURIComponent(userId)}`, {
         method: 'POST',
         idempotencyKey,
@@ -1326,7 +1375,7 @@ export class PadlHubApiClient {
     expectedCreatedAt: string,
   ): Promise<ProfileFriendship> {
     const idempotencyKey = createCorrelationId();
-    return this.retryOnceOnNetworkFailure(() =>
+    return this.friendCommand(() =>
       this.request<ProfileFriendship>(`/profile/friends/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
         idempotencyKey,
@@ -1346,7 +1395,7 @@ export class PadlHubApiClient {
 
   public acceptProfileFriendRequest(requestId: string): Promise<ProfileFriendship> {
     const idempotencyKey = createCorrelationId();
-    return this.retryOnceOnNetworkFailure(() =>
+    return this.friendCommand(() =>
       this.request<ProfileFriendship>(
         `/profile/friend-requests/${encodeURIComponent(requestId)}/accept`,
         { method: 'POST', idempotencyKey },
@@ -1356,7 +1405,7 @@ export class PadlHubApiClient {
 
   public declineProfileFriendRequest(requestId: string): Promise<ProfileFriendship> {
     const idempotencyKey = createCorrelationId();
-    return this.retryOnceOnNetworkFailure(() =>
+    return this.friendCommand(() =>
       this.request<ProfileFriendship>(
         `/profile/friend-requests/${encodeURIComponent(requestId)}/decline`,
         { method: 'POST', idempotencyKey },

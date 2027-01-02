@@ -1019,6 +1019,22 @@ async function issueGameFriendInvitations(
      values ($1, $2, 'GAME_FRIEND_INVITATIONS_ISSUED', 'GAME', $3, 'SUCCESS', $4, $5::jsonb)`,
     [tenantId, organizerId, gameId, correlationId, JSON.stringify({ count: issued.rows.length })],
   );
+  await sendGameInbox(
+    client,
+    tenantId,
+    gameId,
+    issued.rows.map((row) => row.recipient_user_id),
+    correlationId,
+  );
+}
+
+export async function sendGameInbox(
+  client: PoolClient,
+  tenantId: string,
+  gameId: string,
+  recipientIds: readonly string[],
+  correlationId: string,
+) {
   const title = 'Приглашение в игру';
   const body = 'Друг приглашает вас сыграть. Откройте игру, чтобы посмотреть детали.';
   const link = `/games/${gameId}`;
@@ -1032,7 +1048,7 @@ async function issueGameFriendInvitations(
     [tenantId, title, body],
   );
   const sourceEventId = randomUUID();
-  await client.query(
+  const delivered = await client.query(
     `with intents as (
        insert into notifications.intents
          (tenant_id, recipient_user_id, source_event_id, template_id, dedupe_key, render_data,
@@ -1065,17 +1081,9 @@ async function issueGameFriendInvitations(
      union all
      select $1, 'notifications.delivery.changed.v1', id, $8,
             jsonb_build_object('deliveryId', id, 'state', 'DELIVERED') from deliveries`,
-    [
-      tenantId,
-      sourceEventId,
-      gameId,
-      title,
-      body,
-      link,
-      issued.rows.map((row) => row.recipient_user_id),
-      correlationId,
-    ],
+    [tenantId, sourceEventId, gameId, title, body, link, recipientIds, correlationId],
   );
+  return (delivered.rowCount ?? 0) > 0;
 }
 
 export function createGameRepository(

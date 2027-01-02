@@ -4,6 +4,7 @@ import type { ProfileFriendshipRepository } from '@phub/database';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 
+import { PROFILE_EXTENDED_READ_PERMISSION } from './profile-view.js';
 import { sendApiError } from '../http-errors.js';
 
 const targetParamsSchema = z.object({ userId: z.string().uuid() }).passthrough();
@@ -78,6 +79,125 @@ export function registerProfileFriendshipRoutes(
     readonly commandHandlers: readonly preHandlerHookHandler[];
   },
 ): void {
+  app.get(
+    '/user/api/v1/:tenantKey/profile/friend-directory',
+    { preHandler: [...options.authenticatedTenantHandlers] },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (!canUseFriendships(request, reply)) return;
+      const viewer = principal(request);
+      if (!viewer || !options.repository?.directory) return unavailable(request, reply);
+      const query = z
+        .object({
+          tab: z.enum(['friends', 'requests', 'recent', 'players']).default('friends'),
+          sort: z.enum(['games', 'date', 'name']).default('games'),
+          search: z.string().trim().max(80).optional(),
+          friend: z.string().uuid().optional(),
+          after: z.string().uuid().optional(),
+          archive: z
+            .enum(['true', 'false'])
+            .transform((v) => v === 'true')
+            .optional(),
+        })
+        .strict()
+        .safeParse(request.query);
+      if (!query.success || (query.data.tab === 'players' && (query.data.search?.length ?? 0) < 2))
+        return sendApiError(
+          request,
+          reply,
+          400,
+          'FRIEND_FILTER_INVALID',
+          'Проверьте параметры поиска.',
+        );
+      const page = await options.repository.directory(
+        viewer.tenantId,
+        viewer.userId,
+        query.data,
+        request.padlHubClaims?.permissions.includes(PROFILE_EXTENDED_READ_PERMISSION) === true,
+      );
+      return (
+        page ??
+        sendApiError(
+          request,
+          reply,
+          409,
+          'FRIEND_LIST_CHANGED',
+          'Список обновился. Загрузите его заново.',
+        )
+      );
+    },
+  );
+  app.get(
+    '/user/api/v1/:tenantKey/profile/friends/:userId/games',
+    { preHandler: [...options.authenticatedTenantHandlers] },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (!canUseFriendships(request, reply)) return;
+      const viewer = principal(request),
+        peer = targetParams(request, reply);
+      if (!peer) return;
+      if (!request.padlHubClaims?.permissions.includes('games.play'))
+        return sendApiError(request, reply, 403, 'GAMES_PERMISSION_REQUIRED', 'Игры недоступны.');
+      if (!viewer || !options.repository?.gamesForFriend) return unavailable(request, reply);
+      return options.repository.gamesForFriend(viewer.tenantId, viewer.userId, peer.userId);
+    },
+  );
+  app.post(
+    '/user/api/v1/:tenantKey/profile/friend-actions',
+    { preHandler: [...options.commandHandlers] },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (!canUseFriendships(request, reply)) return;
+      const viewer = principal(request),
+        key = requireIdempotencyKey(request, reply);
+      if (!key) return;
+      if (!viewer || !options.repository?.act) return unavailable(request, reply);
+      const body = z
+        .object({
+          action: z.enum(['SEND', 'REVOKE', 'WITHDRAW']),
+          id: z
+            .string()
+            .uuid()
+            .transform((v) => v.toLowerCase()),
+          recipient: z
+            .string()
+            .uuid()
+            .transform((v) => v.toLowerCase()),
+        })
+        .strict()
+        .safeParse(request.body);
+      if (!body.success || key.length > 128)
+        return sendApiError(
+          request,
+          reply,
+          400,
+          'FRIEND_ACTION_INVALID',
+          'Проверьте параметры действия.',
+        );
+      if (
+        body.data.action !== 'WITHDRAW' &&
+        !request.padlHubClaims?.permissions.includes('games.play')
+      )
+        return sendApiError(request, reply, 403, 'GAMES_PERMISSION_REQUIRED', 'Игры недоступны.');
+      const result = await options.repository.act({
+        ...body.data,
+        actor: viewer.userId,
+        tenantId: viewer.tenantId,
+        correlation: request.id,
+        key,
+      });
+      if (!result)
+        return sendApiError(
+          request,
+          reply,
+          409,
+          'FRIEND_ACTION_UNAVAILABLE',
+          'Действие недоступно. Обновите список.',
+        );
+      reply.header('X-Idempotent-Replayed', String(result.replayed));
+      return { status: result.status };
+    },
+  );
   app.get(
     '/user/api/v1/:tenantKey/profile/friends',
     { preHandler: [...options.authenticatedTenantHandlers] },
