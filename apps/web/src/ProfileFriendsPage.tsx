@@ -10,7 +10,7 @@ import type { AuthGateway } from './auth-gateway.js';
 import { PlayerLevelAvatar } from './PlayerLevelAvatar.js';
 import { participantAccent, participantLevelProgress } from './participant-level.js';
 import { RallyLine, RallyPage } from './RallyLoader.js';
-import { ProfileHistorySheet } from './ProfileHistorySheet.js';
+import { HistorySheet } from './ProfileHistorySheet.js';
 import { appendDirectory, gameCount, noun, percentage } from './friend-directory-model.js';
 import './ProfileLevelHistoryPage.css';
 import './ProfileGamesPage.css';
@@ -186,8 +186,8 @@ function Stats({
         {active ? (
           <>
             <div className="fr-legend">
-              <span>Победы</span>
-              <span>Поражения</span>
+              <span>{mode === 'pair' ? 'Победы' : 'Мои победы'}</span>
+              <span>{mode === 'pair' ? 'Поражения' : 'Мои поражения'}</span>
             </div>
             <div
               className="fr-chart"
@@ -883,7 +883,7 @@ export function ProfileFriendsPage({ gateway }: Props) {
         </div>
       )}
       {popup && (
-        <ProfileHistorySheet
+        <HistorySheet
           key={popup.kind}
           close={close}
           sheet={{
