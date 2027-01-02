@@ -69,7 +69,7 @@ export function Dynamics({
       x - step / 2 < scroller.scrollLeft ||
       x + step / 2 > scroller.scrollLeft + scroller.clientWidth
     )
-      scroller.scrollLeft = x - scroller.clientWidth / 2;
+      scroller.scrollTo({ left: x - scroller.clientWidth / 2, behavior: 'instant' });
   }, [graph, index, columns.length]);
   if (!row) return null;
   const first = columns[0]!,
