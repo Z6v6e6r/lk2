@@ -1,9 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { saleTime } from '../game-sales/order-status.js';
+import type { OrderNotice, OriginalOrder } from './order-notice.js';
 import {
   belongs,
   checkedFeed,
   command,
+  type Access,
   type OpenGameCommand,
   type OpenGameFeed,
   type OpenGamePreview,
@@ -20,15 +22,28 @@ export function alreadySent(id: string) {
     return true;
   }
 }
+function active(read: () => Access | null) {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
 type View =
-  | { state: 'loading' | 'unavailable' | 'expired' | 'sending' }
+  | {
+      state:
+        'loading' | 'unavailable' | 'expired' | 'sending' | 'checkingOrder' | 'unverifiedOrder';
+    }
+  | { state: 'order'; result: OriginalOrder; now: number }
   | { state: 'ready'; feed: OpenGameFeed; now: number; revision: number };
 
 export function useOpenGames(preview: OpenGamePreview) {
   const [view, setView] = useState<View>({ state: 'loading' });
   const sequence = useRef(0);
+  const [notice, setNotice] = useState<{ event: OrderNotice; access: Access; until: number }>();
   const refresh = useCallback(async () => {
     const revision = ++sequence.current;
+    setNotice(undefined);
     setView({ state: 'loading' });
     try {
       const session = preview.active();
@@ -60,22 +75,39 @@ export function useOpenGames(preview: OpenGamePreview) {
       else reload();
     }
     const unsubscribe = preview.subscribe(reload);
+    reload();
+    const stopNotices = preview.subscribeOrderNotices?.((event, until) => {
+      const access = preview.active();
+      if (access && !document.hidden && Date.now() < saleTime(until))
+        setNotice({ event, access: { ...access }, until: saleTime(until) });
+    });
     window.addEventListener('pageshow', reload);
     window.addEventListener('pagehide', hide);
     document.addEventListener('visibilitychange', visibility);
     const interval = window.setInterval(() => {
       const now = Date.now();
-      const session = preview.active();
+      const session = active(() => preview.active());
+      const recipient = session && active(() => preview.orderNoticeActive?.() ?? null);
+      setNotice((n) => (n && belongs(n.access, session) && now < n.until ? n : undefined));
       setView((v) => {
+        if (
+          v.state === 'order' &&
+          (!belongs(v.result.access, session) ||
+            !belongs(v.result.access, recipient) ||
+            now < v.now ||
+            !(now < saleTime(v.result.freshUntil)))
+        )
+          return { state: 'unverifiedOrder' };
+        if (v.state === 'order') return { ...v, now };
         if (v.state !== 'ready') return v;
         if (!belongs(v.feed.access, session) || now < v.now || now >= saleTime(v.feed.freshUntil))
           return { state: 'expired' };
         return { ...v, now };
       });
     }, 1000);
-    reload();
     return () => {
       invalidate();
+      stopNotices?.();
       unsubscribe();
       window.clearInterval(interval);
       window.removeEventListener('pageshow', reload);
@@ -83,6 +115,36 @@ export function useOpenGames(preview: OpenGamePreview) {
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [preview, refresh]);
+
+  const shown = view.state === 'order' ? view.result : undefined;
+  useLayoutEffect(() => {
+    if (!shown) return;
+    let disposed = false;
+    let checking = false;
+    async function checkDisplay() {
+      if (checking) return;
+      checking = true;
+      let valid = false;
+      try {
+        valid = (await preview.recheckOrderNotice?.()) === true;
+      } catch {
+        // A missing scope or an uncertain day revision cannot authorize receipts.
+      }
+      if (!disposed && !valid) {
+        setView((v) =>
+          v.state === 'order' && v.result === shown ? { state: 'unverifiedOrder' } : v,
+        );
+      }
+      checking = false;
+    }
+    const interval = window.setInterval(() => {
+      void checkDisplay();
+    }, 1000);
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+    };
+  }, [preview, shown]);
 
   async function send(accepted: OpenGameCommand) {
     if (view.state !== 'ready' || sequence.current !== view.revision) return;
@@ -108,5 +170,53 @@ export function useOpenGames(preview: OpenGamePreview) {
       if (revision === sequence.current) await refresh();
     }
   }
-  return { view, refresh, send };
+  async function openOrder() {
+    if (
+      !notice ||
+      view.state !== 'ready' ||
+      view.revision !== sequence.current ||
+      !preview.openOrderNotice
+    )
+      return;
+    const revision = ++sequence.current;
+    setNotice(undefined);
+    setView({ state: 'checkingOrder' });
+    try {
+      if (
+        document.hidden ||
+        !belongs(notice.access, preview.active()) ||
+        !belongs(view.feed.access, notice.access) ||
+        Date.now() >= notice.until ||
+        Date.now() < view.now
+      )
+        throw Error('NOTICE_EXPIRED');
+      const result = await preview.openOrderNotice(notice.event);
+      if (sequence.current !== revision) return;
+      const now = Date.now();
+      if (
+        document.hidden ||
+        !belongs(result.access, preview.active()) ||
+        !belongs(result.access, preview.orderNoticeActive?.() ?? null) ||
+        !belongs(result.access, notice.access) ||
+        now >= saleTime(result.freshUntil) ||
+        now >= notice.until
+      )
+        throw Error('NOTICE_EXPIRED');
+      setView({ state: 'order', result, now });
+    } catch {
+      if (sequence.current === revision) setView({ state: 'unverifiedOrder' });
+    }
+  }
+  const offered =
+    notice &&
+    view.state === 'ready' &&
+    belongs(view.feed.access, notice.access) &&
+    view.now < notice.until;
+  return {
+    view,
+    refresh,
+    send,
+    openOrder: offered ? openOrder : undefined,
+    dismiss: () => setNotice(undefined),
+  };
 }

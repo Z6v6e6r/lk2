@@ -1,0 +1,143 @@
+components:
+  schemas:
+    OpenSeat:
+      type: object
+      additionalProperties: false
+      required:
+        - seat
+        - state
+        - seatVersion
+      properties:
+        seat:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
+        state:
+          type: string
+          enum:
+            - available
+            - invited
+            - held
+            - pending
+            - paid
+            - covered
+        seatVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    OpenApplication:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - applicationId
+            - applicationVersion
+            - state
+            - queuePosition
+          properties:
+            applicationId:
+              type: string
+              format: uuid
+            applicationVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            state:
+              type: string
+              enum:
+                - queued
+            queuePosition:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+        - type: object
+          additionalProperties: false
+          required:
+            - applicationId
+            - applicationVersion
+            - state
+            - seat
+            - expiresAt
+          properties:
+            applicationId:
+              type: string
+              format: uuid
+            applicationVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            state:
+              type: string
+              enum:
+                - invited
+                - held
+            seat:
+              type: integer
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4
+            expiresAt:
+              type: string
+              format: date-time
+        - type: object
+          additionalProperties: false
+          required:
+            - applicationId
+            - applicationVersion
+            - state
+            - seat
+          properties:
+            applicationId:
+              type: string
+              format: uuid
+            applicationVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            state:
+              type: string
+              enum:
+                - pending
+                - paid
+            seat:
+              type: integer
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4
+    OpenDeskApplication:
+      oneOf:
+        - $ref: '#/components/schemas/OpenApplication'
+        - type: object
+          description: A former application can mark a previously occupied seat. It never claims capacity or a queue position.
+          additionalProperties: false
+          required:
+            - applicationId
+            - applicationVersion
+            - state
+          properties:
+            applicationId:
+              type: string
+              format: uuid
+            applicationVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            state:
+              type: string
+              enum:
+                - left
+                - expired
+            seat:
+              type: integer
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4

@@ -1,7 +1,9 @@
+import type { NoticeActions } from './order-notice.js';
+import type { components } from '@phub/api-contracts';
 import { isId, saleTime } from '../game-sales/order-status.js';
 
-// D05 is an isolated view. The D09 adapter must project a single authenticated
-// revision, never merge public lists with cached orders or pass bank payloads.
+// Only the authenticated roster supplies seat ownership and personal orders.
+export type PersonalOrder = components['schemas']['OpenSeatOrder'] & { returnedMinor?: number };
 export type Access = { tenantId: string; userId: string; grantId: string };
 type Seat = 1 | 2 | 3 | 4;
 type SeatState = 'available' | 'invited' | 'held' | 'pending' | 'paid' | 'covered';
@@ -62,13 +64,23 @@ export type OpenGame = {
     terms: string;
     myApplication?: MyApplication;
     myOrder?: MyOrder;
+    // The full roster also includes orders for seats that have already been released.
+    myOrders?: PersonalOrder[];
     seatOffer?: Offer;
+    seatPending?: boolean;
+    seatRecorded?: boolean;
+    closedInvitation?: 'declined' | 'refunded';
     topUpOffer?: Offer;
     // Issued by the owner, stable across tabs, retries and devices.
     keys: Partial<Record<Intent, string>>;
   };
 };
-export type OpenGameFeed = { access: Access; freshUntil: string; entries: OpenGame[] };
+export type OpenGameFeed = {
+  creationPending?: boolean;
+  access: Access;
+  freshUntil: string;
+  entries: OpenGame[];
+};
 export type OpenGameCommand = {
   intent: Intent;
   gameId: string;
@@ -82,11 +94,20 @@ export type OpenGameCommand = {
   receiptContactId?: string;
   confirmConversion: boolean;
 };
-export interface OpenGamePreview {
+export interface OpenGamePreview extends Partial<NoticeActions> {
   readonly environment: 'test';
   active(): Access | null;
   subscribe(invalidate: () => void): () => void;
   read(): Promise<OpenGameFeed>;
+  // References only. A roster snapshot cannot supply a fiscal file or receipt URL.
+  cancelledDocuments?(
+    gameId: string,
+    orderId: string,
+  ): Promise<{
+    order: PersonalOrder;
+    expires: number;
+    recheck: () => Promise<boolean>;
+  }>;
   // No redirect URL or untrusted payment result enters the component.
   send(command: OpenGameCommand): Promise<void>;
 }
@@ -182,6 +203,8 @@ export function uncertain(g: OpenGame) {
   const { myOrder: o, myApplication: a } = g.mine;
   return (
     g.status === 'reconciling' ||
+    g.mine.myOrders?.some((q) => q.paymentStatus === 'unknown' || q.paymentStatus === 'pending') ===
+      true ||
     a?.state === 'pending' ||
     o?.paymentStatus === 'pending' ||
     o?.paymentStatus === 'unknown'
@@ -241,7 +264,17 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     !key ||
     !isId(key) ||
     g.status === 'cancelled' ||
+    m.seatPending ||
+    m.closedInvitation ||
     uncertain(g) ||
+    (m.myOrders?.length &&
+      (!app ||
+        m.myOrders.some(
+          (q) =>
+            q.kind === 'topup' ||
+            q.paymentStatus === 'partially_refunded' ||
+            q.paymentStatus === 'refunded',
+        ))) ||
     saleTime(g.startsAt) <= now ||
     (order && order.refund !== 'none')
   )
@@ -254,6 +287,8 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     confirmConversion: false,
   };
   const recruiting = g.status === 'recruiting' && now < saleTime(g.recruitmentClosesAt);
+  const beforeClose =
+    recruiting || (g.status === 'confirmed' && now < saleTime(g.recruitmentClosesAt));
   const draft = g.status === 'draft' && m.organizer && now < saleTime(g.recruitmentClosesAt);
   if (app)
     record.application = {
@@ -264,7 +299,7 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     if (
       app &&
       !m.organizer &&
-      (recruiting || (g.status === 'confirmed' && now < saleTime(g.recruitmentClosesAt))) &&
+      beforeClose &&
       ((app.state === 'queued' && !order) ||
         (app.state === 'paid' && ownSeat(g) === 'paid' && order?.paymentStatus === 'captured'))
     )
@@ -272,7 +307,7 @@ export function command(g: OpenGame, intent: Intent, now: number): OpenGameComma
     return;
   }
   if (intent === 'queue')
-    return recruiting &&
+    return beforeClose &&
       !m.organizer &&
       !app &&
       !order &&

@@ -1,3 +1,5 @@
+import { createOpenGamePreview, type OpenGameHost } from './open-game/open-game-sdk.js';
+import { OpenGamesPage } from './open-game/OpenGamesPage.js';
 import { pilotPath, useWebSalePilot, type WebSalePilot } from './game-sales/useWebSalePilot.js';
 import { WebSalePilotPage } from './game-sales/WebSalePilotPage.js';
 import { QR_QUIET_ZONE_MODULES, qrCodePath, tryCreateQrCode } from './qr-code.js';
@@ -774,6 +776,7 @@ function BotLoginQr({ url }: { readonly url: string }) {
 
 export interface AppProps {
   readonly salePilot?: WebSalePilot;
+  readonly openGameHost?: OpenGameHost;
   readonly botReturn?: { readonly attemptId: string; readonly returnToken: string } | null;
   readonly clientPlatform?: 'web' | 'android';
   /** @deprecated Viva OAuth Android login is retired; Android always uses phone login. */
@@ -1024,6 +1027,7 @@ function NativeCreatedGame({
 
 export function App({
   salePilot,
+  openGameHost,
   clientPlatform = 'web',
   botReturn,
   gateway,
@@ -1383,6 +1387,50 @@ export function App({
     protectedRoute.kind === 'home-v2' ||
     protectedRoute.kind === 'home-v3';
   const session = state.session;
+  const openGamePreview = useMemo(() => {
+    if (
+      !import.meta.env.DEV ||
+      import.meta.env.PROD ||
+      !localPreview ||
+      realAccountPreview ||
+      clientPlatform !== 'web' ||
+      !session ||
+      state.busy === 'logout' ||
+      openGameHost?.environment !== 'test'
+    )
+      return;
+    const active = () => {
+      const current = openGameHost.active();
+      return current &&
+        current.userId === session.context.user.id &&
+        current.tenantId === session.context.tenant.id
+        ? current
+        : null;
+    };
+    return createOpenGamePreview({
+      environment: 'test',
+      active,
+      client: openGameHost.client,
+      get seatJournal() {
+        return openGameHost.seatJournal;
+      },
+      subscribe: (listener) => openGameHost.subscribe(listener),
+      ...(openGameHost.directory
+        ? { directory: openGameHost.directory.bind(openGameHost) }
+        : openGameHost.gameIds
+          ? { gameIds: openGameHost.gameIds.bind(openGameHost) }
+          : {}),
+      context: (roster) => openGameHost.context(roster),
+      drafts: () => openGameHost.drafts?.() ?? [],
+      ...(openGameHost.readCreation
+        ? { readCreation: openGameHost.readCreation.bind(openGameHost) }
+        : {}),
+      ...(openGameHost.lookupCreation
+        ? { lookupCreation: openGameHost.lookupCreation.bind(openGameHost) }
+        : {}),
+      ...(openGameHost.onCreated ? { onCreated: openGameHost.onCreated.bind(openGameHost) } : {}),
+    });
+  }, [clientPlatform, localPreview, realAccountPreview, openGameHost, session, state.busy]);
   const salePath = pilotPath(typeof window === 'undefined' ? '' : window.location.pathname);
   const sales = useWebSalePilot(
     clientPlatform === 'web' && (isHomeRoute || salePath) ? salePilot : undefined,
@@ -3977,8 +4025,24 @@ export function App({
       );
     }
     if (protectedRoute.kind === 'games' || protectedRoute.kind === 'game') {
+      const pilot = protectedRoute.kind === 'games' && !bookingEventId && openGamePreview;
+      if (pilot && new URLSearchParams(window.location.search).get('view') === 'open') {
+        return (
+          <main>
+            <OpenGamesPage
+              key={context.tenant.id + ':' + context.user.id}
+              preview={pilot}
+              returning={new URLSearchParams(window.location.search).has('paymentReturn')}
+              back={() => navigateToNotificationTarget('/games')}
+            />
+          </main>
+        );
+      }
       return (
         <GamesPage
+          {...(pilot && pilot.active()
+            ? { onOpenGamePilot: () => navigateToNotificationTarget('/games?view=open') }
+            : {})}
           gateway={gateway}
           chatNavigationScope={{ tenantKey, userId: context.user.id }}
           joinPrincipal={{ tenantId: context.tenant.id, userId: context.user.id }}

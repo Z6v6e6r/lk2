@@ -5,11 +5,13 @@ import {
   ownSeat,
   uncertain,
   type Intent,
+  type PersonalOrder,
   type OpenGame,
   type OpenGameCommand,
   type OpenGamePreview,
 } from './open-game.js';
 import { alreadySent, useOpenGames } from './useOpenGames.js';
+import { CancelledDocuments, type Review } from './CancelledDocuments.js';
 import './OpenGamesPage.css';
 
 const labels: Record<Intent, string> = {
@@ -47,18 +49,33 @@ function remaining(ms: number) {
 function status(g: OpenGame, now: number) {
   const { myApplication: a, myOrder: o, organizer } = g.mine;
   if (g.status === 'cancelled') return 'Игра отменена';
+  if (g.mine.closedInvitation === 'declined') return 'Оплата не прошла';
+  if (g.mine.closedInvitation === 'refunded') return 'Деньги возвращены';
+  if (
+    !a &&
+    g.mine.seatPending &&
+    g.mine.myOrders?.some((q) => q.paymentStatus === 'declined' || q.paymentStatus === 'refunded')
+  )
+    return 'Проверяем заявку';
+  if (g.status === 'reconciling' && a?.state === 'pending' && o?.paymentStatus === 'captured')
+    return 'Проверяем возврат';
+  if (!a && g.mine.myOrders?.length && g.mine.myOrders.every((q) => q.paymentStatus === 'refunded'))
+    return 'Деньги возвращены';
   if (uncertain(g)) return 'Проверяем оплату';
+  if (g.mine.myOrders?.some((q) => q.paymentStatus === 'partially_refunded'))
+    return 'Частичный возврат';
   if (o?.refund === 'refunded') return 'Деньги возвращены';
   if (o && o.refund !== 'none') return 'Проверяем возврат';
   if (o?.paymentStatus === 'declined') return 'Оплата не прошла';
   if (a?.state === 'left') return 'Вы вышли из игры';
   if (a?.state === 'expired') return 'Срок истёк';
   if (g.status === 'converted') return 'Аренда всего корта';
+  if (a?.state === 'queued' && now < saleTime(g.recruitmentClosesAt))
+    return 'Вы в очереди · №' + String(a.queuePosition);
   if (g.status === 'confirmed') return 'Игра подтверждена';
   if (g.status === 'topup')
     return now < saleTime(g.topUpExpiresAt) ? 'Недобор игроков' : 'Проверяем итог набора';
   if (now >= saleTime(g.recruitmentClosesAt)) return 'Набор завершён';
-  if (a?.state === 'queued') return 'Вы в очереди · №' + String(a.queuePosition);
   if (a?.state === 'invited' || a?.state === 'held') {
     if (!(now < saleTime(a.expiresAt))) return 'Срок истёк';
     if (ownSeat(g) !== a.state) return 'Место недоступно';
@@ -72,11 +89,19 @@ function status(g: OpenGame, now: number) {
 
 function message(g: OpenGame) {
   const { myApplication: a, myOrder: o } = g.mine;
+  if (g.mine.closedInvitation) return null;
   if (g.status === 'cancelled') {
+    if (g.mine.myOrders?.length) {
+      if (g.mine.myOrders.every((q) => q.paymentStatus === 'refunded'))
+        return 'Все ваши платежи возвращены.';
+      return 'Состояние каждого заказа указано ниже. Позднее списание не возобновит игру.';
+    }
     if (!o) return null;
     if (o.refund === 'refunded') return 'Ваша оплата возвращена.';
     return 'Проверяем возврат по условиям заказа. Позднее списание не возобновит игру.';
   }
+  if (g.status === 'reconciling' && a?.state === 'pending' && o?.paymentStatus === 'captured')
+    return 'Заявка на выход принята. Дождитесь подтверждения возврата по исходному заказу.';
   if (uncertain(g))
     return 'Ждём подтверждения. Не оплачивайте повторно. После ответа банка обновите статус.';
   if (o?.paymentStatus === 'declined')
@@ -84,9 +109,11 @@ function message(g: OpenGame) {
   if ((a?.state === 'held' || a?.state === 'invited') && ownSeat(g) !== a.state)
     return 'Обновите список, чтобы проверить свободные места или встать в очередь.';
   if (a?.state === 'queued')
-    return 'Если освободится место, пришлём приглашение. Сейчас платить не нужно.';
+    return 'Если освободится место, приглашение появится здесь. Сейчас платить не нужно.';
   if (g.status === 'draft')
     return 'Оплатите только своё место. Игра появится в списке после подтверждения оплаты организатора.';
+  if (g.status === 'topup' && g.mine.myOrders?.some((o) => o.kind === 'topup'))
+    return 'Предложение уже обработано. Проверьте доплату в заказах.';
   if (g.status === 'topup')
     return g.mine.organizer
       ? 'Доплата добровольная. Если отказаться или пропустить срок, игра отменится. Возвраты зависят от условий заказа.'
@@ -112,18 +139,44 @@ function Actions({ g, now, send }: { g: OpenGame; now: number; send: Send }) {
   const queueExit = g.mine.myApplication?.state === 'queued';
   const label = (intent: Intent) =>
     intent === 'leave' && queueExit ? 'Покинуть очередь' : labels[intent];
+  if (g.mine.seatPending)
+    return <p role="status">Сверяем заявку. Не отправляйте её повторно. Обновите статус игры.</p>;
   if (pending) return <p role="status">Действие уже отправлено или недоступно. Обновите статус.</p>;
   if (accepted && !active) return <p role="status">Условия изменились. Обновите статус игры.</p>;
-  if (!items.length) return null;
+  if (!items.length) {
+    const app = g.mine.myApplication;
+    const available = !app && g.mine.keys.apply && g.seats.some((s) => s.state === 'available');
+    const invited =
+      app?.state === 'invited' &&
+      g.mine.keys.acceptInvite &&
+      ownSeat(g) === 'invited' &&
+      now < saleTime(app.expiresAt);
+    if (
+      (available || invited) &&
+      !g.mine.organizer &&
+      !g.mine.myOrders?.length &&
+      !g.mine.myOrder &&
+      g.status === 'recruiting' &&
+      now < saleTime(g.recruitmentClosesAt)
+    ) {
+      return <p role="status">Не удалось подтвердить цену места. Обновите статус игры.</p>;
+    }
+    return null;
+  }
   return (
     <>
       {offer && (
         <div className="og-price">
           <span>
-            {g.status === 'topup' ? 'Доплата за места ' + offer.seats.join(', ') : 'Ваше место'}
+            {g.status === 'topup'
+              ? 'Доплата за места ' + offer.seats.join(', ')
+              : 'Место №' + offer.seats[0]}
           </span>
           <strong>{rubles(offer.acceptedAmountMinor)}</strong>
         </div>
+      )}
+      {offer && g.status === 'recruiting' && g.mine.seatOffer && (
+        <p>Цена действует ещё {remaining(saleTime(g.mine.seatOffer.expiresAt) - now)}</p>
       )}
       {active ? (
         <div
@@ -195,7 +248,71 @@ function Actions({ g, now, send }: { g: OpenGame; now: number; send: Send }) {
   );
 }
 
-function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send }) {
+const paymentLabel = {
+  pending: 'Ожидаем подтверждение',
+  unknown: 'Уточняем результат',
+  declined: 'Платёж отклонён',
+  captured: 'Оплачено',
+  partially_refunded: 'Частичный возврат',
+  refunded: 'Возвращено полностью',
+} satisfies Record<PersonalOrder['paymentStatus'], string>;
+
+function Order({
+  order: o,
+  expanded,
+  review,
+}: {
+  order: PersonalOrder;
+  expanded?: boolean;
+  review?: Review | undefined;
+}) {
+  const name =
+    o.kind === 'topup'
+      ? 'Ваша доплата'
+      : o.paymentStatus === 'declined' || o.paymentStatus === 'refunded'
+        ? 'Заказ за место №' + o.seats[0]
+        : 'Ваше место';
+  return (
+    <section className="og-order" aria-label={name}>
+      <div className="og-price">
+        <strong>{name}</strong>
+        <strong>{rubles(o.amountMinor)}</strong>
+      </div>
+      <p>{paymentLabel[o.paymentStatus]}</p>
+      {o.returnedMinor !== undefined ? (
+        <p>Возвращено {rubles(o.returnedMinor)}</p>
+      ) : (
+        o.paymentStatus === 'partially_refunded' && <p>Уточняем сумму возврата.</p>
+      )}
+      {review ? (
+        <CancelledDocuments review={review} order={o} />
+      ) : (
+        <details open={expanded}>
+          <summary>Заказ и чеки · {o.documentIds.length}</summary>
+          <p>Заказ № {o.orderId}</p>
+          <p>Места · {o.seats.join(', ')}</p>
+          {o.documentIds.length === 0 ? (
+            <p>Документов пока нет.</p>
+          ) : (
+            o.documentIds.map((id) => <p key={id}>Документ № {id}</p>)
+          )}
+        </details>
+      )}
+    </section>
+  );
+}
+
+function Card({
+  game: g,
+  now,
+  send,
+  preview,
+}: {
+  game: OpenGame;
+  now: number;
+  send: Send;
+  preview: OpenGamePreview;
+}) {
   const m = g.mine,
     app = m.myApplication,
     o = m.myOrder;
@@ -207,7 +324,7 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         ? Math.min(
             saleTime(app.expiresAt),
             saleTime(g.recruitmentClosesAt),
-            saleTime(m.seatOffer?.expiresAt),
+            app.state === 'invited' ? Infinity : saleTime(m.seatOffer?.expiresAt),
           )
         : 0;
   const help = message(g);
@@ -217,28 +334,43 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
         <span>
           {day.format(start)} · {clock.format(start)}–{clock.format(saleTime(g.endsAt))} МСК
         </span>
-        <span className="og-state">{status(g, now)}</span>
+        <span aria-live="polite" className="og-state">
+          {status(g, now)}
+        </span>
       </div>
       <div>
         <h2>{g.station}</h2>
         <p>{g.court} · Падел 2×2</p>
       </div>
-      <ol aria-label="Состав">
-        {g.seats.map((s) => (
-          <li key={s.seat} data-seat={s.state}>
-            <strong>
-              {app?.seat === s.seat &&
-              ['held', 'invited', 'paid', 'pending'].includes(app.state) &&
-              app.state === s.state
-                ? 'Вы'
-                : '№' + s.seat}
-            </strong>
-            <span>{states[s.state]}</span>
-          </li>
-        ))}
-      </ol>
+      {g.status !== 'cancelled' && (
+        <ol aria-label="Состав">
+          {g.seats.map((s) => (
+            <li
+              key={s.seat}
+              data-seat={
+                s.state === 'covered' && g.status !== 'confirmed' && g.status !== 'converted'
+                  ? 'pending'
+                  : s.state
+              }
+            >
+              <strong>
+                {app?.seat === s.seat &&
+                ['held', 'invited', 'paid', 'pending'].includes(app.state) &&
+                app.state === s.state
+                  ? 'Вы'
+                  : '№' + s.seat}
+              </strong>
+              <span>
+                {s.state === 'covered' && g.status !== 'confirmed' && g.status !== 'converted'
+                  ? 'на сверке'
+                  : states[s.state]}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       {help && <p>{help}</p>}
-      {expires > now && !uncertain(g) && g.status !== 'cancelled' && (
+      {!m.closedInvitation && expires > now && !uncertain(g) && g.status !== 'cancelled' && (
         <p className="og-timer" role="timer">
           {g.status === 'topup'
             ? 'До конца предложения'
@@ -248,41 +380,118 @@ function Card({ game: g, now, send }: { game: OpenGame; now: number; send: Send 
           · {remaining(expires - now)}
         </p>
       )}
-      {o && o.paymentStatus !== 'not_started' && (
+      {m.seatRecorded && (
+        <p role="status">
+          {m.closedInvitation
+            ? 'Приглашение закрыто. Вы не участвуете в игре.'
+            : 'Нашли исходный заказ по вашей заявке.'}
+        </p>
+      )}
+      {m.myOrders?.map((q) => (
+        <Order
+          key={q.orderId}
+          order={q}
+          review={g.status === 'cancelled' ? { game: g, preview } : undefined}
+        />
+      ))}
+      {!m.myOrders && o && o.paymentStatus !== 'not_started' && (
         <div className="og-price">
           <span>{o.kind === 'seat' ? 'Ваш заказ' : 'Ваша доплата'}</span>
           <strong>{rubles(o.amountMinor)}</strong>
         </div>
       )}
-      <details>
-        <summary>Условия участия и возврата</summary>
-        <p>
-          Набор до {clock.format(saleTime(g.recruitmentClosesAt))} МСК, за 2 часа до игры. Если
-          состав неполный, у организатора будет 15 минут на добровольную доплату. Иначе игра
-          отменится.
-        </p>
-        <p>{m.terms}</p>
-      </details>
-      <Actions g={g} now={now} send={send} />
+      {g.status !== 'cancelled' && (
+        <>
+          <details>
+            <summary>Условия участия и возврата</summary>
+            <p>
+              Набор до {clock.format(saleTime(g.recruitmentClosesAt))} МСК, за 2 часа до игры. Если
+              состав неполный, у организатора будет 15 минут на добровольную доплату. Иначе игра
+              отменится.
+            </p>
+            <p>{m.terms}</p>
+          </details>
+          <Actions g={g} now={now} send={send} />
+        </>
+      )}
     </article>
   );
 }
 
-function Listing({ preview }: { preview: OpenGamePreview }) {
-  const { view, refresh, send } = useOpenGames(preview);
-  const [filter, setFilter] = useState<'Игры' | 'Мои' | 'Создать'>('Игры');
+interface OpenGamesProps {
+  preview: OpenGamePreview;
+  returning?: boolean;
+  back?: () => void;
+}
+
+function Listing({ preview, returning, back }: OpenGamesProps) {
+  const { view, refresh, send, openOrder, dismiss } = useOpenGames(preview);
+  const [filter, setFilter] = useState<'Игры' | 'Мои' | 'Создать'>(returning ? 'Мои' : 'Игры');
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (view.state === 'order' || view.state === 'unverifiedOrder') heading.current?.focus();
+  }, [view.state]);
+  if (
+    view.state === 'checkingOrder' ||
+    view.state === 'order' ||
+    view.state === 'unverifiedOrder'
+  ) {
+    return (
+      <section className="open-games" aria-label="Исходный заказ">
+        <header>
+          <h1 ref={heading} tabIndex={-1}>
+            {view.state !== 'order'
+              ? 'Проверка заказа'
+              : view.result.cancelledGame
+                ? 'Заказ отменённой игры'
+                : 'Заказ по приглашению'}
+          </h1>
+          <button type="button" className="og-alt" onClick={() => void refresh()}>
+            К списку игр
+          </button>
+        </header>
+        {view.state === 'order' ? (
+          <>
+            <p role="status">
+              {view.result.cancelledGame
+                ? 'Игра отменена. Ниже указан статус выбранного заказа.'
+                : 'Приглашение закрыто. Вы не участвуете в игре.'}
+            </p>
+            <Order order={view.result.order} expanded />
+          </>
+        ) : (
+          <p role="status">
+            {view.state === 'checkingOrder'
+              ? 'Проверяем заказ…'
+              : 'Не удалось подтвердить исходный заказ. Не оплачивайте его повторно.'}
+          </p>
+        )}
+      </section>
+    );
+  }
   const games =
     view.state === 'ready'
       ? view.feed.entries.filter((g) =>
           filter === 'Создать'
             ? g.status === 'draft'
             : filter === 'Мои'
-              ? g.mine.organizer || !!g.mine.myApplication
+              ? g.mine.organizer ||
+                g.mine.seatPending ||
+                !!g.mine.myApplication ||
+                !!g.mine.myOrders?.length
               : g.status !== 'draft' || !!g.mine.myApplication,
         )
       : [];
   return (
     <section className="open-games" aria-label="Открытые игры">
+      {back && (
+        <div className="og-head">
+          <button type="button" className="og-alt" onClick={back}>
+            ← К играм
+          </button>
+          <span>Тестовый режим</span>
+        </div>
+      )}
       <header>
         <h1>Открытые игры</h1>
         <button
@@ -294,6 +503,30 @@ function Listing({ preview }: { preview: OpenGamePreview }) {
           Обновить статус
         </button>
       </header>
+      {openOrder && (
+        <aside aria-label="Уведомление о состоянии заказа" className="og-order">
+          <p role="status">Есть обновление по вашему заказу.</p>
+          <div className="og-head">
+            <button type="button" onClick={() => void openOrder()}>
+              Открыть заказ
+            </button>
+            <button type="button" className="og-alt" onClick={dismiss}>
+              Закрыть уведомление
+            </button>
+          </div>
+        </aside>
+      )}
+      {view.state === 'ready' && view.feed.creationPending && (
+        <p role="status">
+          Проверяем создание игры. Не отправляйте заявку повторно. Обновите статус позже.
+        </p>
+      )}
+      {returning && view.state === 'ready' && (
+        <p role="status">
+          Статусы получены из ваших заказов. Возвращение из банка само по себе не подтверждает
+          оплату.
+        </p>
+      )}
       <div role="group" aria-label="Фильтр игр">
         {(['Игры', 'Мои', 'Создать'] as const).map((f) => (
           <button type="button" key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
@@ -308,6 +541,7 @@ function Listing({ preview }: { preview: OpenGamePreview }) {
               <Card
                 key={view.revision + '-' + game.gameId}
                 game={game}
+                preview={preview}
                 now={view.now}
                 send={(c) => {
                   if (filter === 'Создать') setFilter('Мои');
@@ -316,7 +550,7 @@ function Listing({ preview }: { preview: OpenGamePreview }) {
               />
             ))}
           </div>
-        ) : (
+        ) : view.feed.creationPending ? null : (
           <p role="status">
             {filter === 'Создать'
               ? 'Нет доступных окон для новой игры.'
@@ -341,8 +575,8 @@ function Listing({ preview }: { preview: OpenGamePreview }) {
   );
 }
 
-// D05 is deliberately unregistered. D09 supplies an authenticated SDK projection.
-export function OpenGamesPage({ preview }: { preview: OpenGamePreview }) {
+export function OpenGamesPage(props: OpenGamesProps) {
+  const { preview } = props;
   if (
     import.meta.env.PROD ||
     !import.meta.env.DEV ||
@@ -351,5 +585,5 @@ export function OpenGamesPage({ preview }: { preview: OpenGamePreview }) {
     preview?.environment !== 'test'
   )
     return null;
-  return <Listing preview={preview} />;
+  return <Listing {...props} />;
 }
